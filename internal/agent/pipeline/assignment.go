@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"sync"
 	"time"
 )
 
@@ -54,6 +55,11 @@ type Assignment struct {
 	// render report can state which Cue is the node's own evidence for
 	// the file it opened.
 	CueID string `json:"cueId,omitempty"`
+
+	// IdleAuth authorizes resuming this surface at boot without its sequence,
+	// when a deployed catalog no longer lists what it plays. Auth still names
+	// what authorized the sequence itself.
+	IdleAuth *AssignmentAuth `json:"idleAuth,omitempty"`
 }
 
 // AssignmentAuth is the subset of TRACK-H-H3-SPEC.md section 5's
@@ -75,6 +81,7 @@ type AssignmentAuth struct {
 // assignments under dir (the node's asset directory).
 type AssignmentStore struct {
 	dir string
+	mu  sync.Mutex
 }
 
 // NewAssignmentStore builds a store rooted at assetDir.
@@ -151,11 +158,10 @@ func (a *AssignmentStore) Save(assignments []Assignment) error {
 
 // Upsert loads the current set, replaces (or adds) surfaceID's entry, and
 // saves the result — the single read-modify-write render.surface.apply
-// needs. Not safe to call concurrently from multiple goroutines against the
-// same store; internal/agent's operation handlers serialize through the
-// command handler's per-key idempotency claim, which is sufficient for this
-// seam's one caller.
+// needs.
 func (a *AssignmentStore) Upsert(entry Assignment) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	existing, err := a.Load()
 	if err != nil {
 		return err
@@ -180,6 +186,8 @@ func (a *AssignmentStore) Upsert(entry Assignment) error {
 // by render.surface.clear so a cleared surface does not resume rendering on
 // the next boot.
 func (a *AssignmentStore) Remove(surfaceID string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	existing, err := a.Load()
 	if err != nil {
 		return err
@@ -191,4 +199,26 @@ func (a *AssignmentStore) Remove(surfaceID string) error {
 		}
 	}
 	return a.Save(out)
+}
+
+// Update replaces each persisted assignment with fn's result and saves once,
+// only when fn reports a change.
+func (a *AssignmentStore) Update(fn func(Assignment) (updated Assignment, changed bool)) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	existing, err := a.Load()
+	if err != nil {
+		return err
+	}
+	dirty := false
+	for i, e := range existing {
+		if updated, changed := fn(e); changed {
+			existing[i] = updated
+			dirty = true
+		}
+	}
+	if !dirty {
+		return nil
+	}
+	return a.Save(existing)
 }

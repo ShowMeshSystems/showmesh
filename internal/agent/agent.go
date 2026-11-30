@@ -6,7 +6,6 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"os"
@@ -336,50 +335,7 @@ func Run() int {
 	// UNLESS TRACK-H-H3-SPEC.md section 7's boot-clearing rule says this
 	// particular assignment is no longer authorized, in which case it is
 	// discarded instead (decideBootResume), never silently resumed.
-	if persisted, err := assignmentStore.Load(); err != nil {
-		logger.Warn("failed to load persisted render assignments at startup; starting with none", "error", err)
-	} else {
-		for _, a := range persisted {
-			if decision := decideBootResume(a, heldCatalog, hasCatalog, weatherDelay.Current().Active); !decision.Authorized {
-				logger.Warn("discarding a persisted render assignment at startup: authorization tuple did not match this node's held Cue catalog", "surface_id", a.SurfaceID, "reason", decision.Reason)
-				reason := decision.Reason
-				if err := assignmentStore.Remove(a.SurfaceID); err != nil {
-					// The surface still ends up StateFailed either way (never
-					// half-cleared), but a failed disk write here means the
-					// discarded assignment is still ON DISK and would resume
-					// again next boot if the underlying disk problem clears
-					// without an operator ever having been told — a bare log
-					// Warn is easy to miss, so the state reason itself names
-					// it, matching the "state with evidence, never a silent
-					// no-op" posture every other refusal in this seam follows.
-					logger.Warn("failed to remove a discarded render assignment from disk", "surface_id", a.SurfaceID, "error", err)
-					reason = fmt.Sprintf("%s (also failed to remove the discarded assignment from disk: %v)", reason, err)
-				}
-				sup.MarkResumeFailed(a.SurfaceID, reason)
-				continue
-			}
-
-			var params map[string]any
-			if err := json.Unmarshal(a.RawParams, &params); err != nil {
-				logger.Warn("skipping a persisted render assignment with unparseable params", "surface_id", a.SurfaceID, "error", err)
-				continue
-			}
-			if err := renderOps.ResumeAssignment(a.SurfaceID, params); err != nil {
-				logger.Warn("failed to re-apply a persisted render assignment at startup", "surface_id", a.SurfaceID, "error", err)
-				// Finding 9: the node KNOWS it holds an assignment it could
-				// not honour (FSEQ missing after a disk restore, a
-				// content-hash mismatch, unparseable persisted params); a
-				// log line alone leaves no runner for this surface, so the
-				// render report omits it entirely and the coordinator
-				// cannot distinguish "never assigned" from "assigned and
-				// broken." Report it as StateFailed instead of staying
-				// silent.
-				sup.MarkResumeFailed(a.SurfaceID, fmt.Sprintf("held a persisted assignment at boot but could not resume it: %v", err))
-				continue
-			}
-			logger.Info("resumed a persisted render assignment at startup", "surface_id", a.SurfaceID, "applied_at", a.AppliedAt)
-		}
-	}
+	resumeAssignments(assignmentStore, renderOps, sup, heldCatalog, hasCatalog, weatherDelay.Current().Active, logger)
 
 	// The node-local diagnostic idle surface, started AFTER the boot resume
 	// above so a resumed assignment keeps the surface it owns and takes the
