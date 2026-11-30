@@ -19,6 +19,7 @@ import (
 	"github.com/showmeshsystems/showmesh/internal/version"
 	"github.com/showmeshsystems/showmesh/pkg/capability"
 	"github.com/showmeshsystems/showmesh/pkg/fppidentity"
+	"github.com/showmeshsystems/showmesh/pkg/mqttproto"
 	"github.com/showmeshsystems/showmesh/pkg/observation"
 )
 
@@ -904,6 +905,13 @@ func nodeHoldsRenderAssignment(ctx context.Context, st *store.Store, now time.Ti
 			return false, fmt.Sprintf(
 				"Node %s has not reported surface %s recently, so its assignment is not confirmed. Check the node.",
 				nodeID, surfaceID), nil
+		}
+		// A fresh failed or stopped reading is evidence of no working assignment.
+		switch value, _ := found.Value.(string); value {
+		case mqttproto.RenderPipelineStateFailed, mqttproto.RenderPipelineStateStopped:
+			return false, fmt.Sprintf(
+				"Node %s reports surface %s as %s, so cues cannot show on it. Deploy the cue catalog to the node.",
+				nodeID, surfaceID, value), nil
 		}
 		return true, "", nil
 	}
