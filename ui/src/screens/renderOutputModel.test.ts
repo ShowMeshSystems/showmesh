@@ -11,7 +11,7 @@ const withMode = (mode: string, extra: { signal: string; value: unknown }[] = []
 
 describe('describeSurfaceOutput', () => {
   it('names the sequence and frame rate only while the surface is drawing content', () => {
-    expect(describeSurfaceOutput(withMode('content'))).toEqual({ label: 'Drawing at 40 fps', detail: null, playing: 'kpop 2026 MH Test.fseq' })
+    expect(describeSurfaceOutput(withMode('content'))).toEqual({ tone: 'good', label: 'Drawing at 40 fps', detail: null, playing: 'kpop 2026 MH Test.fseq' })
   })
 
   it('falls back to the cue id when no filename is held', () => {
@@ -56,5 +56,25 @@ describe('describeSurfaceOutput', () => {
 
   it('leads with the pipeline state when it is not running', () => {
     expect(describeSurfaceOutput([{ signal: 'surface.pipeline.state', value: 'failed' }, ...withMode('content')].slice(0, 1))).toMatchObject({ label: 'failed', playing: null })
+  })
+
+  it.each([
+    ['failed', 'bad'],
+    ['stopped', 'bad'],
+    ['unsupported', 'bad'],
+    ['restarting', 'warn'],
+    ['superseded', 'warn'],
+    ['starting', 'pending'],
+    ['something-new', 'unknown'],
+  ])('never reads a %s pipeline as good, and gives the node reason', (state, tone) => {
+    const out = describeSurfaceOutput([{ signal: 'surface.pipeline.state', value: state }, { signal: 'surface.pipeline.reason', value: 'Why.' }])
+    expect(out).toMatchObject({ tone, detail: 'Why.' })
+  })
+
+  it.each([
+    ['stale', 'warn'],
+    ['failure', 'bad'],
+  ])('a running pipeline whose output mode is %s is not good', (mode, tone) => {
+    expect(describeSurfaceOutput(withMode(mode)).tone).toBe(tone)
   })
 })
