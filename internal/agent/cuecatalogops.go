@@ -160,6 +160,10 @@ func (o *catalogDeployOperation) deploy(_ context.Context, params map[string]any
 	if previousErr != nil || !hadPrevious || previous.Show != rec.Show || previous.Generation != rec.Generation || previous.Revision != rec.Revision {
 		o.render.heldCatalogChanged(rec.Show, rec.Generation, rec.Revision)
 	}
+	if err := o.render.authorizeAssignments(rec); err != nil {
+		return OperationResult{}, withOperatorReason(fmt.Errorf("%s: updating saved surface assignments: %w", action, err),
+			"The cue catalog was stored, but the saved surfaces could not be updated. Deploy it again.")
+	}
 
 	// Read the persisted record back before reporting Confirmed, matching
 	// OperationResult's own "evidence collected after the change" rule
