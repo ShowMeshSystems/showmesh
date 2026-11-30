@@ -323,6 +323,14 @@ describe('surfaceRenderStatus', () => {
     expect(status.label).toBe('Drawing')
     expect(status.unclaimed).toBe(false)
   })
+
+  it.each(['failed', 'stopped'])('shows a freshly reported %s surface as bad, with its reason and the redeploy', (value) => {
+    const node = nodeWithRenderEntries([
+      { resource: { kind: 'surface', id: 'surface-1' }, signal: 'surface.pipeline.state', state: 'current', value, observedAt: '2026-09-21T00:00:00Z' },
+      { resource: { kind: 'surface', id: 'surface-1' }, signal: 'surface.pipeline.reason', state: 'current', value: 'It was cleared.', observedAt: '2026-09-21T00:00:00Z' },
+    ])
+    expect(surfaceRenderStatus([node], 'render-01', 'surface-1', '2026-09-21T00:00:01Z')).toMatchObject({ tone: 'bad', label: value, detail: 'It was cleared.', needsRedeploy: true, unclaimed: false })
+  })
 })
 
 describe('channelSpans', () => {

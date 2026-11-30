@@ -1224,6 +1224,25 @@ describe('Node detail · Cue catalog override', () => {
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Confirmed'))
   })
 
+  it.each([
+    ['winter-ridge-2026', true],
+    ['halloween-2026', false],
+  ])('shows why a surface failed, and offers the redeploy only for the active show (active: %s)', async (show, offered) => {
+    stubs.listShowSurfacesForNode = () => Promise.resolve({ serverTime: '2026-08-30T21:07:00Z', kind: 'show.surface', objects: [surfaceSummary()] })
+    stubs.getShowSurface = () => Promise.resolve(surfaceResponse())
+    stubs.getNodeAssetManifest = () => Promise.resolve({ serverTime: '2026-08-30T21:07:00Z', manifest: manifest() })
+    stubs.getNodeCueCatalog = () => Promise.resolve(catalogResponse())
+    const reading = (signal: string, value: string) => ({ resource: { kind: 'surface', id: 'garage-door' }, signal, value, state: 'current', observedAt: '2026-08-30T21:06:59Z' })
+    const render = [reading('surface.pipeline.state', 'failed'), reading('surface.pipeline.reason', 'It was cleared.')] as unknown as Node['render']
+    renderScreen([node({ render })], {
+      session: signedIn(['config:write', 'render:command']),
+      currentRuns: { activeShow: { configured: true, show } } as unknown as Model['currentRuns'],
+    })
+
+    expect(await screen.findByText('It was cleared.')).toBeInTheDocument()
+    expect(screen.queryAllByRole('button', { name: 'Redeploy cue catalog' })).toHaveLength(offered ? 1 : 0)
+  })
+
   it('keeps the missing-assignment redeploy disabled when no cue catalog is configured', async () => {
     stubs.listShowSurfacesForNode = () => Promise.resolve({ serverTime: '2026-08-30T21:07:00Z', kind: 'show.surface', objects: [surfaceSummary()] })
     stubs.getShowSurface = () => Promise.resolve(surfaceResponse())
