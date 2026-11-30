@@ -1104,3 +1104,28 @@ func TestPlaylistReadinessEmptyPlaylistWarningSurvivesAnEarlyFailure(t *testing.
 		t.Fatalf("Ready = %v, Warning = %q, want a failure that still carries the empty-playlist warning", report.Ready, warningText(report))
 	}
 }
+
+func TestPlaylistReadinessNodeRenderFailedOrStoppedFails(t *testing.T) {
+	for _, state := range []string{"failed", "stopped"} {
+		t.Run(state, func(t *testing.T) {
+			st := openTestStore(t)
+			putShow(t, st, "show-1", "Show One")
+			hash := hash64("h1")
+			p := singleEntryPlaylist(t, st, "show-1", "inst-1", "Main", hash, "cue-1", "mainPlaylist", 0, "", "")
+			putDefinitionWithEntries(t, st, "inst-1", hash, "", "")
+			putSurface(t, st, "wall-1", "show-1", "node-1")
+			putSurfacePipelineState(t, st, "wall-1", "node-1", state, time.Unix(1000, 0).UTC())
+
+			report, err := PlaylistReadiness(context.Background(), st, nil, nil, "playlist-1", 1, p)
+			if err != nil {
+				t.Fatalf("PlaylistReadiness: %v", err)
+			}
+			if report.Ready || report.FailingCondition != ReadinessNodeRenderUnassigned {
+				t.Fatalf("report = %+v, want %q", report, ReadinessNodeRenderUnassigned)
+			}
+			if !strings.Contains(report.Reason, "wall-1 as "+state) {
+				t.Fatalf("Reason = %q, want it to name the surface and state", report.Reason)
+			}
+		})
+	}
+}
