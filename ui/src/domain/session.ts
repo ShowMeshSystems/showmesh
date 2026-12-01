@@ -98,12 +98,12 @@ export function evaluateScope(
   requiredScope: string,
 ): ScopeGateResult {
   if (session === null) {
-    return { allowed: false, reason: 'Waiting to hear from the coordinator what this device may do.' }
+    return { allowed: false, reason: 'Permissions pending.' }
   }
   if (sessionFetchFailed) {
     return {
       allowed: false,
-      reason: "Can't confirm this device's permissions right now. Control disabled until it reconnects.",
+      reason: "Permissions unavailable. Reconnect to the coordinator to use this control.",
     }
   }
   if (!session.authenticated) {
@@ -112,7 +112,7 @@ export function evaluateScope(
   if (session.scopesState !== 'current') {
     return {
       allowed: false,
-      reason: "Can't confirm this device's permissions right now. Control disabled until it reconnects.",
+      reason: "Permissions unavailable. Reconnect to the coordinator to use this control.",
     }
   }
   if (!session.scopes.includes(requiredScope)) {
@@ -146,12 +146,12 @@ export function evaluateAnyScope(
   requiredScopes: readonly string[],
 ): ScopeGateResult {
   if (session === null) {
-    return { allowed: false, reason: 'Waiting to hear from the coordinator what this device may do.' }
+    return { allowed: false, reason: 'Permissions pending.' }
   }
   if (sessionFetchFailed) {
     return {
       allowed: false,
-      reason: "Can't confirm this device's permissions right now. Control disabled until it reconnects.",
+      reason: "Permissions unavailable. Reconnect to the coordinator to use this control.",
     }
   }
   if (!session.authenticated) {
@@ -160,7 +160,7 @@ export function evaluateAnyScope(
   if (session.scopesState !== 'current') {
     return {
       allowed: false,
-      reason: "Can't confirm this device's permissions right now. Control disabled until it reconnects.",
+      reason: "Permissions unavailable. Reconnect to the coordinator to use this control.",
     }
   }
   if (requiredScopes.some((scope) => session.scopes.includes(scope))) {
@@ -198,16 +198,16 @@ export function describeSignInRefusal(err: unknown): SignInRefusal | null {
     return {
       kind: 'crossSite',
       headline:
-        'This page and the coordinator disagree about which host you are on, so the sign-in was refused as a cross-site request.',
-      explanation: 'Usually a proxy in front of ShowMesh rewriting the Host header. Check that, or use a token instead.',
+        'Sign-in refused: the request failed the same-origin check.',
+      explanation: 'Check the proxy Host and Origin headers, or use a machine token.',
     }
   }
   if (err instanceof TooManyRequestsError) {
     const waitLabel = err.retryAfterSeconds === null ? 'a few seconds' : `${err.retryAfterSeconds}s`
     return {
       kind: 'rateLimit',
-      headline: `Too many attempts from this network right now. Wait ${waitLabel} and try again.`,
-      explanation: 'This is a rate limit on the network you are on, not a lockout on your account. Nothing is disabled.',
+      headline: `Too many attempts from this network. Wait ${waitLabel} and try again.`,
+      explanation: 'The network rate limit is temporary; your account is not locked.',
       waitLabel,
     }
   }
@@ -226,17 +226,13 @@ export function describeApiError(err: unknown): string {
     // browser used and the host the coordinator was addressed as no
     // longer agree. Naming a browser version here sent an operator to
     // update Chrome 151 over a reverse-proxy misconfiguration.
-    return (
-      'This page and the coordinator disagree about which address you are on, ' +
-      'so the sign-in was refused. Check the proxy in front of ShowMesh, or ' +
-      'use the "Use a token instead" option below.'
-    )
+    return 'Request refused: the same-origin check failed. Check the proxy Host and Origin headers, or sign in with a machine token.'
   }
   if (err instanceof TooManyRequestsError) {
     // ADR-024 decision 8: never a lockout, always transient, the
     // message must say so explicitly rather than reading like a ban.
     const wait = err.retryAfterSeconds === null ? 'a few seconds' : `${err.retryAfterSeconds}s`
-    return `Too many attempts from this network right now. Wait ${wait} and try again. This is not a lockout.`
+    return `Too many attempts from this network. Wait ${wait} and try again. This is not a lockout.`
   }
   if (err instanceof ForbiddenError) {
     return err.message
@@ -251,5 +247,5 @@ export function describeApiError(err: unknown): string {
   if (err instanceof ApiError) {
     return err.message
   }
-  return err instanceof Error ? err.message : 'Something went wrong. Try again.'
+  return err instanceof Error ? err.message : 'Request failed. Try again.'
 }

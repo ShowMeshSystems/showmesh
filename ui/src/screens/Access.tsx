@@ -212,7 +212,7 @@ export function Access() {
       >
         {data.kind === 'denied' && <RuledStrip absence="noPermission" label="Users not shown" fact={data.reason} />}
         {data.kind === 'failed' && <RuledStrip absence="failed" label="Read failed" fact={data.reason} />}
-        {data.kind === 'loading' && <RuledStrip absence="loading" label="Reading" fact="Waiting on the coordinator's user list." />}
+        {data.kind === 'loading' && <RuledStrip absence="loading" label="Reading" fact="Loading users." />}
         {data.kind === 'loaded' && (
           <>
             <TableWrap label="Users, scrollable">
@@ -260,7 +260,7 @@ export function Access() {
         ) : (
           <Section id="ac-cred" title={selectedPrincipal === undefined ? 'Credentials' : `Credentials for ${selectedPrincipal.name}`}>
             {selectedPrincipal === undefined ? (
-              <RuledStrip absence="empty" label="Nothing selected" fact="Select a user for its credentials." />
+              <RuledStrip absence="empty" label="Nothing selected" fact="Select a user to view credentials." />
             ) : (
               <>
                 <div className="sm-inspector__row">
@@ -489,7 +489,7 @@ function AdministrationPanel({
     setPasswordOutcome(null)
     setPrincipalRole(principal.id, { role })
       .then((response) => {
-        setRoleOutcome(`Role is now \`${response.principal.role}\`, as the coordinator reports it.`)
+        setRoleOutcome(`Role changed to ${response.principal.role}.`)
         setRoleConfirming(false)
         setRoleConfirmText('')
         onChanged()
@@ -528,7 +528,7 @@ function AdministrationPanel({
     setRoleOutcome(null)
     resetPrincipalPassword(principal.id, { password: newPassword })
       .then(() => {
-        setPasswordOutcome('Every session and token this user held is now invalid.')
+        setPasswordOutcome('All sessions and tokens for this user are invalidated.')
         setNewPassword('')
         setPasswordConfirming(false)
         setPasswordConfirmText('')
@@ -700,7 +700,7 @@ function BootstrapRow({ session }: { session: Model['session'] }) {
       <RuledStrip
         absence="loading"
         label="Bootstrap"
-        fact="Waiting to hear from the coordinator whether bootstrap has been claimed."
+        fact="Loading bootstrap status."
       />
     )
   }
@@ -710,8 +710,8 @@ function BootstrapRow({ session }: { session: Model['session'] }) {
       label="Bootstrap"
       fact={
         session.bootstrapRequired
-          ? 'Bootstrap is still required. No user has claimed it yet.'
-          : 'Bootstrap has been claimed. Who claimed it and when are not reported.'
+          ? 'Initial administrator setup required.'
+          : 'Initial administrator setup complete; creator and time are not reported.'
       }
     />
   )
@@ -881,7 +881,7 @@ function CredentialsPanel({
 
       {issuedValue !== null && (
         <div className="sm-panel" role="status">
-          <p className="sm-small sm-muted">New credential value. Copy it now; it will not be shown again.</p>
+          <p className="sm-small sm-muted">Copy this credential now; it will not be shown again.</p>
           <p className="sm-data">{issuedValue.value}</p>
           <ButtonRow>
             <Button onClick={copyIssuedValue}>Copy</Button>

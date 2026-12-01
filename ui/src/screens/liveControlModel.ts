@@ -32,8 +32,8 @@ export const NIGHT_LIFECYCLE_GROUPS: readonly { id: string; title: string; comma
     id: 'lc-prep',
     title: 'Prepare',
     commands: [
-      ['prepare-site', 'Prepare site', 'Gets the site ready so readiness checks and start-preshow can run.'],
-      ['run-readiness', 'Run readiness', 'Re-runs every readiness check.'],
+      ['prepare-site', 'Prepare site', 'Runs site preparation actions before readiness checks and preshow.'],
+      ['run-readiness', 'Run readiness', 'Runs all readiness checks.'],
     ],
   },
   {
@@ -48,8 +48,8 @@ export const NIGHT_LIFECYCLE_GROUPS: readonly { id: string; title: string; comma
     id: 'lc-end',
     title: 'End the night',
     commands: [
-      ['request-final-show', 'Request final show', 'Closes admission. The next normally timed show becomes the last.'],
-      ['fade-out-night', 'Fade out night', 'Arriving mid-show makes this show final and the fade waits for it to finish.'],
+      ['request-final-show', 'Request final show', 'Makes the next normally timed show the last.'],
+      ['fade-out-night', 'Fade out night', 'During a show, marks it final and waits for it to finish before fading.'],
       ['power-down-presentation', 'Power down presentation', 'Powers down the presentation. A configured check can block it.'],
       ['end-session', 'End session', 'Abandons the session now. Run Prepare site to start fresh.'],
     ],
@@ -556,7 +556,7 @@ export function audioTimelineRows(observations: ObservationEntry[], nodeId: stri
         candidate.resource.kind === 'node' && candidate.resource.id === nodeId && candidate.signal === signal,
     )
     if (entry === undefined) {
-      return { signal, label, value: null, reason: 'This coordinator holds no observation for this signal.', state: 'unknown' }
+      return { signal, label, value: null, reason: 'This signal has not been reported.', state: 'unknown' }
     }
     return {
       signal,

@@ -465,8 +465,8 @@ export function LiveControl() {
   const outputsSection = (
       <Section
         id="lc-outputs"
-        title="What each output is doing"
-        aside={<span className="sm-small sm-muted">As each output last reported it</span>}
+        title="Output status"
+        aside={<span className="sm-small sm-muted">Last reported state</span>}
       >
         {runsAbsence !== null && (
           <RuledStrip
@@ -493,7 +493,7 @@ export function LiveControl() {
                 <thead>
                   <tr>
                     <th scope="col">Output</th>
-                    <th scope="col">Doing what</th>
+                    <th scope="col">State</th>
                     <th scope="col" className="sm-lc-output-when">Last confirmed</th>
                   </tr>
                 </thead>
@@ -699,7 +699,7 @@ export function LiveControl() {
             absence="empty"
             label="None configured"
             fact="No FPP instance is configured on this coordinator."
-            detail="Settings › Connections is where an endpoint is added."
+            detail="Add an FPP endpoint in Settings › Connections."
           />
         ) : (
           <div className="sm-panel sm-lc-transport">
@@ -873,7 +873,7 @@ export function LiveControl() {
           title="Start the night and its first cycle?"
           detail={
             <>
-              <p className="sm-body">This starts the show. The session reports what it does.</p>
+              <p className="sm-body">Start show playback.</p>
               <Choice
                 type="checkbox"
                 checked={skipEnterShowLead}
@@ -956,7 +956,7 @@ function AnnouncementFireOutcome({ state }: { state: AnnouncementFireState | und
   return (
     <div className="sm-outcome">
       <StatusPair tone="warn" label="Accepted" />
-      <p className="sm-outcome__detail">Accepted, not finished. Each node reports its own outcome below.</p>
+      <p className="sm-outcome__detail">Command accepted. Node outcomes are listed below.</p>
       {state.aligned && state.scheduledAtNs !== null && (
         <p className="sm-small">
           <StatusPair tone="good" label="Aligned" />
@@ -1090,7 +1090,7 @@ function Announcements({ show }: { show: string | null }) {
           absence="empty"
           label="None"
           fact={show === null ? 'No show is active.' : `No cue in ${show} declares an announcement output.`}
-          detail="Shows › Cues is where an announcement output is added to a cue."
+          detail="Add an announcement output in Shows › Cues."
         />
       ) : (
         <ul className="sm-plain-list">
@@ -1479,7 +1479,7 @@ function AudioSessionsBlock({ gate, show, nowIso }: { gate: Gate; show: string |
               )}
             </Field>
             {options.length > 0 && (
-              <Field label="Known sessions" help="Fills the session id below.">
+              <Field label="Known sessions">
                 {(props) => (
                   <Select
                     {...props}
@@ -1560,7 +1560,7 @@ function AudioSessionsBlock({ gate, show, nowIso }: { gate: Gate; show: string |
             ) : (
               <Field
                 label="Version override"
-                help="Digits only. Use when the automatic value above is stuck."
+                help="Digits only; use to override the automatically selected version."
                 error={overrideError ?? undefined}
               >
                 {(props) => (
@@ -1715,7 +1715,7 @@ function AudioSessionsBlock({ gate, show, nowIso }: { gate: Gate; show: string |
               <div className="sm-panel">
                 <h3 className="sm-subsection__title">Gain</h3>
                 <div className="sm-volume">
-                  <Field label="Gain" help="Decibels. 0 dB is unity; +12 dB is the refused ceiling.">
+                  <Field label="Gain" help="0 dB is unity; values above +12 dB are refused.">
                     {(props) => <Input {...props} type="number" max={12} value={gainDb} onChange={(event) => setGainDb(event.target.value)} />}
                   </Field>
                   <Button
@@ -1732,7 +1732,7 @@ function AudioSessionsBlock({ gate, show, nowIso }: { gate: Gate; show: string |
                       <Input {...props} type="number" max={12} value={fadeTargetDb} onChange={(event) => setFadeTargetDb(event.target.value)} />
                     )}
                   </Field>
-                  <Field label="Over" help="Milliseconds. Leave empty for this node's own fade duration.">
+                  <Field label="Duration (ms)" help="Leave blank to use the node's configured fade duration.">
                     {(props) => (
                       <Input {...props} type="number" min={1} value={fadeDurationMs} onChange={(event) => setFadeDurationMs(event.target.value)} />
                     )}
@@ -1755,7 +1755,7 @@ function AudioSessionsBlock({ gate, show, nowIso }: { gate: Gate; show: string |
                     Fade
                   </Button>
                 </div>
-                <p className="sm-small sm-faint">Curve: linear. The only curve this build ships.</p>
+                <p className="sm-small sm-faint">Curve: linear.</p>
                 <ButtonRow>
                   <Button size="gloved" disabled={!canDispatch} title={dispatchTitle} onClick={() => run('Mute', () => muteAudioSessionOutput(nodeId, trimmedSessionId, effectiveRevision))}>
                     Mute
@@ -1849,7 +1849,7 @@ function ResolumeOutcome({ result }: { result: ResolumeActionResult }) {
   return (
     <div className="sm-outcome">
       <StatusPair tone={resolumeTone(result)} label={resolumeLabel(result)} />
-      <p className="sm-outcome__detail">{result.outcomeReason || 'The earlier command is still running.'}{result.replay ? ' This repeats an earlier command.' : ''}{result.attributionDegraded ? ' The audit record could not be written.' : ''}</p>
+      <p className="sm-outcome__detail">{result.outcomeReason || 'The earlier command is still running.'}{result.replay ? ' This repeats an earlier command.' : ''}{result.attributionDegraded ? ' The audit record could not be saved.' : ''}</p>
     </div>
   )
 }
@@ -1899,8 +1899,8 @@ function RunList({
         <RuledStrip
           absence="empty"
           label="No active show"
-          fact={`${title} are scoped to the active show, and none is active.`}
-          detail="Shows is where one is activated."
+          fact="No active show."
+          detail="Activate a show in Shows."
         />
       ) : list.error !== null ? (
         <RuledStrip absence="failed" label="Read failed" fact={list.error} detail="Nothing below is current." />
@@ -1911,7 +1911,7 @@ function RunList({
           absence="empty"
           label="None"
           fact={`${show} has no ${kindLabel} objects.`}
-          detail="Shows › Automation is where they are authored."
+          detail="Configure them in Shows › Automation."
         />
       ) : (
         <ul className="sm-plain-list">

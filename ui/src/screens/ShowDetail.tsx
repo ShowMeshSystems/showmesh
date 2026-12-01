@@ -174,7 +174,7 @@ export function ShowDetail() {
     return (
       <>
         <PageTitle title="Show" />
-        <RuledStrip absence="loading" label="Reading" fact={`Asking the coordinator for ${id}.`} />
+        <RuledStrip absence="loading" label="Reading" fact={`Loading show ${id}.`} />
       </>
     )
   }
@@ -220,7 +220,6 @@ export function ShowDetail() {
             <h1 className="sm-page__title">{payload.name}</h1>
             {active && <StatusPair tone="good" label="Active" />}
           </div>
-          <p className="sm-page__lede">Identity and notes only. What the show contains lives in its workspace tabs.</p>
         </div>
         <Button onClick={() => navigate(`/shows/${id}/playlists`)}>Open workspace</Button>
       </div>
@@ -255,7 +254,7 @@ export function ShowDetail() {
               Fixed at creation.
             </span>
           </div>
-          <Field label="Notes" help="For whoever operates this next, including you in eleven months.">
+          <Field label="Notes">
             {(props) => (
               <Textarea
                 {...props}
@@ -272,11 +271,11 @@ export function ShowDetail() {
       </Section>
 
       <Section id="sh-audio" title="Audio nodes">
-        {audioNodesState.kind === 'loading' && <RuledStrip absence="loading" label="Reading" fact="Fetching this deployment's declared audio nodes." />}
+        {audioNodesState.kind === 'loading' && <RuledStrip absence="loading" label="Reading" fact="Loading audio nodes." />}
         {audioNodesState.kind === 'failed' && <RuledStrip absence="failed" label="Read failed" fact={audioNodesState.reason} />}
         {audioNodesState.kind === 'loaded' &&
           (audioNodesState.nodes.length === 0 ? (
-            <RuledStrip absence="empty" label="None" fact="No audio node is declared." />
+            <RuledStrip absence="empty" label="None" fact="No audio nodes configured." />
           ) : (
             <ChoiceGroup
               label="Audio nodes"
@@ -291,22 +290,19 @@ export function ShowDetail() {
           ))}
       </Section>
 
-      <Section id="sh-contents" title="What this show contains">
+      <Section id="sh-contents" title="Contents">
         {counts === 'loading' ? (
-          <RuledStrip absence="loading" label="Reading" fact="Counting this show's playlists, cues, surfaces and assets." />
+          <RuledStrip absence="loading" label="Reading" fact="Loading content counts." />
         ) : counts === 'failed' ? (
-          <RuledStrip absence="failed" label="Read failed" fact="Could not count this show's contents just now." />
+          <RuledStrip absence="failed" label="Read failed" fact="Could not load this show's content counts." />
         ) : (
           <Tiles>
-            <StatTile label="Playlists" value={counts.playlists} detail="show.playlist objects" to={`/shows/${id}/playlists`} />
-            <StatTile label="Cues" value={counts.cues} detail="show.cue objects" to={`/shows/${id}/cues`} />
-            <StatTile label="Surfaces" value={counts.surfaces} detail="show.surface objects" to={`/shows/${id}/presentation`} />
-            <StatTile label="Assets" value={counts.assets} detail="uploaded content" to={`/shows/${id}/assets`} />
+            <StatTile label="Playlists" value={counts.playlists} to={`/shows/${id}/playlists`} />
+            <StatTile label="Cues" value={counts.cues} to={`/shows/${id}/cues`} />
+            <StatTile label="Surfaces" value={counts.surfaces} to={`/shows/${id}/presentation`} />
+            <StatTile label="Assets" value={counts.assets} to={`/shows/${id}/assets`} />
           </Tiles>
         )}
-        <p className="sm-section__footnote">
-          Each is saved on its own, with its own history.
-        </p>
       </Section>
 
       <ButtonRow>

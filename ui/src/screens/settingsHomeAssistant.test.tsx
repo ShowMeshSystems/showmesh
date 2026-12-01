@@ -57,7 +57,7 @@ describe('SettingsHomeAssistant', () => {
 
     fireEvent.click(await screen.findByRole('checkbox', { name: 'Send events to the broker' }))
     expect((screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(true)
-    expect(screen.getByText(/no broker is named/)).toBeTruthy()
+    expect(screen.getByText(/Publishing requires a broker/)).toBeTruthy()
   })
 
   it('shows the stored values and locks editing without write access', async () => {

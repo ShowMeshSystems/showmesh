@@ -71,12 +71,12 @@ export function SettingsBrightness() {
   return (
     <>
       <p className="sm-small sm-muted">Settings <span className="sm-faint">/</span> Brightness</p>
-      <h2 className="sm-section__title">One brightness for the whole display</h2>
+      <h2 className="sm-section__title">Display brightness</h2>
       {read.doc === null ? (
         read.error !== null ? (
           <RuledStrip absence="failed" label="Read failed" fact={read.error} />
         ) : (
-          <RuledStrip absence="loading" label="Reading" fact="Asking the coordinator for the display brightness." />
+          <RuledStrip absence="loading" label="Reading" fact="Loading the display brightness." />
         )
       ) : (
         <>
@@ -84,7 +84,7 @@ export function SettingsBrightness() {
             <RuledStrip absence="stale" label="Stale" fact={read.error} detail={`Showing what was read at ${formatClock(read.readAt) ?? 'an earlier time'}.`} />
           )}
 
-          <Section id="st-brightness-ceiling" title="Ceiling" detail="Every FPP player follows this ceiling. A change made on any player becomes the new ceiling.">
+          <Section id="st-brightness-ceiling" title="Ceiling" detail="All FPP players share this ceiling; changing it on any player updates the display ceiling.">
             <Slider
               label="Display ceiling"
               value={displayed}
@@ -103,12 +103,12 @@ export function SettingsBrightness() {
             {sentence !== null ? (
               <p className="sm-small sm-muted">{sentence}</p>
             ) : (
-              <RuledStrip absence="empty" label="Not set" fact="No display brightness has been set. Each player keeps its own ceiling until one is." />
+              <RuledStrip absence="empty" label="Not set" fact="Display brightness is not set; each player retains its own ceiling." />
             )}
             {writeError !== null && <RuledStrip absence="failed" label="Not saved" fact={writeError} />}
           </Section>
 
-          <Section id="st-brightness-players" title="FPP players" detail="Each player's own report of its ceiling.">
+          <Section id="st-brightness-players" title="FPP players" detail="Reported brightness ceiling per player.">
             {read.doc.players.length === 0 ? (
               <RuledStrip absence="empty" label="No players" fact="No FPP players are configured. Add one on the Connections tab." />
             ) : (

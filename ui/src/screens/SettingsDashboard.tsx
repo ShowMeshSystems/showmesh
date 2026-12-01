@@ -341,9 +341,9 @@ export function SettingsDashboard() {
   return (
     <>
       <p className="sm-small sm-muted">Settings <span className="sm-faint">/</span> Dashboard</p>
-      <h2 className="sm-section__title">Video previews on the Dashboard</h2>
+      <h2 className="sm-section__title">Dashboard video previews</h2>
       {load.kind === 'loading' ? (
-        <RuledStrip absence="loading" label="Reading" fact="Asking the coordinator for the preview gateway and cameras." />
+        <RuledStrip absence="loading" label="Reading" fact="Loading the preview gateway and cameras." />
       ) : load.kind === 'failed' ? (
         <RuledStrip absence="failed" label="Read failed" fact={load.reason} />
       ) : (
@@ -368,7 +368,7 @@ export function SettingsDashboard() {
 
           <Section id="st-dash-cameras" title="Cameras" detail="A camera's address is stored and never shown again.">
             {rows.length === 0 ? (
-              <RuledStrip absence="empty" label="No cameras" fact="No camera is set. Add one to show its picture on the Dashboard." />
+              <RuledStrip absence="empty" label="No cameras" fact="No cameras configured. Add a camera for a Dashboard preview." />
             ) : (
               <div className="sm-panel sm-stack-4">
                 {rows.map((row) => (
@@ -402,7 +402,7 @@ export function SettingsDashboard() {
 
           <Section id="st-dash-ndi" title="NDI sources" detail="Add a source that discovery cannot find, such as one on another network.">
             {ndiRows.length === 0 ? (
-              <RuledStrip absence="empty" label="No NDI sources" fact="No NDI source is added by hand. Discovered sources still show on the Dashboard." />
+              <RuledStrip absence="empty" label="No NDI sources" fact="No manually configured NDI sources; discovered sources remain visible on the Dashboard." />
             ) : (
               <div className="sm-panel sm-stack-4">
                 {ndiRows.map((row) => (
@@ -457,8 +457,8 @@ export function SettingsDashboard() {
         title={removalTitle(removed, removedNDI)}
         detail={
           removedNDI.length === 0
-            ? 'Their tiles leave the Dashboard and their stored addresses are deleted. Add a camera again to bring it back.'
-            : 'Their tiles leave the Dashboard unless discovery still finds them. Add them again to bring them back.'
+            ? 'Remove these camera tiles and delete their stored addresses; restoring them requires adding the cameras again.'
+            : 'Remove these manually configured sources and delete any removed cameras’ stored addresses; restoring cameras requires adding them again, and discovered sources remain visible.'
         }
         confirmLabel="Remove and save"
         busy={saving}

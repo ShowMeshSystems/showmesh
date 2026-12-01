@@ -158,14 +158,14 @@ describe('Dashboard', () => {
 
   it('says the night session has not reported rather than inventing a verdict', () => {
     renderDashboard({ nightSession: null })
-    expect(screen.getByText('The night session has not reported to this device yet.')).toBeInTheDocument()
+    expect(screen.getByText('Night session state has not been received.')).toBeInTheDocument()
     expect(screen.queryByText('Running')).not.toBeInTheDocument()
   })
 
   it('keeps the empty attention list’s caveat', () => {
     renderDashboard({})
-    expect(screen.getByText('Nothing needs you')).toBeInTheDocument()
-    expect(screen.getByText(/not proof the show looks right/)).toBeInTheDocument()
+    expect(screen.getByText('No reported issues')).toBeInTheDocument()
+    expect(screen.getByText(/verify the show output/)).toBeInTheDocument()
   })
 
   it('reports an offline node as a labelled pair with its own state word', () => {
@@ -220,8 +220,8 @@ describe('Dashboard', () => {
         fpp('fpp-unselected', 'failed', false, { state: 'not_participating', show: 'halloween-2026', reason: null }),
       ],
     })
-    expect(screen.queryByText('Nothing needs you')).not.toBeInTheDocument()
-    expect(screen.queryByText(/not proof the show looks right/)).not.toBeInTheDocument()
+    expect(screen.queryByText('No reported issues')).not.toBeInTheDocument()
+    expect(screen.queryByText(/verify the show output/)).not.toBeInTheDocument()
     expect(screen.getByText('1 item')).toBeInTheDocument()
     expect(screen.getByText('1 item concerns an instance the active show did not select.')).toBeInTheDocument()
     expect(screen.queryByText('fpp-unselected')).not.toBeInTheDocument()

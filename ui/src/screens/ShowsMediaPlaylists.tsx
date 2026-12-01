@@ -130,7 +130,7 @@ export function BedFields({
 
       <div className="sm-grid sm-grid--auto sm-stack-3">
         <Segmented label="Repeat" value={draft.repeat} options={REPEAT_OPTIONS} onChange={(value) => onChange({ repeat: value })} />
-        <Field label="Resume" help="How the bed resumes after it is re-entered.">
+        <Field label="Resume" help="Playback position when background audio resumes.">
           {(p) => (
             <Select {...p} value={draft.resume} onChange={(e) => onChange({ resume: e.target.value as BedDraft['resume'] })}>
               {RESUME_OPTIONS.map((o) => (
@@ -398,7 +398,7 @@ export function MediaPlaylistDraft({
       <p className="sm-small sm-faint">
         A media playlist needs at least one item.
       </p>
-      <Field label="Id" help="Immutable once created.">
+      <Field label="Id" help="Cannot be changed after creation.">
         {(p) => <Input {...p} className="sm-data" value={id} onChange={(e) => onIdChange(e.target.value)} />}
       </Field>
       <BedFields draft={draft} onChange={change} assets={assets} />

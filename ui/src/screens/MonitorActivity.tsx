@@ -110,11 +110,11 @@ export function MonitorActivity() {
           <Notice
             tone="warn"
             live="status"
-            headline="Some event history is permanently lost to retention."
+            headline="Earlier events have expired."
             explanation={
               model.oldestRetainedSeq === null
                 ? 'No event is currently retained.'
-                : `The oldest event kept is seq ${model.oldestRetainedSeq}. Earlier events are gone.`
+                : `Oldest retained event: ${model.oldestRetainedSeq}.`
             }
           />
         )}
@@ -129,7 +129,7 @@ export function MonitorActivity() {
             fact={audit.reason}
             detail={
               audit.receivedAt === null
-                ? 'No operator-action read has ever succeeded on this device.'
+                ? 'Operator action history has not been received.'
                 : `Showing the operator actions last read at ${new Date(audit.receivedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })}.`
             }
           />
@@ -137,7 +137,7 @@ export function MonitorActivity() {
 
         {allRows.length > 0 && (
           <FieldGrid>
-            <Field label="Show">
+            <Field label="Activity type">
               {(props) => (
                 <Select {...props} value={typeFilter} onChange={(e) => setTypeFilter(e.target.value as TypeFilter)}>
                   <option value="all">System events and operator actions</option>
@@ -146,7 +146,7 @@ export function MonitorActivity() {
                 </Select>
               )}
             </Field>
-            <Field label="Search what happened">
+            <Field label="Search activity">
               {(props) => <Input {...props} type="search" value={search} onChange={(e) => setSearch(e.target.value)} />}
             </Field>
           </FieldGrid>
@@ -168,7 +168,7 @@ export function MonitorActivity() {
                   <tr>
                     <th scope="col">Time</th>
                     <th scope="col">State</th>
-                    <th scope="col">What happened</th>
+                    <th scope="col">Event or action</th>
                     <th scope="col">Source</th>
                   </tr>
                 </thead>

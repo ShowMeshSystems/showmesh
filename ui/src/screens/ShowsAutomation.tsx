@@ -209,7 +209,7 @@ export function ShowsAutomation() {
   if (state.kind === 'loading') {
     return (
       <Section id="au-list" title="Macros and actions">
-        <RuledStrip absence="loading" label="Reading" fact="Asking the coordinator for this show's macros and actions." />
+        <RuledStrip absence="loading" label="Reading" fact="Loading macros and actions." />
       </Section>
     )
   }
@@ -391,7 +391,6 @@ export function ShowsAutomation() {
         <MacroHistory showId={showId} onOpenRun={(runId) => setAside({ kind: 'run', runId })} />
 
         <Section id="au-actions" title="Actions" aside={<span className="sm-small sm-muted">{visibleActions.length}</span>}>
-          <p className="sm-small sm-muted">Select an action to edit its target, safety class and confirmation.</p>
           <h3 className="sm-subsection__title">
             In a macro <span className="sm-small sm-muted">· {inMacro.length}</span>
           </h3>
@@ -627,7 +626,7 @@ function MacroCard({
           Add step
         </Button>
       </ButtonRow>
-      {unsaved && <p className="sm-small sm-muted">Unsaved changes. Nothing is written until you save the macro.</p>}
+      {unsaved && <p className="sm-small sm-muted">Unsaved macro changes.</p>}
 
       <p className="sm-section__footnote">
         {lastRun === null ? (
@@ -913,13 +912,13 @@ function StepEditor({
       <div className="sm-inspector__group">
         <h3 className="sm-subsection__title">Macro</h3>
         <Field label="Label">{(props) => <Input {...props} value={label} onChange={(e) => setLabel(e.target.value)} />}</Field>
-        <Field label="Description" help="One line, read above the step list. An empty description is a real stored value.">
+        <Field label="Description" help="Optional description shown above the steps.">
           {(props) => <Textarea {...props} rows={2} value={description} onChange={(e) => setDescription(e.target.value)} />}
         </Field>
       </div>
 
       <div className="sm-inspector__group">
-        <Field label="Action" help="This show's own actions only. A step cannot reference another show's action.">
+        <Field label="Action" help="Select an action from this show.">
           {(props) => (
             <Select {...props} value={actionId} onChange={(e) => setActionId(e.target.value)}>
               {actionId === '' && <option value="">Select an action</option>}
@@ -931,7 +930,7 @@ function StepEditor({
             </Select>
           )}
         </Field>
-        <Field label="Step id" help="Unique within this macro. It is what a run's step rows are keyed by.">
+        <Field label="Step id" help="Must be unique within this macro.">
           {(props) => <Input {...props} className="sm-data" value={stepId} onChange={(e) => setStepId(e.target.value)} />}
         </Field>
       </div>
@@ -960,7 +959,7 @@ function StepEditor({
             { value: 'continue', label: 'Continue' },
           ]}
         />
-        <p className="sm-small sm-faint">Unconfirmed means nothing was reported back, not that the wrong thing happened.</p>
+        <p className="sm-small sm-faint">Unconfirmed means no result was reported.</p>
       </div>
 
       <div className="sm-inspector__group">
@@ -1312,7 +1311,7 @@ function buildAudioTarget(value: AudioTargetValue, showAudioNodes: readonly stri
     } else {
       const n = Number(raw)
       if (!Number.isFinite(n)) blockReason ??= 'Gain must be a number, in decibels.'
-      else if (n > 12) blockReason ??= 'Gain must not exceed 12 dB, the accepted ceiling.'
+      else if (n > 12) blockReason ??= 'Gain must not exceed 12 dB.'
       else params[key] = n
     }
   }
@@ -1503,7 +1502,7 @@ function MqttTarget({ value, onChange }: { value: MqttTargetValue; onChange: (va
           <Field label="Confirmation topic" help={topicHelp}>
             {(props) => <Input {...props} className="sm-data" value={value.expectTopic} placeholder={prefix === '' ? undefined : prefix} onChange={(e) => onChange({ ...value, expectTopic: e.target.value })} />}
           </Field>
-          <Field label="Deadline" help="Seconds, 1 to 120. Only a new reply that arrives before the deadline counts. A retained message does not count.">
+          <Field label="Deadline" help="1 to 120 seconds; only new, non-retained replies received before the deadline count.">
             {(props) => <Input {...props} type="number" min={1} max={120} value={value.expectDeadline} onChange={(e) => onChange({ ...value, expectDeadline: e.target.value })} />}
           </Field>
         </>
@@ -1513,8 +1512,8 @@ function MqttTarget({ value, onChange }: { value: MqttTargetValue; onChange: (va
           label="Match value"
           help={
             value.expectKind === 'match'
-              ? 'Required. The reply must equal this text exactly, including case and spaces. An empty box matches an empty reply.'
-              : 'Optional. The reply must equal this number. Leave it empty to accept any number.'
+              ? 'Exact text match, including case and spaces; leave blank to match an empty reply.'
+              : 'Leave blank to accept any number, or enter the required numeric value.'
           }
         >
           {(props) => <Input {...props} className="sm-data" value={value.expectValue} onChange={(e) => onChange({ ...value, expectValue: e.target.value })} />}
@@ -1538,7 +1537,7 @@ function ResolumeTarget({
     return (
       <div className="sm-inspector__group">
         <p className="sm-eyebrow sm-flat">resolume target</p>
-        <RuledStrip absence="loading" label="Reading" fact="Fetching this deployment's Resolume action vocabulary." />
+        <RuledStrip absence="loading" label="Reading" fact="Loading supported Resolume actions." />
       </div>
     )
   }
@@ -1546,7 +1545,7 @@ function ResolumeTarget({
     return (
       <div className="sm-inspector__group">
         <p className="sm-eyebrow sm-flat">resolume target</p>
-        <RuledStrip absence="failed" label="Read failed" fact={actionsState.reason} detail="Saving is off until the action list loads." />
+        <RuledStrip absence="failed" label="Read failed" fact={actionsState.reason} detail="Saving is unavailable until the action list loads." />
       </div>
     )
   }
@@ -1580,7 +1579,7 @@ function ResolumeTarget({
       )}
       {selected !== null &&
         (selected.params.length === 0 ? (
-          <p className="sm-small sm-faint">This action names no reference: nothing else to fill in.</p>
+          <p className="sm-small sm-faint">This action requires no target reference.</p>
         ) : (
           [...selected.params].sort((a, b) => refParamOrder(a.name) - refParamOrder(b.name)).map((param) => {
             if (param.kind === 'bool') {
@@ -1760,7 +1759,7 @@ function AudioTarget({
       </Field>
       {value.audioAction === 'audio.session.apply' && (
         <>
-          {assetsState.kind === 'loading' && <RuledStrip absence="loading" label="Reading" fact="Fetching this show's uploaded audio assets." />}
+          {assetsState.kind === 'loading' && <RuledStrip absence="loading" label="Reading" fact="Loading audio assets." />}
           {assetsState.kind === 'failed' && <RuledStrip absence="failed" label="Read failed" fact={assetsState.reason} />}
           {assetsState.kind === 'loaded' && (
             <Field label="Media" help="The audio file to play. It plays as an announcement.">
@@ -1801,7 +1800,7 @@ function AudioTarget({
       {(value.audioAction === 'audio.gain.set' || value.audioAction === 'audio.gain.fade') && (
         <Field
           label={value.audioAction === 'audio.gain.set' ? 'Gain' : 'Target gain'}
-          help="Decibels. 0 is unity, -60 is silence, +12 is the most."
+          help="0 dB is unity gain; -60 dB is silence; maximum +12 dB."
         >
           {(props) => (
             <div className="sm-inline-row">
@@ -1844,8 +1843,7 @@ function SafetyClassBlock({
         <>
           <Segmented<SafetyClass | ''> label="Safety class" value={mqttValue} options={SAFETY_CLASS_OPTIONS} onChange={onMqttChange} />
           <p className="sm-small sm-muted">
-            Sets who may run this action. Stored as{' '}
-            <span className="sm-data">none</span>, <span className="sm-data">blackout</span>, <span className="sm-data">stop</span>, or <span className="sm-data">powerOff</span>.
+            Determines who may run this action.
           </p>
         </>
       ) : derivedClass !== null ? (
@@ -2043,14 +2041,7 @@ function ActionDraft({
       <p className="sm-eyebrow sm-eyebrow--accent" id="au-action-draft-heading">Draft · new action</p>
 
       <div className="sm-inspector__group">
-        <Field
-          label="Label"
-          help={
-            <>
-              What a step row and a run row read. {id === '' ? 'The id comes from the label.' : <>Id <span className="sm-data">{id}</span>, from the label, editable until created.</>}
-            </>
-          }
-        >
+        <Field label="Label">
           {(props) => <Input {...props} value={label} onChange={(e) => onLabelChange(e.target.value)} />}
         </Field>
         <Field label="Id">{(props) => <Input {...props} className="sm-data" value={id} onChange={(e) => onIdChange(e.target.value)} />}</Field>
@@ -2068,8 +2059,7 @@ function ActionDraft({
           }}
         />
         <p className="sm-small sm-faint">
-          Stored as <span className="sm-data">fpp</span>, <span className="sm-data">mqtt</span>, <span className="sm-data">resolume</span>, or{' '}
-          <span className="sm-data">audio</span>. Fixed once created.
+          The integration cannot be changed after creation.
         </p>
       </div>
 
@@ -2283,7 +2273,7 @@ function ActionEditor({
           <StatusPair tone={bindingTone(binding.state)} label={binding.state === 'broken' ? 'Binding broken' : 'Binding unknown'} />
           <div>
             <p className="sm-attn__fact">{binding.reason}</p>
-            <p className="sm-attn__detail">Editing is not blocked; invoke stays closed until it resolves.</p>
+            <p className="sm-attn__detail">Editing is available; invoking is disabled until the binding is resolved.</p>
           </div>
         </div>
       )}
@@ -2300,7 +2290,7 @@ function ActionEditor({
             <p className="sm-data">{integration}</p>
           </div>
         </div>
-        <p className="sm-small sm-faint">Both are fixed. To point elsewhere, make a new action.</p>
+        <p className="sm-small sm-faint">The ID and integration cannot be changed; create a new action to change either.</p>
       </div>
 
       {integration === 'fpp' && <FppTarget value={fppValue} onChange={setFppValue} fppInstances={model.fpp} />}
@@ -2370,7 +2360,7 @@ function ActionEditor({
         onDelete={remove}
       >
         {macroUsages.length > 0 ? (
-          <p className="sm-small sm-muted">Every macro step that uses this action will point at nothing.</p>
+          <p className="sm-small sm-muted">Macro steps using this action will reference a deleted action.</p>
         ) : (
           <p className="sm-small sm-muted">Not used by any macro in this show.</p>
         )}
@@ -2515,7 +2505,7 @@ function MacroDraft({
             </Select>
           )}
         </Field>
-        <Field label="Step id" help="Unique within this macro. Run rows are keyed by it.">
+        <Field label="Step id" help="Must be unique within this macro.">
           {(props) => <Input {...props} className="sm-data" value={stepId} onChange={(e) => setStepId(e.target.value)} />}
         </Field>
         <Field label="Fallback class">
@@ -2586,7 +2576,7 @@ function RunViewer({ runId, onClose }: { runId: string; onClose: () => void }) {
   if (state.kind === 'loading') {
     return (
       <div className="sm-inspector">
-        <RuledStrip absence="loading" label="Reading" fact="Fetching this run's step detail." />
+        <RuledStrip absence="loading" label="Reading" fact="Loading run details." />
       </div>
     )
   }
@@ -2610,7 +2600,7 @@ function RunViewer({ runId, onClose }: { runId: string; onClose: () => void }) {
             , finished <span className="sm-data">{formatClock(run.finishedAt)}</span>
           </>
         )}{' '}
-        · revision <span className="sm-data">{run.macroRevision}</span> · by {run.issuerPrincipalName} <span className="sm-data">{run.trigger}</span>
+        · version <span className="sm-data">{run.macroRevision}</span> · by {run.issuerPrincipalName} <span className="sm-data">{run.trigger}</span>
       </p>
 
       <div className="sm-inspector__group">

@@ -222,7 +222,7 @@ describe('Settings › Dashboard: cameras', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Remove Driveway' }))
     fireEvent.click(screen.getByRole('button', { name: SAVE }))
     const dialog = await screen.findByRole('dialog')
-    expect(within(dialog).getByText(/stored addresses are deleted/)).toBeInTheDocument()
+    expect(within(dialog).getByText(/delete their stored addresses/)).toBeInTheDocument()
     expect(stubs.deletePreviewCamera).not.toHaveBeenCalled()
     fireEvent.click(within(dialog).getByRole('button', { name: 'Remove and save' }))
     await waitFor(() => expect(stubs.deletePreviewCamera).toHaveBeenCalledWith('driveway'))

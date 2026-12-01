@@ -104,10 +104,10 @@ export function Dashboard() {
   const activeShow = model.currentRuns?.activeShow
   const showLine =
     activeShow === undefined
-      ? 'No snapshot has arrived yet'
+      ? 'Snapshot not received'
       : activeShow.configured && activeShow.show !== null
         ? `${activeShow.show} is the active show`
-        : 'No show is active'
+        : 'No active show'
 
   return (
     <>
@@ -120,9 +120,8 @@ export function Dashboard() {
         {session === null ? (
           <RuledStrip
             absence="loading"
-            label="Not heard from"
-            fact="The night session has not reported to this device yet."
-            detail="This fills in when the session next reports."
+            label="Unobserved"
+            fact="Night session state has not been received."
           />
         ) : (
           <div className="sm-dashboard__verdicts">
@@ -160,8 +159,8 @@ export function Dashboard() {
             absence="empty"
             stamp="Clear"
             eyebrow="Attention · empty"
-            title="Nothing needs you"
-            detail="Nothing has asked for you. That is not proof the show looks right."
+            title="No reported issues"
+            detail="No issues have been reported; verify the show output."
           />
         ) : rendered.length === 0 ? (
           <RuledStrip
@@ -235,7 +234,7 @@ export function Dashboard() {
         </Tiles>
         {staleLeader !== null && (
           <p className="sm-section__footnote">
-            {staleLeader.count} of the stale signals belong to {staleLeader.label} alone.
+            {staleLeader.label}: {staleLeader.count} stale signals.
           </p>
         )}
       </Section>

@@ -1293,7 +1293,7 @@ describe('Shows · Cues tab', () => {
       fireEvent.click(button)
       fireEvent.click(await screen.findByRole('button', { name: 'Deploy anyway' }))
       const dialog = await screen.findByRole('dialog')
-      expect(within(dialog).getByText('This records you as having accepted the conflict for the deployed catalog.')).toBeInTheDocument()
+      expect(within(dialog).getByText('Deploying records your acceptance of these conflicts.')).toBeInTheDocument()
       fireEvent.click(within(dialog).getByRole('button', { name: 'Deploy anyway' }))
       expect(await screen.findByText('Deployed with operator override: Two cues claim the same surface.')).toBeInTheDocument()
     })

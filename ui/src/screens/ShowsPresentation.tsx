@@ -58,7 +58,7 @@ export function ShowsPresentation() {
   if (state.kind === 'loading') {
     return (
       <Section id="ps-list" title="Surfaces">
-        <RuledStrip absence="loading" label="Reading" fact="Asking the coordinator for this show's surfaces." />
+        <RuledStrip absence="loading" label="Reading" fact="Loading surfaces." />
       </Section>
     )
   }
@@ -107,7 +107,7 @@ export function ShowsPresentation() {
           }
         >
           <p className="sm-small sm-muted">
-            Each surface sends one channel range to one node. Select a surface to edit it.
+            Each surface sends one channel range to one node.
           </p>
 
           {spans.length > 0 && (
@@ -177,7 +177,7 @@ export function ShowsPresentation() {
               </Table>
             </TableWrap>
           )}
-          <p className="sm-section__footnote">Rendering is what the node reports, not what this configuration asks for.</p>
+          <p className="sm-section__footnote">Rendering status is reported by the assigned node.</p>
 
           {surfaces
             .map((surface) => ({ surface, status: surfaceRenderStatus(model.nodes, surface.payload.node, surface.id, nowIso) }))
@@ -191,7 +191,6 @@ export function ShowsPresentation() {
                     {status.detail ?? `${surface.payload.node} reports this surface's pipeline as ${status.label.toLowerCase()}.`}
                   </p>
                   <p className="sm-attn__detail">
-                    This is what the node last reported.{' '}
                     <Link to={`/monitor/fleet/node/${surface.payload.node}`}>Open node</Link>
                   </p>
                 </div>

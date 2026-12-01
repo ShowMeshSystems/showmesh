@@ -49,7 +49,7 @@ export function ShowsSequenceTesting() {
     return readError !== null ? (
       <RuledStrip absence="failed" label="Read failed" fact={readError} />
     ) : (
-      <RuledStrip absence="loading" label="Reading" fact="Asking the coordinator for this show's test sequences." />
+      <RuledStrip absence="loading" label="Reading" fact="Loading test sequences." />
     )
   }
 
@@ -77,7 +77,7 @@ export function ShowsSequenceTesting() {
     <Section
       id="sm-sequence-testing"
       title="Sequence testing"
-      detail="When FPP plays a sequence file listed here, its cue runs in full: audio, projection, LTC and actions. A night session turns these off until it stops."
+      detail="Playing a listed FPP sequence runs its cue, including audio, projection, LTC and actions; test triggers are disabled during a night session."
     >
       {!loaded.running && loaded.notRunningReason !== undefined && <Callout>{loaded.notRunningReason}</Callout>}
       {fppFailed && <RuledStrip absence="failed" label="FPP files" fact="The FPP file list could not be loaded. Reload the page to try again." />}

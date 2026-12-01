@@ -279,7 +279,7 @@ export function SettingsConnections() {
   return (
     <>
       <p className="sm-small sm-muted">Settings <span className="sm-faint">/</span> Connections</p>
-      <h2 className="sm-section__title">Reaching the systems ShowMesh talks to</h2>
+      <h2 className="sm-section__title">System connections</h2>
 
       <NotWiredBanner
         what="Test"
@@ -289,7 +289,7 @@ export function SettingsConnections() {
 
       <Section id="st-fpp" title="FPP players">
         {fppLoad.kind === 'loading' ? (
-          <RuledStrip absence="loading" label="Reading" fact="Asking the coordinator for the configured FPP players." />
+          <RuledStrip absence="loading" label="Reading" fact="Loading the configured FPP players." />
         ) : fppLoad.kind === 'failed' ? (
           <RuledStrip absence="failed" label="Read failed" fact={fppLoad.reason} />
         ) : (
@@ -357,7 +357,7 @@ export function SettingsConnections() {
                         {health.lastPollError !== null && health.lastPollError !== '' && ` · ${health.lastPollError}`}
                       </p>
                     ) : (
-                      <p className="sm-small sm-faint">Not yet reported by the coordinator's own polling.</p>
+                      <p className="sm-small sm-faint">No polling result reported.</p>
                     )}
                   </div>
                 )
@@ -381,7 +381,7 @@ export function SettingsConnections() {
 
       <Section id="st-res" title="Resolume">
         {resolumeLoad.kind === 'loading' ? (
-          <RuledStrip absence="loading" label="Reading" fact="Asking the coordinator for the configured Resolume instances." />
+          <RuledStrip absence="loading" label="Reading" fact="Loading the configured Resolume instances." />
         ) : resolumeLoad.kind === 'failed' ? (
           <RuledStrip absence="failed" label="Read failed" fact={resolumeLoad.reason} />
         ) : (
@@ -440,7 +440,7 @@ export function SettingsConnections() {
                           />
                         )}
                       </Field>
-                      <Field label="Control" help="OSC only sends Arena commands and never reads it, so nothing is confirmed.">
+                      <Field label="Control" help="OSC-only control does not confirm command results.">
                         {(props) => (
                           <Select {...props}
                             value={instance.control ?? 'rest'}
@@ -482,7 +482,7 @@ export function SettingsConnections() {
                         <StatusPair tone={HEALTH_TONE[health.health] ?? 'unknown'} label={health.health} />
                       </p>
                     ) : (
-                      <p className="sm-small sm-faint">Not yet reported by the coordinator's own polling.</p>
+                      <p className="sm-small sm-faint">No polling result reported.</p>
                     )}
                   </div>
                 )
@@ -508,7 +508,7 @@ export function SettingsConnections() {
 
       <Section id="st-mqtt" title="Event feed">
         {mqttLoad.kind === 'loading' ? (
-          <RuledStrip absence="loading" label="Reading" fact="Asking the coordinator for the event feed configuration." />
+          <RuledStrip absence="loading" label="Reading" fact="Loading the event feed configuration." />
         ) : mqttLoad.kind === 'failed' ? (
           <RuledStrip absence="failed" label="Read failed" fact={mqttLoad.reason} />
         ) : (
@@ -720,7 +720,7 @@ function PairingSection({ instanceId }: { instanceId: string }) {
       {readError !== null ? (
         <RuledStrip absence="failed" label="Read failed" fact={readError} />
       ) : state === null ? (
-        <RuledStrip absence="loading" label="Reading" fact="Asking the coordinator for this instance's pairing state." />
+        <RuledStrip absence="loading" label="Reading" fact="Loading this instance's pairing state." />
       ) : (
         <p className="sm-body">{pairingSentence(state)}</p>
       )}
@@ -821,7 +821,7 @@ function ExcludedRangesField({ instanceId, reported, allowed, deniedReason }: { 
 
   return (
     <>
-      <Field label="Channels the ceiling never changes" help="First channel and count, like 1-512, 1025-512." error={formError}>
+      <Field label="Channels excluded from brightness control" help="Enter start-count pairs separated by commas, such as 1-512, 1025-512." error={formError}>
         {(props) => (
           <Input
             {...props}
@@ -882,9 +882,9 @@ function FPPConnectSettings() {
 
   return (
     <Section id="st-fppconnect" title="FPP Connect">
-      {load.kind === 'loading' ? <RuledStrip absence="loading" label="Reading" fact="Asking the coordinator for FPP Connect settings." /> : load.kind === 'failed' ? <RuledStrip absence="failed" label="Read failed" fact={load.reason} /> : (
+      {load.kind === 'loading' ? <RuledStrip absence="loading" label="Reading" fact="Loading FPP Connect settings." /> : load.kind === 'failed' ? <RuledStrip absence="failed" label="Read failed" fact={load.reason} /> : (
         <>
-          <Choice type="checkbox" checked={enabled} onChange={(e) => { setEnabled(e.target.checked); setDirty(true) }} label="Enable the xLights ingestion listener" />
+          <Choice type="checkbox" checked={enabled} onChange={(e) => { setEnabled(e.target.checked); setDirty(true) }} label="Enable xLights uploads" />
           <div className="sm-grid sm-form-column sm-stack-3">
             <Field label="Maximum file bytes">
               {(props) => <Input {...props} type="number" min="1" value={maxFileBytes} onChange={(e) => { setMaxFileBytes(e.target.value); setDirty(true) }} />}

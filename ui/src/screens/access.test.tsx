@@ -385,7 +385,7 @@ describe('Access', () => {
     stubs.listPrincipalTokens = () => Promise.resolve({ serverTime: '2026-08-30T21:07:00Z', tokens: [] })
     stubs.getCurrentNightSession = () => Promise.resolve({ serverTime: '2026-08-30T21:07:00Z', session: null })
     renderScreen()
-    await waitFor(() => expect(screen.getByText(/Who claimed it and when are not reported/)).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(/creator and time are not reported/)).toBeInTheDocument())
     expect(screen.queryByText(/by erbartos/)).not.toBeInTheDocument()
     expect(screen.queryByText(/12 Aug/)).not.toBeInTheDocument()
   })
@@ -548,7 +548,7 @@ describe('Access', () => {
     await waitFor(() => expect(resetPassword).toBeEnabled())
     fireEvent.click(resetPassword)
     await waitFor(() => expect(received).toEqual({ password: 'a-new-password' }))
-    expect(await screen.findByText(/Every session and token this user held is now invalid/)).toBeInTheDocument()
+    expect(await screen.findByText(/All sessions and tokens for this user are invalidated/)).toBeInTheDocument()
   })
 
   it('opens the inspector as a dialog on row selection, marks the row Editing, and closes on the close button', async () => {

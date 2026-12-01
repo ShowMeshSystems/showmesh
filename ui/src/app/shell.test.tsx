@@ -315,7 +315,7 @@ describe('app shell', () => {
 
   it('shows the connecting band, not a sign-in one, while the first session response is outstanding', () => {
     renderShell({ session: null })
-    expect(screen.getByRole('heading', { name: 'Reading the coordinator' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Connecting to coordinator' })).toBeInTheDocument()
     expect(screen.queryByText('Signed out on this device')).not.toBeInTheDocument()
     expect(screen.queryByText('No administrator exists on this coordinator')).not.toBeInTheDocument()
   })
@@ -462,9 +462,9 @@ describe('app shell', () => {
 
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent(
-      'This page and the coordinator disagree about which host you are on, so the sign-in was refused as a cross-site request.',
+      'Sign-in refused: the request failed the same-origin check.',
     )
-    expect(alert).toHaveTextContent('Usually a proxy in front of ShowMesh rewriting the Host header.')
+    expect(alert).toHaveTextContent('Check the proxy Host and Origin headers, or use a machine token.')
   })
 
   it('renders the rate-limit refusal as a headline naming the wait plus its explanation', async () => {
@@ -477,7 +477,7 @@ describe('app shell', () => {
 
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent('Wait 30s and try again.')
-    expect(alert).toHaveTextContent('This is a rate limit on the network you are on, not a lockout on your account.')
+    expect(alert).toHaveTextContent('The network rate limit is temporary; your account is not locked.')
   })
 
   it('offers Clear stored token only when a token is stored on this device', () => {
@@ -499,7 +499,7 @@ describe('app shell', () => {
       session: session({ authenticated: false, bootstrapRequired: true }),
     })
     expect(bootstrapContainer.querySelector('.sm-plate--unobserved')).toBeNull()
-    expect(screen.getByText('No shows, no nodes, no principals')).toBeInTheDocument()
+    expect(screen.getByText('Administrator setup required')).toBeInTheDocument()
   })
 
   it('gives the signed-out and bootstrap bands exactly one h1, matching the mock', () => {
@@ -521,7 +521,7 @@ describe('app shell', () => {
     const main = document.querySelector('main.sm-main')
     expect(main).not.toBeNull()
     expect(main?.querySelector('.sm-plate--unobserved')).not.toBeNull()
-    expect(main).toHaveTextContent('Nothing here has ever been collected')
+    expect(main).toHaveTextContent('Sign in to view system state')
   })
 
   it('puts the empty plate in main, in the Outlet’s place, during bootstrap', () => {
@@ -530,15 +530,15 @@ describe('app shell', () => {
     expect(screen.getByRole('heading', { level: 1, name: 'No administrator exists on this coordinator' })).toBeInTheDocument()
     const main = document.querySelector('main.sm-main')
     expect(main).not.toBeNull()
-    expect(main).toHaveTextContent('No shows, no nodes, no principals')
+    expect(main).toHaveTextContent('Administrator setup required')
   })
 
   it('names both outstanding reads on the connecting band', () => {
     renderShell({ session: null })
-    expect(screen.getByRole('heading', { name: 'Reading the coordinator' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Connecting to coordinator' })).toBeInTheDocument()
     expect(screen.getByText('Session')).toBeInTheDocument()
     expect(screen.getByText('Live updates')).toBeInTheDocument()
-    expect(screen.getByText(/Not connected\. Observations, run outcomes and now-playing/)).toBeInTheDocument()
+    expect(screen.getByText('Not connected.')).toBeInTheDocument()
   })
 
   it('offers Sign out only once signed in, never on a signed-out or bootstrap device', () => {
@@ -1078,7 +1078,7 @@ describe('app shell', () => {
 
       getWeatherDelayStateMock.mockRejectedValue(new ApiError('Coordinator unreachable.', 503))
       document.dispatchEvent(new window.Event('visibilitychange'))
-      await screen.findByText(/Could not refresh this banner/)
+      await screen.findByText(/Weather delay status may be outdated/)
       expect(screen.getByText('Weather delay')).toBeInTheDocument()
     })
 
@@ -1154,7 +1154,7 @@ describe('app shell', () => {
 
       getWeatherDelayStateMock.mockRejectedValue(new ApiError('Coordinator unreachable.', 503))
       document.dispatchEvent(new window.Event('visibilitychange'))
-      await screen.findByText(/Could not refresh this banner/)
+      await screen.findByText(/Weather delay status may be outdated/)
       expect(screen.getByText('Stage lighting')).toBeInTheDocument()
       expect(screen.queryByText(/Confirmed dark/)).not.toBeInTheDocument()
       expect(screen.getByText('Dark not confirmed, could not refresh')).toBeInTheDocument()
@@ -1233,7 +1233,7 @@ describe('app shell', () => {
       const base = { session: authenticatedSession(), serverTime: '2026-09-01T00:05:48Z' }
       const view = renderShell(base)
       await screen.findByText('A severe thunderstorm warning is in effect.')
-      expect(screen.getByText('A weather delay starts when this runs out.')).toBeInTheDocument()
+      expect(screen.getByText('A weather delay starts when the countdown expires.')).toBeInTheDocument()
       expect(screen.getByText('0:22 left')).toBeInTheDocument()
 
       view.rerender(shellTree({ ...base, serverTime: '2026-09-01T00:06:05Z' }))
@@ -1358,7 +1358,7 @@ describe('app shell', () => {
 
       getWeatherDelayStateMock.mockRejectedValue(new ApiError('Coordinator unreachable.', 503))
       document.dispatchEvent(new window.Event('visibilitychange'))
-      await screen.findByText(/Could not refresh this question/)
+      await screen.findByText(/Weather decision may be outdated/)
       expect(screen.getByText('A severe thunderstorm warning is in effect.')).toBeInTheDocument()
     })
 

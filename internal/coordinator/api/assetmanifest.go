@@ -301,7 +301,7 @@ func mapLastFetch(nodeID, contentHash string, failures AssetFetchFailureSource) 
 // rather than the now-retired environment variable.
 const assetSyncDisabledNote = "Set the content base URL in the asset settings to turn file sync on."
 
-const assetFetchFailedNote = "The last download failed, so check that the node can reach the content server."
+const assetFetchFailedNote = "The last download failed: check that the node can reach the content server."
 
 // notReadyReason summarizes ALREADY-COMPUTED missing/gap counts, plus
 // [assetSyncDisabledNote] when syncEnabled is false, into one operator-facing

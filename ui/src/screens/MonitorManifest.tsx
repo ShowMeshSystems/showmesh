@@ -67,7 +67,6 @@ export function MonitorManifest() {
             Refresh
           </Button>
         }
-        detail="What asset each node holds."
       >
         {state.kind === 'failed' && (
           <RuledStrip
@@ -76,14 +75,14 @@ export function MonitorManifest() {
             fact={state.reason}
             detail={
               state.receivedAt === null
-                ? 'No manifest read has ever succeeded on this device.'
+                ? 'Asset manifests have not been received.'
                 : `Showing the manifest last read at ${formatClock(new Date(state.receivedAt).toISOString()) ?? 'an unrecorded time'}.`
             }
           />
         )}
 
         {state.kind === 'loading' ? (
-          <RuledStrip absence="loading" label="Reading" fact="Asking the coordinator for every node's asset manifest." />
+          <RuledStrip absence="loading" label="Reading" fact="Loading node asset manifests." />
         ) : nodes.length === 0 && state.kind === 'loaded' ? (
           <RuledStrip absence="empty" label="None" fact="No nodes." />
         ) : (
@@ -205,7 +204,7 @@ function ManifestDetail({ manifest }: { manifest: NodeAssetManifest }) {
       <section className="sm-inspector__group">
         <h3 className="sm-subsection__title">Missing</h3>
         {manifest.missing.length === 0 ? (
-          <EmptyList manifest={manifest} fact="Nothing this node should hold is missing." />
+          <EmptyList manifest={manifest} fact="No required assets are missing." />
         ) : (
           manifest.missing.map((asset) => (
             <div key={asset.assetId} className="sm-inspector__row">
@@ -222,16 +221,13 @@ function ManifestDetail({ manifest }: { manifest: NodeAssetManifest }) {
       <section className="sm-inspector__group">
         <h3 className="sm-subsection__title">Gaps</h3>
         {manifest.gaps.length === 0 ? (
-          <EmptyList manifest={manifest} fact="No sequence the active show holds an asset for is uncovered." />
+          <EmptyList manifest={manifest} fact="No asset coverage gaps for this node." />
         ) : (
           manifest.gaps.map((gap) => (
             <div key={gap.sequence} className="sm-inspector__row">
               <span className="sm-inspector__label sm-data">sequence {gap.sequence}</span>
               <div>
                 <p className="sm-inspector__value sm-data">surfaces {gap.surfaces.join(', ')}</p>
-                <p className="sm-inspector__detail">
-                  Worked out from this show's asset list.
-                </p>
               </div>
             </div>
           ))

@@ -86,8 +86,7 @@ export function SignedOutBand({ state }: { state: SignedOutBandState }) {
       <div className="sm-band__head">
         <h1 className="sm-band__title" id="band-signed-out">Signed out on this device</h1>
         <p className="sm-band__lede">
-          Reads need a credential too, not just commands. The coordinator may be running a show right now, this
-          device simply cannot see it.
+          Sign in to view system state and use controls on this device.
         </p>
         <div className="sm-band__actions">
           <Button variant="primary" size="gloved" onClick={() => focusFirstInput(formRef.current)}>
@@ -129,7 +128,7 @@ export function SignedOutBand({ state }: { state: SignedOutBandState }) {
             />
           )}
         </Field>
-        <Field label="This device’s name" help="Required. It is how this session appears in Access, and how an administrator revokes it without touching the others.">
+        <Field label="This device’s name" help="Required; identifies this session in Access for individual revocation.">
           {(field) => (
             <Input
               {...field}
@@ -144,8 +143,7 @@ export function SignedOutBand({ state }: { state: SignedOutBandState }) {
           {busy ? 'Signing in…' : 'Sign in'}
         </Button>
         <p className="sm-band__footnote">
-          A stored machine token is checked before any cookie, so a dead one keeps this device signed out even after
-          a good sign-in.{hasToken && <> Clear stored token is offered above because one is stored here.</>}
+          A stored machine token takes precedence over password sign-in; clear it if it is invalid.
         </p>
       </form>
 
@@ -181,16 +179,8 @@ export function SignedOutPlate({ state }: { state: SignedOutBandState }) {
       absence="unobserved"
       stamp="No cred"
       eyebrow="This device · unobserved"
-      title="Nothing here has ever been collected"
-      detail={
-        <>
-          <span className="sm-plate__detail-line">
-            No dashboard, no fleet, no now-playing, not stale, not empty. This device has never held a credential,
-            so no read has ever been made from it.
-          </span>
-          <span className="sm-plate__detail-line">Every destination in the rail still works. All of them will say this until you sign in.</span>
-        </>
-      }
+      title="Sign in to view system state"
+      detail="System state is unavailable on this device while signed out."
       actions={
         <>
           <Button onClick={() => focusFirstInput(formRef.current)}>Sign in</Button>
@@ -267,8 +257,7 @@ export function BootstrapBand() {
         <p className="sm-band__eyebrow">Unclaimed installation</p>
         <h1 className="sm-band__title" id="band-bootstrap">No administrator exists on this coordinator</h1>
         <p className="sm-band__lede">
-          It holds zero principals, so nobody can sign in and nothing can be configured. Claim the one-time code to
-          create the first administrator.
+          Use the one-time bootstrap code to create the first administrator.
         </p>
       </div>
 
@@ -281,7 +270,7 @@ export function BootstrapBand() {
         )}
         <Field
           label="Bootstrap code"
-          help="Readable only from a file in the coordinator’s data volume. Having it proves filesystem access, that is what stops this being a way to become administrator over the network."
+          help="Read the code from the coordinator’s data volume; filesystem access is required."
         >
           {(field) => <Input {...field} value={code} onChange={(e) => setCode(e.target.value)} className="sm-data" />}
         </Field>
@@ -321,10 +310,9 @@ export function BootstrapBand() {
           {busy ? 'Claiming…' : 'Claim and sign in'}
         </Button>
         <p className="sm-band__footnote">
-          This creates one administrator, deletes the code, and signs this device in. There is no second code, a lost
-          password after this needs filesystem access again.
+          Creates an administrator, deletes the code, and signs in this device; password recovery requires filesystem access.
         </p>
-        <p className="sm-band__footnote">A wrong code is rate-limited per network, shared with ordinary sign-in, and is never a lockout.</p>
+        <p className="sm-band__footnote">Invalid codes and sign-in attempts share a temporary rate limit per network; accounts are not locked.</p>
       </form>
     </section>
   )
@@ -337,18 +325,8 @@ export function BootstrapPlate() {
       absence="empty"
       stamp="Empty"
       eyebrow="Installation · empty"
-      title="No shows, no nodes, no principals"
-      detail={
-        <>
-          <span className="sm-plate__detail-line">
-            This is a settled zero, not missing evidence: the coordinator answered and it holds nothing. Every
-            destination in the rail exists and all of them are empty.
-          </span>
-          <span className="sm-plate__detail-line">
-            The first administrator creates the first show. Nodes appear on their own once an agent is pointed at this coordinator.
-          </span>
-        </>
-      }
+      title="Administrator setup required"
+      detail="Create the first administrator using the bootstrap code above."
     />
   )
 }
@@ -357,28 +335,26 @@ export function BootstrapPlate() {
 export function ConnectingBand({ liveUpdatesConnected }: { liveUpdatesConnected: boolean }) {
   return (
     <section className="sm-band" aria-labelledby="band-connecting">
-      <h2 className="sm-band__title" id="band-connecting">Reading the coordinator</h2>
-      <p className="sm-band__lede">Nothing below is stale, because nothing has been read yet. No panel will show a number until one arrives.</p>
+      <h2 className="sm-band__title" id="band-connecting">Connecting to coordinator</h2>
+      <p className="sm-band__lede">Waiting for session status.</p>
       <dl className="sm-connecting">
         <div>
           <dt>Session</dt>
           <dd>
-            Asked, no answer yet. Until it answers, this device does not know whether it is signed in, signed out, or
-            looking at an unclaimed coordinator.
+            Awaiting response.
           </dd>
         </div>
         <div>
           <dt>Live updates</dt>
           <dd>
             {liveUpdatesConnected
-              ? 'Connected. Observations, run outcomes and now-playing are arriving; only the session response is still outstanding.'
-              : 'Not connected. Observations, run outcomes and now-playing all arrive on this one connection.'}
+              ? 'Connected. Session status pending.'
+              : 'Not connected.'}
           </dd>
         </div>
       </dl>
       <p className="sm-band__footnote">
-        If this stays here more than a few seconds, the coordinator is not answering at this address. Nothing is
-        being retried silently, the connection banner will say so and keep saying so.
+        If session status remains unavailable, check the coordinator connection.
       </p>
     </section>
   )

@@ -4,7 +4,7 @@ import { describeApiError, evaluateScope } from '../domain/session'
 import { formatClock } from '../domain/time'
 
 export const STOP_HOLD_BANNER_TEXT = 'The show is stopped. Press Resume on Live Control to start the show playlist from its first song.'
-export const RESUME_NO_HOLD_HINT = 'The show is not stopped, so there is nothing to resume.'
+export const RESUME_NO_HOLD_HINT = 'Resume requires a stopped show.'
 export const RESUME_HINT = 'Starts the show playlist from its first song.'
 export const RESUME_CONFIRM_TITLE = 'Start the show playlist from its first song now?'
 
