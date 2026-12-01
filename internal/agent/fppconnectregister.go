@@ -805,7 +805,7 @@ func (r *fppConnectRegistrar) attemptRegister(rec fppConnectHeldRecord) fppConne
 	if rec.LogicalSequence == "" {
 		return fppConnectRegisterOutcome{
 			kind:   fppConnectRegistrationFailed,
-			reason: fmt.Sprintf("file name %q has no [a-z0-9] character to derive a sequence id from", rec.Name),
+			reason: fmt.Sprintf("Cannot derive a sequence ID from filename %q: no [a-z0-9] character.", rec.Name),
 		}
 	}
 
@@ -821,14 +821,14 @@ func (r *fppConnectRegistrar) attemptRegister(rec fppConnectHeldRecord) fppConne
 	if rec.ShowID == "" {
 		return fppConnectRegisterOutcome{
 			kind:   fppConnectRegistrationPending,
-			reason: fmt.Sprintf("bound record for %q has no resolved show id", rec.Name),
+			reason: fmt.Sprintf("Show ID unresolved for uploaded file %q.", rec.Name),
 		}
 	}
 
 	if rec.Dir == fppConnectMusicDir && rec.PairedSequence == "" && r.now().Sub(rec.ReceivedAt) < r.pairingGrace {
 		return fppConnectRegisterOutcome{
 			kind:   fppConnectRegistrationPending,
-			reason: "Waiting for the sequence this song belongs to.",
+			reason: "Waiting for the sequence paired with this audio file.",
 		}
 	}
 
@@ -878,7 +878,7 @@ func (r *fppConnectRegistrar) attemptRegister(rec fppConnectHeldRecord) fppConne
 			return fppConnectRegisterOutcome{
 				kind: fppConnectRegistrationPending,
 				reason: fmt.Sprintf(
-					"Waiting to see whether %s takes the same sequence name. This is checked again.", ownerName),
+					"Sequence name collision check pending for %s. Retrying.", ownerName),
 			}
 		}
 		// Pending, not failed (review round 7 finding 3): a collision loss
@@ -892,7 +892,7 @@ func (r *fppConnectRegistrar) attemptRegister(rec fppConnectHeldRecord) fppConne
 		return fppConnectRegisterOutcome{
 			kind: fppConnectRegistrationPending,
 			reason: fmt.Sprintf(
-				"This file and %s get the same sequence name, %s. Rename one of them and upload it again.", ownerName, rec.LogicalSequence),
+				"This file and %s map to sequence ID %s. Rename one file and upload it again.", ownerName, rec.LogicalSequence),
 		}
 	}
 
@@ -900,7 +900,7 @@ func (r *fppConnectRegistrar) attemptRegister(rec fppConnectHeldRecord) fppConne
 	if baseURL == "" {
 		return fppConnectRegisterOutcome{
 			kind:   fppConnectRegistrationPending,
-			reason: "coordinator base URL not configured",
+			reason: "Coordinator base URL not configured.",
 		}
 	}
 
@@ -909,7 +909,7 @@ func (r *fppConnectRegistrar) attemptRegister(rec fppConnectHeldRecord) fppConne
 	if err != nil {
 		return fppConnectRegisterOutcome{
 			kind:   fppConnectRegistrationPending,
-			reason: fmt.Sprintf("opening held file %q: %v", path, err),
+			reason: fmt.Sprintf("Cannot open uploaded file %q: %v", path, err),
 		}
 	}
 	defer func() { _ = f.Close() }()
@@ -936,7 +936,7 @@ func (r *fppConnectRegistrar) attemptRegister(rec fppConnectHeldRecord) fppConne
 	if err != nil {
 		return fppConnectRegisterOutcome{
 			kind:   fppConnectRegistrationPending,
-			reason: fmt.Sprintf("building registration request: %v", err),
+			reason: fmt.Sprintf("Cannot build asset registration request: %v", err),
 		}
 	}
 
@@ -952,7 +952,7 @@ func (r *fppConnectRegistrar) attemptRegister(rec fppConnectHeldRecord) fppConne
 	if err != nil {
 		return fppConnectRegisterOutcome{
 			kind:   fppConnectRegistrationPending,
-			reason: fmt.Sprintf("registration request failed: %v", err),
+			reason: fmt.Sprintf("Asset registration request failed: %v", err),
 		}
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -973,14 +973,14 @@ func (r *fppConnectRegistrar) attemptRegister(rec fppConnectHeldRecord) fppConne
 	problemType, detail := fppConnectDecodeProblem(body)
 	if fppConnectRegisterTerminalStatuses[resp.StatusCode] {
 		if detail == "" {
-			detail = fmt.Sprintf("registration refused with status %d", resp.StatusCode)
+			detail = fmt.Sprintf("Asset registration refused: HTTP %d.", resp.StatusCode)
 		}
 		return fppConnectRegisterOutcome{kind: fppConnectRegistrationFailed, problemType: problemType, reason: detail}
 	}
 
 	reason := detail
 	if reason == "" {
-		reason = fmt.Sprintf("unexpected registration status %d", resp.StatusCode)
+		reason = fmt.Sprintf("Asset registration failed: unexpected HTTP %d.", resp.StatusCode)
 	}
 	return fppConnectRegisterOutcome{kind: fppConnectRegistrationPending, reason: reason}
 }
@@ -1036,13 +1036,13 @@ func fppConnectClassifyRegisterSuccess(body []byte, wantHash string) fppConnectR
 	if err := json.Unmarshal(body, &resp); err != nil {
 		return fppConnectRegisterOutcome{
 			kind:   fppConnectRegistrationPending,
-			reason: fmt.Sprintf("decoding registration response: %v", err),
+			reason: fmt.Sprintf("Cannot read asset registration response: %v", err),
 		}
 	}
 	if resp.Asset.ContentHash != wantHash {
 		return fppConnectRegisterOutcome{
 			kind:   fppConnectRegistrationFailed,
-			reason: fmt.Sprintf("coordinator returned content hash %q, want %q", resp.Asset.ContentHash, wantHash),
+			reason: fmt.Sprintf("Asset registration content hash mismatch: received %q, expected %q", resp.Asset.ContentHash, wantHash),
 		}
 	}
 	return fppConnectRegisterOutcome{

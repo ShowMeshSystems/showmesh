@@ -91,7 +91,7 @@ func TestExternalProviderNowNoPHCUsesRealtimeRegardlessOfDeclaration(t *testing.
 		t.Errorf("Reason = %q, want it to state this interface has no hardware clock", mt.Reason)
 	}
 	// The software fallback must never be mistaken for a PHC read.
-	if strings.Contains(mt.Reason, "Media time is from the hardware clock") {
+	if strings.Contains(mt.Reason, "Media time source: hardware clock") {
 		t.Errorf("Reason = %q, a software-timestamp reading must never claim to be a PHC read", mt.Reason)
 	}
 }
@@ -161,7 +161,7 @@ func TestExternalProviderNowReadsDeclaredMatchingPHCDevice(t *testing.T) {
 	if !mt.Time.Equal(time.Unix(1_700_000_000, 0)) {
 		t.Errorf("Time = %v, want the fake PHC reading", mt.Time)
 	}
-	if !strings.Contains(mt.Reason, "Media time is from the hardware clock") || !strings.Contains(mt.Reason, "/dev/ptp0") {
+	if !strings.Contains(mt.Reason, "Media time source: hardware clock") || !strings.Contains(mt.Reason, "/dev/ptp0") {
 		t.Errorf("Reason = %q, want it to say media time is from the declared hardware clock", mt.Reason)
 	}
 }

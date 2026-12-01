@@ -515,7 +515,7 @@ const ReservedResolumeRecoveryPrincipalID = "system-resolume-recovery"
 // CREATE a principal under that name). The message names the toggle as the
 // way to turn recovery off, because a refusal that just says "reserved"
 // sends the operator hunting.
-var ErrReservedPrincipal = errors.New("identity: the built-in Resolume recovery principal cannot be changed; turn automatic recovery off in the resolume.recovery settings instead")
+var ErrReservedPrincipal = errors.New("The built-in Resolume recovery account cannot be changed. Disable automatic recovery in Settings › Resolume.") //nolint:staticcheck // ST1005: displayed directly to operators.
 
 // AuditKind distinguishes the append-only records ADR-024 decision 11
 // requires.

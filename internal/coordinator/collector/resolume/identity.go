@@ -124,7 +124,7 @@ type IdentityResult struct {
 func CheckIdentity(ck IdentityCheck) IdentityResult {
 	total := len(ck.Sample.DeckClips) + len(ck.Sample.PersistentClips)
 	if total == 0 {
-		return IdentityResult{Outcome: IdentityUnknown, Reason: "the uploaded composition has no clip ids to sample against, so identity cannot be checked"}
+		return IdentityResult{Outcome: IdentityUnknown, Reason: "The uploaded composition has no clip IDs for identity checks."}
 	}
 
 	resolvedCount := 0
@@ -141,7 +141,7 @@ func CheckIdentity(ck IdentityCheck) IdentityResult {
 	if resolvedCount == 0 {
 		return IdentityResult{
 			Outcome: IdentityUnknown,
-			Reason:  "no sampled clip has been found yet. If Resolume just restarted, this clears in a few seconds.",
+			Reason:  "No sampled clip was found in Resolume. Check the loaded composition and allow it to finish loading.",
 		}
 	}
 
@@ -155,7 +155,7 @@ func CheckIdentity(ck IdentityCheck) IdentityResult {
 		return IdentityResult{
 			Outcome:    IdentityFalse,
 			MissingIDs: missingPersistent,
-			Reason:     "one or more persistent clips from the uploaded composition no longer exist in the running show",
+			Reason:     "Persistent clips from the uploaded composition are missing in Resolume.",
 		}
 	}
 
@@ -173,14 +173,14 @@ func CheckIdentity(ck IdentityCheck) IdentityResult {
 		return IdentityResult{
 			Outcome:    IdentityUnknown,
 			MissingIDs: missingDeck,
-			Reason:     "some sampled clips did not resolve and the selected deck could not be re-verified, so a stale reference cannot be told apart from a deck change",
+			Reason:     "Clip references and the selected deck could not be verified. Composition identity is unknown.",
 		}
 	}
 	if ck.DeckRecheck.StillSelected {
 		return IdentityResult{
 			Outcome:    IdentityFalse,
 			MissingIDs: missingDeck,
-			Reason:     "one or more clips from the uploaded composition no longer exist on the deck that is still selected",
+			Reason:     "Clips from the uploaded composition are missing on the selected deck.",
 		}
 	}
 

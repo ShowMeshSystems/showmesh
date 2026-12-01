@@ -173,7 +173,7 @@ func (h *handlers) nightCheckBackgroundAudioItemTransition(ctx context.Context, 
 	}
 	if !evidence.Live {
 		return nightReadinessCheck{name: name, health: nightHealthUnknown(), reason: fmt.Sprintf(
-			"Node %s is not reporting, so its track changes could not be checked. Check the node.", nodeID)}
+			"Node %s: track changes could not be checked without a current report. Check the node.", nodeID)}
 	}
 	if verr := pkgaudio.ValidateItemTransitionSupport(t, confirms); verr != nil {
 		return nightReadinessCheck{name: name, health: nightHealthFailed(), reason: fmt.Sprintf(
@@ -297,7 +297,7 @@ func (h *handlers) nightCheckAudioOutputCapabilities(ctx context.Context, now ti
 	}
 	if !evidence.Live {
 		return nightReadinessCheck{name: name, health: nightHealthUnknown(), reason: fmt.Sprintf(
-			"Node %s is not reporting, so its audio output could not be checked. Check the node.", nodeID)}
+			"Node %s: audio output could not be checked without a current report. Check the node.", nodeID)}
 	}
 	needed := audioOutputCapabilityIDsForBackgroundAudio(ba)
 	var missing []string
@@ -311,7 +311,7 @@ func (h *handlers) nightCheckAudioOutputCapabilities(ctx context.Context, now ti
 		switch {
 		case usable:
 			return nightReadinessCheck{name: name, health: nightHealthUnknown(), reason: fmt.Sprintf(
-				"Node %s is running but has not finished reporting what it supports. Wait two minutes, then run readiness again.", nodeID)}
+				"Node %s: supported audio features are not yet reported. Wait two minutes, then run readiness again.", nodeID)}
 		case !unavailable:
 			// No audio status yet is not proof the node cannot play.
 			return nightReadinessCheck{name: name, health: nightHealthUnknown(), reason: fmt.Sprintf(
@@ -418,7 +418,7 @@ func (h *handlers) nightCheckBackgroundAudioBedTargetCoverage(ctx context.Contex
 		nodeUnknown := manifest.State == assetsync.ManifestUnknown
 		if nodeUnknown {
 			unverifiable = append(unverifiable, fmt.Sprintf(
-				"Node %s has not reported its files recently, so they could not be checked. Check the node.", nodeID))
+				"Node %s: current file inventory unavailable. Check the node, then run readiness again.", nodeID))
 		}
 		var inventory []store.NodeAssetInventoryRecord
 		if !nodeUnknown {
@@ -685,7 +685,7 @@ func (h *handlers) nightCheckAudioAlignmentForNode(ctx context.Context, now time
 	switch stateObs.StateAt(now) {
 	case observation.StateNotCollected, observation.StateNotApplicable:
 		return nightReadinessCheck{name: name, health: nightCheckStateNotVerifiable, reason: fmt.Sprintf(
-			"Node %s is not measuring timecode alignment, so it could not be checked.", nodeID)}
+			"Node %s: timecode alignment measurement is unavailable.", nodeID)}
 	case observation.StateCurrent:
 		// falls through to the within/beyond verdict below
 	default:

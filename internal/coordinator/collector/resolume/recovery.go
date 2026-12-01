@@ -288,7 +288,7 @@ func buildRecoveryLayerRecord(tc *TrackedComposition, layerID ObjectID, entry re
 
 	if !known {
 		rec.State = RecoveryLayerUnknown
-		rec.Reason = "no record has ever been established for this layer"
+		rec.Reason = "No recovery state recorded for this layer."
 		return rec
 	}
 
@@ -302,7 +302,7 @@ func buildRecoveryLayerRecord(tc *TrackedComposition, layerID ObjectID, entry re
 		// would make this resource re-broadcast on every stream render
 		// tick for as long as any layer carries a survey-sourced entry.
 		rec.State = RecoveryLayerUnknown
-		rec.Reason = "the only reading for this layer is from a survey; the timeline may have launched a clip on it since"
+		rec.Reason = "Only a survey reading is available for this layer. The timeline may have changed its active clip since then."
 		return rec
 	}
 
@@ -739,11 +739,11 @@ func (r *Recovery) finish(report RestoreReport) {
 func describeIdentityGateRefusal(snap SurveySnapshot) string {
 	switch snap.Identity {
 	case IdentityFalse:
-		return "the confirming survey found the wrong composition loaded; not restoring"
+		return "Recovery skipped: the loaded composition does not match the uploaded composition."
 	case IdentityDeckMismatch:
-		return "the selected deck changed during the check, so the composition could not be confirmed"
+		return "The selected deck changed during the check. Composition identity could not be confirmed."
 	default: // IdentityUnknown
-		return "the confirming survey could not confirm composition identity"
+		return "Recovery survey could not confirm composition identity."
 	}
 }
 
@@ -763,7 +763,7 @@ func gateRefusalLayers(target []RecoveryLayerRecord, gateReason string) []Restor
 		case RecoveryLayerUnknown:
 			row.Reason = t.Reason
 		default:
-			row.Reason = "this layer was recorded dark; nothing to restore"
+			row.Reason = "Layer recorded dark. No clip to restore."
 		}
 		out = append(out, row)
 	}
@@ -793,7 +793,7 @@ func (r *Recovery) RunManualRestore(ctx context.Context) RestoreReport {
 // from the report, preserving its clip reference when the target had one.
 func supersededLayerResult(t RecoveryLayerRecord) RestoreLayerResult {
 	row := RestoreLayerResult{LayerID: t.LayerID, Layer: t.Layer, LayerNameGenerated: t.LayerNameGenerated, Result: RestoreResultSkipped,
-		Reason: "a later crash-return superseded this restore before this layer was reached"}
+		Reason: "Recovery superseded by a later crash recovery before this layer was processed."}
 	if t.State == RecoveryLayerClip {
 		row.ClipKnown, row.Clip, row.ClipNameGenerated = true, t.Clip, t.ClipNameGenerated
 	}
@@ -881,7 +881,7 @@ func (r *Recovery) restoreLayer(ctx context.Context, target RecoveryLayerRecord,
 	switch target.State {
 	case RecoveryLayerDark:
 		row.Result = RestoreResultSkipped
-		row.Reason = "this layer was recorded dark, so there is nothing to restore"
+		row.Reason = "Layer recorded dark. No clip to restore."
 		return row
 	case RecoveryLayerUnknown:
 		row.Result = RestoreResultSkipped
@@ -906,22 +906,22 @@ func (r *Recovery) restoreLayer(ctx context.Context, target RecoveryLayerRecord,
 	case PresencePresent:
 		if layerActiveClipIs(live, target.ClipID) {
 			row.Result = RestoreResultSkipped
-			row.Reason = "this layer is already playing the recorded clip"
+			row.Reason = "Layer already playing the recorded clip."
 			return row
 		}
 		row.Result = RestoreResultSkipped
-		row.Reason = "this layer is currently playing a different clip than recorded; not overwritten"
+		row.Reason = "Recovery skipped: layer is playing a different clip from the recorded clip."
 		return row
 	case PresenceAbsent:
 		row.Result = RestoreResultSkipped
-		row.Reason = "this layer's active clip field was absent from Resolume's response, so whether it already holds the recorded clip is not known; not launched blindly"
+		row.Reason = "Recovery skipped: Resolume did not report the layer's active clip."
 		return row
 	}
 	// PresenceNull: genuinely no active clip — proceed.
 
 	if trigger == RestoreTriggerAutomatic && !autoEnabled {
 		row.Result = RestoreResultSkipped
-		row.Reason = "automatic restore is currently disabled (see the resolume.recovery configuration toggle)"
+		row.Reason = "Automatic recovery disabled in Settings > Resolume."
 		return row
 	}
 
@@ -943,7 +943,7 @@ func (r *Recovery) restoreLayer(ctx context.Context, target RecoveryLayerRecord,
 		// prefixed here so a restore report never reads as launchClip's
 		// own generic wording alone.
 		row.Result = RestoreResultSkipped
-		row.Reason = "this layer's recorded clip could not be launched during the restore (the restore never selects a deck): " + outcome.Reason
+		row.Reason = "Recorded clip restore refused with deck unchanged: " + outcome.Reason
 	default:
 		row.Result = RestoreResultFailed
 		row.Reason = outcome.Reason

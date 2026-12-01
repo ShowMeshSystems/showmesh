@@ -222,16 +222,16 @@ func decodeFPPEndpointsConfigPutBody(body io.Reader) ([]config.FPPEndpoint, erro
 
 	for key := range top {
 		if key != "endpoints" {
-			return nil, fmt.Errorf(`unknown field %q; the only accepted top-level field is "endpoints"`, key)
+			return nil, fmt.Errorf(`Unknown field %q. Only endpoints is accepted at the top level.`, key) //nolint:staticcheck // ST1005: displayed directly to operators.
 		}
 	}
 
 	endpointsRaw, present := top["endpoints"]
 	if !present {
-		return nil, errors.New(`"endpoints" is required and was absent; pass an empty array ("endpoints": []) to deliberately configure zero endpoints`)
+		return nil, errors.New(`Required field endpoints is missing. Use an empty array ([]) to configure no endpoints.`) //nolint:staticcheck // ST1005: displayed directly to operators.
 	}
 	if bytes.Equal(bytes.TrimSpace(endpointsRaw), []byte("null")) {
-		return nil, errors.New(`"endpoints" must not be null; pass an empty array ("endpoints": []) to deliberately configure zero endpoints`)
+		return nil, errors.New(`Field endpoints must not be null. Use an empty array ([]) to configure no endpoints.`) //nolint:staticcheck // ST1005: displayed directly to operators.
 	}
 
 	var wire []v1.ConfigFPPEndpoint

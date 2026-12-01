@@ -123,11 +123,11 @@ func submitMacroRun(ctx context.Context, httpClient *http.Client, coordinatorURL
 		// other case reaching it (transport failure, 5xx).
 		if decoded.Run.ID == "" {
 			return submitResult{Class: classUnreachable, HTTPStatus: resp.StatusCode,
-				TransportErr: fmt.Errorf("a %d response carried no run id; refusing to treat an unconfirmed body as an accepted run", resp.StatusCode)}
+				TransportErr: fmt.Errorf("HTTP %d response has no run ID. Run acceptance not confirmed", resp.StatusCode)}
 		}
 		if decoded.Run.MacroObjectID != macroID {
 			return submitResult{Class: classUnreachable, HTTPStatus: resp.StatusCode,
-				TransportErr: fmt.Errorf("a %d response named macro %q, not the macro %q this request submitted; refusing to treat this as an accepted run",
+				TransportErr: fmt.Errorf("HTTP %d response names macro %q instead of requested macro %q. Run acceptance not confirmed",
 					resp.StatusCode, decoded.Run.MacroObjectID, macroID)}
 		}
 		result.Run = &decoded

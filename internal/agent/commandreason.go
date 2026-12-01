@@ -39,8 +39,8 @@ const (
 	reasonSequenceLacksChannels = "The sequence lacks this surface's channels. Use another sequence or fix the channels."
 	reasonFileMissing           = "A file this needs is not on this node. Upload it, then try again."
 	reasonDiskFull              = "This node's disk is full. Free some space, then try again."
-	reasonTimedOut              = "This node ran out of time. Try again."
-	reasonDownloadDamaged       = "The file arrived damaged and was discarded. This node will fetch it again."
+	reasonTimedOut              = "Node command timed out. Check the node log."
+	reasonDownloadDamaged       = "Downloaded file failed verification and was discarded. The node will download it again."
 	reasonBlackNotSaved         = "The surface is black, but that was not saved. Check this node's disk."
 	reasonAudioNotSetUp         = "This node is not set up to play audio. Set its asset folder and restart it."
 	reasonOperationUnknown      = "This node's ShowMesh version cannot do this. Update ShowMesh on the node."
@@ -53,7 +53,7 @@ func operatorReason(action string, err error) string {
 	if reason, ok := knownOperatorReason(err); ok {
 		return reason
 	}
-	return "This node could not " + actionTask(action) + ". Check this node's log."
+	return "The node could not " + actionTask(action) + ". Check this node's log."
 }
 
 // knownOperatorReason is the specific line for err, when err has one.
@@ -84,11 +84,11 @@ func knownOperatorReason(err error) (string, bool) {
 func actionTask(action string) string {
 	switch {
 	case strings.HasPrefix(action, "render."), strings.HasPrefix(action, "cue.activate (render)"):
-		return "change what the surface shows"
+		return "update the render surface"
 	case strings.HasPrefix(action, "audio.node.configure"), strings.HasPrefix(action, "audio.settings."):
 		return "apply its audio settings"
 	case strings.HasPrefix(action, "audio."):
-		return "run the audio request"
+		return "process the audio request"
 	case action == "asset.fetch":
 		return "download the file"
 	case action == "asset.remove":

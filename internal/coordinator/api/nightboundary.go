@@ -419,9 +419,9 @@ func nightBoundaryContradicted(anchor nightContentAnchor, obs nightPlaybackObser
 		// F0's own "Needs real hardware" list: pause was not exercised,
 		// and the deadline arithmetic (rule 3) cannot be assumed to still
 		// hold while paused. Invalidate rather than guess.
-		return true, "FPP is paused, so the next show start is no longer known."
+		return true, "FPP is paused. Next show start time unknown."
 	case fppStatusValueUnknown:
-		return true, "FPP is not reporting its status, so the next show start is not known."
+		return true, "FPP status unavailable. Next show start time unknown."
 	}
 	if obs.Item != "" && anchor.Item != "" && obs.Item != anchor.Item {
 		return true, "FPP is playing a different item than the night started."

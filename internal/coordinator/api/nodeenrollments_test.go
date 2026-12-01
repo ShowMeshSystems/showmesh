@@ -416,8 +416,8 @@ func TestRedeemLeavesCodePendingWhenBrokerFilesCannotBeWritten(t *testing.T) {
 		t.Skip("root ignores directory permissions")
 	}
 	resp, raw := h.redeem(t, minted.Code)
-	if resp.StatusCode != http.StatusServiceUnavailable || !strings.Contains(problemDetail(t, raw), "still valid") {
-		t.Fatalf("redeem with a read-only broker dir: %d %s; want 503 saying the code is still valid", resp.StatusCode, raw)
+	if resp.StatusCode != http.StatusServiceUnavailable || !strings.Contains(problemDetail(t, raw), "remains valid") {
+		t.Fatalf("redeem with a read-only broker dir: %d %s; want 503 saying the code remains valid", resp.StatusCode, raw)
 	}
 	if detail := problemDetail(t, raw); strings.Contains(detail, dir) || strings.Contains(detail, "permission denied") {
 		t.Fatalf("detail %q shows the caller a path or an OS error", detail)

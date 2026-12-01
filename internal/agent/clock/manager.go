@@ -182,7 +182,7 @@ func (m *Manager) Now(ctx context.Context) MediaTime {
 	p := m.provider
 	m.mu.Unlock()
 	if p == nil {
-		return MediaTime{Valid: false, Reason: "no node.clock configuration is active for this node"}
+		return MediaTime{Valid: false, Reason: "Node clock not configured."}
 	}
 	return p.Now(ctx)
 }

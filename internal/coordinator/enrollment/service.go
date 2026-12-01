@@ -206,7 +206,7 @@ func (s *Service) Mint(ctx context.Context, actor identity.Authenticated, client
 		return Minted{}, err
 	}
 	if isEnrolled && !reenroll {
-		return Minted{}, opErr(ErrAlreadyEnrolled, "Node %s is already enrolled. Make a re-enrollment code to replace its login.", nodeID)
+		return Minted{}, opErr(ErrAlreadyEnrolled, "Node %s is already enrolled. Generate a re-enrollment code to replace its login.", nodeID)
 	}
 
 	value, err := GenerateCode()
@@ -264,7 +264,7 @@ func (s *Service) Cancel(ctx context.Context, actor identity.Authenticated, clie
 	err := s.ids.AuditedWrite(ctx, func(ctx context.Context, tx *store.Tx) (identity.AuditEntry, error) {
 		rec, err := tx.GetNodeEnrollmentCode(ctx, id)
 		if errors.Is(err, store.ErrNodeEnrollmentCodeNotFound) {
-			return identity.AuditEntry{}, opErr(ErrCodeNotFound, "No enrollment code has the id %q. List the codes to find the right one.", id)
+			return identity.AuditEntry{}, opErr(ErrCodeNotFound, "Enrollment code %q not found. List enrollment codes to check the ID.", id)
 		}
 		if err != nil {
 			return identity.AuditEntry{}, err
@@ -275,7 +275,7 @@ func (s *Service) Cancel(ctx context.Context, actor identity.Authenticated, clie
 		}
 		if !ok {
 			state := codeFromRecord(rec, now).State
-			return identity.AuditEntry{}, opErr(ErrCodeNotPending, "The enrollment code for node %q is already %s, so it cannot be cancelled.", rec.NodeID, state)
+			return identity.AuditEntry{}, opErr(ErrCodeNotPending, "Cannot cancel enrollment code for node %q: the code is %s.", rec.NodeID, state)
 		}
 		cancelledAt := now
 		rec.CancelledAt = &cancelledAt
@@ -329,18 +329,18 @@ func (s *Service) Redeem(ctx context.Context, req RedeemRequest, now time.Time) 
 
 	rec, err := s.st.GetNodeEnrollmentCodeByHash(ctx, HashCode(normalized))
 	if errors.Is(err, store.ErrNodeEnrollmentCodeNotFound) {
-		return Redeemed{}, opErr(ErrCodeNotFound, "This enrollment code is not known. Check it, or mint a new one with showmeshctl node enroll.")
+		return Redeemed{}, opErr(ErrCodeNotFound, "Enrollment code not found. Check the code or generate one with showmeshctl node enroll.")
 	}
 	if err != nil {
 		return Redeemed{}, err
 	}
 	switch codeFromRecord(rec, now).State {
 	case StateRedeemed:
-		return Redeemed{}, opErr(ErrCodeUsed, "This code was already used. Make a new one with showmeshctl node enroll --reenroll %s.", rec.NodeID)
+		return Redeemed{}, opErr(ErrCodeUsed, "Enrollment code already used. Generate one with showmeshctl node enroll --reenroll %s.", rec.NodeID)
 	case StateCancelled:
-		return Redeemed{}, opErr(ErrCodeCancelled, "This enrollment code was cancelled. Mint a new one with showmeshctl node enroll %s.", rec.NodeID)
+		return Redeemed{}, opErr(ErrCodeCancelled, "Enrollment code cancelled. Generate one with showmeshctl node enroll %s.", rec.NodeID)
 	case StateExpired:
-		return Redeemed{}, opErr(ErrCodeExpired, "This enrollment code expired at %s. Mint a new one with showmeshctl node enroll %s.", rec.ExpiresAt.UTC().Format(time.RFC3339), rec.NodeID)
+		return Redeemed{}, opErr(ErrCodeExpired, "Enrollment code expired at %s. Generate one with showmeshctl node enroll %s.", rec.ExpiresAt.UTC().Format(time.RFC3339), rec.NodeID)
 	}
 	nodeID := rec.NodeID
 	previous, hasPrevious, err := s.st.LatestRedeemedNodeEnrollment(ctx, nodeID)
@@ -349,7 +349,7 @@ func (s *Service) Redeem(ctx context.Context, req RedeemRequest, now time.Time) 
 	}
 	if !rec.Reenroll {
 		if hasPrevious {
-			return Redeemed{}, opErr(ErrAlreadyEnrolled, "Node %q was enrolled after this code was minted. Mint a re-enrollment code instead.", nodeID)
+			return Redeemed{}, opErr(ErrAlreadyEnrolled, "Node %q was enrolled after this code was generated. Generate a re-enrollment code instead.", nodeID)
 		}
 		if s.cfg.BrokerMode == BrokerModeBuiltin {
 			hasLogin, err := s.broker.HasUser(nodeID)
@@ -357,7 +357,7 @@ func (s *Service) Redeem(ctx context.Context, req RedeemRequest, now time.Time) 
 				return Redeemed{}, redeemFailed("check whether the node already has a broker login", err)
 			}
 			if hasLogin {
-				return Redeemed{}, opErr(ErrAlreadyEnrolled, "Node %q already has a broker login. Mint a re-enrollment code to replace its credentials.", nodeID)
+				return Redeemed{}, opErr(ErrAlreadyEnrolled, "Node %q already has a broker login. Generate a re-enrollment code to replace its credentials.", nodeID)
 			}
 		}
 	}
@@ -367,7 +367,7 @@ func (s *Service) Redeem(ctx context.Context, req RedeemRequest, now time.Time) 
 	case err == nil && hasPrevious && existing.ID == previous.PrincipalID:
 		reuseID = existing.ID
 	case err == nil:
-		return Redeemed{}, opErr(ErrPrincipalConflict, "A principal named %q already exists outside enrollment. Rename it, then redeem the code again.", PrincipalName(nodeID))
+		return Redeemed{}, opErr(ErrPrincipalConflict, "Account %q already exists outside node enrollment. Rename the account, then redeem the code again.", PrincipalName(nodeID))
 	case !errors.Is(err, store.ErrPrincipalNotFound):
 		return Redeemed{}, redeemFailed("look up the node's principal", err)
 	}
@@ -378,7 +378,7 @@ func (s *Service) Redeem(ctx context.Context, req RedeemRequest, now time.Time) 
 		password, undo, err := s.broker.Provision(nodeID)
 		if err != nil {
 			return Redeemed{}, &operatorError{kind: ErrRedeemFailed, cause: err,
-				msg: "The node's login could not be created, but the code is still valid. Check the coordinator log and try again."}
+				msg: "Node login creation failed. The code remains valid: check the coordinator log and retry."}
 		}
 		result.MQTTUsername, result.MQTTPassword, undoBroker = nodeID, password, undo
 	} else {
@@ -422,7 +422,7 @@ func (s *Service) Redeem(ctx context.Context, req RedeemRequest, now time.Time) 
 			return identity.AuditEntry{}, err
 		}
 		if !marked {
-			return identity.AuditEntry{}, opErr(ErrCodeUsed, "This code was just used or cancelled. Mint a new one with showmeshctl node enroll.")
+			return identity.AuditEntry{}, opErr(ErrCodeUsed, "Enrollment code used or cancelled. Generate one with showmeshctl node enroll.")
 		}
 		return identity.AuditEntry{
 			Timestamp: now, PrincipalID: rec.CreatedBy, PrincipalName: rec.CreatedByName,
@@ -458,7 +458,7 @@ func undoFailedOr(reported, err, undoErr error) error {
 		return reported
 	}
 	return &operatorError{kind: ErrRedeemFailed, cause: errors.Join(err, undoErr),
-		msg: "Enrollment did not finish and the broker login files were not restored. Check the broker config folder, then mint a new code."}
+		msg: "Enrollment failed and broker login files were not restored. Check the broker configuration folder, then generate a new code."}
 }
 
 const maxFieldBytes = 128

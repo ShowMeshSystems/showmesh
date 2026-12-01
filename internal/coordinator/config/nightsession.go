@@ -1101,7 +1101,7 @@ func requireNodesForUntargetedItems(items []NightSessionBackgroundAudioItem, tar
 		if nodes, from := ResolveAudioNodes(targets, showAudioNodes, excludeNodes, nil); from == AudioNodeResolutionDefault || len(nodes) == 0 {
 			return &ValidationError{
 				Code: ValidationCodeFieldRequired, Field: "resting.backgroundAudio.targets",
-				Detail: "No audio nodes are set for this show, so the background music has nowhere to play. Set the show's audio nodes.",
+				Detail: "Background audio has no target nodes. Set the show's audio nodes.",
 			}
 		}
 		return nil
@@ -1126,7 +1126,7 @@ func decodeNightSessionBackgroundAudioRef(fields map[string]json.RawMessage, med
 	if !mediaPlaylistCurrent(mediaPlaylist) {
 		return NightSessionBackgroundAudio{}, &ValidationError{
 			Code: ValidationCodeFieldUnknownReference, Field: "resting.backgroundAudio.mediaPlaylist",
-			Detail: fmt.Sprintf("media.playlist %q is not a configured media.playlist object", mediaPlaylist),
+			Detail: fmt.Sprintf("Media playlist %q is not configured.", mediaPlaylist),
 		}
 	}
 	targets, verr := decodeNightSessionBedTargets(fields, "resting.backgroundAudio.targets", audioNodeExists)
@@ -1193,7 +1193,7 @@ func decodeNightSessionBedTargets(fields map[string]json.RawMessage, path string
 		if !audioNodeExists(id) {
 			return nil, &ValidationError{
 				Code: ValidationCodeFieldUnknownReference, Field: itemField,
-				Detail: fmt.Sprintf("target %q is not a configured audio.node", id),
+				Detail: fmt.Sprintf("Target audio node %q is not configured.", id),
 			}
 		}
 	}
@@ -1263,7 +1263,7 @@ func decodeNightSessionEnterEndOfNight(top map[string]json.RawMessage, show stri
 		if len(cues) == 0 {
 			return nil, &ValidationError{
 				Code: ValidationCodeFieldInvalid, Field: "enterEndOfNight.cues",
-				Detail: "enterEndOfNight.cues is empty, so the custom end of night has nothing to run. Add a cue, or set mode to none.",
+				Detail: "Custom end of night requires at least one cue in enterEndOfNight.cues. Add a cue or set mode to none.",
 			}
 		}
 	case len(cues) > 0:
@@ -1358,7 +1358,7 @@ func decodeNightSessionCue(raw json.RawMessage, field, sessionShow string, actio
 		if isJSONNull(raw) {
 			return NightSessionCue{}, &ValidationError{
 				Code: ValidationCodeFieldNull, Field: field + ".fadeDurationMs",
-				Detail: fmt.Sprintf("%s.fadeDurationMs must not be null; omit it to leave it unset", field),
+				Detail: fmt.Sprintf("%s.fadeDurationMs must not be null. Omit it to leave it unset.", field),
 			}
 		}
 		v, verr := decodeRequiredNonNegativeInt(fields, "fadeDurationMs", field+".fadeDurationMs")
@@ -1389,7 +1389,7 @@ func decodeNightSessionCue(raw json.RawMessage, field, sessionShow string, actio
 		if isJSONNull(raw) {
 			return NightSessionCue{}, &ValidationError{
 				Code: ValidationCodeFieldNull, Field: field + ".announcementPolicy",
-				Detail: fmt.Sprintf("%s.announcementPolicy must not be null; omit it to use the session's own default", field),
+				Detail: fmt.Sprintf("%s.announcementPolicy must not be null. Omit it to use the session default.", field),
 			}
 		}
 		v, verr := decodeRequiredEnum(fields, "announcementPolicy", field+".announcementPolicy", nightSessionAnnouncementPolicyValues)

@@ -295,7 +295,7 @@ func (s *Store) Readiness() readiness.Report {
 	if err := s.db.PingContext(ctx); err != nil {
 		return readiness.Report{
 			Ready:      false,
-			Reason:     fmt.Sprintf("sqlite store is not reachable: %v", err),
+			Reason:     fmt.Sprintf("SQLite health check failed: %v", err),
 			ObservedAt: now,
 		}
 	}

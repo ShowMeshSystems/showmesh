@@ -394,7 +394,7 @@ func (h *handlers) nightBarrierSatisfied(ctx context.Context, now, referenceE ti
 		row, err := h.deps.NightSessions.GetNightCueOutboxRow(ctx, rec.ID, rec.Cycle, phase, cue.Name)
 		if errors.Is(err, store.ErrNightCueOutboxNotFound) {
 			if now.Sub(dueAt) < nightBarrierResolutionDeadline {
-				return false, fmt.Sprintf("Cue %s has not been sent yet, so the show is waiting for it.", cue.Name), nil
+				return false, fmt.Sprintf("Show waiting: cue %s has not been sent.", cue.Name), nil
 			}
 			// The row could not be created at all, so the deadline has to
 			// apply to its absence too, and durably: a barrier that stays
@@ -415,7 +415,7 @@ func (h *handlers) nightBarrierSatisfied(ctx context.Context, now, referenceE ti
 			}
 		}
 		if row.State != nightCueStateResolved {
-			return false, fmt.Sprintf("Cue %s has not finished yet, so the show is waiting for it.", cue.Name), nil
+			return false, fmt.Sprintf("Show waiting: cue %s has not finished.", cue.Name), nil
 		}
 		if row.Outcome != nightCueOutcomeConfirmed && cue.OnFailure == config.NightSessionCueOnFailureAbort {
 			return false, fmt.Sprintf("Cue %s did not succeed and is set to stop the show start.", cue.Name), nil

@@ -53,11 +53,11 @@ func (h *handlers) nightCheckAudioClockForNode(now time.Time, nodeID string) nig
 	}
 	if backend == nil || source == nil || backend.StateAt(now) != observation.StateCurrent || source.StateAt(now) != observation.StateCurrent {
 		return nightReadinessCheck{name: name, health: nightCheckStateNotVerifiable, reason: fmt.Sprintf(
-			"Node %s has not reported which clock its audio follows, so it could not be checked.", nodeID)}
+			"Node %s: current audio clock status unavailable.", nodeID)}
 	}
 	if backend.Value == audioEngineSinkPipeWire && source.Value == audioEngineClockSourceDefault {
 		return nightReadinessCheck{name: name, health: nightHealthFailed(), reason: fmt.Sprintf(
-			"Node %s plays through PipeWire with no clock to follow, so it plays nothing. Set the node's PTP clock to its network interface in Node routing.", nodeID)}
+			"Node %s: PipeWire playback unavailable without a clock source. Configure the PTP network interface in Node routing.", nodeID)}
 	}
 	return nightReadinessCheck{name: name, health: nightHealthHealthy()}
 }

@@ -243,7 +243,7 @@ func DecodeNodeClockPayload(raw string) (NodeClockPayload, *ValidationError) {
 		if !phcDevicePattern.MatchString(phcDevice) {
 			return NodeClockPayload{}, &ValidationError{
 				Code: ValidationCodeFieldInvalid, Field: "phcDevice",
-				Detail: fmt.Sprintf("phcDevice %q must match %s (a PTP hardware clock device path, e.g. \"/dev/ptp0\")", phcDevice, phcDevicePattern.String()),
+				Detail: fmt.Sprintf("Invalid PTP hardware clock device %q. phcDevice must match %s, such as /dev/ptp0.", phcDevice, phcDevicePattern.String()),
 			}
 		}
 	}

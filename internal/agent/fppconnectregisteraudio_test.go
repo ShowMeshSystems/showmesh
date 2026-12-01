@@ -102,7 +102,7 @@ func TestFPPConnectRegisterSongBecomesAudioOfItsSequence(t *testing.T) {
 	songBytes := []byte("song-bytes")
 	uploadAndBind(t, held, "music", "Dracula (Remaster).mp3", songBytes)
 	waiting := waitForRegistrationState(t, held, "music", "Dracula (Remaster).mp3", fppConnectRegistrationPending)
-	if waiting.RegistrationReason != "Waiting for the sequence this song belongs to." {
+	if waiting.RegistrationReason != "Waiting for the sequence paired with this audio file." {
 		t.Fatalf("RegistrationReason = %q while the sequence has not arrived", waiting.RegistrationReason)
 	}
 	if got := len(requests()); got != 0 {

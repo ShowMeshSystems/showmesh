@@ -73,7 +73,7 @@ func (h *handlers) handleListActionBindings(w http.ResponseWriter, r *http.Reque
 		if decodeErr != nil {
 			bindings = append(bindings, v1.ActionBinding{
 				ActionID: obj.ID, State: v1.ActionBindingStateUnknown,
-				Reason: fmt.Sprintf("this coordinator could not decode the stored payload: %v", decodeErr),
+				Reason: fmt.Sprintf("Stored action configuration could not be read: %v", decodeErr),
 			})
 			continue
 		}
@@ -141,7 +141,7 @@ func (h *handlers) macroStepActionBindings(ctx context.Context, showFilter strin
 		if decodeErr := jsonUnmarshalStrict(rev.PayloadJSON, &payload); decodeErr != nil {
 			out = append(out, v1.ActionBinding{
 				ActionID: obj.ID, State: v1.ActionBindingStateUnknown,
-				Reason: fmt.Sprintf("show.macro %q could not be decoded to check its steps' action references: %v", obj.ID, decodeErr),
+				Reason: fmt.Sprintf("Macro %q action references could not be checked: %v", obj.ID, decodeErr),
 			})
 			continue
 		}
@@ -154,7 +154,7 @@ func (h *handlers) macroStepActionBindings(ctx context.Context, showFilter strin
 			case errors.Is(err, store.ErrConfigObjectNotFound):
 				out = append(out, v1.ActionBinding{
 					ActionID: step.Action, Show: payload.Show, State: v1.ActionBindingStateBroken,
-					Reason: fmt.Sprintf("show.macro %q step %q names action %q which does not exist", obj.ID, step.ID, step.Action),
+					Reason: fmt.Sprintf("Macro %q step %q references missing action %q.", obj.ID, step.ID, step.Action),
 				})
 			case err != nil:
 				out = append(out, v1.ActionBinding{
@@ -182,7 +182,7 @@ func (h *handlers) checkActionBindingByID(ctx context.Context, id string) (v1.Ac
 	if decodeErr != nil {
 		return v1.ActionBinding{
 			ActionID: id, State: v1.ActionBindingStateUnknown,
-			Reason: fmt.Sprintf("this coordinator could not decode the stored payload: %v", decodeErr),
+			Reason: fmt.Sprintf("Stored action configuration could not be read: %v", decodeErr),
 		}, nil, nil
 	}
 	return h.checkActionBindingTarget(ctx, id, payload, h.memoizedFPPEndpoints(ctx)), nil, nil
@@ -218,7 +218,7 @@ func (h *handlers) checkActionBindingTarget(ctx context.Context, id string, payl
 		endpoints, err := fetchFPPEndpoints()
 		if err != nil {
 			binding.State = v1.ActionBindingStateUnknown
-			binding.Reason = fmt.Sprintf("this coordinator could not list fpp endpoints to check the binding: %v", err)
+			binding.Reason = fmt.Sprintf("FPP configuration could not be read for the binding check: %v", err)
 			break
 		}
 		binding.State, binding.Reason = checkFPPActionBinding(payload.Target, endpoints)
@@ -226,7 +226,7 @@ func (h *handlers) checkActionBindingTarget(ctx context.Context, id string, payl
 		brokers, err := h.deps.IntegrationBrokers.IntegrationBrokers(ctx)
 		if err != nil {
 			binding.State = v1.ActionBindingStateUnknown
-			binding.Reason = fmt.Sprintf("this coordinator could not list integration brokers to check the binding: %v", err)
+			binding.Reason = fmt.Sprintf("MQTT broker configuration could not be read for the binding check: %v", err)
 			break
 		}
 		binding.State, binding.Reason = checkMQTTActionBinding(payload.Target, brokers)
@@ -241,7 +241,7 @@ func (h *handlers) checkActionBindingTarget(ctx context.Context, id string, payl
 		// way, for the full explanation of why write-time validation does
 		// not make this switch itself exhaustive.
 		binding.State = v1.ActionBindingStateUnknown
-		binding.Reason = fmt.Sprintf("this action names an unrecognized integration %q", payload.Target.Integration)
+		binding.Reason = fmt.Sprintf("Action integration %q is not supported.", payload.Target.Integration)
 	}
 	return binding
 }
@@ -264,7 +264,7 @@ func (h *handlers) checkAudioActionBinding(ctx context.Context, show string, tar
 			return v1.ActionBindingStateUnknown, fmt.Sprintf("this coordinator could not check whether audio node %q is still declared: %v", nodeID, err)
 		}
 		if !hasNode {
-			return v1.ActionBindingStateBroken, fmt.Sprintf("audio node %q is not a declared audio.node", nodeID)
+			return v1.ActionBindingStateBroken, fmt.Sprintf("Audio node %q is not configured.", nodeID)
 		}
 	}
 	if !config.IsSupportedAudioAction(target.AudioAction) {
@@ -284,7 +284,7 @@ func checkFPPActionBinding(target config.ShowActionTarget, endpoints []config.FP
 		}
 	}
 	if !found {
-		return v1.ActionBindingStateBroken, fmt.Sprintf("fpp instance %q is not a configured FPP endpoint", target.InstanceID)
+		return v1.ActionBindingStateBroken, fmt.Sprintf("FPP instance %q is not configured.", target.InstanceID)
 	}
 
 	registered := false
@@ -295,9 +295,9 @@ func checkFPPActionBinding(target config.ShowActionTarget, endpoints []config.FP
 		}
 	}
 	if !registered {
-		return v1.ActionBindingStateBroken, fmt.Sprintf("primitive %q is no longer a supported FPP action", target.Primitive)
+		return v1.ActionBindingStateBroken, fmt.Sprintf("FPP action %q is not supported.", target.Primitive)
 	}
-	return v1.ActionBindingStateOK, fmt.Sprintf("fpp instance %q and primitive %q both still resolve", target.InstanceID, target.Primitive)
+	return v1.ActionBindingStateOK, fmt.Sprintf("FPP instance %q is configured and action %q is supported.", target.InstanceID, target.Primitive)
 }
 
 // checkMQTTActionBinding checks only that the named broker still exists,
@@ -305,10 +305,10 @@ func checkFPPActionBinding(target config.ShowActionTarget, endpoints []config.FP
 func checkMQTTActionBinding(target config.ShowActionTarget, brokers []config.IntegrationBroker) (state, reason string) {
 	for _, b := range brokers {
 		if b.ID == target.Broker {
-			return v1.ActionBindingStateOK, fmt.Sprintf("broker %q still exists", target.Broker)
+			return v1.ActionBindingStateOK, fmt.Sprintf("MQTT broker %q is configured.", target.Broker)
 		}
 	}
-	return v1.ActionBindingStateBroken, fmt.Sprintf("broker %q no longer exists", target.Broker)
+	return v1.ActionBindingStateBroken, fmt.Sprintf("MQTT broker %q is not configured.", target.Broker)
 }
 
 // checkResolumeActionBinding runs target's stored reference through
@@ -324,11 +324,11 @@ func (h *handlers) checkResolumeActionBinding(target config.ShowActionTarget) (s
 	err := config.ResolveResolumeRef(target.Action, target.Ref, h.deps.ResolumeReferences)
 	switch {
 	case err == nil && target.Action == config.ShowActionResolumeBlackout:
-		return v1.ActionBindingStateOK, "this resolume action carries no reference to resolve"
+		return v1.ActionBindingStateOK, "This Resolume action requires no target reference."
 	case err == nil:
-		return v1.ActionBindingStateOK, "the resolume reference resolves unambiguously against the currently stored composition"
+		return v1.ActionBindingStateOK, "The Resolume target matches the stored composition."
 	case errors.Is(err, config.ErrResolumeCompositionNotUploaded):
-		return v1.ActionBindingStateUnknown, "no resolume composition has ever been uploaded to this coordinator; the binding cannot be checked"
+		return v1.ActionBindingStateUnknown, "Resolume binding not checked: no composition uploaded."
 	case errors.Is(err, config.ErrResolumeActionResolutionUnrecognized):
 		return v1.ActionBindingStateUnknown, err.Error()
 	default:

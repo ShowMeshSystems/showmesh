@@ -264,7 +264,7 @@ func (p *ManagedProvider) Now(ctx context.Context) MediaTime {
 		return MediaTime{Valid: false, Reason: "The clock service has not confirmed its timestamping mode yet."}
 	}
 	if reached != TimestampingHardware {
-		return MediaTime{Time: time.Now(), Valid: true, Reason: "Using software timestamping, so media time comes from the system clock."}
+		return MediaTime{Time: time.Now(), Valid: true, Reason: "Software timestamping active. Using the system clock for media time."}
 	}
 	index, ok, err := phcIndexForInterface(p.cfg.Interface)
 	if err != nil {

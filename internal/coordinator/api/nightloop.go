@@ -627,7 +627,7 @@ func (h *handlers) nightAdvanceRestingIntershow(ctx context.Context, now time.Ti
 	if persisted, hasBoundary := decodeNightBoundary(rec.BoundaryJSON); hasBoundary && persisted.State == nightBoundaryStateInvalid {
 		if nightBoundaryRetryEligible(persisted) && anchor.DerivationInvalidAttempts < nightDerivationInvalidRetryLimit {
 			anchor.DerivationInvalidAttempts++
-			reason := fmt.Sprintf("The next show start could not be worked out. Trying again, attempt %d of %d.", anchor.DerivationInvalidAttempts, nightDerivationInvalidRetryLimit)
+			reason := fmt.Sprintf("Next show start time unavailable. Retrying, attempt %d of %d.", anchor.DerivationInvalidAttempts, nightDerivationInvalidRetryLimit)
 			h.nightCommitAnchor(ctx, now, rec, nightInvalidateAnchor(anchor, reason), nightBoundary{State: nightBoundaryStateUnknown, Reason: reason})
 			return
 		}
@@ -657,7 +657,7 @@ func (h *handlers) nightAdvanceRestingIntershow(ctx context.Context, now time.Ti
 		return
 	}
 	if now.Before(anchor.ObservedAt.Add(-nightClockBackstepTolerance)) {
-		reason := "The coordinator's clock moved backward, so the next show start is being worked out again."
+		reason := "The coordinator's clock moved backward. Recalculating the next show start time."
 		h.nightCommitAnchor(ctx, now, rec, nightInvalidateAnchor(anchor, reason), nightBoundary{State: nightBoundaryStateInvalid, Reason: reason, Kind: nightBoundaryKindContradiction})
 		return
 	}
@@ -1007,7 +1007,7 @@ func (h *handlers) nightShowLaunchIfBusy(ctx context.Context, now time.Time, pay
 	}
 	if age := now.Sub(collectedAt); age > nightShowLaunchEvidenceMaxAge {
 		return fppIfBusyRefuse, fmt.Sprintf(
-			"The last report from FPP %s is out of date, so the show start is waiting. Check that FPP is reporting.", instanceID)
+			"Show start waiting: the FPP %s report is stale. Check that FPP is reporting.", instanceID)
 	}
 	return fppIfBusyReplace, ""
 }

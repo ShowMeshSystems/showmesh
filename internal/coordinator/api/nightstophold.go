@@ -18,7 +18,7 @@ import (
 const (
 	nightStopHoldReason          = "The show was stopped with Stop."
 	nightStopHoldCycleReason     = "The operator stopped the show before it finished."
-	nightResumeShowNoHoldDetail  = "The show is not stopped, so there is nothing to resume."
+	nightResumeShowNoHoldDetail  = "Resume requires a stopped show."
 	nightResumeShowPreshowDetail = "The night has not started yet. Run Start night to start the show."
 )
 
@@ -88,7 +88,7 @@ func (h *handlers) nightEmergencyStopHold(ctx context.Context, now time.Time, is
 	})
 	if err != nil {
 		h.logWarn("emergency stop: could not hold the night session; the stop still proceeded", "error", err)
-		return v1.EmergencyStopNightSessionOutcome{Present: out.Present, SessionID: out.SessionID, Error: "The night session could not be held, so it may start another show. Run End session."}, nil
+		return v1.EmergencyStopNightSessionOutcome{Present: out.Present, SessionID: out.SessionID, Error: "Night session hold failed and another show may start. Run End session."}, nil
 	}
 	return out, closeNext
 }

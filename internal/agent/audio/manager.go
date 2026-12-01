@@ -280,11 +280,11 @@ func (m *Manager) logf(format string, args ...any) {
 
 // reasonNotYetConfirmed is reported when the engine has not yet shown the
 // result of a request.
-const reasonNotYetConfirmed = "The node has not confirmed this yet. Check again in a moment."
+const reasonNotYetConfirmed = "Audio result not yet confirmed. Check again shortly."
 
 const (
-	reasonAudioNotSetUp        = "This audio is not set up on this node. Set it up, then try again."
-	reasonNextAudioNotPrepared = "The next audio is not prepared yet. Prepare it, then switch."
+	reasonAudioNotSetUp        = "Audio session not configured on this node. Configure it and try again."
+	reasonNextAudioNotPrepared = "Next audio not prepared. Prepare it before switching."
 )
 
 // engineFailureReason is the line an operator reads for an engine failure.
@@ -507,7 +507,7 @@ func (m *Manager) Prepare(ctx context.Context, id pkgaudio.SessionID, invocation
 		dispatchedAt := m.now()
 		item, ok := s.currentItemLocked()
 		if !ok {
-			return pkgaudio.OutcomeResult{Outcome: pkgaudio.OutcomeRefused, Reason: "This audio has no file or playlist. Choose one, then prepare it."}
+			return pkgaudio.OutcomeResult{Outcome: pkgaudio.OutcomeRefused, Reason: "Audio session has no file or playlist. Select one before preparing."}
 		}
 		// Prepare never leaves a session Playing (it ends Ready or
 		// Failed), so any LTC run it owned from before must stop
@@ -602,7 +602,7 @@ func (m *Manager) start(ctx context.Context, id pkgaudio.SessionID, invocation p
 		}
 		item, ok := s.currentItemLocked()
 		if !ok {
-			return pkgaudio.OutcomeResult{Outcome: pkgaudio.OutcomeRefused, Reason: "This audio has no file or playlist. Choose one, then start it."}
+			return pkgaudio.OutcomeResult{Outcome: pkgaudio.OutcomeRefused, Reason: "Audio session has no file or playlist. Select one before starting."}
 		}
 		// A paused session whose bookmark still names the item currently
 		// loaded is a Resume, not a Start: under the known pause-fidelity
@@ -665,7 +665,7 @@ func (m *Manager) start(ctx context.Context, id pkgaudio.SessionID, invocation p
 			timing.wait = lap()
 			if err != nil {
 				m.logf("audio session %s: wait for the scheduled start was cut short: %v", id, err)
-				return pkgaudio.OutcomeResult{Outcome: pkgaudio.OutcomeFailed, Reason: "The wait for the start time was cut short. Start it again."}
+				return pkgaudio.OutcomeResult{Outcome: pkgaudio.OutcomeFailed, Reason: "Scheduled audio start interrupted. Start the audio again."}
 			}
 		}
 
@@ -713,7 +713,7 @@ func (m *Manager) start(ctx context.Context, id pkgaudio.SessionID, invocation p
 			}
 			if err := m.waitDuckFade(ctx, fadeMs); err != nil {
 				m.logf("audio session %s: background fade before the start was cut short: %v", id, err)
-				return pkgaudio.OutcomeResult{Outcome: pkgaudio.OutcomeFailed, Reason: "The background fade was cut short, so this did not start. Start it again."}
+				return pkgaudio.OutcomeResult{Outcome: pkgaudio.OutcomeFailed, Reason: "Background fade interrupted before audio started. Start the audio again."}
 			}
 		}
 
@@ -871,7 +871,7 @@ func (m *Manager) promote(ctx context.Context, fromID, toID pkgaudio.SessionID, 
 	item, ok := to.currentItemLocked()
 	if !ok {
 		to.mu.Unlock()
-		return pkgaudio.OutcomeResult{Outcome: pkgaudio.OutcomeRefused, Reason: "This audio has no file or playlist. Choose one, then switch."}
+		return pkgaudio.OutcomeResult{Outcome: pkgaudio.OutcomeRefused, Reason: "Audio session has no file or playlist. Select one before switching."}
 	}
 	wantIdentity := itemIdentity(item)
 	to.mu.Unlock()
@@ -886,7 +886,7 @@ func (m *Manager) promote(ctx context.Context, fromID, toID pkgaudio.SessionID, 
 		return pkgaudio.OutcomeResult{Outcome: pkgaudio.OutcomeRefused, Reason: "The prepared audio is no longer loaded. Prepare it again."}
 	case from.loadedIdentity != wantIdentity:
 		from.mu.Unlock()
-		return pkgaudio.OutcomeResult{Outcome: pkgaudio.OutcomeRefused, Reason: "The prepared audio no longer matches what was asked for. Prepare it again."}
+		return pkgaudio.OutcomeResult{Outcome: pkgaudio.OutcomeRefused, Reason: "Prepared audio does not match the requested file or playlist. Prepare it again."}
 	}
 	handle := from.handle
 	capturedIdentity := from.loadedIdentity
@@ -944,7 +944,7 @@ func (m *Manager) promote(ctx context.Context, fromID, toID pkgaudio.SessionID, 
 		if sched != nil {
 			if err := sched.waitUntilT0(ctx); err != nil {
 				m.logf("audio session %s: wait for the scheduled start was cut short: %v", toID, err)
-				return pkgaudio.OutcomeResult{Outcome: pkgaudio.OutcomeFailed, Reason: "The wait for the start time was cut short. Start it again."}
+				return pkgaudio.OutcomeResult{Outcome: pkgaudio.OutcomeFailed, Reason: "Scheduled audio start interrupted. Start the audio again."}
 			}
 		}
 
@@ -968,7 +968,7 @@ func (m *Manager) promote(ctx context.Context, fromID, toID pkgaudio.SessionID, 
 			}
 			if err := m.waitDuckFade(ctx, fadeMs); err != nil {
 				m.logf("audio session %s: background fade before the start was cut short: %v", toID, err)
-				return pkgaudio.OutcomeResult{Outcome: pkgaudio.OutcomeFailed, Reason: "The background fade was cut short, so this did not start. Start it again."}
+				return pkgaudio.OutcomeResult{Outcome: pkgaudio.OutcomeFailed, Reason: "Background fade interrupted before audio started. Start the audio again."}
 			}
 		}
 
@@ -1260,7 +1260,7 @@ func (m *Manager) ResumeAt(ctx context.Context, id pkgaudio.SessionID, invocatio
 			if err := sched.waitUntilT0(ctx); err != nil {
 				s.releaseEngineLocked(ctx)
 				m.logf("audio session %s: wait for the scheduled resume was cut short: %v", id, err)
-				return pkgaudio.OutcomeResult{Outcome: pkgaudio.OutcomeFailed, Reason: "The wait for the resume time was cut short. Resume it again."}
+				return pkgaudio.OutcomeResult{Outcome: pkgaudio.OutcomeFailed, Reason: "Scheduled audio resume interrupted. Resume the audio again."}
 			}
 		}
 		dispatchedAt := m.now()

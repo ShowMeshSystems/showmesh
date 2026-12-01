@@ -317,7 +317,7 @@ func forbiddenProblem(scope identity.Scope) v1.Problem {
 		Type:   ProblemTypeForbidden,
 		Title:  "Forbidden",
 		Status: http.StatusForbidden,
-		Detail: "Your account is not allowed to do this. Ask an administrator to add the " + string(scope) + " permission.",
+		Detail: "Permission required: " + string(scope) + ". Ask an administrator to grant access.",
 	}
 }
 
@@ -453,7 +453,7 @@ func fppEndpointsMigrationDeferredProblem() v1.Problem {
 		Type:   ProblemTypeConflict,
 		Title:  "Configuration write refused: data volume unwritable",
 		Status: http.StatusConflict,
-		Detail: "Nothing was saved because the data volume cannot be written. Fix the volume and restart, and keep the existing environment setting until then.",
+		Detail: "Configuration not saved: the data volume cannot be written. Fix the volume and restart, but keep the existing environment setting until then.",
 	}
 }
 
@@ -481,7 +481,7 @@ func resolumeInstancesMigrationDeferredProblem() v1.Problem {
 		Type:   ProblemTypeConflict,
 		Title:  "Configuration write refused: data volume unwritable",
 		Status: http.StatusConflict,
-		Detail: "Not saved: the data volume is unwritable. Fix the volume and restart; do not clear SHOWMESH_RESOLUME_URL or SHOWMESH_RESOLUME_ID.",
+		Detail: "Not saved: the data volume is unwritable. Do not clear SHOWMESH_RESOLUME_URL or SHOWMESH_RESOLUME_ID until the volume is fixed and the coordinator restarted.",
 	}
 }
 
@@ -509,7 +509,7 @@ func fppMQTTMigrationDeferredProblem() v1.Problem {
 		Type:   ProblemTypeConflict,
 		Title:  "Configuration write refused: data volume unwritable",
 		Status: http.StatusConflict,
-		Detail: "Not saved: the data volume is unwritable. Fix the volume and restart; do not clear the SHOWMESH_FPP_MQTT_* variables.",
+		Detail: "Not saved: the data volume is unwritable. Do not clear the SHOWMESH_FPP_MQTT_* variables until the volume is fixed and the coordinator restarted.",
 	}
 }
 
@@ -539,7 +539,7 @@ func assetsSettingsMigrationDeferredProblem() v1.Problem {
 		Type:   ProblemTypeConflict,
 		Title:  "Configuration write refused: data volume unwritable",
 		Status: http.StatusConflict,
-		Detail: "Not saved: the data volume is unwritable. Fix the volume and restart; do not clear the SHOWMESH_ASSET_* variables.",
+		Detail: "Not saved: the data volume is unwritable. Do not clear the SHOWMESH_ASSET_* variables until the volume is fixed and the coordinator restarted.",
 	}
 }
 
@@ -602,7 +602,7 @@ func showmeshAudioPlaylistConflictProblem(existingID, newID string) v1.Problem {
 		Title:  "Refused: this Show already has a showmesh-audio playlist",
 		Status: http.StatusConflict,
 		Detail: fmt.Sprintf(
-			"Playlist %q already plays this show's background audio, so %q was refused. Edit %q instead.",
+			"Playlist %q already provides background audio for this show. Cannot create %q, edit %q instead.",
 			existingID, newID, existingID),
 	}
 }
@@ -643,7 +643,7 @@ func alignmentRunAlreadyActiveProblem(activeRunID string) v1.Problem {
 		Type:   ProblemTypeConflict,
 		Title:  "Audio alignment run already active",
 		Status: http.StatusConflict,
-		Detail: "This node already has an alignment run. Stop it before starting another.",
+		Detail: "An audio alignment run is already active on this node. Stop it before starting another.",
 	}
 }
 
@@ -757,7 +757,7 @@ func fppDefinitionRepublishFailedProblem(instanceID string, err error) v1.Proble
 		Type:   ProblemTypeFPPDefinitionRepublishFailed,
 		Title:  "FPP playlist definition republish failed",
 		Status: http.StatusBadGateway,
-		Detail: fmt.Sprintf("FPP instance %q did not give a usable answer to the playlist resend request: %v", instanceID, err),
+		Detail: fmt.Sprintf("FPP %q playlist resend returned no usable result: %v", instanceID, err),
 	}
 }
 
@@ -769,7 +769,7 @@ func fppPairingNotWaitingProblem() v1.Problem {
 		Type:   ProblemTypeFPPPairingNotWaiting,
 		Title:  "No pairing is waiting",
 		Status: http.StatusNotFound,
-		Detail: "No pairing is waiting for this plugin. Start pairing from the FPP instance's page, then let the plugin retry.",
+		Detail: "No pairing is pending for this plugin. Start pairing from the FPP instance page, then let the plugin retry.",
 	}
 }
 
@@ -791,7 +791,7 @@ func fppPairingClaimTooLargeProblem() v1.Problem {
 		Type:   ProblemTypeResolumeCompositionTooLarge,
 		Title:  "Payload too large",
 		Status: http.StatusRequestEntityTooLarge,
-		Detail: "The request body is too large. A pairing request carries one secret and nothing else.",
+		Detail: "Pairing request too large. Send only the pairing secret.",
 	}
 }
 
@@ -822,8 +822,8 @@ func fppPairingPrincipalUnusableProblem(detail string) v1.Problem {
 }
 
 const (
-	replayedKeyDifferentCommandDetail  = "This request was already used for a different command. Try again."
-	replayedKeyDifferentSettingsDetail = "This request was already used with different settings. Try again."
+	replayedKeyDifferentCommandDetail  = "Request key already used for a different command. Use a new request key."
+	replayedKeyDifferentSettingsDetail = "Request key already used with different settings. Use a new request key."
 )
 
 // cueCatalogConflictDetail names the first conflict and counts the rest.

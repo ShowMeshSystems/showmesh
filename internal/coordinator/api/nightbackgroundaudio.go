@@ -2343,7 +2343,7 @@ func (h *handlers) nightComputeBedSchedule(ctx context.Context, now time.Time, r
 	settings, err := h.alignedStartSettings(ctx)
 	if err != nil {
 		h.logWarn("night loop: background audio: the audio settings could not be read", "error", err)
-		return nightBedScheduleResult{UnalignedReason: "The audio settings could not be read, so the nodes start on their own."}
+		return nightBedScheduleResult{UnalignedReason: "Audio settings unavailable. Nodes start without a shared start time."}
 	}
 	probeIssuer := cueActivationIssuer{PrincipalID: issuer.PrincipalID, PrincipalName: issuer.PrincipalName, Form: issuer.Form, CredentialID: issuer.CredentialID}
 
@@ -2383,7 +2383,7 @@ func (h *handlers) nightComputeBedSchedule(ctx context.Context, now time.Time, r
 // round's instant, if any, is already past, so it starts or resumes on
 // arrival rather than reusing a stale scheduledAtNs.
 func nightBedLateUnalignedReason(verb string) string {
-	return fmt.Sprintf("This node joined after the others, so its %s is on its own.", verb)
+	return fmt.Sprintf("Late node arrival: %s proceeds without a shared start time.", verb)
 }
 
 // nightStartMultiNodeBackgroundAudio is the shared start gate: bounded
@@ -2443,7 +2443,7 @@ func (h *handlers) nightStartMultiNodeBackgroundAudio(ctx context.Context, now t
 
 // nightBedMissedInstantUnalignedReason is the recorded reason for the one
 // retry a start that arrived after its instant gets.
-const nightBedMissedInstantUnalignedReason = "This node got its start after the shared start time, so the background audio starts on its own here."
+const nightBedMissedInstantUnalignedReason = "This node received the command after the shared start time. Background audio starts without a shared start time."
 
 // nightBedStartMissedTheInstant reports whether the node refused row's start
 // because the instant it named had already passed there.
@@ -2453,7 +2453,7 @@ func nightBedStartMissedTheInstant(row store.NightCueOutboxRecord) bool {
 
 // nightBedNotLoadedUnalignedReason is the reason a node that did not
 // confirm loading the bed starts on arrival instead of at the shared instant.
-const nightBedNotLoadedUnalignedReason = "This node did not finish loading in time, so it starts on its own."
+const nightBedNotLoadedUnalignedReason = "This node did not finish loading in time. Playback starts without a shared start time."
 
 // nightBedPreparedNode is one node's audio.session.prepare of the bed's own
 // session: its evidence, how long it took, and the revision it used.
@@ -2513,14 +2513,14 @@ func (h *handlers) nightPrepareBedAndSchedule(ctx context.Context, now time.Time
 	settings, err := h.alignedStartSettings(ctx)
 	if err != nil {
 		h.logWarn("night loop: background audio: the audio settings could not be read", "error", err)
-		return nightBedScheduleResult{UnalignedReason: "The audio settings could not be read, so the nodes start on their own."}
+		return nightBedScheduleResult{UnalignedReason: "Audio settings unavailable. Nodes start without a shared start time."}
 	}
 
 	// Without a clock holder among them nothing can be aligned, so the
 	// nodes start on arrival as before and no prepare is sent.
 	if _, has, err := h.nightBedProgramLTCNode(ctx, ready); err != nil {
 		h.logWarn("night loop: background audio: the timecode node could not be found", "error", err)
-		return nightBedScheduleResult{UnalignedReason: "The coordinator could not tell which node holds the timecode, so the nodes start on their own."}
+		return nightBedScheduleResult{UnalignedReason: "Timecode node could not be identified. Nodes start without a shared start time."}
 	} else if !has {
 		_, selErr := audiosched.Select([]audiosched.Readiness{{NodeID: ready[0]}}, 0, 0)
 		return nightBedScheduleResult{UnalignedReason: audiosched.DescribeUnscheduled(selErr)}
@@ -2777,10 +2777,10 @@ func (h *handlers) nightResumeMultiNodeBackgroundAudio(ctx context.Context, now 
 	}
 
 	if !programLTCReady || !bookmark.Known {
-		reason := "The timecode node did not report where it paused, so the nodes resume on their own."
+		reason := "The timecode node did not report its paused position. Nodes resume without a shared start time."
 		switch {
 		case !hasProgramLTC:
-			reason = "No node playing background audio holds the timecode, so the nodes resume on their own."
+			reason = "No background audio node holds the timecode. Nodes resume without a shared start time."
 		case !programLTCReady:
 			reason = nightBedTimecodeNotReadyReason
 		}

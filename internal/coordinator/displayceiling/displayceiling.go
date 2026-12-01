@@ -458,16 +458,16 @@ func (r *Reconciler) statusLocked(id string, now time.Time) FPPStatus {
 	staleAfter := 3 * r.opts.PollInterval
 	switch {
 	case rd == nil:
-		s.State, s.Reason = StateNotReporting, fmt.Sprintf("The player %s has not reported its brightness yet. Check that it is on and reachable.", id)
+		s.State, s.Reason = StateNotReporting, fmt.Sprintf("FPP %s: brightness not reported. Check that the player is on and reachable.", id)
 		return s
 	case rd.NotFound:
-		s.State, s.Reason = StateNotReporting, fmt.Sprintf("The player %s does not report brightness, so it cannot follow the display brightness. Install or update its ShowMesh plugin.", id)
+		s.State, s.Reason = StateNotReporting, fmt.Sprintf("FPP %s cannot follow display brightness without brightness reports. Install or update its ShowMesh plugin.", id)
 		return s
 	case rd.Err != nil:
-		s.State, s.Reason = StateNotReporting, fmt.Sprintf("The brightness on the player %s could not be read. Check that it is on and reachable.", id)
+		s.State, s.Reason = StateNotReporting, fmt.Sprintf("FPP %s: brightness could not be read. Check that the player is on and reachable.", id)
 		return s
 	case now.Sub(rd.ReceivedAt) > staleAfter:
-		s.State, s.Reason = StateNotReporting, fmt.Sprintf("The player %s has not reported its brightness for %d seconds. Check that it is on and reachable.", id, int(now.Sub(rd.ReceivedAt)/time.Second))
+		s.State, s.Reason = StateNotReporting, fmt.Sprintf("FPP %s: last brightness report %d seconds ago. Check that the player is on and reachable.", id, int(now.Sub(rd.ReceivedAt)/time.Second))
 		return s
 	}
 	s.ReportedAt = rd.ReceivedAt
@@ -489,15 +489,15 @@ func (r *Reconciler) statusLocked(id string, now time.Time) FPPStatus {
 			}
 			s.State = StateCatchingUp
 			if st.write != nil && st.write.err != nil && st.write.target == want {
-				s.Reason = fmt.Sprintf("The player %s is %s and could not be set to %d%%. Check that it is reachable.", id, at, want)
+				s.Reason = fmt.Sprintf("FPP %s: brightness %s could not be set to %d%%. Check that the player is reachable.", id, at, want)
 			} else {
-				s.Reason = fmt.Sprintf("The player %s is %s and is being set to %d%%.", id, at, want)
+				s.Reason = fmt.Sprintf("FPP %s: brightness %s, setting to %d%%.", id, at, want)
 			}
 			return s
 		}
 	}
 	if rd.CeilingChangedAtMillis == nil {
-		s.State, s.Reason = StatePluginTooOld, fmt.Sprintf("The player %s follows the display brightness, but a change made on it reaches no other player. Update its ShowMesh plugin.", id)
+		s.State, s.Reason = StatePluginTooOld, fmt.Sprintf("FPP %s follows display brightness but cannot share local changes with other players. Update its ShowMesh plugin.", id)
 		return s
 	}
 	s.State = StateFollowing

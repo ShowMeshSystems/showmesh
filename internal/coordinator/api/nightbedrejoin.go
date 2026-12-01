@@ -537,7 +537,7 @@ func nightBedStartPointWasRefused(step nightBackgroundAudioStep, row store.Night
 // nightBedRejoinOperatorReasonNote is the rejoin apply row's own
 // operator-facing note: fact first, then what happens next, with none of
 // this controller's own vocabulary in it.
-const nightBedRejoinOperatorReasonNote = "This node lost the background audio, so it is being given it again."
+const nightBedRejoinOperatorReasonNote = "Background audio is no longer present on this node. Retrying the audio setup."
 
 // nightGiveNodeTheBedNow is the one "give this node the background music
 // now" path: a fresh apply under a new revision, dispatched through the
@@ -629,7 +629,7 @@ func nightBedPointOrNil(point nightBedPlaybackPoint, has bool) *nightBedPlayback
 // The item's own id is this controller's internal handle for a playlist
 // entry, not a track name an operator would recognise, so it is not shown.
 func nightBedStartPointNote(point nightBedPlaybackPoint) string {
-	return fmt.Sprintf("This node joined about %d seconds into the track playing on %s, so it may be slightly behind.",
+	return fmt.Sprintf("This node joined about %d seconds into the track playing on %s and may be slightly behind.",
 		point.PositionMs/1000, point.FromNodeID)
 }
 
@@ -729,12 +729,12 @@ func nightBedNotPlayingReason(audio NodeAudioLister, now time.Time, nodeID strin
 	case facts.RejoinAlreadyFailed:
 		return "This node was given background audio again and did not start. Check the node."
 	case !reading.Present:
-		return "This node lost the background audio this night started. It is given it again on the next check."
+		return "Background audio is no longer present on this node. Setup retries on the next check."
 	case nightBedReportedStateIsLost(reading.State):
 		return "Background audio stopped on this node. It is started again on the next check."
 	case reading.State == string(pkgaudio.StatePaused):
 		return "Background audio is paused on this node. It starts again when the nodes are brought back together."
 	default:
-		return "This node is not playing background audio, and that is left as is. Check the node if it stays off."
+		return "Background audio is not playing on this node. Check the node if playback remains stopped."
 	}
 }

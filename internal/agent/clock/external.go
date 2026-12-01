@@ -77,7 +77,7 @@ func (p *ExternalProvider) Close() error       { return nil }
 func (p *ExternalProvider) Now(context.Context) MediaTime {
 	index, hasPHC, err := phcIndexForInterface(p.cfg.Interface)
 	if err != nil {
-		return MediaTime{Valid: false, Reason: fmt.Sprintf("Could not check %s for a hardware clock. Media time is off until this is fixed.", p.cfg.Interface)}
+		return MediaTime{Valid: false, Reason: fmt.Sprintf("Hardware clock check failed for %s. Media time unavailable.", p.cfg.Interface)}
 	}
 	if !hasPHC {
 		if p.cfg.PHCDevice != "" {
@@ -86,7 +86,7 @@ func (p *ExternalProvider) Now(context.Context) MediaTime {
 		return MediaTime{
 			Time:   time.Now(),
 			Valid:  true,
-			Reason: fmt.Sprintf("%s has no hardware clock, so media time comes from the system clock.", p.cfg.Interface),
+			Reason: fmt.Sprintf("%s has no hardware clock. Using the system clock for media time.", p.cfg.Interface),
 		}
 	}
 	if p.cfg.PHCDevice == "" {
@@ -106,7 +106,7 @@ func (p *ExternalProvider) Now(context.Context) MediaTime {
 	return MediaTime{
 		Time:   t,
 		Valid:  true,
-		Reason: fmt.Sprintf("Media time is from the hardware clock %s on %s.", p.cfg.PHCDevice, p.cfg.Interface),
+		Reason: fmt.Sprintf("Media time source: hardware clock %s on %s.", p.cfg.PHCDevice, p.cfg.Interface),
 	}
 }
 
@@ -193,7 +193,7 @@ func pollViaUDS(ctx context.Context, uds string, domain int, owner string, socke
 			// holdover, if previously locked) exactly as it does for any
 			// other reading with no proof of sync yet.
 			return RawStatus{Reachable: true, Timescale: TimescaleUnknown, Owner: owner,
-				Reason: fmt.Sprintf("Clock state is unknown: %v. This does not mean the clock is down.", portErr)}
+				Reason: fmt.Sprintf("Clock status unavailable: %v.", portErr)}
 		}
 		return RawStatus{Reachable: false, Reason: portErr.Error()}
 	}

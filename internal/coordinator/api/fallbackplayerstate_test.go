@@ -596,7 +596,7 @@ func TestNightSessionStateCarriesTheFallbackHold(t *testing.T) {
 		got.FallbackHold.Reason != string(fallbackhold.ReasonExecutor) {
 		t.Fatalf("held session carries %+v, want the held player named", got.FallbackHold)
 	}
-	if !strings.HasPrefix(got.FallbackHold.Message, "This player's plugin has stopped reporting") || !strings.Contains(got.FallbackHold.Message, "clear") {
+	if !strings.HasPrefix(got.FallbackHold.Message, "FPP plugin reports are missing") || !strings.Contains(got.FallbackHold.Message, "clear") {
 		t.Fatalf("the message for a held player with a quiet plugin is %q", got.FallbackHold.Message)
 	}
 	raw, err := json.Marshal(got)

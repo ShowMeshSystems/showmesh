@@ -644,7 +644,7 @@ func TestNightAdvanceRestingIntershow_InvalidatedBoundaryNeverRecomputed(t *test
 	if !got.Degraded {
 		t.Fatalf("expected the session to be marked degraded once the invalid boundary is found never-recomputable")
 	}
-	if !strings.Contains(got.DegradedReason, "The next show start was lost") {
+	if !strings.Contains(got.DegradedReason, "The next show start time could not be recovered") {
 		t.Fatalf("degraded reason = %q, want it to name the invalid boundary", got.DegradedReason)
 	}
 }

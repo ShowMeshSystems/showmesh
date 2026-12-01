@@ -32,17 +32,17 @@ func Message(v Verdict) string {
 	case !v.Reported:
 		return ""
 	case v.Held && v.Reason == ReasonExecutor && !v.PluginReporting:
-		return "This player's plugin has stopped reporting while running the show on fallback. No Cues start for it until it reports or you clear its fallback state."
+		return "FPP plugin reports are missing during fallback playback. New cues wait until it reports or you clear its fallback state."
 	case v.Held && v.Reason == ReasonExecutor && v.Record.State == StateResting:
-		return "This player's fallback program reached its end time. Started Cues keep playing; no new Cue starts until the playlist ends."
+		return "Fallback playback reached its end time. Active cues continue playing and new cues wait until the playlist ends."
 	case v.Held && v.Reason == ReasonExecutor:
-		return "This player is running the show on fallback. No Cues start for it until the playlist ends."
+		return "FPP fallback playback is active. New cues wait until the playlist ends."
 	case v.Held && v.Reason == ReasonAwaitingAcknowledgement:
-		return "This player finished its fallback run and has not confirmed its current program. No Cues start for it until it does or you clear its fallback state."
+		return "Fallback playback ended, but the current program is unconfirmed. New cues wait for confirmation or a cleared fallback state."
 	case v.Held && v.Reason == ReasonCoordinatorStarting:
-		return "The coordinator just started and has not heard from this player's plugin. No Cues start for it until it reports, for up to 45 seconds."
+		return "Coordinator startup: FPP plugin report pending. New cues wait for the report, for up to 45 seconds."
 	case !v.PluginReporting:
-		return "This player's plugin has stopped reporting. Check the plugin on the FPP player."
+		return "FPP plugin reports are missing. Check the plugin on the FPP player."
 	}
 	return ""
 }
@@ -111,7 +111,7 @@ func (s *Service) upsert(ctx context.Context, res observation.ResourceRef, sig o
 func (s *Service) ForgetSignals(ctx context.Context, instanceUUID string, now time.Time) {
 	res := observation.ResourceRef{Kind: observation.ResourceFallbackProgram, ID: instanceUUID}
 	for _, sig := range []observation.SignalID{SignalPlayerState, SignalCoordinatorHolding, SignalPluginReporting, SignalAcknowledgementWaitSec} {
-		obs, err := observation.NotCollected(res, sig, "This player's stored fallback state was cleared. It shows again when the plugin next reports.",
+		obs, err := observation.NotCollected(res, sig, "Stored fallback state cleared. Status returns with the next plugin report.",
 			observation.WithSource(ObservationSource), observation.WithCollectedAt(now))
 		if err == nil {
 			err = s.st.UpsertObservation(ctx, obs)

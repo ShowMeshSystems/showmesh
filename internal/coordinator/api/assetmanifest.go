@@ -49,7 +49,7 @@ var _ AssetFetchFailureSource = (*assetsync.Service)(nil)
 // default to (unlike every interface-typed dependency in this package),
 // so both handlers check for nil explicitly and render "unknown" with
 // this reason, rather than reaching into a nil pointer.
-const unwiredAssetManifestReason = "this coordinator has no asset manifest data source wired in"
+const unwiredAssetManifestReason = "Coordinator asset inventory unavailable."
 
 // --- GET /assets/manifest ---
 

@@ -58,7 +58,7 @@ func (h *handlers) handleClaimBootstrap(w http.ResponseWriter, r *http.Request) 
 	name := strings.TrimSpace(req.Name)
 	deviceLabel := strings.TrimSpace(req.DeviceLabel)
 	if code == "" || name == "" || req.Password == "" {
-		writeProblem(w, h.logger, now, invalidParameterProblem("code, name, and password are all required and must be non-empty"))
+		writeProblem(w, h.logger, now, invalidParameterProblem("Bootstrap code, administrator name, and password are required."))
 		return
 	}
 
@@ -111,7 +111,7 @@ func (h *handlers) handleClaimBootstrap(w http.ResponseWriter, r *http.Request) 
 		// endpoint (unlike a human mistyping their own password) who needs
 		// the more specific answer.
 		h.auditAuthFailure(r, now, name, "bootstrap claim failed")
-		writeProblem(w, h.logger, now, unauthorizedProblem("invalid, already-used, or expired bootstrap code"))
+		writeProblem(w, h.logger, now, unauthorizedProblem("Bootstrap code invalid, already used, or expired."))
 		return
 	case err != nil:
 		h.writeInternalError(w, now, "claim bootstrap", err)

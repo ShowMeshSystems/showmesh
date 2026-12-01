@@ -32,7 +32,7 @@ func (e *Executor) dispatchAudioStep(ctx context.Context, run store.MacroRunReco
 		return stepResult{
 			outcome:       outcomeFailed,
 			outcomeState:  audioStateNotConfigured,
-			outcomeReason: "no audio action dispatcher is configured on this coordinator",
+			outcomeReason: "Audio action execution is not configured on this coordinator.",
 			resolvedAt:    ptrTime(e.now()),
 		}
 	}
@@ -66,7 +66,7 @@ func (e *Executor) dispatchAudioStep(ctx context.Context, run store.MacroRunReco
 		res = stepResult{
 			outcome:       outcomeFailed,
 			outcomeState:  audioStateInternalError,
-			outcomeReason: "The step was not sent because of a ShowMesh error. Run it again or do it by hand.",
+			outcomeReason: "ShowMesh could not send this step. Run it again or run it manually.",
 		}
 	} else if problem != nil {
 		res = stepResult{

@@ -187,7 +187,7 @@ var ErrCommitFailed = errors.New("store: commit failed")
 // transaction is holding this package's single connection (open()'s
 // db.SetMaxOpenConns(1)) for the closure's entire duration, so the ping
 // blocks until that deadline expires and Readiness reports
-// Ready: false with a Reason beginning "sqlite store is not reachable" —
+// Ready: false with a Reason beginning "SQLite health check failed" —
 // indistinguishable from the store actually being unreachable. That is an
 // ADR-011 falsehood in its own right (busy is not unreachable), not merely
 // a missing guard.

@@ -49,7 +49,7 @@ func TestNightBackgroundAudioReadiness_ShowAudioNodeWithoutSettingsFails(t *test
 	if !ok || setup.health != nightHealthFailed() {
 		t.Fatalf("node setup check = %+v (found %v), want failed; checks = %+v", setup, ok, checks)
 	}
-	if !containsAllSubstrings(setup.reason, movedAudioOldNode, "no audio settings", "show's audio nodes") {
+	if !containsAllSubstrings(setup.reason, movedAudioOldNode, "audio output not configured", "show's audio nodes") {
 		t.Fatalf("reason = %q, want it to name the node and point at the show's audio nodes", setup.reason)
 	}
 	items, ok := findNightCheck(checks, nightBackgroundAudioItemTargetsName)
@@ -136,7 +136,7 @@ func TestNightCatalogCurrent_TimecodeWithoutAudioFails(t *testing.T) {
 	if !ok || check.health != nightHealthFailed() {
 		t.Fatalf("check = %+v (found %v), want failed; checks = %+v", check, ok, checks)
 	}
-	if !containsAllSubstrings(check.reason, movedAudioNewNode, "timecode but no audio", "time-warp") {
+	if !containsAllSubstrings(check.reason, movedAudioNewNode, "timecode without audio", "time-warp") {
 		t.Fatalf("reason = %q, want the node, the cue, and the refusal", check.reason)
 	}
 }

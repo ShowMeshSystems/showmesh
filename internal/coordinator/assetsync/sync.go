@@ -396,7 +396,7 @@ func (s *Service) confirmOutstandingResyncCommands(nodeID string, reportedAt tim
 		s.logger.Warn("asset sync: failed to list outstanding resync commands to confirm", "node_id", nodeID, "error", err)
 		return
 	}
-	reason := fmt.Sprintf("a fresh inventory report was received at %s and the repair was requested against it", reportedAt.UTC().Format(time.RFC3339Nano))
+	reason := fmt.Sprintf("Asset repair requested using the inventory received at %s.", reportedAt.UTC().Format(time.RFC3339Nano))
 	for _, rec := range rows {
 		if rec.State != "dispatched" {
 			// Not this method's concern: a row still "pending" never had
