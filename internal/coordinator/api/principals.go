@@ -100,7 +100,7 @@ func (h *handlers) handleGetPrincipal(w http.ResponseWriter, r *http.Request) {
 
 	p, err := h.deps.Identity.GetPrincipal(r.Context(), id)
 	if errors.Is(err, store.ErrPrincipalNotFound) {
-		writeProblem(w, h.logger, now, resourceNotFoundProblem("no principal with id "+strconv.Quote(id)))
+		writeProblem(w, h.logger, now, resourceNotFoundProblem("Account not found: "+strconv.Quote(id)))
 		return
 	}
 	if err != nil {
@@ -127,7 +127,7 @@ func (h *handlers) handleCreatePrincipal(w http.ResponseWriter, r *http.Request)
 
 	name := strings.TrimSpace(req.Name)
 	if name == "" {
-		writeProblem(w, h.logger, now, invalidParameterProblem("name is required and must be non-empty"))
+		writeProblem(w, h.logger, now, invalidParameterProblem("Account name is required."))
 		return
 	}
 
@@ -170,7 +170,7 @@ func (h *handlers) handleCreatePrincipal(w http.ResponseWriter, r *http.Request)
 		case errors.Is(mutateErr, identity.ErrReservedPrincipal):
 			writeProblem(w, h.logger, now, invalidParameterProblem(mutateErr.Error()))
 		case errors.Is(mutateErr, store.ErrPrincipalNameTaken):
-			writeProblem(w, h.logger, now, invalidParameterProblem(fmt.Sprintf("a principal named %q already exists", name)))
+			writeProblem(w, h.logger, now, invalidParameterProblem(fmt.Sprintf("An account named %q already exists.", name)))
 		default:
 			h.writeInternalError(w, now, "create principal", mutateErr)
 		}
@@ -302,7 +302,7 @@ func (h *handlers) handleResetPrincipalPassword(w http.ResponseWriter, r *http.R
 		return
 	}
 	if req.Password == "" {
-		writeProblem(w, h.logger, now, invalidParameterProblem("password is required and must be non-empty"))
+		writeProblem(w, h.logger, now, invalidParameterProblem("Password is required."))
 		return
 	}
 
@@ -331,7 +331,7 @@ func (h *handlers) handleListPrincipalTokens(w http.ResponseWriter, r *http.Requ
 
 	if _, err := h.deps.Identity.GetPrincipal(r.Context(), id); err != nil {
 		if errors.Is(err, store.ErrPrincipalNotFound) {
-			writeProblem(w, h.logger, now, resourceNotFoundProblem("no principal with id "+strconv.Quote(id)))
+			writeProblem(w, h.logger, now, resourceNotFoundProblem("Account not found: "+strconv.Quote(id)))
 			return
 		}
 		h.writeInternalError(w, now, "get principal", err)
@@ -470,7 +470,7 @@ func (h *handlers) writePrincipalMutationError(w http.ResponseWriter, now time.T
 	case errors.Is(err, identity.ErrReservedPrincipal):
 		writeProblem(w, h.logger, now, invalidParameterProblem(err.Error()))
 	case errors.Is(err, store.ErrPrincipalNotFound):
-		writeProblem(w, h.logger, now, resourceNotFoundProblem("no principal with id "+strconv.Quote(id)))
+		writeProblem(w, h.logger, now, resourceNotFoundProblem("Account not found: "+strconv.Quote(id)))
 	default:
 		h.writeInternalError(w, now, "update principal", err)
 	}

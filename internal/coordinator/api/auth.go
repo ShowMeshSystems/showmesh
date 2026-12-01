@@ -431,7 +431,7 @@ func (h *handlers) readGuardAll(scopes []identity.Scope, next http.HandlerFunc) 
 		ac := authFromContext(r.Context())
 		if !ac.ok {
 			writeProblem(w, h.logger, now, unauthorizedProblem(
-				"Reading is closed to anonymous users. Sign in to continue."))
+				"Authentication required to read system state. Sign in to continue."))
 			return
 		}
 		for _, s := range scopes {

@@ -122,7 +122,7 @@ func nightBedRecoveryAppliedSinceLastConfirmedStart(steps []nightBackgroundAudio
 
 // nightBedFilesLandedOperatorReasonNote is the recovery apply's own
 // operator-facing note.
-const nightBedFilesLandedOperatorReasonNote = "This node now has every file the background audio needs, so it is being given it again."
+const nightBedFilesLandedOperatorReasonNote = "Background audio files are now available on this node. Retrying the audio setup."
 
 // nightBedRetryOnceFilesLandedForNode is
 // [handlers.nightAdvanceBackgroundAudioForNode]'s own late-file check.

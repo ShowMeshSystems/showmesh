@@ -116,7 +116,7 @@ func (h *handlers) nightCheckBackgroundAudioNodeSetup(ctx context.Context, now t
 	}
 	if problem != nil {
 		return nightReadinessCheck{name: name, health: nightHealthFailed(), reason: fmt.Sprintf(
-			"Node %s has no audio settings, so background audio sent to it plays nowhere. Set up the node's audio or change the show's audio nodes.", nodeID)}
+			"Node %s: audio output not configured. Configure Node routing or change the show's audio nodes.", nodeID)}
 	}
 	payload, verr := config.DecodeAudioNodePayload(rev.PayloadJSON)
 	if verr != nil {
@@ -128,7 +128,7 @@ func (h *handlers) nightCheckBackgroundAudioNodeSetup(ctx context.Context, now t
 	}
 	if evidence.Live && fppreconcile.GoneAudioRoutes(evidence.Capabilities)[payload.ProgramRoute] {
 		return nightReadinessCheck{name: name, health: nightHealthFailed(), reason: fmt.Sprintf(
-			"Node %s no longer finds its program interface %s, so background audio sent to it plays nowhere. Reconnect it or pick another route in Node routing.",
+			"Node %s: program interface %s is unavailable. Reconnect it or select another route in Node routing.",
 			nodeID, config.AudioNodeRouteInterface(payload.ProgramRoute))}
 	}
 	return nightReadinessCheck{name: name, health: nightHealthHealthy()}
@@ -147,7 +147,7 @@ func nightCheckBackgroundAudioItemTargets(ba *config.NightSessionBackgroundAudio
 			continue
 		}
 		reasons = append(reasons, fmt.Sprintf(
-			"Background audio item %s names node %s but plays on %s, because the show's audio nodes decide. Change the show's audio nodes or the item.",
+			"Background audio item %s names node %s, but the show's audio nodes route it to %s. Change the show's audio nodes or the item.",
 			item.ItemID, item.Asset.Target, nightNames(resolved)))
 	}
 	if len(reasons) > 0 {

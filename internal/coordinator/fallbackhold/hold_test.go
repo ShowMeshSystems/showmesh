@@ -392,7 +392,7 @@ func TestEveryHeldVerdictAndASilentPluginHaveAnOperatorMessage(t *testing.T) {
 		seen[msg] = name
 	}
 	quiet := Message(cases["fallback, plugin quiet"])
-	if !strings.HasPrefix(quiet, "This player's plugin has stopped reporting") || !strings.Contains(quiet, "clear its fallback state") {
+	if !strings.HasPrefix(quiet, "FPP plugin reports are missing") || !strings.Contains(quiet, "clear its fallback state") {
 		t.Errorf("a held player whose plugin went quiet reads %q, want the silence first and the way out", quiet)
 	}
 	if msg := Message(Verdict{Reported: true, PluginReporting: true}); msg != "" {

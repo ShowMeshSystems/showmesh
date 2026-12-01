@@ -254,7 +254,7 @@ func (h *handlers) handlePostRemoveNodeAsset(w http.ResponseWriter, r *http.Requ
 		}
 	}
 	if filename == "" {
-		writeProblem(w, h.logger, now, invalidParameterProblem("This node does not hold that file, so there is nothing to remove."))
+		writeProblem(w, h.logger, now, invalidParameterProblem("File not present on this node. Nothing was removed."))
 		return
 	}
 
@@ -264,7 +264,7 @@ func (h *handlers) handlePostRemoveNodeAsset(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if !active.Configured {
-		writeProblem(w, h.logger, now, invalidParameterProblem("no active show is configured; there is no Cue catalog to check this asset against"))
+		writeProblem(w, h.logger, now, invalidParameterProblem("No active show configured. Activate a show to check whether its cues use this asset."))
 		return
 	}
 	catalog, err := assetsync.ResolveCueCatalog(ctx, h.deps.AssetManifests, active, nodeID)
@@ -528,7 +528,7 @@ func assetInUseByCueProblem(nodeID, contentHash string, cueIDs []string) v1.Prob
 		Title:  "Asset removal refused: still referenced by a Cue",
 		Status: http.StatusConflict,
 		Detail: fmt.Sprintf(
-			"This file is used by cue %s on this node, so it cannot be removed. Change the cue first.",
+			"Asset removal refused: cue %s uses this file on the node. Change the cue first.",
 			strings.Join(cueIDs, ", ")),
 	}
 }

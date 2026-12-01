@@ -433,22 +433,22 @@ func ClassifyError(err error) string {
 			// left to the bare-status-code fallthrough below, so an
 			// operator-facing reason says something a person can act on
 			// instead of "http status 412".
-			return "Resolume's composition is locked or still loading. Wait a moment."
+			return "Resolume request refused: HTTP 412 (precondition failed)."
 		}
-		return fmt.Sprintf("Resolume answered with error %d. Check Resolume.", statusErr.StatusCode)
+		return fmt.Sprintf("Resolume request failed: HTTP %d.", statusErr.StatusCode)
 	}
 
 	var decodeErr *DecodeError
 	if errors.As(err, &decodeErr) {
-		return "Resolume sent an answer ShowMesh could not read. Check the Resolume version."
+		return "Resolume response could not be read."
 	}
 
 	if errors.Is(err, context.DeadlineExceeded) {
-		return "Resolume did not answer in time. Check that Resolume is running."
+		return "Resolume request timed out. Check the Resolume service and connection."
 	}
 	var netErr net.Error
 	if errors.As(err, &netErr) && netErr.Timeout() {
-		return "Resolume did not answer in time. Check that Resolume is running."
+		return "Resolume request timed out. Check the Resolume service and connection."
 	}
 
 	var dnsErr *net.DNSError
@@ -457,8 +457,8 @@ func ClassifyError(err error) string {
 	}
 
 	if errors.Is(err, syscall.ECONNREFUSED) {
-		return "Resolume refused the connection. Check that Resolume is running."
+		return "Connection to Resolume refused. Check the address and Resolume service."
 	}
 
-	return "Resolume could not be reached. Check that Resolume is running."
+	return "Resolume connection failed. Check the Resolume service and connection."
 }

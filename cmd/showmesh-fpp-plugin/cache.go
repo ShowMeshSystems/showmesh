@@ -122,11 +122,11 @@ func updateMacroCache(configDir string, macroID string, cfg showMacroConfigRespo
 func localPolicyStatement(configDir, macroID string, now time.Time) string {
 	c, err := loadMacroCache(configDir)
 	if err != nil {
-		return fmt.Sprintf("The local policy for macro %q is unknown because its cached definition could not be read.", macroID)
+		return fmt.Sprintf("Macro %q local policy unknown: cached definition could not be read.", macroID)
 	}
 	entry, ok := c.Macros[macroID]
 	if !ok || len(entry.Steps) == 0 {
-		return fmt.Sprintf("The local policy for macro %q is unknown because this host has not cached its definition yet.", macroID)
+		return fmt.Sprintf("Macro %q local policy unknown: no cached definition.", macroID)
 	}
 
 	name := entry.Label
@@ -136,7 +136,7 @@ func localPolicyStatement(configDir, macroID string, now time.Time) string {
 
 	var b strings.Builder
 	age := now.Sub(entry.CachedAt)
-	fmt.Fprintf(&b, "local policy for macro %q (%s), from a definition cached %s ago at revision %d:",
+	fmt.Fprintf(&b, "Macro %q (%s) local policy, cached %s ago at version %d:",
 		name, macroID, age.Round(time.Second), entry.MacroRevision)
 	// entry.Steps is already in the order the definition declared them,
 	// which the coordinator preserves on read.
@@ -152,12 +152,12 @@ func localPolicyStatement(configDir, macroID string, now time.Time) string {
 func localFallbackClassPlainText(class string) string {
 	switch class {
 	case "none":
-		return "nothing runs locally if the coordinator is unreachable"
+		return "No local execution when the coordinator is unreachable"
 	case "coordinator-required":
-		return "this step runs on the coordinator and cannot run locally"
+		return "Coordinator execution required"
 	case "silence":
-		return "the deliberate local behaviour is silence, not a handover"
+		return "Local fallback: silence"
 	default:
-		return fmt.Sprintf("local behaviour %q (unrecognized by this build)", class)
+		return fmt.Sprintf("Unrecognized local fallback %q", class)
 	}
 }

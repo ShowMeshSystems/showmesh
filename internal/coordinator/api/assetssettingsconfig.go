@@ -182,7 +182,7 @@ func decodeAssetsSettingsConfigPutBody(body io.Reader) (assetsSettingsPutFields,
 
 	if raw, present := top["maxUploadBytes"]; present {
 		if isJSONNull(raw) {
-			return assetsSettingsPutFields{}, errors.New(`"maxUploadBytes" must not be null; omit it to leave the stored value unchanged`)
+			return assetsSettingsPutFields{}, errors.New(`Field maxUploadBytes must not be null. Omit it to keep the stored value.`) //nolint:staticcheck // ST1005: displayed directly to operators.
 		}
 		var n int64
 		if err := json.Unmarshal(raw, &n); err != nil {
@@ -193,7 +193,7 @@ func decodeAssetsSettingsConfigPutBody(body io.Reader) (assetsSettingsPutFields,
 
 	if raw, present := top["syncIntervalSeconds"]; present {
 		if isJSONNull(raw) {
-			return assetsSettingsPutFields{}, errors.New(`"syncIntervalSeconds" must not be null; leave it out to keep the stored value`)
+			return assetsSettingsPutFields{}, errors.New(`Field syncIntervalSeconds must not be null. Omit it to keep the stored value.`) //nolint:staticcheck // ST1005: displayed directly to operators.
 		}
 		var n float64
 		if err := json.Unmarshal(raw, &n); err != nil {
@@ -204,7 +204,7 @@ func decodeAssetsSettingsConfigPutBody(body io.Reader) (assetsSettingsPutFields,
 
 	if raw, present := top["inventoryIntervalSeconds"]; present {
 		if isJSONNull(raw) {
-			return assetsSettingsPutFields{}, errors.New(`"inventoryIntervalSeconds" must not be null; leave it out to keep the stored value`)
+			return assetsSettingsPutFields{}, errors.New(`Field inventoryIntervalSeconds must not be null. Omit it to keep the stored value.`) //nolint:staticcheck // ST1005: displayed directly to operators.
 		}
 		var n float64
 		if err := json.Unmarshal(raw, &n); err != nil {

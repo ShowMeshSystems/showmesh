@@ -126,7 +126,7 @@ func nodeObservations(nodeID string, rep report) []observation.Observation {
 	} else {
 		reason := p.FrequencyPPMReason
 		if reason == "" {
-			reason = "no frequency adjustment is available for this node's clock"
+			reason = "Clock frequency adjustment unavailable for this node."
 		}
 		obs = append(obs, notCollected(res, SignalFrequencyPPM, source, reason, rep.receivedAt))
 	}

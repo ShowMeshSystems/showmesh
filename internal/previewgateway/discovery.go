@@ -37,10 +37,10 @@ type SourceProvider interface {
 const (
 	avahiSocket     = "/run/avahi-daemon/socket"
 	avahiWatchEvery = 5 * time.Second
-	msgRestarting   = "NDI discovery stopped. The gateway is restarting it."
-	msgNoAvahi      = "NDI discovery is not running because the Avahi service stopped. Restart the gateway container."
-	msgNoNDIRuntime = "NDI is not available on this host. Mount the NDI runtime and restart the gateway."
-	msgStarting     = "NDI discovery is starting. Wait a few seconds."
+	msgRestarting   = "NDI discovery stopped. Automatic restart pending."
+	msgNoAvahi      = "NDI discovery unavailable: Avahi service stopped. Restart the gateway container."
+	msgNoNDIRuntime = "NDI runtime unavailable. Mount the runtime and restart the gateway."
+	msgStarting     = "NDI discovery starting."
 	msgCannotStart  = "NDI discovery cannot start. Check the NDI runtime and the gateway log."
 	ndiRuntimeDir   = "/opt/ndi"
 )
@@ -216,7 +216,7 @@ func (d *Discovery) Loop(ctx context.Context) {
 				restartWarned = false
 			}
 			if !restartWarned {
-				d.Log.Warn("NDI discovery stopped. The gateway is restarting it.", "error", err)
+				d.Log.Warn("NDI discovery stopped. Automatic restart pending.", "error", err)
 				restartWarned = true
 			}
 			sleep(ctx, retryDelay)

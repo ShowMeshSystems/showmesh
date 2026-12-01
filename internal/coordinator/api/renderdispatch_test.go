@@ -2418,7 +2418,7 @@ func TestRenderSurfaceBlackoutReportsUnconfirmedPromptlyWhenNodeDoesNotAnswer(t 
 	if outcome.Outcome != "unconfirmed" {
 		t.Fatalf("outcome = %q, want unconfirmed", outcome.Outcome)
 	}
-	if !strings.Contains(outcome.OutcomeReason, "did not respond") {
+	if !strings.Contains(outcome.OutcomeReason, "no response arrived") {
 		t.Fatalf("outcomeReason = %q, want a plain sentence naming the node's non-response", outcome.OutcomeReason)
 	}
 	if elapsed >= renderCommandConfirmDeadline {

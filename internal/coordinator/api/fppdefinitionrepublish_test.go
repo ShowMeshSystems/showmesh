@@ -400,7 +400,7 @@ func TestFPPDefinitionRepublishAuditsAcceptanceRatherThanAnImport(t *testing.T) 
 	if dispatch.IdempotencyKey != "req-1" || dispatch.Target != "bench-fpp" {
 		t.Errorf("dispatch entry = %+v, want it to record the requestId and the instance", dispatch)
 	}
-	if !strings.Contains(outcome.OutcomeReason, "agreed to resend") || !strings.Contains(outcome.OutcomeReason, "owed, not done") {
+	if !strings.Contains(outcome.OutcomeReason, "FPP resend accepted") || !strings.Contains(outcome.OutcomeReason, "Definition delivery not yet confirmed") {
 		t.Errorf("outcome reason = %q, want it to say the plugin agreed to resend and the sweep is owed rather than done", outcome.OutcomeReason)
 	}
 	if dispatch.CommandID == "" || dispatch.CommandID != outcome.CommandID {

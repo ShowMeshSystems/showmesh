@@ -200,7 +200,7 @@ func decodeShowAudioNodes(top map[string]json.RawMessage, audioNodeExists func(s
 		if seen[id] {
 			return nil, &ValidationError{
 				Code: ValidationCodeInstanceIDDuplicate, Field: field,
-				Detail: fmt.Sprintf("%s repeats audio node id %q; list each node once", field, id),
+				Detail: fmt.Sprintf("%s contains duplicate audio node ID %q. List each node once.", field, id),
 			}
 		}
 		seen[id] = true
@@ -234,7 +234,7 @@ func decodeShowInstanceSelection(top map[string]json.RawMessage, key string) (*[
 		if seen[id] {
 			return nil, &ValidationError{
 				Code: ValidationCodeInstanceIDDuplicate, Field: field,
-				Detail: fmt.Sprintf("%s repeats instance id %q; list each instance once", field, id),
+				Detail: fmt.Sprintf("%s contains duplicate instance ID %q. List each instance once.", field, id),
 			}
 		}
 		seen[id] = true

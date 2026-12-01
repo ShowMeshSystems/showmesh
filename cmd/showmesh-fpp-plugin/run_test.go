@@ -466,7 +466,7 @@ func TestCmdRunRefusedStatesCachedPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(rec.Message, "revision 7") || !strings.Contains(rec.Message, "silence") {
+	if !strings.Contains(rec.Message, "version 7") || !strings.Contains(rec.Message, "silence") {
 		t.Errorf("message %q should state the cached policy (revision 7, silence step)", rec.Message)
 	}
 	if !strings.Contains(rec.Message, "Blackout Sequence") {
@@ -498,7 +498,7 @@ func TestCmdRunRejectedIsNotReportedAsCredentialProblem(t *testing.T) {
 	if rec.Class != classRejected {
 		t.Errorf("class = %q, want %q", rec.Class, classRejected)
 	}
-	if !strings.Contains(rec.Message, "NOT a credential problem") {
+	if !strings.Contains(rec.Message, "not the credentials") {
 		t.Errorf("message %q must explicitly say this is not a credential problem, so a 404 does not send the operator to rotate a token", rec.Message)
 	}
 }

@@ -141,7 +141,7 @@ func (t *Tracker) Last() (Status, time.Time, bool) {
 // StateAcquiring, matching "failed then acquiring".
 func (t *Tracker) transitionFailed(reason string) {
 	if reason == "" {
-		reason = "provider reports this node's clock source is unreachable"
+		reason = "Clock source unreachable."
 	}
 	t.state = StateFailed
 	t.reason = reason
@@ -190,26 +190,26 @@ func (t *Tracker) transitionLocked(raw RawStatus, now time.Time) {
 func (t *Tracker) transitionUnlocked(raw RawStatus, now time.Time) {
 	reason := raw.Reason
 	if reason == "" {
-		reason = "provider reports this node's clock is not currently locked"
+		reason = "Clock not locked."
 	}
 
 	switch t.state {
 	case StateLocked:
 		t.state = StateHoldover
-		t.reason = "lock lost; holding over on the last known-good clock"
+		t.reason = "Clock lock lost. Using holdover from the last synchronized clock."
 		t.holdoverSince = now
 		t.holdoverSinceKnown = true
 	case StateHoldover:
 		if now.Sub(t.holdoverSince) > t.cfg.HoldoverLimit {
 			t.state = StateUnsynchronized
-			t.reason = fmt.Sprintf("holdover exceeded its %s limit with no recovery", t.cfg.HoldoverLimit)
+			t.reason = fmt.Sprintf("Clock holdover exceeded the %s limit without recovery.", t.cfg.HoldoverLimit)
 			t.holdoverSinceKnown = false
 			t.lockedSinceKnown = false
 		}
 		// else: still within the holdover window, stay in StateHoldover.
 	case StateFailed:
 		t.state = StateAcquiring
-		t.reason = "recovered from failed; not yet locked"
+		t.reason = "Clock source reachable. Synchronization pending."
 	default: // StateAcquiring, StateUnsynchronized
 		t.state = StateAcquiring
 		t.reason = reason

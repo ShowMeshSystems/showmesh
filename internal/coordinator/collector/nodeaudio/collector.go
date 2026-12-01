@@ -30,7 +30,7 @@ const (
 // false with no reason of its own: an agent built before the alignment*
 // fields existed, which omits the whole block rather than explaining its
 // absence.
-const alignmentAbsentFallbackReason = "this node's agent build does not report program-to-LTC alignment"
+const alignmentAbsentFallbackReason = "This agent build does not report program-to-LTC alignment."
 
 // timelineAbsentReason states why a timeline signal carries no value.
 // The node's own [mqttproto.AudioPayload.TimelineReason] is preferred
@@ -42,9 +42,9 @@ func timelineAbsentReason(p mqttproto.AudioPayload, scheduled bool) string {
 		return p.TimelineReason
 	}
 	if !scheduled {
-		return "this node is running no session against a scheduled start instant"
+		return "No session has a scheduled start time."
 	}
-	return "this node could not read both its media clock and its sink clock on this report tick"
+	return "Media and sink clocks could not both be read for this report."
 }
 
 var timelineSignals = []observation.SignalID{
@@ -177,7 +177,7 @@ func alignmentStateObservation(ctx context.Context, nodeID string, p mqttproto.A
 // shipped default (config.AudioSettingsDefaultPayload).
 func lookupDriftIgnoreThresholdMs(ctx context.Context, clockSrc LocalClockSource) (thresholdMs int, reason string) {
 	if clockSrc == nil {
-		return 0, "no configuration source wired into this coordinator"
+		return 0, "Audio configuration unavailable on this coordinator."
 	}
 	obj, err := clockSrc.GetConfigObject(ctx, config.AudioSettingsConfigKind, config.AudioSettingsConfigObjectID)
 	switch {
@@ -571,7 +571,7 @@ func engineGlitchObservations(nodeID string, p mqttproto.AudioPayload, observedA
 	res := observation.ResourceRef{Kind: observation.ResourceNode, ID: nodeID}
 	source := SourceFor(nodeID)
 	if !p.EngineGlitchCountsKnown {
-		reason := "this node's audio engine does not report glitch counts"
+		reason := "This node's audio engine does not report glitch counts."
 		return []observation.Observation{
 			notCollected(res, SignalEngineStartedAt, source, reason, rep.receivedAt),
 			notCollected(res, SignalEngineWarningsStream, source, reason, rep.receivedAt),
@@ -607,7 +607,7 @@ func engineBackendObservations(nodeID string, p mqttproto.AudioPayload, observed
 	res := observation.ResourceRef{Kind: observation.ResourceNode, ID: nodeID}
 	source := SourceFor(nodeID)
 	if p.EngineSinkBackend == "" {
-		reason := "this node's report did not include an engine sink backend"
+		reason := "Node report does not identify the audio output backend."
 		return []observation.Observation{
 			notCollected(res, SignalEngineSinkBackend, source, reason, rep.receivedAt),
 			notCollected(res, SignalEngineSinkTarget, source, reason, rep.receivedAt),
@@ -787,7 +787,7 @@ func oneSessionObservations(nodeID string, sess mqttproto.AudioSessionReport, re
 	} else {
 		gapReason := sess.ItemGapReason
 		if gapReason == "" {
-			gapReason = "node reported no gap measurement and no reason"
+			gapReason = "Node report includes no gap measurement or reason."
 		}
 		obs = append(obs,
 			notCollected(res, SignalSessionItemGapMs, source, gapReason, rep.receivedAt),
@@ -825,7 +825,7 @@ func oneSessionObservations(nodeID string, sess mqttproto.AudioSessionReport, re
 			obs = append(obs, notApplicable(res, sig, source, reason, sessionAt, rep))
 		}
 	} else {
-		reason := "this session has not started, or this node's build does not report how it started"
+		reason := "Session not started, or this agent build does not report its start method."
 		obs = append(obs,
 			notCollected(res, SignalSessionStartTrigger, source, reason, rep.receivedAt),
 			notCollected(res, SignalSessionTriggerSequenceFilename, source, reason, rep.receivedAt),
@@ -855,9 +855,9 @@ var defaultCeilingReason = fmt.Sprintf("No ceiling is set for this session. The 
 func sessionStateReason(state string) string {
 	switch state {
 	case "playing", "paused":
-		return "reported by the session. Not confirmed at the audio output."
+		return "Reported by the session. Audio output not confirmed."
 	default:
-		return "no playback claim is in effect in this state"
+		return "No playback claim in this state."
 	}
 }
 
@@ -971,25 +971,25 @@ func SourceForSession(nodeID, sessionID string) string {
 // this node, or a store/decode failure.
 func lookupLocalClock(ctx context.Context, src LocalClockSource, nodeID string) (local, localSource string, declaredAt time.Time, reason string) {
 	if src == nil {
-		return "", "", time.Time{}, "no configuration source wired into this coordinator"
+		return "", "", time.Time{}, "Audio configuration unavailable on this coordinator."
 	}
 	obj, err := src.GetConfigObject(ctx, config.AudioNodeConfigKind, nodeID)
 	switch {
 	case errors.Is(err, store.ErrConfigObjectNotFound):
-		return "", "", time.Time{}, "no audio.node configuration has been activated for this node"
+		return "", "", time.Time{}, "Audio output not configured for this node."
 	case err != nil:
-		return "", "", time.Time{}, fmt.Sprintf("failed to read audio.node configuration: %v", err)
+		return "", "", time.Time{}, fmt.Sprintf("Audio output configuration could not be read: %v", err)
 	case obj.CurrentRevision == 0:
-		return "", "", time.Time{}, "no audio.node configuration has been activated for this node"
+		return "", "", time.Time{}, "Audio output not configured for this node."
 	}
 
 	rev, err := src.GetConfigRevision(ctx, config.AudioNodeConfigKind, nodeID, obj.CurrentRevision)
 	if err != nil {
-		return "", "", time.Time{}, fmt.Sprintf("failed to read active audio.node configuration: %v", err)
+		return "", "", time.Time{}, fmt.Sprintf("Active audio output configuration could not be read: %v", err)
 	}
 	var payload config.AudioNodePayload
 	if err := json.Unmarshal([]byte(rev.PayloadJSON), &payload); err != nil {
-		return "", "", time.Time{}, fmt.Sprintf("stored audio.node configuration payload is malformed: %v", err)
+		return "", "", time.Time{}, fmt.Sprintf("Stored audio output configuration is invalid: %v", err)
 	}
 	local, localSource = config.AudioNodeLocalClock(payload)
 	return local, localSource, rev.CreatedAt, ""

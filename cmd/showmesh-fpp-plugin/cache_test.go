@@ -28,7 +28,7 @@ func fixtureMacroConfig(revision int, label string, steps ...configShowMacroStep
 // it. See TestLocalPolicyStatementNoCache's own doc comment for the
 // mutation this was run against to confirm that.
 func wantNoCacheStatement(macroID string) string {
-	return fmt.Sprintf("The local policy for macro %q is unknown because this host has not cached its definition yet.", macroID)
+	return fmt.Sprintf("Macro %q local policy unknown: no cached definition.", macroID)
 }
 
 // TestLocalPolicyStatementNoCache asserts EXACT equality against the
@@ -42,7 +42,7 @@ func wantNoCacheStatement(macroID string) string {
 // prose, not an enum value) and does not contain the word "unknown"
 // either. Verified by hand: temporarily replacing this function's
 // `return fmt.Sprintf(...)` in cache.go with
-// `return "nothing runs locally if the coordinator is unreachable"` and
+// `return "No local execution when the coordinator is unreachable"` and
 // rerunning this test turns it from passing to failing — confirmed, then
 // reverted.
 func TestLocalPolicyStatementNoCache(t *testing.T) {
@@ -87,16 +87,16 @@ func TestUpdateMacroCacheThenLocalPolicyStatement(t *testing.T) {
 	if !strings.Contains(got, "projectors-on") {
 		t.Errorf("statement does not name the macro id: %q", got)
 	}
-	if !strings.Contains(got, "revision 4") {
+	if !strings.Contains(got, "version 4") {
 		t.Errorf("statement does not name the cached revision: %q", got)
 	}
-	if !strings.Contains(got, `"projectors"`) || !strings.Contains(got, "cannot run locally") {
+	if !strings.Contains(got, `"projectors"`) || !strings.Contains(got, "Coordinator execution required") {
 		t.Errorf("statement does not describe the coordinator-required step: %q", got)
 	}
 	if !strings.Contains(got, "projector control runs on the coordinator") {
 		t.Errorf("statement does not carry the DEFINITION'S OWN reason text for the coordinator-required step: %q", got)
 	}
-	if !strings.Contains(got, `"start"`) || !strings.Contains(got, "nothing runs locally") {
+	if !strings.Contains(got, `"start"`) || !strings.Contains(got, "No local execution") {
 		t.Errorf("statement does not describe the none-fallback step: %q", got)
 	}
 	if !strings.Contains(got, "no local delivery path exists for this step") {

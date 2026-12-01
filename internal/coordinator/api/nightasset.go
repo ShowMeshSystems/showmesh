@@ -90,9 +90,9 @@ func nightResolveFSEQDuration(ctx context.Context, deps Dependencies, lister nig
 	case frameCount == 0 && stepTimeMS == 0:
 		return nightAssetFSEQDurationResult{Reason: "The resting sequence file has no frames and no frame rate. Export it again.", Filename: rec.RuntimeFilename}
 	case frameCount == 0:
-		return nightAssetFSEQDurationResult{Reason: "The resting sequence file has no frames, so it has no length. Export it again.", Filename: rec.RuntimeFilename}
+		return nightAssetFSEQDurationResult{Reason: "Resting sequence duration unavailable: the file has no frames. Export it again.", Filename: rec.RuntimeFilename}
 	case stepTimeMS == 0:
-		return nightAssetFSEQDurationResult{Reason: "The resting sequence file has no frame rate, so it has no length. Export it again.", Filename: rec.RuntimeFilename}
+		return nightAssetFSEQDurationResult{Reason: "Resting sequence duration unavailable: the file has no frame rate. Export it again.", Filename: rec.RuntimeFilename}
 	}
 	durationMS := int64(frameCount) * int64(stepTimeMS)
 	return nightAssetFSEQDurationResult{DurationMS: durationMS, Filename: rec.RuntimeFilename}
@@ -185,7 +185,7 @@ func nightCheckRestingPlaylistShape(ctx context.Context, endpoint, namePrefix, p
 	}
 	switch {
 	case singleItem && len(def.MainPlaylist) != 1:
-		return nightReadinessCheck{name: name, health: nightHealthFailed(), reason: fmt.Sprintf("Playlist %s must hold exactly one sequence, and it holds %d. Edit the playlist in FPP.", playlistName, len(def.MainPlaylist))}
+		return nightReadinessCheck{name: name, health: nightHealthFailed(), reason: fmt.Sprintf("Playlist %s contains %d items, but exactly one sequence is required. Edit the playlist in FPP.", playlistName, len(def.MainPlaylist))}
 	case len(def.MainPlaylist) == 0:
 		return nightReadinessCheck{name: name, health: nightHealthFailed(), reason: fmt.Sprintf(nightPlaylistEmptyReason, playlistName)}
 	}

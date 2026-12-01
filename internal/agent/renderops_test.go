@@ -207,7 +207,7 @@ func TestHandleMessageRenderSurfaceApplyRefusesIncompleteGeometry(t *testing.T) 
 			}
 			// The operator reads one plain line. The specific field this
 			// subtest leaves out is pinned in the node's log instead.
-			if result.Reason != "This node could not change what the surface shows. Check this node's log." {
+			if result.Reason != "The node could not update the render surface. Check this node's log." {
 				t.Fatalf("Reason = %q for %s, want the plain operator line", result.Reason, tc.name)
 			}
 			if !strings.Contains(logged.String(), tc.wantReasonSubstr) {

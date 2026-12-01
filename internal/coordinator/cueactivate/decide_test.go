@@ -1172,7 +1172,7 @@ func TestDecideEvidenceBrokenOutranksResolvedOutcome(t *testing.T) {
 	if act.CueID != "cue-1" || act.Show != "show-1" {
 		t.Errorf("EvidenceBroken[node-1] = %+v, want the Cue actually resolved before evidence broke (cue-1/show-1)", act)
 	}
-	if !strings.Contains(dec.Reason, "sequence-regression") {
+	if !strings.Contains(dec.Reason, "sequence regression") {
 		t.Errorf("Reason = %q, want it to name the sequence-regression discontinuity", dec.Reason)
 	}
 }

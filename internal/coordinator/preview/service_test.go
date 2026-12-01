@@ -280,7 +280,7 @@ func TestUnreachableGatewayKeepsCameraTilesAndSaysWhatToDo(t *testing.T) {
 	svc.Reconcile(context.Background())
 
 	ov, _ := svc.Overview(context.Background())
-	if ov.Gateway.State != GatewayUnreachable || !strings.Contains(ov.Gateway.Message, "cannot be reached") {
+	if ov.Gateway.State != GatewayUnreachable || !strings.Contains(ov.Gateway.Message, "Preview gateway unavailable") {
 		t.Fatalf("gateway = %+v", ov.Gateway)
 	}
 	cam := tileByKey(t, ov, "camera:driveway")
@@ -288,7 +288,7 @@ func TestUnreachableGatewayKeepsCameraTilesAndSaysWhatToDo(t *testing.T) {
 	if cam.State != TileError || ndi.State != TileError || cam.Message == "" {
 		t.Fatalf("tiles = %+v / %+v", cam, ndi)
 	}
-	if _, err := svc.Snapshot(context.Background(), "camera:driveway"); err == nil || !strings.Contains(err.Error(), "cannot be reached") {
+	if _, err := svc.Snapshot(context.Background(), "camera:driveway"); err == nil || !strings.Contains(err.Error(), "Preview gateway unavailable") {
 		t.Fatalf("snapshot err = %v", err)
 	}
 }

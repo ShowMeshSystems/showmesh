@@ -133,8 +133,8 @@ func audioNodeCapabilitySet(ctx context.Context, nodes NodeLister, now time.Time
 		if nv.Liveness != inventory.LivenessOnline {
 			return audioNodeCapabilityEvidence{
 				Capabilities: nv.Hello.Capabilities,
-				NotLiveReason: fmt.Sprintf("this coordinator cannot currently confirm this audio.node is online (liveness %q: %s), so its retained capability advertisement cannot be trusted as current",
-					nv.Liveness, nv.LivenessReason),
+				NotLiveReason: fmt.Sprintf("Audio node %s is not confirmed online (%s): %s",
+					nodeID, nv.Liveness, nv.LivenessReason),
 			}, nil
 		}
 		return audioNodeCapabilityEvidence{Capabilities: nv.Hello.Capabilities, Live: true}, nil

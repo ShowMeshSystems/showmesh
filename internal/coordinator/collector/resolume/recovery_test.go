@@ -350,7 +350,7 @@ func TestGateRefusesWhenSurveyPredatesReturn(t *testing.T) {
 func TestGateRefusesOnIdentityNotTrue(t *testing.T) {
 	t.Run("false", func(t *testing.T) {
 		got := describeIdentityGateRefusal(SurveySnapshot{Identity: IdentityFalse})
-		if !strings.Contains(got, "wrong composition") {
+		if !strings.Contains(got, "does not match the uploaded composition") {
 			t.Errorf("describeIdentityGateRefusal(False) = %q, want it to name the wrong composition", got)
 		}
 	})
@@ -1131,7 +1131,7 @@ func TestRestoreDistinguishesUnreadableFromDifferentClip(t *testing.T) {
 	if strings.Contains(layerOne.Reason, "different clip") {
 		t.Errorf("layer one Reason = %q, must not claim a different clip is playing when the field was merely absent", layerOne.Reason)
 	}
-	if !strings.Contains(layerOne.Reason, "absent") {
+	if !strings.Contains(layerOne.Reason, "did not report") {
 		t.Errorf("layer one Reason = %q, want it to say the field was absent", layerOne.Reason)
 	}
 }
@@ -1221,7 +1221,7 @@ func TestRestoreSkipReasonsCoverAllFiveSectionSixRules(t *testing.T) {
 
 		report := recovery.RunManualRestore(context.Background())
 		layer := findRestoreLayer(t, report, "Whole House 1")
-		if layer.Result != RestoreResultSkipped || !strings.Contains(layer.Reason, "ever been established") {
+		if layer.Result != RestoreResultSkipped || !strings.Contains(layer.Reason, "No recovery state recorded") {
 			t.Fatalf("layer = %+v, want skipped naming the unknown rule", layer)
 		}
 	})
@@ -1254,7 +1254,7 @@ func TestRestoreSkipReasonsCoverAllFiveSectionSixRules(t *testing.T) {
 		f.arena.decks[testDeckOne].selected = false
 		report := f.recovery.RunManualRestore(context.Background())
 		layer := findRestoreLayer(t, report, "Whole House 1")
-		if layer.Result != RestoreResultSkipped || !strings.Contains(layer.Reason, "never selects a deck") {
+		if layer.Result != RestoreResultSkipped || !strings.Contains(layer.Reason, "deck unchanged") {
 			t.Fatalf("layer = %+v, want skipped naming the restore's own deck rule", layer)
 		}
 	})

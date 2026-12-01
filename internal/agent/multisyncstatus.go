@@ -32,7 +32,7 @@ type multiSyncStatus struct {
 // yet" — the same zero-time-as-unknown sentinel this codebase already uses
 // elsewhere (e.g. renderops.go's awaitAndReport).
 func newMultiSyncStatus() *multiSyncStatus {
-	return &multiSyncStatus{reason: "multisync listener has not attempted to bind yet"}
+	return &multiSyncStatus{reason: "MultiSync listener startup pending."}
 }
 
 // set records the listener's current outcome, stamping observedAt from the

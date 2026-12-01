@@ -412,7 +412,7 @@ func TestManagedProviderFallsBackToSoftwareTimestampingOnEarlyExit(t *testing.T)
 	if !mt.Valid {
 		t.Fatalf("Now() invalid after falling back to software: %s", mt.Reason)
 	}
-	if !strings.Contains(mt.Reason, "software timestamping") {
+	if !strings.Contains(mt.Reason, "Software timestamping") {
 		t.Errorf("Now() reason does not name software timestamping: %q", mt.Reason)
 	}
 

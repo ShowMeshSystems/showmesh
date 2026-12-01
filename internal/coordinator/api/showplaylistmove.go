@@ -226,13 +226,13 @@ func mapPlaylistMoveEntry(e config.PlaylistMoveEntry) v1.ShowPlaylistMoveEntry {
 	var sentences []string
 	switch {
 	case e.Outcome == config.PlaylistMoveDropped && e.MatchedBy == config.PlaylistMoveByPosition && e.PositionTaken:
-		sentences = append(sentences, fmt.Sprintf("%s now belongs to a sequence that kept its own cue. This cue will be removed from this playlist.", capitalize(moveSlotText(e.From, false))))
+		sentences = append(sentences, fmt.Sprintf("%s already has a cue for its current sequence. This cue will be removed from the playlist.", capitalize(moveSlotText(e.From, false))))
 	case e.Outcome == config.PlaylistMoveDropped && e.MatchedBy == config.PlaylistMoveByPosition:
-		sentences = append(sentences, fmt.Sprintf("FPP's playlist has no entry at %s any more. This cue will be removed from this playlist.", moveSlotText(e.From, true)))
+		sentences = append(sentences, fmt.Sprintf("FPP playlist has no entry at %s. This cue will be removed from the playlist.", moveSlotText(e.From, true)))
 	case e.Outcome == config.PlaylistMoveDropped && e.MatchedBy == config.PlaylistMoveByPreviousSequence && e.DuplicateFilename:
 		sentences = append(sentences, fmt.Sprintf("This cue has no saved sequence name and its position held %s, which appears more than once. It will be removed from this playlist.", e.PreviousSequence))
 	case e.Outcome == config.PlaylistMoveDropped && e.MatchedBy == config.PlaylistMoveByPreviousSequence:
-		sentences = append(sentences, fmt.Sprintf("No sequence name was saved for this cue. Its position held %s, which is no longer in FPP's playlist. This cue will be removed from this playlist.", e.PreviousSequence))
+		sentences = append(sentences, fmt.Sprintf("No saved sequence name for this cue, and its previous sequence %s is absent from FPP's playlist. This cue will be removed from the playlist.", e.PreviousSequence))
 	case e.Outcome == config.PlaylistMoveDropped && e.DuplicateFilename:
 		sentences = append(sentences, "This sequence appears more than once, and FPP's playlist has fewer copies than before. This cue will be removed from this playlist.")
 	case e.Outcome == config.PlaylistMoveDropped:
@@ -282,9 +282,9 @@ func mapPlaylistMoveNewEntry(e config.PlaylistMoveNewEntry) v1.ShowPlaylistMoveN
 	if name == "" {
 		name = e.MediaName
 	}
-	text := fmt.Sprintf("New at %s in FPP's playlist. It has no cue yet; give it one after you confirm.", moveSlotText(e.Slot, false))
+	text := fmt.Sprintf("New FPP entry at %s has no cue. Assign one after confirming the move.", moveSlotText(e.Slot, false))
 	if e.DuplicateFilename {
-		text = fmt.Sprintf("New at %s in FPP's playlist, and this sequence appears more than once. It has no cue yet; give it one after you confirm.", moveSlotText(e.Slot, false))
+		text = fmt.Sprintf("New FPP entry at %s repeats a sequence and has no cue. Assign one after confirming the move.", moveSlotText(e.Slot, false))
 	}
 	return v1.ShowPlaylistMoveNewEntry{Section: e.Slot.Section, Position: e.Slot.Position, Name: name, DuplicateFilename: e.DuplicateFilename, Summary: text}
 }

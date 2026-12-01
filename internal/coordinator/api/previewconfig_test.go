@@ -416,7 +416,7 @@ func TestOpenAPIPreviewResponsesMatchRealResponses(t *testing.T) {
 		Gateway: preview.GatewayStatus{State: preview.GatewayReachable, ObservedAt: testNow},
 		Tiles: []preview.Tile{
 			{Key: "ndi:NODE-01 (matrix-main)", Kind: "ndi", Label: "node-01 · matrix-main", NodeID: "node-01", SurfaceID: "matrix-main", State: "idle", ObservedAt: testNow},
-			{Key: "camera:driveway", Kind: "camera", Label: "Driveway", CameraID: "driveway", State: "error", Message: "The camera did not answer. Check its address and that it is on.", ObservedAt: testNow},
+			{Key: "camera:driveway", Kind: "camera", Label: "Driveway", CameraID: "driveway", State: "error", Message: "Camera did not respond. Check its address and power.", ObservedAt: testNow},
 		},
 	}}
 	api, _, admin, _ := previewTestAPI(t, svc)
@@ -527,7 +527,7 @@ func TestPreviewCameraRevisionsOfAnUnknownIdIsAnEmptyListLikeOtherKinds(t *testi
 func TestPreviewsReportsAConnectingGateway(t *testing.T) {
 	c := newOpenAPICompiler(t)
 	svc := &fakePreviewService{overview: preview.Overview{
-		Gateway: preview.GatewayStatus{State: preview.GatewayConnecting, Message: "The preview gateway has not answered yet. Wait a few seconds and reload.", ObservedAt: testNow},
+		Gateway: preview.GatewayStatus{State: preview.GatewayConnecting, Message: "Preview gateway response pending.", ObservedAt: testNow},
 		Tiles:   []preview.Tile{},
 	}}
 	api, _, admin, _ := previewTestAPI(t, svc)

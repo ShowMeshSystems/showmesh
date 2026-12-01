@@ -94,7 +94,7 @@ func TestNightBedFileRetry_ReAppliesOnceTheFileLands(t *testing.T) {
 		switch {
 		case row.Step.Kind == nightBGStepApply && row.Step.Recovery:
 			sawFilesApply = true
-			if !strings.Contains(row.Row.OutcomeReason, "now has every file") {
+			if !strings.Contains(row.Row.OutcomeReason, "files are now available") {
 				t.Errorf("recovery apply reason = %q, want it to say the speaker now has every file it needs", row.Row.OutcomeReason)
 			}
 		case row.Step.Kind == nightBGStepGain:

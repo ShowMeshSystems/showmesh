@@ -157,7 +157,7 @@ func evidenceReason(o observation.Observation, state observation.State, now time
 	}
 	switch state {
 	case observation.StateUnknownAge:
-		return "The time of this reading is unknown."
+		return "Reading timestamp unavailable."
 	case observation.StateStale:
 		// Deliberately NOT a computed age (contract section 6.2 forbids a
 		// precomputed age anywhere in a payload, in as many words). This
@@ -179,7 +179,7 @@ func evidenceReason(o observation.Observation, state observation.State, now time
 		// See fppInstanceDiffProjection in stream.go for the other half of
 		// this same fix (masking observedAt/source churn for
 		// otherwise-unchanged current-state evidence).
-		return fmt.Sprintf("This value was not refreshed within %s. Wait for the next report.", o.ValidFor)
+		return fmt.Sprintf("No new reading within %s.", o.ValidFor)
 	default:
 		// Unreachable: StateNotCollected/StateCollectionFailed/StateUnsupported
 		// are exactly the absence states Validate requires a non-empty Reason
@@ -187,7 +187,7 @@ func evidenceReason(o observation.Observation, state observation.State, now time
 		// Kept as an honest fallback, not a panic, in case a hand-built
 		// Observation skipped Validate — see that method's own defensive
 		// branches for the same posture.
-		return "There is no current value."
+		return "No current reading."
 	}
 }
 

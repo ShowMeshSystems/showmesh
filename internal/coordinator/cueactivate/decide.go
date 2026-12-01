@@ -275,7 +275,7 @@ func Decide(ctx context.Context, st *store.Store, result fppreconcile.Result, ob
 	if !found {
 		return withFollowStop(Decision{
 			State:  StateUnbound,
-			Reason: "no fpp-runner show.playlist in the active show names this instance: there is nothing to hold",
+			Reason: "No playlist in the active show uses this FPP instance.",
 		}, held), nil
 	}
 
@@ -333,7 +333,7 @@ func decideSequenceTest(ctx context.Context, st *store.Store, obs store.FPPPlayl
 	}
 	return Decision{
 		State:       StateActivated,
-		Reason:      fmt.Sprintf("FPP is playing %s, which the sequence test list maps to cue %s", obs.SequenceFilename, cueID),
+		Reason:      fmt.Sprintf("FPP is playing %s, mapped to cue %s by the sequence test list.", obs.SequenceFilename, cueID),
 		Activations: activations,
 	}, true, nil
 }
@@ -477,7 +477,7 @@ func decideMismatch(ctx context.Context, st *store.Store, active assetsync.Activ
 // nothing to govern), so there is nothing coherent to undo and
 // Decision.EvidenceBroken is left nil.
 func decideEvidenceBroken(ctx context.Context, st *store.Store, result fppreconcile.Result, obs store.FPPPlaylistEntryObservationRecord, runnerInstance string, pin *ShowPin) (Decision, error) {
-	reason := fmt.Sprintf("%s. A sequence-regression refusal was recorded for this instance at %s, so this reading can no longer be trusted.",
+	reason := fmt.Sprintf("%s. FPP reports invalidated by a sequence regression at %s.",
 		result.Reason, obs.EvidenceBrokenAt.UTC().Format(time.RFC3339))
 	if result.Outcome != fppreconcile.OutcomeResolved {
 		return Decision{State: StateEvidenceBroken, Reason: reason}, nil

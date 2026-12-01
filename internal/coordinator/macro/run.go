@@ -81,12 +81,12 @@ func (e *Executor) executeRun(ctx context.Context, rm resolvedMacro, run store.M
 		case outcomeUnconfirmable:
 			confirmed = false
 			if reason == "" {
-				reason = fmt.Sprintf("step %q (index %d) is structurally unconfirmable: %s", step.StepID, i, res.outcomeReason)
+				reason = fmt.Sprintf("Step %q (index %d) does not support confirmation: %s", step.StepID, i, res.outcomeReason)
 			}
 		case outcomeUnconfirmed:
 			confirmed = false
 			if reason == "" {
-				reason = fmt.Sprintf("step %q (index %d) did not confirm: %s", step.StepID, i, res.outcomeReason)
+				reason = fmt.Sprintf("Step %q (index %d) unconfirmed: %s", step.StepID, i, res.outcomeReason)
 			}
 			if stepDef.OnUnconfirmed == config.ShowMacroOnUnconfirmedAbort {
 				abort = true
@@ -106,7 +106,7 @@ func (e *Executor) executeRun(ctx context.Context, rm resolvedMacro, run store.M
 			// reading it.
 			completed = false
 			if reason == "" {
-				reason = fmt.Sprintf("step %q (index %d) failed: %s", step.StepID, i, res.outcomeReason)
+				reason = fmt.Sprintf("Step %q (index %d) failed: %s", step.StepID, i, res.outcomeReason)
 			}
 			if stepDef.OnFailure == config.ShowMacroOnFailureAbort {
 				abort = true
@@ -156,7 +156,7 @@ func (e *Executor) dispatchStep(ctx context.Context, run store.MacroRunRecord, s
 		return stepResult{
 			outcome:       outcomeFailed,
 			outcomeState:  "unknown_integration",
-			outcomeReason: fmt.Sprintf("action %q names an unrecognized integration %q", action.ObjectID, action.Payload.Target.Integration),
+			outcomeReason: fmt.Sprintf("Action %q uses unsupported integration %q.", action.ObjectID, action.Payload.Target.Integration),
 			resolvedAt:    ptrTime(e.now()),
 		}
 	}
@@ -234,8 +234,8 @@ func (e *Executor) Reconcile(ctx context.Context) error {
 	}
 
 	now := e.now()
-	const restartReason = "the coordinator restarted while this run was in progress; some remaining steps may not have been sent"
-	const neverDispatchedReason = "the coordinator restarted before this step was sent or resolved"
+	const restartReason = "The coordinator restarted during this run. Some remaining steps may not have been sent."
+	const neverDispatchedReason = "The coordinator restarted before this step was sent or resolved."
 
 	var firstErr error
 	for _, run := range running {

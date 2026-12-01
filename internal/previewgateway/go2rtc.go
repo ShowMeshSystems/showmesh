@@ -85,7 +85,7 @@ func (c *Go2RTCClient) target() (base, password string) {
 func (c *Go2RTCClient) do(ctx context.Context, method, path string, q url.Values, contentType string, body []byte, limit int64) ([]byte, int, error) {
 	base, password := c.target()
 	if base == "" {
-		return nil, 0, errors.New("the video engine is not answering")
+		return nil, 0, errors.New("go2rtc did not respond")
 	}
 	u := base + path
 	if len(q) > 0 {
@@ -101,12 +101,12 @@ func (c *Go2RTCClient) do(ctx context.Context, method, path string, q url.Values
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, 0, errors.New("the video engine is not answering")
+		return nil, 0, errors.New("go2rtc did not respond")
 	}
 	defer func() { _ = resp.Body.Close() }()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, limit))
 	if err != nil {
-		return nil, resp.StatusCode, errors.New("the video engine stopped mid-answer")
+		return nil, resp.StatusCode, errors.New("go2rtc response body could not be read")
 	}
 	return data, resp.StatusCode, nil
 }
@@ -119,7 +119,7 @@ func (c *Go2RTCClient) Put(ctx context.Context, id, source string) error {
 		return err
 	}
 	if code/100 != 2 {
-		return fmt.Errorf("the video engine refused the stream with status %d: %s", code, redact(strings.TrimSpace(string(body))))
+		return fmt.Errorf("go2rtc rejected the stream: HTTP %d: %s", code, redact(strings.TrimSpace(string(body))))
 	}
 	return nil
 }
@@ -132,7 +132,7 @@ func (c *Go2RTCClient) Delete(ctx context.Context, id string) error {
 		return err
 	}
 	if code/100 != 2 {
-		return fmt.Errorf("the video engine refused to remove the stream with status %d", code)
+		return fmt.Errorf("go2rtc stream removal failed: HTTP %d", code)
 	}
 	return nil
 }
@@ -145,11 +145,11 @@ func (c *Go2RTCClient) List(ctx context.Context) (map[string]Go2RTCInfo, error) 
 		return nil, err
 	}
 	if code != http.StatusOK {
-		return nil, fmt.Errorf("the video engine answered status %d", code)
+		return nil, fmt.Errorf("go2rtc stream-list request failed: HTTP %d", code)
 	}
 	out := map[string]Go2RTCInfo{}
 	if err := json.Unmarshal(data, &out); err != nil {
-		return nil, errors.New("the video engine sent a list the gateway cannot read")
+		return nil, errors.New("go2rtc stream list could not be read")
 	}
 	return out, nil
 }

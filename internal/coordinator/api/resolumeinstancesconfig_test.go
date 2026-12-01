@@ -219,7 +219,7 @@ func TestPutResolumeInstancesConfigDeferredMigrationGivesANonDestructiveRemedy(t
 		t.Fatalf("status = %d, want 409; body: %s", resp.StatusCode, body)
 	}
 	detail := fmt.Sprint(decodeMap(t, body)["detail"])
-	if !strings.Contains(detail, "do not clear SHOWMESH_RESOLUME_URL") {
+	if !strings.Contains(detail, "Do not clear SHOWMESH_RESOLUME_URL") {
 		t.Errorf("detail = %q, want an explicit warning against clearing the variable while the migration is deferred", detail)
 	}
 	if strings.Contains(detail, "Remove SHOWMESH_RESOLUME_URL and SHOWMESH_RESOLUME_ID, restart this coordinator, then retry.") {

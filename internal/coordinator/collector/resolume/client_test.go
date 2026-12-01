@@ -149,8 +149,8 @@ func TestClassifyErrorNames(t *testing.T) {
 		err  error
 		want string
 	}{
-		{"status error", &StatusError{StatusCode: 404, Path: "/product", Body: "not found"}, "Resolume answered with error 404. Check Resolume."},
-		{"decode error", &DecodeError{Path: "/product", Err: errors.New("unexpected EOF")}, "Resolume sent an answer ShowMesh could not read. Check the Resolume version."},
+		{"status error", &StatusError{StatusCode: 404, Path: "/product", Body: "not found"}, "Resolume request failed: HTTP 404."},
+		{"decode error", &DecodeError{Path: "/product", Err: errors.New("unexpected EOF")}, "Resolume response could not be read."},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -552,7 +552,7 @@ func TestClassifyErrorConnectionRefused(t *testing.T) {
 	if pErr == nil {
 		t.Fatalf("Product() error = nil, want a connection-refused error against a closed server")
 	}
-	if got := ClassifyError(pErr); got != "Resolume refused the connection. Check that Resolume is running." {
-		t.Errorf("ClassifyError(%v) = %q, want %q", pErr, got, "Resolume refused the connection. Check that Resolume is running.")
+	if got := ClassifyError(pErr); got != "Connection to Resolume refused. Check the address and Resolume service." {
+		t.Errorf("ClassifyError(%v) = %q, want %q", pErr, got, "Connection to Resolume refused. Check the address and Resolume service.")
 	}
 }

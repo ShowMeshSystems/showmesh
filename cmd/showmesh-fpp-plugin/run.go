@@ -145,13 +145,13 @@ func cmdRun(args []string, stdout, stderr io.Writer, clock func() time.Time) int
 		return reportOK(ctx, httpClient, stdout, stderr, configDir, macroID, coordinatorURL, token, now, credentialDirNote, result)
 	case classRefused:
 		return reportDegraded(stdout, stderr, configDir, macroID, now, credentialDirNote, &buffer, result, exitRefused,
-			"the coordinator answered and refused this caller (authentication or authorization failure)")
+			"Coordinator authentication or authorization refused")
 	case classRejected:
 		return reportDegraded(stdout, stderr, configDir, macroID, now, credentialDirNote, &buffer, result, exitRejected,
-			"the coordinator answered and declined the request itself — this is NOT a credential problem")
+			"Coordinator rejected the request, not the credentials")
 	default: // classUnreachable
 		return reportDegraded(stdout, stderr, configDir, macroID, now, credentialDirNote, &buffer, result, exitUnreachable,
-			"the coordinator could not be reached, or answered with a server error")
+			"Coordinator connection or server error")
 	}
 }
 
@@ -206,9 +206,9 @@ func reportOK(ctx context.Context, httpClient *http.Client, stdout, stderr io.Wr
 		_, _ = fmt.Fprintf(stderr, "showmesh-fpp-plugin run: run accepted, but failed to clear the local failure buffer: %v\n", err)
 	}
 
-	msg := fmt.Sprintf("macro %q accepted as run %s (revision %d)", macroID, run.ID, run.MacroRevision)
+	msg := fmt.Sprintf("Macro %q accepted as run %s (version %d)", macroID, run.ID, run.MacroRevision)
 	if result.Run.Replay {
-		msg += "; this idempotency key was already used, so the ORIGINAL run was returned rather than a new one"
+		msg += ". Duplicate request: original run returned"
 	}
 	rec := statusRecord{
 		Timestamp: now, MacroID: macroID, Class: classOK,
@@ -308,7 +308,7 @@ func problemDetailText(result submitResult) string {
 		return result.TransportErr.Error()
 	}
 	if result.HTTPStatus != 0 {
-		return fmt.Sprintf("HTTP %d, no further detail in the response", result.HTTPStatus)
+		return fmt.Sprintf("HTTP %d: no error detail returned", result.HTTPStatus)
 	}
-	return "no response was received"
+	return "No response received"
 }
