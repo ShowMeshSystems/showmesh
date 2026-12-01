@@ -109,8 +109,8 @@ describe('Monitor · Activity', () => {
   it('says a retention gap out loud when the stream has one', () => {
     listAudit.mockReturnValue(new Promise(() => {}))
     renderScreen({ events: [event()], eventsGap: true, oldestRetainedSeq: 5, snapshotReceivedAt: Date.now(), session: session(['audit:read']) })
-    expect(screen.getByText(/permanently lost to retention/)).toBeInTheDocument()
-    expect(screen.getByText(/seq 5/)).toBeInTheDocument()
+    expect(screen.getByText(/Earlier events have expired/)).toBeInTheDocument()
+    expect(screen.getByText(/Oldest retained event: 5/)).toBeInTheDocument()
   })
 
   it('puts the severity on what happened, never on the source', () => {
@@ -166,27 +166,27 @@ describe('Monitor · Activity', () => {
     listAudit.mockResolvedValue({ serverTime: '', order: 'desc', oldestRetainedId: 1, entries: [auditEntry()] })
     renderScreen({ events: [event()], snapshotReceivedAt: Date.now(), session: session(['audit:read']) })
     await screen.findByText(/night.start-night/)
-    fireEvent.change(screen.getByLabelText('Show'), { target: { value: 'event' } })
+    fireEvent.change(screen.getByLabelText('Activity type'), { target: { value: 'event' } })
     expect(screen.queryByText(/night.start-night/)).not.toBeInTheDocument()
     expect(screen.getByText(/Projector strike refused/)).toBeInTheDocument()
-    fireEvent.change(screen.getByLabelText('Show'), { target: { value: 'audit' } })
+    fireEvent.change(screen.getByLabelText('Activity type'), { target: { value: 'audit' } })
     expect(screen.getByText(/night.start-night/)).toBeInTheDocument()
     expect(screen.queryByText(/Projector strike refused/)).not.toBeInTheDocument()
   })
 
   it('filters by text over what happened and says when nothing matches', () => {
     renderScreen({ events: [event(), event({ seq: 9 as never, summary: 'Fan speed normal' })], snapshotReceivedAt: Date.now(), session: null })
-    fireEvent.change(screen.getByLabelText('Search what happened'), { target: { value: 'fan' } })
+    fireEvent.change(screen.getByLabelText('Search activity'), { target: { value: 'fan' } })
     expect(screen.getByText('Fan speed normal')).toBeInTheDocument()
     expect(screen.queryByText(/Projector strike/)).not.toBeInTheDocument()
-    fireEvent.change(screen.getByLabelText('Search what happened'), { target: { value: 'zzz' } })
+    fireEvent.change(screen.getByLabelText('Search activity'), { target: { value: 'zzz' } })
     expect(screen.getByText(/No loaded activity matches/)).toBeInTheDocument()
   })
 
   it('never renders a retention gap when the stream reports none', () => {
     listAudit.mockReturnValue(new Promise(() => {}))
     renderScreen({ events: [event()], eventsGap: false, snapshotReceivedAt: Date.now(), session: session(['audit:read']) })
-    expect(screen.queryByText(/permanently lost to retention/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Earlier events have expired/)).not.toBeInTheDocument()
   })
 
   it('reads a refused action as bad, worded "Refused", never a green check', async () => {

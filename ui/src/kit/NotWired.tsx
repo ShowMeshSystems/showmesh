@@ -20,8 +20,8 @@ export function NotWiredBanner({ what, missing, detail }: BannerProps) {
         <span className="sm-nowire__stamp">Not wired</span>
       </div>
       <div className="sm-nowire__body">
-        <p className="sm-nowire__title">{what} does nothing yet.</p>
-        <p className="sm-nowire__detail">The coordinator has no {missing}, so the control below sends nothing.</p>
+        <p className="sm-nowire__title">{what}: unavailable.</p>
+        <p className="sm-nowire__detail">Control disabled: the coordinator has no {missing}.</p>
         {detail !== undefined && <p className="sm-nowire__detail">{detail}</p>}
       </div>
     </div>
@@ -40,7 +40,7 @@ export function NotWired({ children, label = 'Not wired' }: { children: ReactEle
       <span className="sm-nowire-tag__chip" aria-hidden="true">
         {label}
       </span>
-      <span className="sm-sr-only">{label}. This control does nothing.</span>
+      <span className="sm-sr-only">{label}. Control unavailable.</span>
     </span>
   )
 }

@@ -174,7 +174,7 @@ function ShowActivation({ objects }: { objects: ConfigObjectSummary[] }) {
   return (
     <Section id="sh-active" title="Show activation" aside={<Button onClick={() => setOpen(true)}>Activate a show</Button>}>
       {state.kind === 'loading' ? (
-        <RuledStrip absence="loading" label="Reading" fact="Asking the coordinator which show is active." />
+        <RuledStrip absence="loading" label="Reading" fact="Loading the active show." />
       ) : state.kind === 'failed' ? (
         <RuledStrip absence="failed" label="Read failed" fact={state.reason} />
       ) : (
@@ -208,7 +208,7 @@ function ShowActivation({ objects }: { objects: ConfigObjectSummary[] }) {
       <Drawer open={open} onClose={closeInspector} labelledBy="sh-activate-heading" width="content">
         <div className="sm-inspector">
           <h3 className="sm-inspector__title" id="sh-activate-heading">Activate a show</h3>
-          <p className="sm-small sm-muted">The active show is the one that can affect the running system.</p>
+          <p className="sm-small sm-muted">Activating a show changes which show controls the running system.</p>
           {state.kind !== 'loaded' ? (
             <RuledStrip absence="unavailable" label="Not read" fact="The active show has not been read yet." />
           ) : objects.length === 0 ? (
@@ -296,7 +296,7 @@ export function Shows() {
         )}
 
         {state.kind === 'loading' ? (
-          <RuledStrip absence="loading" label="Reading" fact="Asking the coordinator for every configured show." />
+          <RuledStrip absence="loading" label="Reading" fact="Loading shows." />
         ) : rows.length === 0 && state.kind === 'loaded' ? (
           <RuledStrip absence="empty" label="None" fact="No show is configured." />
         ) : (

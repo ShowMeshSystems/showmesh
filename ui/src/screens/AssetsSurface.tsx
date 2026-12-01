@@ -288,7 +288,7 @@ export function AssetsSurface({ scope }: { scope: AssetScope }) {
   if (state.kind === 'loading') {
     return (
       <Section id="asset-list" title={sectionTitle}>
-        <RuledStrip absence="loading" label="Reading" fact={scope.kind === 'show' ? "Asking the coordinator for this show's assets." : 'Asking the coordinator for every show’s assets.'} />
+        <RuledStrip absence="loading" label="Reading" fact={scope.kind === 'show' ? "Loading show assets." : 'Loading assets across all shows.'} />
       </Section>
     )
   }
@@ -363,7 +363,7 @@ export function AssetsSurface({ scope }: { scope: AssetScope }) {
             }
           >
             {manifest.state.kind === 'failed' && (
-              <RuledStrip absence="stale" label="Readiness unread" fact={manifest.state.reason} detail="Status shows as Unknown below until this succeeds." />
+              <RuledStrip absence="stale" label="Readiness unread" fact={manifest.state.reason} detail="Readiness remains unknown until the manifest loads." />
             )}
 
             <div className="sm-assets-filters sm-stack-3">
@@ -657,7 +657,6 @@ function AssetDetail({
 
       <section className="sm-inspector__group">
         <h3 className="sm-subsection__title">Nodes</h3>
-        <p className="sm-small sm-muted">Every node expected to hold this file, why, and its last transfer.</p>
         {entries.length === 0 ? (
           <RuledStrip absence="empty" label="None" fact="No node is declared." />
         ) : (
@@ -682,7 +681,6 @@ function AssetDetail({
 
       <section className="sm-inspector__group">
         <h3 className="sm-subsection__title">History</h3>
-        <p className="sm-small sm-muted">A version can become current more than once.</p>
         {history.map((entry) => {
           const annotation = historyAnnotation(entry, history)
           const canMakeCurrent = !entry.current && annotation !== 'Same bytes as current'
@@ -714,7 +712,7 @@ function AssetDetail({
 
                 {isConfirming && (
                   <div className="sm-inspector__group">
-                    <Field label={`Type ${entry.sequence} to confirm the rollback`} help="Re-uploads these bytes; the coordinator swaps them in as current.">
+                    <Field label={`Type ${entry.sequence} to confirm the rollback`} help="Replaces the current asset with this version.">
                       {(props) => (
                         <Input
                           {...props}
@@ -746,8 +744,8 @@ function AssetDetail({
                     <StatusPair tone={done.rolledBack ? 'warn' : 'good'} label={done.rolledBack ? 'Rolled back' : 'Uploaded'} />
                     <span className="sm-verdict__detail">
                       {done.rolledBack
-                        ? 'This version is current again. The previous one is superseded.'
-                        : 'Registered as the current asset for this identity.'}
+                        ? 'This version is current again.'
+                        : 'This version is now current.'}
                     </span>
                   </p>
                 )}
@@ -901,7 +899,6 @@ function AssetUploadForm({
   return (
     <div className="sm-inspector">
       <h2 className="sm-eyebrow sm-eyebrow--accent" id="assets-upload-heading">Upload asset</h2>
-      <p className="sm-small sm-muted">{scope.kind === 'show' ? 'Into this show. Manual upload is a permanent path, not a stopgap.' : 'Manual upload is a permanent path, not a stopgap.'}</p>
 
       <div className="sm-inspector__group">
         <label className="sm-dropzone" htmlFor="asset-upload-file">
@@ -981,7 +978,7 @@ function AssetUploadForm({
         />
 
         {targetKind === 'node' && (
-          <Field label="Target" error={target === '' ? 'Choose a target node. The wrong one gets another node’s content.' : undefined}>
+          <Field label="Target" error={target === '' ? 'Choose a target node. Choosing the wrong node sends it the wrong content.' : undefined}>
             {(props) => (
               <Select {...props} value={target} onChange={(e) => setTarget(e.target.value)}>
                 <option value="">Choose a node…</option>
@@ -1028,7 +1025,7 @@ function AssetUploadForm({
           <span className="sm-verdict__detail">
             {result.rolledBack
               ? 'This file matched an older version, which is current again.'
-              : 'Registered as the current asset. Monitor › Manifest shows when a node holds it.'}
+              : 'Upload complete. Check node copies in Monitor › Manifest.'}
           </span>
         </p>
       )}

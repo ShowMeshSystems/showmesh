@@ -73,7 +73,7 @@ describe('Monitor · Capabilities', () => {
   it('reads a node with nothing advertised as nothing to observe, not a failure', () => {
     renderScreen({ nodes: [node('media-garage', [])] })
     expect(screen.getByText('Never advertised')).toBeInTheDocument()
-    expect(screen.getByText('Nothing to observe')).toBeInTheDocument()
+    expect(screen.getByText('No capabilities advertised.')).toBeInTheDocument()
   })
 
   it('renders each node as its own group, headed by node id and label', () => {

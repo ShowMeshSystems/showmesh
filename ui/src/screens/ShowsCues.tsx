@@ -114,7 +114,7 @@ export function ShowsCues() {
   if (state.kind === 'loading') {
     return (
       <Section id="cue-list" title="Cues in this show">
-        <RuledStrip absence="loading" label="Reading" fact="Asking the coordinator for this show's cues." />
+        <RuledStrip absence="loading" label="Reading" fact="Loading cues." />
       </Section>
     )
   }
@@ -204,7 +204,7 @@ export function ShowsCues() {
           }
         >
           <DeployOutcome deploy={catalogDeploy} />
-          <p className="sm-small sm-muted">Select a cue to edit it. Editing a cue changes every playlist that uses it.</p>
+          <p className="sm-small sm-muted">Editing a cue changes every playlist that uses it.</p>
           <div className="sm-inline-row sm-stack-3">
             <Input aria-label="Filter cues" placeholder="Filter cues…" value={filterText} onChange={(e) => setFilterText(e.target.value)} />
             <Segmented label="Filter by output" value={filterKind} options={KIND_FILTERS} onChange={setFilterKind} />
@@ -336,7 +336,7 @@ function DeployOutcome({ deploy }: { deploy: CatalogDeploy }) {
         detail={
           <>
             <p className="sm-body">{deploy.conflicts.map((r) => `${r.nodeId}: ${r.reason}`).join(' ')}</p>
-            <p className="sm-small sm-muted">This records you as having accepted the conflict for the deployed catalog.</p>
+            <p className="sm-small sm-muted">Deploying records your acceptance of these conflicts.</p>
           </>
         }
         confirmLabel="Deploy anyway"
@@ -553,7 +553,7 @@ const OUTPUT_OPTIONS: readonly { kind: CueOutputKind; title: string; description
   { kind: 'render', title: 'Render', description: 'Drive lighting and video from a sequence' },
   { kind: 'audio', title: 'Audience audio', description: 'Play an audio asset on the program bus' },
   { kind: 'ltc', title: 'LTC', description: 'Emit timecode for Resolume' },
-  { kind: 'announcement', title: 'Announcement', description: 'Speak over the background bed' },
+  { kind: 'announcement', title: 'Announcement', description: 'Play audio over background audio' },
 ]
 
 type Kinds = Set<CueOutputKind>
@@ -807,7 +807,7 @@ function CueEditor({
   return (
     <div className="sm-inspector">
       <p className="sm-eyebrow sm-eyebrow--accent" id="cue-editor-heading">{isNew ? 'New cue' : `Editing ${cue.payload.name}`}</p>
-      <p className="sm-small sm-muted">In this show. Cues can only reference this show's own assets.</p>
+      <p className="sm-small sm-muted">Cues can only reference assets in this show.</p>
 
       <div className="sm-inspector__group">
         <Field label="Name">
@@ -823,7 +823,7 @@ function CueEditor({
           )}
         </Field>
         {isNew && (
-          <Field label="Id" help="From the name, editable.">
+          <Field label="Id" help="Generated from the name; editable before creation.">
             {(props) => (
               <Input
                 {...props}
@@ -840,8 +840,8 @@ function CueEditor({
       </div>
 
       <div className="sm-inspector__group">
-        <h3 className="sm-subsection__title">What does this cue do?</h3>
-        <p className="sm-small sm-muted">Pick at least one.</p>
+        <h3 className="sm-subsection__title">Outputs</h3>
+        <p className="sm-small sm-muted">Select at least one output.</p>
         <div className="sm-choice-list">
           {OUTPUT_OPTIONS.map((option) => (
             <label key={option.kind} className="sm-choice sm-choice--card">
@@ -876,7 +876,6 @@ function CueEditor({
                   </Select>
                 )}
               </Field>
-              <p className="sm-small sm-faint">This show's current sequence files, by name.</p>
               {renderSequence !== '' && !sequenceAssets.some((asset) => asset.sequence === renderSequence) && (
                 <RuledStrip
                   absence="failed"
@@ -904,7 +903,6 @@ function CueEditor({
               </Select>
             )}
           </Field>
-          <p className="sm-small sm-faint">This show's current audio assets, by sequence.</p>
           {audioAsset !== '' && !audioAssets.some((asset) => asset.sequence === audioAsset) && (
             <RuledStrip
               absence="failed"
@@ -938,7 +936,6 @@ function CueEditor({
             showAudioNodesState={showAudioNodesState}
             nodesState={audioNodes}
           />
-          <p className="sm-field__help">These nodes play this cue's audio.</p>
         </div>
       )}
 

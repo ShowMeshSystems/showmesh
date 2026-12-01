@@ -27,7 +27,7 @@ type DeletePanelProps = {
  * The type-to-confirm destructive panel every config-object delete uses
  * (D-019). One shared implementation so every kind asks the same way.
  */
-export function DeletePanel({ title, confirmValue, confirmNoun, actionLabel, deleting, error, allowed, disallowedReason, onDelete, children }: DeletePanelProps) {
+export function DeletePanel({ title, confirmValue, actionLabel, deleting, error, allowed, disallowedReason, onDelete, children }: DeletePanelProps) {
   const [typed, setTyped] = useState('')
   const matches = typed === confirmValue
 
@@ -35,7 +35,7 @@ export function DeletePanel({ title, confirmValue, confirmNoun, actionLabel, del
     <div className="sm-panel sm-stack-5">
       {title !== undefined && <h3 className="sm-subsection__title">{title}</h3>}
       {children}
-      <Field label={`Type ${confirmValue} to confirm`} help={`Asks for ${confirmNoun} before it proceeds.`}>
+      <Field label={`Type ${confirmValue} to confirm`}>
         {(p) => <Input {...p} value={typed} onChange={(e) => setTyped(e.target.value)} />}
       </Field>
       {error !== null && <RuledStrip absence="failed" label="Delete failed" fact={error} />}
@@ -44,7 +44,7 @@ export function DeletePanel({ title, confirmValue, confirmNoun, actionLabel, del
           variant="danger"
           onClick={onDelete}
           disabled={!matches || deleting || !allowed}
-          title={!allowed ? disallowedReason : !matches ? 'Type it exactly to enable this.' : undefined}
+          title={!allowed ? disallowedReason : !matches ? 'Enter the confirmation text exactly.' : undefined}
         >
           {deleting ? 'Deleting…' : actionLabel}
         </Button>

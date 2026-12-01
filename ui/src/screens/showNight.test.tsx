@@ -267,7 +267,7 @@ describe('Show Night', () => {
     } as unknown as FPPInstance
     const next = nextTransition({ ...initialModel(), fpp: [instance] })
     expect(next.known).toBe(false)
-    if (!next.known) expect(next.reason).toContain('next transition time is unknown')
+    if (!next.known) expect(next.reason).toContain('Next transition time unknown')
   })
 
   it('reads the countdown from fpp.position.remaining.seconds directly, not derived from seconds_played', () => {
@@ -562,7 +562,7 @@ describe('Show Night', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Prepare site' }))
     expect(calls).toHaveLength(0)
     const dialog = screen.getByRole('dialog')
-    expect(within(dialog).getByRole('checkbox', { name: /Stop what is playing on/ })).toBeChecked()
+    expect(within(dialog).getByRole('checkbox', { name: /Stop playback on/ })).toBeChecked()
     fireEvent.click(within(dialog).getByRole('button', { name: 'Prepare site' }))
     expect(calls[0]?.[0]).toBe('prepare-site')
     expect(calls[0]?.[4]).toBe(true)
@@ -581,7 +581,7 @@ describe('Show Night', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Prepare site' }))
     const dialog = screen.getByRole('dialog')
-    fireEvent.click(within(dialog).getByRole('checkbox', { name: /Stop what is playing on/ }))
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: /Stop playback on/ }))
     fireEvent.click(within(dialog).getByRole('button', { name: 'Prepare site' }))
     expect(calls[0]?.[4]).toBe(false)
   })
@@ -593,7 +593,7 @@ describe('Show Night', () => {
     renderScreen({ nightSession: session(), session: allowedSession })
     fireEvent.click(screen.getByRole('button', { name: 'Prepare site' }))
     expect(
-      await within(screen.getByRole('dialog')).findByRole('checkbox', { name: /Stop what is playing on main-player and barn-player\./ }),
+      await within(screen.getByRole('dialog')).findByRole('checkbox', { name: /Stop playback on main-player and barn-player\./ }),
     ).toBeInTheDocument()
   })
 
@@ -1199,7 +1199,7 @@ describe('Show Night', () => {
       }),
     })
     expect(screen.getByText('night.session/winter-ridge, version 4.')).toBeInTheDocument()
-    expect(screen.getByText('The show for this cycle has started. It is winter-ridge-2026.')).toBeInTheDocument()
+    expect(screen.getByText('Show winter-ridge-2026 started this cycle.')).toBeInTheDocument()
     expect(screen.getByText(/^No more shows start tonight\. This was set at \d/)).toBeInTheDocument()
     expect(screen.getByText('Session last updated')).toBeInTheDocument()
   })
@@ -1677,7 +1677,7 @@ describe('Show Night', () => {
     stubs.getNightSessionConfig = () => Promise.resolve(fullDefinitionResponse('Winter Ridge'))
     renderDefinitions({ session: configWriteSession })
     await openWinterRidgeDefinition()
-    const helpText = /sets how long resting runs/
+    const helpText = /sets the resting period/
     const sequenceSelect = await screen.findByLabelText('Resting sequence')
     const describedBy = sequenceSelect.getAttribute('aria-describedby')
     expect(describedBy).toBeTruthy()
@@ -2272,7 +2272,7 @@ describe('ShowNight stop hold', () => {
     renderScreen({ nightSession: session(), session: nightCommandSession })
     const resume = screen.getByRole('button', { name: 'Resume' })
     expect(resume).toBeDisabled()
-    expect(resume).toHaveAttribute('title', 'The show is not stopped, so there is nothing to resume.')
+    expect(resume).toHaveAttribute('title', 'Resume requires a stopped show.')
   })
 
   it('sends resume-show while held and shows the hold on the status line', async () => {

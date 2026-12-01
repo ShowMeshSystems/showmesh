@@ -178,7 +178,7 @@ export function nextTransition(model: Model): NextTransition {
     return { known: false, reason: 'FPP has not reported a position yet.' }
   }
   if (remaining.state !== 'current') {
-    return { known: false, reason: 'The position FPP reported is out of date, so the next transition time is unknown.' }
+    return { known: false, reason: 'FPP position is stale. Next transition time unknown.' }
   }
   return { known: true, remainingSeconds: Math.max(0, remaining.value), source: instance.instanceId }
 }
@@ -348,14 +348,14 @@ export function evidenceReadouts(session: NightSessionState, nowIso: string | nu
     },
     {
       key: 'armed-show',
-      label: session.armedShowId === '' ? 'No show ready' : session.showCommitted ? 'Show started' : 'Show ready',
+      label: session.armedShowId === '' ? 'No show prepared' : session.showCommitted ? 'Show started' : 'Show prepared',
       tone: session.armedShowId === '' ? 'unknown' : session.showCommitted ? 'good' : 'pending',
       facts: [
         session.armedShowId === ''
           ? 'No show is ready to start.'
           : session.showCommitted
-            ? `The show for this cycle has started. It is ${session.armedShowId}.`
-            : `The show for this cycle is ready and has not started yet. It is ${session.armedShowId}.`,
+            ? `Show ${session.armedShowId} started this cycle.`
+            : `Show ${session.armedShowId} is prepared for this cycle; playback has not started.`,
       ],
     },
     {

@@ -191,7 +191,7 @@ export function ShowsPlaylists() {
   if (state.kind === 'loading') {
     return (
       <Section id="pl-list" title="Playlists in this show">
-        <RuledStrip absence="loading" label="Reading" fact="Asking the coordinator for this show's playlists." />
+        <RuledStrip absence="loading" label="Reading" fact="Loading playlists." />
       </Section>
     )
   }
@@ -590,7 +590,7 @@ function FPPPlaylistEditor({
         </div>
       </div>
 
-      {evidence.state === 'loading' && <RuledStrip absence="loading" label="Reading" fact="Fetching this playlist's imported definition entries." />}
+      {evidence.state === 'loading' && <RuledStrip absence="loading" label="Reading" fact="Loading imported FPP entries." />}
       {evidence.state === 'failed' && <RuledStrip absence="failed" label="Read failed" fact={evidence.reason ?? 'Could not read the imported definition.'} />}
       {evidence.state === 'loaded' && (
         <TableWrap label="Imported FPP entries, scrollable">
@@ -654,9 +654,6 @@ function FPPPlaylistEditor({
 
       <div className="sm-section sm-stack-5">
         <h3 className="sm-subsection__title">Playlist readiness</h3>
-        <p className="sm-small sm-muted">
-          Checks whether this playlist can run as authored.
-        </p>
         <Button onClick={readiness.check} disabled={readiness.state.state === 'loading'}>
           {readiness.state.state === 'loading' ? 'Checking…' : 'Check readiness'}
         </Button>
@@ -694,7 +691,7 @@ function FPPPlaylistEditor({
         <div>
           <Segmented label="On mismatch" value={storedMismatch ?? 'hold'} options={MISMATCH_OPTIONS} onChange={() => {}} disabled />
           <p className="sm-small sm-muted sm-stack-2">
-            <strong>Not settable here yet.</strong> The stored value is kept unchanged on save.
+            <strong>Editing this policy is unavailable.</strong> Saving preserves the stored policy.
           </p>
           <p className="sm-small sm-muted sm-stack-2">
             {storedMismatch === undefined
@@ -1157,7 +1154,7 @@ function PlaylistDraft({
     <Section
       id="pl-editor"
       title="New playlist"
-      eyebrow={type === '' ? 'Draft · gate unanswered' : runner === '' ? 'Draft · gate unanswered' : runner === 'fpp' ? 'Draft · FPP' : 'Draft · ShowMesh audio'}
+      eyebrow={type === '' ? 'Draft' : runner === '' ? 'Draft' : runner === 'fpp' ? 'Draft · FPP' : 'Draft · ShowMesh audio'}
     >
       <Segmented<'' | PlaylistType> label="Type" value={type} options={TYPE_OPTIONS} onChange={onTypeChange} />
       <p className="sm-small sm-faint">
@@ -1184,7 +1181,7 @@ function PlaylistDraft({
             }}
           />
           <p className="sm-small sm-faint">
-            Stored as <span className="sm-data">fpp</span> or <span className="sm-data">showmesh-audio</span>. Fixed once created.
+            The runner cannot be changed after creation.
           </p>
 
           {runner === '' && (
@@ -1196,7 +1193,7 @@ function PlaylistDraft({
           {runner !== '' && (
         <div className="sm-grid sm-form-column">
           <Field label="Name">{(props) => <Input {...props} value={name} onChange={(e) => onNameChange(e.target.value)} />}</Field>
-          <Field label="Id" help="From the name. Fixed once created.">
+          <Field label="Id" help="Generated from the name; cannot be changed after creation.">
             {(props) => <Input {...props} className="sm-data" value={id} onChange={(e) => onIdChange(e.target.value)} />}
           </Field>
 
@@ -1204,7 +1201,7 @@ function PlaylistDraft({
             <div>
               <Segmented label="If the FPP playlist does not match" value="hold" options={MISMATCH_OPTIONS} onChange={() => {}} disabled />
               <p className="sm-small sm-muted">
-                <strong>Not settable here yet.</strong> The coordinator uses its default.
+                <strong>Editing this policy is unavailable.</strong> The coordinator uses its default.
               </p>
             </div>
           ) : (
@@ -1218,7 +1215,6 @@ function PlaylistDraft({
                 ]}
                 onChange={setRepeat}
               />
-              <p className="sm-small sm-muted">An audio playlist keeps its own order.</p>
             </div>
           )}
 
@@ -1226,7 +1222,7 @@ function PlaylistDraft({
             <h3 className="sm-subsection__title">{runner === 'fpp' ? 'FPP playlist' : 'First entry'}</h3>
             <p className="sm-small sm-muted">
               {runner === 'fpp'
-                ? 'Songs are bound to cues in the playlist after it is created.'
+                ? 'Bind FPP entries to cues after creating the playlist.'
                 : 'An audio playlist needs its first entry when it is created.'}
             </p>
             {runner === 'fpp' ? (
@@ -1256,7 +1252,7 @@ function PlaylistDraft({
                 )}
                 {instanceUuid !== '' &&
                   (definitions.state === 'loading' ? (
-                    <RuledStrip absence="loading" label="Reading" fact="Fetching this instance's imported FPP playlist definitions." />
+                    <RuledStrip absence="loading" label="Reading" fact="Loading imported FPP playlists." />
                   ) : definitions.state === 'failed' ? (
                     <RuledStrip absence="failed" label="Read failed" fact="Could not read this instance's imported FPP playlist definitions." />
                   ) : availableDefinitions.length === 0 ? (

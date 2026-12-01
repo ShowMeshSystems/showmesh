@@ -18,7 +18,7 @@ export function DashboardOverview({ session }: { session: NightSessionState | nu
         <Tiles>
           <StatTile label="Lifecycle" value={lifecycle.value} detail={lifecycle.detail} to="/night" />
           <StatTile label="FPP playback" value={fpp.value} detail={fpp.detail} to="/monitor/fleet" />
-          <StatTile label="FPP schedule" value="" detail="The coordinator does not report the FPP schedule yet." notWired />
+          <StatTile label="FPP schedule" value="" detail="FPP schedule unavailable." notWired />
           <StatTile label="Audio playback" value={audio.value} detail={audio.detail} to="/monitor/fleet" />
           <StatTile label="Audio sync" value={route.value} detail={route.detail} to="/monitor/fleet" />
         </Tiles>
@@ -27,15 +27,15 @@ export function DashboardOverview({ session }: { session: NightSessionState | nu
       <Section id="db-smpte" title="SMPTE timecode">
         <Tiles>
           <StatTile label="Source" value={smpte.source.value} detail={smpte.source.detail} />
-          <StatTile label="Lock" value="" detail="The coordinator does not report timecode lock yet." notWired />
-          <StatTile label="Frame rate" value="" detail="The coordinator does not report the frame rate yet." notWired />
-          <StatTile label="Offset" value="" detail="The coordinator does not report the offset yet." notWired />
+          <StatTile label="Lock" value="" detail="Timecode lock unavailable." notWired />
+          <StatTile label="Frame rate" value="" detail="Frame rate unavailable." notWired />
+          <StatTile label="Offset" value="" detail="Offset unavailable." notWired />
         </Tiles>
       </Section>
 
       <Section id="db-temps" title="Temperatures">
         <Tiles>
-          <StatTile label="Enclosure" value="" detail="No temperature source is connected yet." notWired />
+          <StatTile label="Enclosure" value="" detail="Temperature source unavailable." notWired />
         </Tiles>
       </Section>
     </>

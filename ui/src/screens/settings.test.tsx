@@ -200,7 +200,7 @@ describe('Settings tab strip', () => {
 
   it('turns high contrast on and off with its checkbox', () => {
     renderAt('/settings/appearance')
-    const box = screen.getByRole('checkbox', { name: 'Maximum legibility mode' })
+    const box = screen.getByRole('checkbox', { name: 'Enable high contrast' })
     expect(box).not.toBeChecked()
     fireEvent.click(box)
     expect(box).toBeChecked()
@@ -210,7 +210,7 @@ describe('Settings tab strip', () => {
 
   it("renders the mock's h2 label on Appearance, a tab with no coordinator read", () => {
     renderAt('/settings/appearance')
-    expect(screen.getByRole('heading', { level: 2, name: 'How this browser looks' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 2, name: 'Browser appearance' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /save/i })).not.toBeInTheDocument()
   })
 })
@@ -643,7 +643,7 @@ describe('Settings › Connections › FPP instance detail', () => {
     const slider = await screen.findByLabelText('Display ceiling')
     expect(slider).toBeEnabled()
     expect(screen.getAllByText('Not set').length).toBeGreaterThan(0)
-    expect(screen.getByText(/No display brightness has been set/)).toBeInTheDocument()
+    expect(screen.getByText(/Display brightness is not set/)).toBeInTheDocument()
   })
 
   it('disables the display ceiling with the reason when fpp:command is missing', async () => {
@@ -707,8 +707,8 @@ describe('Settings › Connections › FPP instance detail', () => {
     renderAt('/settings/connections', { session: signedIn(['config:write', 'fpp:command']) })
     await waitFor(() => expect(screen.getByDisplayValue('barn-player')).toBeInTheDocument())
     openDetail()
-    expect(await screen.findByText(/The display brightness is 60%/)).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'Change it on the Brightness tab' })).toHaveAttribute('href', '/settings/brightness')
+    expect(await screen.findByText(/Display brightness: 60%/)).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Settings › Brightness' })).toHaveAttribute('href', '/settings/brightness')
   })
 
   it('keeps the display ceiling off the Connections tab', async () => {
@@ -730,7 +730,7 @@ describe('Settings › Connections › FPP instance detail', () => {
     renderAt('/settings/connections', { session: signedIn(scopes), fpp: [makeFPPInstance('barn-player', { observations })] })
     await waitFor(() => expect(screen.getByDisplayValue('barn-player')).toBeInTheDocument())
     openDetail()
-    return screen.findByRole('textbox', { name: 'Channels the ceiling never changes' })
+    return screen.findByRole('textbox', { name: 'Channels excluded from brightness control' })
   }
 
   const excludedSaved = (excludedRanges?: { startChannel: number; channelCount: number }[]) => ({
@@ -742,7 +742,7 @@ describe('Settings › Connections › FPP instance detail', () => {
   it('shows the excluded channels the player reports, in the field and in the readout', async () => {
     const field = await openExcludedRanges([makeEvidence({ signal: 'fpp.brightness.excluded_ranges', value: '1-512, 1025-512' })])
     expect(field).toHaveValue('1-512, 1025-512')
-    expect(field).toHaveAccessibleDescription('First channel and count, like 1-512, 1025-512.')
+    expect(field).toHaveAccessibleDescription('Enter start-count pairs separated by commas, such as 1-512, 1025-512.')
     expect(screen.getByText('Excluded channels')).toBeInTheDocument()
     expect(screen.getByText('1-512, 1025-512')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Save excluded channels' })).toBeDisabled()
@@ -854,7 +854,7 @@ describe('Settings › Content delivery on a fresh install', () => {
 
     renderAt('/settings/delivery')
 
-    expect(await screen.findByText('Nothing is saved yet. These are the defaults. Save to keep them.')).toBeInTheDocument()
+    expect(await screen.findByText('Default settings; save to apply them.')).toBeInTheDocument()
     expect(screen.queryByText(/PUT one to create/)).not.toBeInTheDocument()
     expect(screen.queryByText('Read failed')).not.toBeInTheDocument()
     expect(screen.getByDisplayValue('300')).toBeInTheDocument()
@@ -892,7 +892,7 @@ describe('Settings › Content delivery on a fresh install', () => {
 
     renderAt('/settings/delivery')
 
-    await screen.findByText('Nothing is saved yet. These are the defaults. Save to keep them.')
+    await screen.findByText('Default settings; save to apply them.')
     fireEvent.change(screen.getByLabelText('Content base URL'), { target: { value: 'http:///10.0.0.5:8080' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save delivery' }))
 
@@ -922,8 +922,8 @@ describe('Settings › Render recovery', () => {
 
     renderAt('/settings/recovery')
 
-    await waitFor(() => expect(screen.getByText(/Nothing saved yet/)).toBeInTheDocument())
-    expect(screen.queryByRole('heading', { name: 'What happens when weather stops the show' })).not.toBeInTheDocument()
+    await waitFor(() => expect(screen.getByText(/Default settings; no configuration saved/)).toBeInTheDocument())
+    expect(screen.queryByRole('heading', { name: 'Weather delay settings' })).not.toBeInTheDocument()
   })
 })
 
@@ -991,7 +991,7 @@ describe('Settings › Weather delay', () => {
 
     renderAt('/settings/weather-delay')
 
-    await waitFor(() => expect(screen.getByText(/Nothing saved yet/)).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(/Default settings; no configuration saved/)).toBeInTheDocument())
     expect(screen.getByText('No power groups.')).toBeInTheDocument()
   })
 
@@ -1005,7 +1005,7 @@ describe('Settings › Weather delay', () => {
 
     renderAt('/settings/weather-delay', { nodes: [makeNode('stage-node', { label: 'Stage' })] })
 
-    await screen.findByRole('heading', { name: 'What happens when weather stops the show' })
+    await screen.findByRole('heading', { name: 'Weather delay settings' })
     fireEvent.change(await screen.findByLabelText('Repeat count'), { target: { value: '6' } })
     fireEvent.click(screen.getByRole('checkbox', { name: /stage-node/ }))
     fireEvent.click(screen.getByRole('button', { name: 'Save weather delay' }))
@@ -1027,7 +1027,7 @@ describe('Settings › Weather delay', () => {
     )
 
     renderAt('/settings/weather-delay')
-    await screen.findByRole('heading', { name: 'What happens when weather stops the show' })
+    await screen.findByRole('heading', { name: 'Weather delay settings' })
 
     fireEvent.click(screen.getByRole('button', { name: 'Add power group' }))
     fireEvent.change(screen.getByLabelText('Id'), { target: { value: 'lighting' } })
@@ -1051,7 +1051,7 @@ describe('Settings › Weather delay', () => {
 
     renderAt('/settings/weather-delay')
 
-    await screen.findByRole('heading', { name: 'What happens when weather stops the show' })
+    await screen.findByRole('heading', { name: 'Weather delay settings' })
     expect(screen.getByLabelText<HTMLSelectElement>('Delay alert').value).toBe('asset-siren')
     expect(screen.getByRole('option', { name: 'asset-siren', selected: true })).toBeInTheDocument()
   })
@@ -1065,7 +1065,7 @@ describe('Settings › Weather delay', () => {
     )
 
     renderAt('/settings/weather-delay')
-    await screen.findByRole('heading', { name: 'What happens when weather stops the show' })
+    await screen.findByRole('heading', { name: 'Weather delay settings' })
 
     fireEvent.click(screen.getByRole('checkbox', { name: /enable the weather service poller/i }))
     fireEvent.change(screen.getByLabelText('Latitude'), { target: { value: '43.07' } })
@@ -1099,7 +1099,7 @@ describe('Settings › Weather delay', () => {
     stubs.putWeatherDelayConfig = vi.fn(() => Promise.resolve(weatherDelayConfig({}, 2)))
 
     renderAt('/settings/weather-delay')
-    await screen.findByRole('heading', { name: 'What happens when weather stops the show' })
+    await screen.findByRole('heading', { name: 'Weather delay settings' })
 
     fireEvent.click(screen.getByRole('checkbox', { name: /enable the weather service poller/i }))
     fireEvent.click(screen.getByRole('button', { name: 'Save weather delay' }))
@@ -1122,7 +1122,7 @@ describe('Settings › Weather delay', () => {
       })
 
     renderAt('/settings/weather-delay')
-    await screen.findByRole('heading', { name: 'What happens when weather stops the show' })
+    await screen.findByRole('heading', { name: 'Weather delay settings' })
 
     expect(await screen.findByText(/The alerts API did not answer\./)).toBeInTheDocument()
     expect(screen.getByText('An official warning feed does not cover ordinary lightning on its own.')).toBeInTheDocument()
@@ -1136,7 +1136,7 @@ describe('Settings › Weather delay', () => {
       Promise.reject(new ApiError('A weather delay is active. Configuration cannot change until it is cleared.', 409))
 
     renderAt('/settings/weather-delay')
-    await screen.findByRole('heading', { name: 'What happens when weather stops the show' })
+    await screen.findByRole('heading', { name: 'Weather delay settings' })
     fireEvent.change(await screen.findByLabelText('Repeat count'), { target: { value: '3' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save weather delay' }))
 
@@ -1350,7 +1350,7 @@ describe('Settings › Node routing', () => {
 
     renderAt('/settings/node-routing', { nodes: [] })
 
-    await waitFor(() => expect(screen.getByText(/Will be accepted/)).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(/Routing check passed/)).toBeInTheDocument())
 
     const channelsInput = screen.getByLabelText('Program channels')
     fireEvent.change(channelsInput, { target: { value: '1, 1' } })
@@ -1361,14 +1361,14 @@ describe('Settings › Node routing', () => {
     expect(await screen.findByText(/already carries program/)).toBeInTheDocument()
 
     fireEvent.change(channelsInput, { target: { value: '1, 2' } })
-    await waitFor(() => expect(screen.getByText(/Will be accepted/)).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(/Routing check passed/)).toBeInTheDocument())
 
     // LTC follows the program route (audionode.go refuses them differing),
     // so the LTC section shows no route of its own to mistype.
     expect(screen.getAllByLabelText('Route')).toHaveLength(1)
     const routeText = screen.getByLabelText('Route') as HTMLInputElement
     fireEvent.change(routeText, { target: { value: 'hw:CARD=PCH,DEV=0' } })
-    await waitFor(() => expect(screen.getByText(/Will be accepted/)).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(/Routing check passed/)).toBeInTheDocument())
     expect(screen.queryByText('hw:CARD=PCH,DEV=0', { selector: 'p' })).not.toBeInTheDocument()
 
     expect(screen.getByLabelText('Program channels')).not.toBeDisabled()
@@ -1389,7 +1389,7 @@ describe('Settings › Node routing', () => {
 
     renderAt('/settings/node-routing', { nodes: [] })
 
-    await waitFor(() => expect(screen.getByText(/Will be accepted/)).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(/Routing check passed/)).toBeInTheDocument())
     const ltcGroup = screen.getByRole('group', { name: 'Timecode channel' })
     const radios = within(ltcGroup).getAllByRole('radio') as HTMLInputElement[]
     expect(radios.map((r) => r.value)).toEqual(['1', '2', '3', '4', '5', '6', '7', '8'])
@@ -1430,7 +1430,7 @@ describe('Settings › Node routing', () => {
 
     renderAt('/settings/node-routing', { nodes: [] })
 
-    await waitFor(() => expect(screen.getByText(/Will be accepted/)).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(/Routing check passed/)).toBeInTheDocument())
     fireEvent.click(screen.getByRole('button', { name: 'Zone' }))
     fireEvent.change(await screen.findByLabelText('Zone'), { target: { value: 'lobby' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save routing' }))
@@ -1452,7 +1452,7 @@ describe('Settings › Node routing', () => {
 
     renderAt('/settings/node-routing', { nodes: [] })
 
-    await waitFor(() => expect(screen.getByText(/Will be accepted/)).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(/Routing check passed/)).toBeInTheDocument())
     fireEvent.click(screen.getByRole('button', { name: 'Program' }))
     fireEvent.click(screen.getByRole('button', { name: 'Save routing' }))
 
@@ -1497,7 +1497,7 @@ describe('Settings › Node routing', () => {
 
     renderAt('/settings/node-routing', { nodes: [] })
 
-    await waitFor(() => expect(screen.getByText(/Will be accepted/)).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(/Routing check passed/)).toBeInTheDocument())
     // An operator editing only the channel layout, never touching the
     // backend controls at all: this is the surface's own "audio node set"
     // defect, fixed by carrying the loaded payload's
@@ -1523,7 +1523,7 @@ describe('Settings › Node routing', () => {
 
     renderAt('/settings/node-routing', { nodes: [] })
 
-    await waitFor(() => expect(screen.getByText(/Will be accepted/)).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(/Routing check passed/)).toBeInTheDocument())
     const channelsInput = screen.getByLabelText('Program channels')
     fireEvent.change(channelsInput, { target: { value: '2, 1' } })
     await waitFor(() => expect(screen.getByRole('button', { name: 'Save routing' })).not.toBeDisabled())
@@ -1572,7 +1572,7 @@ describe('Settings › Node routing', () => {
 
     renderAt('/settings/node-routing', { nodes: [] })
 
-    await waitFor(() => expect(screen.getByText(/Will be accepted/)).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(/Routing check passed/)).toBeInTheDocument())
     const channelsInput = screen.getByLabelText('Program channels')
     fireEvent.change(channelsInput, { target: { value: '2, 1' } })
     await waitFor(() => expect(screen.getByRole('button', { name: 'Save routing' })).not.toBeDisabled())
@@ -1595,7 +1595,7 @@ describe('Settings › Node routing', () => {
 
     renderAt('/settings/node-routing', { nodes: [] })
 
-    await waitFor(() => expect(screen.getByText(/Will be accepted/)).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(/Routing check passed/)).toBeInTheDocument())
     fireEvent.click(screen.getByRole('button', { name: 'Loopback' }))
     // Every provenance field is required together: the button stays
     // disabled until the last one is filled.
@@ -1630,7 +1630,7 @@ describe('Settings › Node routing', () => {
 
     renderAt('/settings/node-routing', { nodes: [] })
 
-    await waitFor(() => expect(screen.getByText(/Will be accepted/)).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(/Routing check passed/)).toBeInTheDocument())
     fireEvent.click(screen.getByRole('button', { name: 'Loopback' }))
     fireEvent.change(await screen.findByLabelText('Measured at'), { target: { value: '2026-09-11T02:00:00Z' } })
     fireEvent.change(screen.getByLabelText('Reference'), { target: { value: 'MOTU M4 loopback capture' } })
@@ -1665,7 +1665,7 @@ describe('Settings › Node routing', () => {
 
     renderAt('/settings/node-routing', { nodes: [] })
 
-    await waitFor(() => expect(screen.getByText(/Will be accepted/)).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(/Routing check passed/)).toBeInTheDocument())
     const channelsInput = screen.getByLabelText('Program channels')
     fireEvent.change(channelsInput, { target: { value: '2, 1' } })
     await waitFor(() => expect(screen.getByRole('button', { name: 'Save routing' })).not.toBeDisabled())
@@ -1712,7 +1712,7 @@ describe('Settings › Node routing', () => {
       oneNode()
       renderAt('/settings/node-routing', { nodes: [] })
 
-      await waitFor(() => expect(screen.getByText(/Will be accepted/)).toBeInTheDocument())
+      await waitFor(() => expect(screen.getByText(/Routing check passed/)).toBeInTheDocument())
       const deleteButton = screen.getByRole('button', { name: 'Delete node' })
       expect(deleteButton).toBeDisabled()
 
@@ -1732,7 +1732,7 @@ describe('Settings › Node routing', () => {
       stubs.deleteAudioNode = () => Promise.reject(new ApiError('audio-node-01 is targeted by a show action.', 409))
       renderAt('/settings/node-routing', { nodes: [] })
 
-      await waitFor(() => expect(screen.getByText(/Will be accepted/)).toBeInTheDocument())
+      await waitFor(() => expect(screen.getByText(/Routing check passed/)).toBeInTheDocument())
       fireEvent.change(screen.getByLabelText('Type audio-node-01 to confirm'), { target: { value: 'audio-node-01' } })
       fireEvent.click(screen.getByRole('button', { name: 'Delete node' }))
       expect(await screen.findByText('audio-node-01 is targeted by a show action.')).toBeInTheDocument()
@@ -1743,7 +1743,7 @@ describe('Settings › Node routing', () => {
       oneNode()
       renderAt('/settings/node-routing', { nodes: [], session: signedIn([]) } as unknown as Partial<Model>)
 
-      await waitFor(() => expect(screen.getByText(/Will be accepted|Will be refused/)).toBeInTheDocument())
+      await waitFor(() => expect(screen.getByText(/Routing check passed|Routing check failed/)).toBeInTheDocument())
       fireEvent.change(screen.getByLabelText('Type audio-node-01 to confirm'), { target: { value: 'audio-node-01' } })
       expect(screen.getByRole('button', { name: 'Delete node' })).toBeDisabled()
     })
@@ -1753,7 +1753,7 @@ describe('Settings › Node routing', () => {
       stubs.deleteAudioNode = () => Promise.reject(new ApiError('audio-node-01 is targeted by a show action.', 409))
       renderAt('/settings/node-routing', { nodes: [] })
 
-      await waitFor(() => expect(screen.getByText(/Will be accepted/)).toBeInTheDocument())
+      await waitFor(() => expect(screen.getByText(/Routing check passed/)).toBeInTheDocument())
       fireEvent.change(screen.getByLabelText('Type audio-node-01 to confirm'), { target: { value: 'audio-node-01' } })
       fireEvent.click(screen.getByRole('button', { name: 'Delete node' }))
       expect(await screen.findByText('audio-node-01 is targeted by a show action.')).toBeInTheDocument()
@@ -1992,7 +1992,7 @@ describe('Settings › Node routing › choices from the node', () => {
     renderAt('/settings/node-routing', { nodes: [reportingNode([M4])] } as unknown as Partial<Model>)
 
     expect(await screen.findByRole('option', { name: 'audio-node-01, not set up' })).toBeInTheDocument()
-    expect(await screen.findByText(/audio-node-01 has no audio routing yet/)).toBeInTheDocument()
+    expect(await screen.findByText(/Audio routing for audio-node-01 is not configured/)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Delete node' })).not.toBeInTheDocument()
 
     fireEvent.change(await screen.findByRole('combobox', { name: 'Output' }), { target: { value: M4 } })
@@ -2026,7 +2026,7 @@ describe('Settings › Node routing › choices from the node', () => {
     renderAt('/settings/node-routing', { nodes: [] })
 
     expect(await screen.findByText(/stay in use as saved/)).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Enter by hand', pressed: true })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Manual entry', pressed: true })).toBeInTheDocument()
     expect(screen.getByLabelText('Program channels')).toHaveValue('2, 3')
     expect(screen.getByRole('button', { name: 'Save routing' })).toBeDisabled()
 
@@ -2039,7 +2039,7 @@ describe('Settings › Node routing › choices from the node', () => {
     setUp({ programRoute: M4, programChannels: [1, 2] }, new ApiError('The coordinator could not answer.', 500, 'https://showmesh.dev/problems/internal'))
     renderAt('/settings/node-routing', { nodes: [] })
 
-    expect(await screen.findByText(/Enter channels by hand below/)).toBeInTheDocument()
+    expect(await screen.findByText(/Enter channels manually below/)).toBeInTheDocument()
     expect(screen.getByLabelText('Program channels')).toHaveValue('1, 2')
   })
 
@@ -2047,13 +2047,13 @@ describe('Settings › Node routing › choices from the node', () => {
     setUp({ programRoute: M4, programChannels: [1, 2] }, new ApiError('You do not have permission to read this.', 403, 'https://showmesh.dev/problems/forbidden'))
     renderAt('/settings/node-routing', { nodes: [] })
     expect(await screen.findByText('You do not have permission to read this.')).toBeInTheDocument()
-    expect(screen.queryByText(/Enter channels by hand/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Enter channels manually/)).not.toBeInTheDocument()
 
     cleanup()
     setUp({ programRoute: M4, programChannels: [1, 2] }, new ApiError('The coordinator could not answer.', 500, 'https://showmesh.dev/problems/internal'))
     renderAt('/settings/node-routing', { nodes: [], session: signedIn(['observation:read']) })
     expect(await screen.findByText(/The coordinator could not answer/)).toBeInTheDocument()
-    expect(screen.queryByText(/Enter channels by hand/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Enter channels manually/)).not.toBeInTheDocument()
   })
 
   it('keeps a saved output the node no longer reports selected in manual entry, and a save of other fields keeps it', async () => {
@@ -2092,7 +2092,7 @@ describe('Settings › Node routing › choices from the node', () => {
     renderAt('/settings/node-routing', { nodes: [] })
 
     fireEvent.click(await screen.findByRole('radio', { name: /Channels 1 and 2/ }))
-    const message = 'No channel is left for timecode. Turn LTC off or pick other program channels.'
+    const message = 'No channel available for LTC. Turn LTC off or pick other program channels.'
     expect(screen.getAllByText(message)).toHaveLength(1)
     expect(screen.getByRole('button', { name: 'Save routing' })).toHaveAttribute('title', message)
   })
@@ -2106,8 +2106,8 @@ describe('Settings › Node routing › choices from the node', () => {
     renderAt('/settings/node-routing', { nodes: [] })
 
     expect(await screen.findByText(refusal)).toBeInTheDocument()
-    expect(screen.queryByText(/Enter channels by hand/)).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Enter by hand' })).not.toBeInTheDocument()
+    expect(screen.queryByText(/Enter channels manually/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Manual entry' })).not.toBeInTheDocument()
     expect(screen.getByLabelText('Program channels')).toBeDisabled()
     expect(screen.getByLabelText('Program channels')).toHaveValue('1, 2')
     fireEvent.click(screen.getByRole('button', { name: 'Program' }))
@@ -2247,7 +2247,7 @@ describe('Settings › Node routing › PTP clock', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Read from FPP' }))
     expect(screen.queryByLabelText('PHC device · optional')).not.toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: "This node's PTP service" }))
+    fireEvent.click(screen.getByRole('button', { name: "Node PTP service" }))
     expect(screen.getByLabelText('PHC device · optional')).toBeInTheDocument()
   })
 
@@ -2421,7 +2421,7 @@ describe('Settings › Node routing › PTP clock', () => {
     await waitFor(() => expect(screen.getByLabelText('PHC device · optional')).toBeInTheDocument())
     fireEvent.change(screen.getByLabelText('PHC device · optional'), { target: { value: 'eno2' } })
 
-    expect(screen.getByText(/Will be refused/)).toBeInTheDocument()
+    expect(screen.getByText(/Clock check failed/)).toBeInTheDocument()
     expect(screen.getByText(/PHC device must match/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Save clock config' })).toBeDisabled()
   })
@@ -2439,7 +2439,7 @@ describe('Settings › Node routing › PTP clock', () => {
     await waitFor(() => expect(screen.getByLabelText('Network interface')).toBeInTheDocument())
     fireEvent.change(screen.getByLabelText('Network interface'), { target: { value: '/dev/ptp0' } })
 
-    expect(screen.getByText(/Will be refused/)).toBeInTheDocument()
+    expect(screen.getByText(/Clock check failed/)).toBeInTheDocument()
     expect(screen.getByText('Network interface takes a name such as eno2, not a device path.')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Save clock config' })).toBeDisabled()
   })
@@ -2460,7 +2460,7 @@ describe('Settings › Node routing › PTP clock', () => {
     commitNewClockNodeId('audio-node-01')
 
     await waitFor(() => expect(screen.getByLabelText('PTP service socket · optional')).toBeInTheDocument())
-    fireEvent.click(screen.getByRole('button', { name: 'ShowMesh starts its own PTP' }))
+    fireEvent.click(screen.getByRole('button', { name: 'ShowMesh-managed PTP' }))
     await waitFor(() => expect(screen.getByLabelText('Priority1 · optional')).toBeInTheDocument())
     fireEvent.click(screen.getByRole('button', { name: 'Save clock config' }))
 
@@ -2480,15 +2480,15 @@ describe('Settings › Node routing › PTP clock', () => {
 
     await waitFor(() => expect(screen.getByRole('button', { name: 'Save clock config' })).toBeInTheDocument())
     fireEvent.change(screen.getByLabelText('Holdover limit (seconds)'), { target: { value: 'abc' } })
-    expect(screen.getByText(/Will be refused/)).toBeInTheDocument()
+    expect(screen.getByText(/Clock check failed/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Save clock config' })).toBeDisabled()
 
     fireEvent.change(screen.getByLabelText('Holdover limit (seconds)'), { target: { value: '0' } })
-    expect(screen.getByText(/Will be refused/)).toBeInTheDocument()
+    expect(screen.getByText(/Clock check failed/)).toBeInTheDocument()
 
     fireEvent.change(screen.getByLabelText('Holdover limit (seconds)'), { target: { value: '60' } })
     fireEvent.change(screen.getByLabelText('Priority1 · optional'), { target: { value: '300' } })
-    expect(screen.getByText(/Will be refused/)).toBeInTheDocument()
+    expect(screen.getByText(/Clock check failed/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Save clock config' })).toBeDisabled()
   })
 
@@ -2687,7 +2687,7 @@ describe('Settings › Mode', () => {
 
     renderAt('/settings/mode', { nightSession: null })
 
-    await waitFor(() => expect(screen.getByRole('heading', { level: 2, name: 'What this installation is for right now' })).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('heading', { level: 2, name: 'Operating mode' })).toBeInTheDocument())
     const programOption = screen.getByRole('radio', { name: /Program mode/ })
     fireEvent.click(programOption)
     fireEvent.click(screen.getByRole('button', { name: /Apply mode/ }))
@@ -2959,7 +2959,7 @@ describe('Settings › Node routing › PTP clock network interfaces and node an
     await openClock([ptpNode(null)])
     const input = await screen.findByRole('textbox', { name: 'Network interface' })
     expect(input).toBeInTheDocument()
-    expect(screen.getByText('This node does not report its network interfaces yet. Type one, such as eno2.')).toBeInTheDocument()
+    expect(screen.getByText('Network interfaces are not reported. Enter an interface name.')).toBeInTheDocument()
   })
 
   it("defaults a new node running its own PTP service to that service, blocks ShowMesh's own PTP with the reason, and fills the PHC device from the chosen interface", async () => {
@@ -2971,8 +2971,8 @@ describe('Settings › Node routing › PTP clock network interfaces and node an
     }
     await openClock([ptpNode(NICS)])
 
-    await waitFor(() => expect(screen.getByRole('button', { name: "This node's PTP service" })).toHaveAttribute('aria-pressed', 'true'))
-    expect(screen.getByRole('button', { name: 'ShowMesh starts its own PTP' })).toBeDisabled()
+    await waitFor(() => expect(screen.getByRole('button', { name: "Node PTP service" })).toHaveAttribute('aria-pressed', 'true'))
+    expect(screen.getByRole('button', { name: 'ShowMesh-managed PTP' })).toBeDisabled()
     expect(screen.getByText('This node already runs its own PTP service.')).toBeInTheDocument()
     expect(screen.queryByText('Managed')).not.toBeInTheDocument()
     expect(screen.queryByText('External')).not.toBeInTheDocument()
@@ -2993,7 +2993,7 @@ describe('Settings › Node routing › PTP clock network interfaces and node an
         : Promise.resolve({ serverTime: '2026-10-17T06:00:00Z', kind: 'audio.node', objects: [] })
     renderAt('/settings/node-routing', { nodes: [ptpNode(NICS)] })
     fireEvent.change(await screen.findByLabelText('Existing node'), { target: { value: PTP_NODE } })
-    const managed = await screen.findByRole('button', { name: 'ShowMesh starts its own PTP' })
+    const managed = await screen.findByRole('button', { name: 'ShowMesh-managed PTP' })
     expect(managed).toHaveAttribute('aria-pressed', 'true')
     expect(managed).not.toBeDisabled()
   })
@@ -3004,7 +3004,7 @@ describe('Settings › Node routing › PTP clock network interfaces and node an
       kind === 'node.clock'
         ? Promise.resolve({ serverTime: '2026-10-17T06:00:00Z', kind: 'node.clock', objects: [{ id: PTP_NODE, label: 'managed', show: '', currentRevision: 1, updatedAt: '2026-10-17T06:00:00Z' }] })
         : Promise.resolve({ serverTime: '2026-10-17T06:00:00Z', kind: 'audio.node', objects: [] })
-    const refusal = "This node already runs its own PTP service, so ShowMesh cannot start another. Choose This node's PTP service."
+    const refusal = "This node already runs its own PTP service, so ShowMesh cannot start another. Choose Node PTP service."
     const reads: string[] = []
     let phase: 'before' | 'old' | 'new' = 'before'
     stubs.getNode = () => {
@@ -3021,9 +3021,9 @@ describe('Settings › Node routing › PTP clock network interfaces and node an
     expect(screen.getByText(refusal)).toBeInTheDocument()
 
     phase = 'old'
-    fireEvent.click(screen.getByRole('button', { name: "This node's PTP service" }))
+    fireEvent.click(screen.getByRole('button', { name: "Node PTP service" }))
     fireEvent.click(screen.getByRole('button', { name: 'Save clock config' }))
-    expect(await screen.findByText(`Waiting for ${PTP_NODE} to answer the saved settings.`)).toBeInTheDocument()
+    expect(await screen.findByText(`Waiting for ${PTP_NODE} to report clock status after this save.`)).toBeInTheDocument()
     phase = 'new'
     expect(await screen.findByText(`${PTP_NODE} reports its clock locked`, {}, { timeout: 4000 })).toBeInTheDocument()
     expect(reads.filter((r) => r === 'old').length).toBeGreaterThan(0)

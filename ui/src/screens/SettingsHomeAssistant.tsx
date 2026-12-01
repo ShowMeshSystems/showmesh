@@ -37,7 +37,7 @@ export function SettingsHomeAssistant() {
 
   const editReason = gate.allowed ? undefined : gate.reason
   const dirty = loaded !== null && JSON.stringify(loaded) !== JSON.stringify(draft)
-  const problem = draft.enabled && draft.broker.trim() === '' ? 'Publishing is on but no broker is named. Enter a broker id from the MQTT brokers list in Settings.' : null
+  const problem = draft.enabled && draft.broker.trim() === '' ? 'Publishing requires a broker. Enter a broker ID from Settings › MQTT brokers.' : null
 
   const save = () => {
     setSaving(true)
@@ -60,19 +60,19 @@ export function SettingsHomeAssistant() {
   return (
     <>
       <p className="sm-small sm-muted">Settings <span className="sm-faint">/</span> Home Assistant</p>
-      <h2 className="sm-section__title">Send events to Home Assistant</h2>
+      <h2 className="sm-section__title">Home Assistant events</h2>
       {loaded === null ? (
         readError !== null ? (
           <RuledStrip absence="failed" label="Read failed" fact={readError} />
         ) : (
-          <RuledStrip absence="loading" label="Reading" fact="Asking the coordinator for the Home Assistant settings." />
+          <RuledStrip absence="loading" label="Reading" fact="Loading the Home Assistant settings." />
         )
       ) : (
         <>
           <Section
             id="st-ha-publish"
             title="Publishing"
-            detail="Every event the coordinator records is sent to the broker, and the night state is kept up to date there. Choose which ones matter in Home Assistant."
+            detail="Publish recorded events and current night state to the selected MQTT broker."
           >
             <Choice
               type="checkbox"
@@ -82,15 +82,15 @@ export function SettingsHomeAssistant() {
               label="Send events to the broker"
             />
             <FieldGrid>
-              <Field label="Broker" help="The id of a broker from the MQTT brokers list in Settings. The built-in broker needs a topic prefix under showmesh-actions/.">
+              <Field label="Broker" help="Broker ID from Settings › MQTT brokers; the built-in broker requires a topic prefix under showmesh-actions/.">
                 {(props) => <Input {...props} value={draft.broker} disabled={editReason !== undefined} onChange={(e) => setDraft((d) => ({ ...d, broker: e.target.value }))} />}
               </Field>
-              <Field label="Topic prefix" help="The first part of every topic. Plain words separated by /.">
+              <Field label="Topic prefix" help="Topic path prefix, with levels separated by /.">
                 {(props) => <Input {...props} value={draft.topicPrefix} disabled={editReason !== undefined} onChange={(e) => setDraft((d) => ({ ...d, topicPrefix: e.target.value }))} />}
               </Field>
             </FieldGrid>
           </Section>
-          <Section id="st-ha-topics" title="Topics to subscribe to" detail="Use these in Home Assistant. They follow the topic prefix above.">
+          <Section id="st-ha-topics" title="Topics to subscribe to" detail="Subscribe to these topics in Home Assistant.">
             <p className="sm-small">Every event: <code>{eventsTopic}</code> <CopyButton value={eventsTopic} label="Copy" /></p>
             <p className="sm-small">Night state: <code>{stateTopic}</code> <CopyButton value={stateTopic} label="Copy" /></p>
           </Section>

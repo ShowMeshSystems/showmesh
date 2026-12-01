@@ -149,7 +149,7 @@ export function ShowsWorkspace() {
     return (
       <>
         <PageTitle title="Show" />
-        <RuledStrip absence="loading" label="Reading" fact={`Asking the coordinator for ${id}.`} />
+        <RuledStrip absence="loading" label="Reading" fact={`Loading show ${id}.`} />
       </>
     )
   }

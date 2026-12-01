@@ -10,7 +10,7 @@ import (
 
 // nightNoFileRecordReason is the one wording for a coordinator that keeps
 // no record of the files on its nodes.
-const nightNoFileRecordReason = "This coordinator keeps no record of the files on its nodes, so this could not be checked."
+const nightNoFileRecordReason = "File readiness could not be checked without a node file inventory."
 
 // nightAudioAbilityWords names what a node must support to play background
 // audio, in the words the night definition uses.

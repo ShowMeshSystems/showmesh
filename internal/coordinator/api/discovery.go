@@ -593,7 +593,7 @@ func (h *handlers) handleStartDiscoveryRun(w http.ResponseWriter, r *http.Reques
 	var reason string
 	if !complete {
 		reason = fmt.Sprintf(
-			"%d declared entit%s gave no reading during this run, so nothing is claimed about them.",
+			"Discovery could not determine the presence of %d declared entit%s.",
 			ambiguousDeclaredCount, pluralY(ambiguousDeclaredCount))
 	}
 
@@ -861,7 +861,7 @@ func (h *handlers) handleDeleteNodeDeclaration(w http.ResponseWriter, r *http.Re
 	}
 	if !req.Confirm {
 		writeProblem(w, h.logger, now, invalidParameterProblem(
-			"deleting a node declaration requires an explicit {\"confirm\":true} body, so a mis-issued call cannot quietly remove inventory"))
+			"Deleting a node declaration requires {\"confirm\":true} in the request body."))
 		return
 	}
 

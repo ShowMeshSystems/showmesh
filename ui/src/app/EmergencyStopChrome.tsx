@@ -68,14 +68,14 @@ export function EmergencyStopChrome({ model }: { model: Model }) {
           <h3 className="sm-inspector__title" id="chrome-estop-heading">Emergency stop</h3>
           {!gate.allowed && <p className="sm-small sm-muted">{gate.reason}</p>}
           <div className="sm-lc-emergency">
-            <p className="sm-small sm-muted">Stop, plus an active night session goes straight to its power-down.</p>
+            <p className="sm-small sm-muted">Stops playback and starts power-down for the active night session.</p>
             <ButtonRow>
               <Button variant="danger" size="gloved" disabled={!gate.allowed || busy !== false} onClick={() => setPowerDownConfirmOpen(true)}>
                 Stop and power down
               </Button>
             </ButtonRow>
             <div className="sm-lc-emergency__hardstop">
-              <p className="sm-small sm-muted">Stop and power down, plus an active night session ends at once. Arm, then fire.</p>
+              <p className="sm-small sm-muted">Stops playback, powers down, and ends the active night session immediately; arm, then fire.</p>
               <ButtonRow>
                 <Button size="gloved" disabled={!gate.allowed || emergency.hardStopArmBusy} onClick={emergency.armHardStop}>
                   Arm hard stop
@@ -101,7 +101,7 @@ export function EmergencyStopChrome({ model }: { model: Model }) {
                   live="status"
                   headline={
                     armExpired
-                      ? 'The arm token expired. Arm again, then fire promptly.'
+                      ? 'Hard stop authorization expired. Arm again, then fire.'
                       : `Armed. Fire within ${Math.max(0, Math.ceil(armRemainingMs / 1000))}s, or arm again to reset the window.`
                   }
                 />

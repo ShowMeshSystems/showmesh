@@ -209,10 +209,10 @@ export function SettingsAudioDefaults() {
   return (
     <>
       <p className="sm-small sm-muted">Settings <span className="sm-faint">/</span> Audio <span className="sm-faint">/</span> Installation defaults</p>
-      <h2 className="sm-section__title">Audio behaviour every node starts from</h2>
+      <h2 className="sm-section__title">Default audio settings</h2>
 
       {state.kind === 'loading' ? (
-        <RuledStrip absence="loading" label="Reading" fact="Asking the coordinator for audio defaults." />
+        <RuledStrip absence="loading" label="Reading" fact="Loading audio defaults." />
       ) : state.kind === 'failed' ? (
         <RuledStrip absence="failed" label="Read failed" fact={state.reason} />
       ) : (

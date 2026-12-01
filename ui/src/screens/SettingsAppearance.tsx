@@ -4,7 +4,7 @@ import { useTheme } from '../app/useTheme'
 
 type BaseTheme = 'system' | 'dark' | 'light'
 const BASE_OPTIONS: readonly { value: BaseTheme; label: string }[] = [
-  { value: 'system', label: 'Follow the system' },
+  { value: 'system', label: 'System' },
   { value: 'dark', label: 'Dark' },
   { value: 'light', label: 'Light' },
 ]
@@ -22,7 +22,7 @@ export function SettingsAppearance() {
   return (
     <>
       <p className="sm-small sm-muted">Settings <span className="sm-faint">/</span> Appearance</p>
-      <h2 className="sm-section__title">How this browser looks</h2>
+      <h2 className="sm-section__title">Browser appearance</h2>
 
       <Section id="st-theme" title="Theme">
         <Segmented
@@ -43,7 +43,7 @@ export function SettingsAppearance() {
           onChange={(e) => {
             setTheme(e.target.checked ? 'contrast' : baseTheme)
           }}
-          label="Maximum legibility mode"
+          label="Enable high contrast"
         />
       </Section>
     </>

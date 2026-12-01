@@ -94,16 +94,16 @@ export function ShowDraft() {
       <div className="sm-page__head sm-stack-2">
         <div>
           <h1 className="sm-page__title">New show</h1>
-          <p className="sm-page__lede">Name the show. Its contents are added after it exists.</p>
+          <p className="sm-page__lede">Add playlists, cues and assets after creating the show.</p>
         </div>
       </div>
 
       <Section id="sd-ident" title="Identity" eyebrow="Draft · new show">
         <div className="sm-grid sm-form-column">
-          <Field label="Name" help="What the show picker and every heading shows. Editable forever.">
+          <Field label="Name">
             {(props) => <Input {...props} value={name} onChange={(e) => onNameChange(e.target.value)} />}
           </Field>
-          <Field label="Id" help="Immutable once created.">
+          <Field label="Id" help="Cannot be changed after creation.">
             {(props) => <Input {...props} className="sm-data" value={id} onChange={(e) => onIdChange(e.target.value)} />}
           </Field>
           <Field label="Notes · optional">
@@ -113,11 +113,11 @@ export function ShowDraft() {
       </Section>
 
       <Section id="sd-audio" title="Audio nodes">
-        {audioNodesState.kind === 'loading' && <RuledStrip absence="loading" label="Reading" fact="Fetching this deployment's declared audio nodes." />}
+        {audioNodesState.kind === 'loading' && <RuledStrip absence="loading" label="Reading" fact="Loading audio nodes." />}
         {audioNodesState.kind === 'failed' && <RuledStrip absence="failed" label="Read failed" fact={audioNodesState.reason} />}
         {audioNodesState.kind === 'loaded' &&
           (audioNodesState.nodes.length === 0 ? (
-            <RuledStrip absence="empty" label="None" fact="No audio node is declared." />
+            <RuledStrip absence="empty" label="None" fact="No audio nodes configured." />
           ) : (
             <ChoiceGroup
               label="Audio nodes"

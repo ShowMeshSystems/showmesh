@@ -152,11 +152,11 @@ export function SettingsNodeEnrollment() {
       <p className="sm-small sm-muted">
         Settings <span className="sm-faint">/</span> Nodes <span className="sm-faint">/</span> Enrollment
       </p>
-      <h2 className="sm-section__title">Add a node with a one-time enrollment code</h2>
+      <h2 className="sm-section__title">Node enrollment</h2>
 
-      <Section id="se-mint" title="Mint an enrollment code">
+      <Section id="se-mint" title="Generate an enrollment code">
         <div className="sm-grid sm-form-column">
-          <Field label="Node id" help={hint ?? 'The id the node will use, for example render-01.'}>
+          <Field label="Node id" help={hint ?? 'Unique identifier for this node.'}>
             {(props) => (
               <Input
                 {...props}
@@ -175,7 +175,7 @@ export function SettingsNodeEnrollment() {
             disabled={!canMint}
             title={!gate.allowed ? gate.reason : hint ?? undefined}
           >
-            {minting ? 'Minting…' : 'Mint enrollment code'}
+            {minting ? 'Generating…' : 'Generate enrollment code'}
           </Button>
         </ButtonRow>
 
@@ -194,7 +194,7 @@ export function SettingsNodeEnrollment() {
       <Section id="se-list" title="Enrollment codes">
         {enrollments.kind === 'denied' && <RuledStrip absence="noPermission" label="Not shown" fact={enrollments.reason} />}
         {enrollments.kind === 'loading' && (
-          <RuledStrip absence="loading" label="Reading" fact="Asking the coordinator for enrollment codes." />
+          <RuledStrip absence="loading" label="Reading" fact="Loading enrollment codes." />
         )}
         {enrollments.kind === 'failed' && <RuledStrip absence="failed" label="Read failed" fact={enrollments.reason} />}
         {enrollments.kind === 'loaded' && enrollments.enrollments.length === 0 && (
@@ -263,7 +263,7 @@ export function SettingsNodeEnrollment() {
             </>
           )
         }
-        confirmLabel={minting ? 'Minting…' : 'Mint re-enrollment code'}
+        confirmLabel={minting ? 'Generating…' : 'Generate re-enrollment code'}
         busy={minting}
         onConfirm={() => pendingReenroll !== null && mint(pendingReenroll.nodeId, true)}
         onCancel={() => {

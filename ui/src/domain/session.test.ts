@@ -128,7 +128,7 @@ describe('describeApiError', () => {
     // naming a browser version here sent an operator to update Chrome 151
     // over a reverse-proxy misconfiguration.
     expect(text).not.toMatch(/Safari|16\.4/i)
-    expect(text).toMatch(/address/i) // the cause an operator can actually act on
+    expect(text).toMatch(/Host and Origin/i) // the cause an operator can actually act on
     expect(text).toMatch(/token/i) // must point at the break-glass workaround
   })
 
@@ -163,7 +163,7 @@ describe('describeApiError', () => {
   })
 
   it('falls back to a generic sentence for a non-Error throw', () => {
-    expect(describeApiError('a plain string')).toBe('Something went wrong. Try again.')
+    expect(describeApiError('a plain string')).toBe('Request failed. Try again.')
   })
 })
 
@@ -173,10 +173,10 @@ describe('describeSignInRefusal', () => {
     expect(refusal).not.toBeNull()
     expect(refusal?.kind).toBe('crossSite')
     expect(refusal?.headline).toBe(
-      'This page and the coordinator disagree about which host you are on, so the sign-in was refused as a cross-site request.',
+      'Sign-in refused: the request failed the same-origin check.',
     )
     expect(refusal?.explanation).toBe(
-      'Usually a proxy in front of ShowMesh rewriting the Host header. Check that, or use a token instead.',
+      'Check the proxy Host and Origin headers, or use a machine token.',
     )
   })
 
@@ -184,10 +184,10 @@ describe('describeSignInRefusal', () => {
     const refusal = describeSignInRefusal(new TooManyRequestsError('too many attempts', 30))
     expect(refusal).not.toBeNull()
     expect(refusal?.kind).toBe('rateLimit')
-    expect(refusal?.headline).toBe('Too many attempts from this network right now. Wait 30s and try again.')
+    expect(refusal?.headline).toBe('Too many attempts from this network. Wait 30s and try again.')
     if (refusal?.kind === 'rateLimit') expect(refusal.waitLabel).toBe('30s')
     expect(refusal?.explanation).toBe(
-      'This is a rate limit on the network you are on, not a lockout on your account. Nothing is disabled.',
+      'The network rate limit is temporary; your account is not locked.',
     )
   })
 

@@ -466,7 +466,7 @@ const (
 	// proceeds regardless of the audit-write failure. This is the ONLY
 	// call site where "degraded because of the safety-class exemption" is
 	// literally true.
-	degradedAttributionReasonSafetyClassExemption = "this action is blackout, stop, or power-off, which always proceeds even if the pre-dispatch audit write fails"
+	degradedAttributionReasonSafetyClassExemption = "Audit logging failed before blackout, stop, or power-off, but dispatch will still be attempted. Check the coordinator log."
 
 	// degradedAttributionReasonPostDispatch covers every OTHER
 	// [handlers.writeBestEffortAudit]/[handlers.writeBestEffortAuditBounded]
@@ -481,7 +481,7 @@ const (
 	// record of it — ADR-024's own "you cannot act" vs. "you cannot see"
 	// distinction, landing on the "you cannot see" side this time, which
 	// is never acceptable per that record's own reasoning.
-	degradedAttributionReasonPostDispatch = "the event this entry records already happened and cannot be un-recorded; refusing to answer would only deny the operator the record of it, not protect them from anything"
+	degradedAttributionReasonPostDispatch = "The event could not be saved to the audit log. Check the coordinator log."
 
 	// degradedAttributionReasonMacroRunNeverWithheld is
 	// [handlers.dispatchFPPCommand]'s pre-dispatch fallback when the caller
@@ -493,7 +493,7 @@ const (
 	// conflation the two constants above already exist to prevent, and
 	// would make an audit record claim a justification that does not
 	// apply to it.
-	degradedAttributionReasonMacroRunNeverWithheld = "this dispatch belongs to a macro run, which never withholds a command for an audit failure"
+	degradedAttributionReasonMacroRunNeverWithheld = "Audit logging failed during the macro run, but command dispatch will still be attempted. Check the coordinator log."
 
 	// degradedAttributionReasonAuditNeverBlocks is the pre-dispatch
 	// fallback for a dispatch that reaches [handlers.dispatchFPPCommand],
@@ -515,7 +515,7 @@ const (
 	// from "this ran because audit unavailability no longer blocks
 	// anything" (three different facts about the same command, not one
 	// fact reported three ways).
-	degradedAttributionReasonAuditNeverBlocks = "this action does not belong to the blackout/stop/power-off safety class or to a macro run, but still proceeds without a durable pre-dispatch audit entry"
+	degradedAttributionReasonAuditNeverBlocks = "Audit logging failed, but command dispatch will still be attempted. Check the coordinator log."
 )
 
 // writeBestEffortAuditBounded is [handlers.writeBestEffortAudit] with its

@@ -16,7 +16,6 @@ export function MonitorCapabilities() {
       <Section
         id="mo-capabilities"
         title="Capabilities"
-        detail="What every node can do."
       >
         {groups.length === 0 ? (
           <RuledStrip
@@ -51,8 +50,7 @@ function CapabilityNodeGroup({ group }: { group: CapabilityGroup }) {
         <RuledStrip
           absence="unobserved"
           label="Never advertised"
-          fact="Nothing to observe"
-          detail="This node has never advertised a capability."
+          fact="No capabilities advertised."
         />
       ) : (
         group.capabilities.map((capability, index) => (

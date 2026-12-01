@@ -91,8 +91,8 @@ function weatherDelayGroupView(group: WeatherDelayPowerGroupStatus, nowIso: stri
 }
 
 const WEATHER_DELAY_CONSEQUENCE_LABEL: Record<'delay' | 'cancelNight', string> = {
-  delay: 'A weather delay starts when this runs out.',
-  cancelNight: 'The night is cancelled when this runs out.',
+  delay: 'A weather delay starts when the countdown expires.',
+  cancelNight: 'The night is cancelled when the countdown expires.',
 }
 
 /**
@@ -198,7 +198,7 @@ function WeatherDelayQuestionShellBanner({
       {...(messageForShown !== null
         ? { error: messageForShown }
         : readFailure !== null
-          ? { error: `Could not refresh this question, so it may be out of date. ${readFailure}` }
+          ? { error: `Weather decision may be outdated: refresh failed. ${readFailure}` }
           : {})}
     />
   )
@@ -246,7 +246,7 @@ function WeatherDelayShellBanner({ model, authenticated }: { model: Model; authe
     const resumeErrorMessage = weatherDelay.outcome.kind === 'error' && weatherDelay.outcome.action === 'resume' ? weatherDelay.outcome.message : undefined
     const heldErrors = [
       resumeErrorMessage,
-      readFailure === null ? undefined : `Could not refresh this banner, so it may be out of date. ${readFailure}`,
+      readFailure === null ? undefined : `Weather delay status may be outdated: refresh failed. ${readFailure}`,
     ].filter((message): message is string => message !== undefined)
     return (
       <>
@@ -287,7 +287,7 @@ function WeatherDelayShellBanner({ model, authenticated }: { model: Model; authe
 
   const errors = [
     resumeErrorMessage ?? cancelNightErrorMessage,
-    readFailure === null ? undefined : `Could not refresh this banner, so it may be out of date. ${readFailure}`,
+    readFailure === null ? undefined : `Weather delay status may be outdated: refresh failed. ${readFailure}`,
   ].filter((message): message is string => message !== undefined)
 
   const cancelNightAction =
@@ -567,7 +567,7 @@ function ShowActivePicker({
       {objectsError !== null ? (
         <RuledStrip absence="failed" label="Read failed" fact={objectsError} />
       ) : objects === null ? (
-        <p className="sm-small sm-faint">Reading shows.</p>
+        <p className="sm-small sm-faint">Loading shows…</p>
       ) : objects.length === 0 ? (
         <p className="sm-small sm-faint">No show is configured.</p>
       ) : (

@@ -377,7 +377,7 @@ export type SurfaceRenderStatus = {
 export function surfaceRenderStatus(nodes: readonly Node[], nodeId: string, surfaceId: string, nowIso: string | null): SurfaceRenderStatus {
   const node = nodes.find((n) => n.nodeId === nodeId)
   if (node === undefined) {
-    return { tone: 'unknown', label: 'Node not seen', detail: 'This coordinator has never heard from the assigned node.', unclaimed: true }
+    return { tone: 'unknown', label: 'Node not seen', detail: 'The assigned node has not connected to this coordinator.', unclaimed: true }
   }
   const entries = node.render.filter((entry) => entry.resource.kind === 'surface' && entry.resource.id === surfaceId)
   const stateEntry = entries.find((entry) => entry.signal === 'surface.pipeline.state')
@@ -453,7 +453,7 @@ export function bindingTone(state: ActionBinding['state'] | undefined): Tone {
 }
 
 export function bindingLabel(state: ActionBinding['state'] | undefined): string {
-  if (state === undefined) return 'not swept'
+  if (state === undefined) return 'Not checked'
   return state
 }
 

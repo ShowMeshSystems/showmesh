@@ -303,15 +303,15 @@ export function SettingsWeatherDelay() {
   return (
     <>
       <p className="sm-small sm-muted">Settings <span className="sm-faint">/</span> Weather delay</p>
-      <h2 className="sm-section__title">What happens when weather stops the show</h2>
+      <h2 className="sm-section__title">Weather delay settings</h2>
       {state.kind === 'loading' ? (
-        <RuledStrip absence="loading" label="Reading" fact="Asking the coordinator for weather delay settings." />
+        <RuledStrip absence="loading" label="Reading" fact="Loading weather delay settings." />
       ) : state.kind === 'failed' ? (
         <RuledStrip absence="failed" label="Read failed" fact={state.reason} />
       ) : (
         <>
           {state.response.revision === 0 && state.response.source === 'default' && (
-            <RuledStrip absence="unobserved" label="Default" fact="Nothing saved yet. These are the defaults." />
+            <RuledStrip absence="unobserved" label="Default" fact="Default settings; no configuration saved." />
           )}
 
           <Section id="st-weatherdelay-alert" title="Alert" detail="The alert, power groups and triggers are each optional.">
@@ -353,7 +353,7 @@ export function SettingsWeatherDelay() {
             </div>
             <ChoiceGroup
               label="Target nodes"
-              help="Empty means every declared audio node."
+              help="No selection targets all configured audio nodes."
               options={nodeOptions}
               value={alertNodeIds}
               onChange={(value) => {
@@ -366,7 +366,7 @@ export function SettingsWeatherDelay() {
           <Section
             id="st-weatherdelay-power"
             title="Power groups"
-            detail="ShowMesh never switches power. Your power controller watches each group."
+            detail="Power switching requires an external controller monitoring these groups."
             aside={
               <Button variant="quiet" size="compact" onClick={addPowerGroup}>
                 Add power group
@@ -435,9 +435,9 @@ export function SettingsWeatherDelay() {
             )}
           </Section>
 
-          <Section id="st-weatherdelay-triggers" title="Automatic triggers" detail="A trigger may start a delay; it may never end one.">
+          <Section id="st-weatherdelay-triggers" title="Automatic triggers" detail="Triggers can start a delay; ending a delay requires an operator.">
             <div className="sm-grid sm-grid--auto">
-              <Field label="Answer window (seconds)" help="How long a trigger waits for an answer before it delays. Default 30.">
+              <Field label="Answer window (seconds)" help="Response timeout before an automatic delay; default 30 seconds.">
                 {(props) => (
                   <Input
                     {...props}
@@ -451,7 +451,7 @@ export function SettingsWeatherDelay() {
                   />
                 )}
               </Field>
-              <Field label="Cancel answer window (seconds)" help="The wait when the night is nearly over. Default 180.">
+              <Field label="Cancel answer window (seconds)" help="Response timeout near the end of the night; default 180 seconds.">
                 {(props) => (
                   <Input
                     {...props}
@@ -465,7 +465,7 @@ export function SettingsWeatherDelay() {
                   />
                 )}
               </Field>
-              <Field label="Restart minutes" help="With less night left than this, the question offers cancel. Default 15.">
+              <Field label="Restart minutes" help="Offer Cancel night when fewer minutes remain; default 15.">
                 {(props) => (
                   <Input
                     {...props}
@@ -479,7 +479,7 @@ export function SettingsWeatherDelay() {
                   />
                 )}
               </Field>
-              <Field label="Dismiss quiet minutes" help="How long Dismiss silences the same warning. 0 is no silence. Default 30.">
+              <Field label="Dismiss quiet minutes" help="Suppress repeats of the same warning after Dismiss for this many minutes; 0 disables suppression, default 30.">
                 {(props) => (
                   <Input
                     {...props}
@@ -499,7 +499,7 @@ export function SettingsWeatherDelay() {
           <Section
             id="st-weatherdelay-nws"
             title="Weather service poller"
-            detail="Reads US National Weather Service alerts. Off by default."
+            detail="Poll US National Weather Service alerts; disabled by default."
           >
             <Choice
               type="checkbox"
@@ -537,7 +537,7 @@ export function SettingsWeatherDelay() {
                   />
                 )}
               </Field>
-              <Field label="Contact" help="Required to enable: that API's own policy requires a contact.">
+              <Field label="Contact" help="Contact information required by the National Weather Service.">
                 {(props) => (
                   <Input
                     {...props}
@@ -549,7 +549,7 @@ export function SettingsWeatherDelay() {
                   />
                 )}
               </Field>
-              <Field label="Poll seconds" help="Defaults to 60.">
+              <Field label="Poll interval (seconds)" help="Defaults to 60.">
                 {(props) => (
                   <Input
                     {...props}

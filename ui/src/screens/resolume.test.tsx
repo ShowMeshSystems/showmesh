@@ -220,7 +220,7 @@ describe('Resolume config', () => {
 
     await waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toBeInTheDocument())
     const headings = screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)
-    expect(headings).toEqual(['Stored composition', 'Clips that cannot be named', 'Recovery', 'Last restore', 'What Arena is reporting'])
+    expect(headings).toEqual(['Stored composition', 'Ambiguous clip names', 'Recovery', 'Last restore', 'Arena status'])
   })
 
   it('renders the compact active-revision summary for the recovery config, not a list heading', async () => {
@@ -295,7 +295,7 @@ describe('Resolume config', () => {
     renderScreen([instance()])
 
     await waitFor(() => expect(screen.getByText(/0 of 72 clips share a name/)).toBeInTheDocument())
-    const heading = screen.getByRole('heading', { name: 'Clips that cannot be named' })
+    const heading = screen.getByRole('heading', { name: 'Ambiguous clip names' })
     const section = heading.closest('section')
     expect(section).not.toBeNull()
     expect(section?.querySelector('.sm-strip__label--unobserved')).toBeNull()
