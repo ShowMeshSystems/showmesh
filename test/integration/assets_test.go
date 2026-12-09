@@ -601,7 +601,7 @@ func TestAssetTruncatedNeverServedAndAgentDiscardsHashMismatch(t *testing.T) {
 		if result.Outcome != mqttproto.OutcomeFailed {
 			t.Fatalf("Outcome = %q, want %q; reason=%q", result.Outcome, mqttproto.OutcomeFailed, result.Reason)
 		}
-		if !strings.Contains(result.Reason, "arrived damaged") {
+		if !strings.Contains(result.Reason, "failed verification and was discarded") {
 			t.Errorf("Reason = %q, want the operator reason for a damaged download", result.Reason)
 		}
 		if !strings.Contains(badAgent.logs.String(), "failed verification") {
