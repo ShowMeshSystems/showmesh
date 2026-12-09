@@ -438,10 +438,15 @@ func (h *handlers) nightCheckBackgroundAudioBedTargetCoverage(ctx context.Contex
 					"No node has the audio file for %s, so node %s cannot play it. Upload the file.", item.Asset.Sequence, nodeID))
 				continue
 			}
-			if nodeUnknown || nightInventoryHoldsUnderFilename(inventory, rec.ContentHash, rec.RuntimeFilename) {
+			// Compare against what the node is sent: the ready WAV rendition when one exists.
+			media, err := assetsync.ResolveAudioMedia(ctx, h.deps.AssetManifests, rec.ID, rec.ContentHash, rec.RuntimeFilename, rec.SizeBytes)
+			if err != nil {
+				return unreadable(nodeID, err)
+			}
+			if nodeUnknown || nightInventoryHoldsUnderFilename(inventory, media.ContentHash, media.Filename) {
 				continue
 			}
-			actual := nightInventoryFilenameForHash(inventory, rec.ContentHash)
+			actual := nightInventoryFilenameForHash(inventory, media.ContentHash)
 			if actual == "" {
 				missing = append(missing, fmt.Sprintf(
 					"Node %s does not have the audio file for %s yet. Resync the node's files.", nodeID, item.Asset.Sequence))
@@ -449,7 +454,7 @@ func (h *handlers) nightCheckBackgroundAudioBedTargetCoverage(ctx context.Contex
 			}
 			missing = append(missing, fmt.Sprintf(
 				"Node %s holds the audio file for %s as %s, not %s. Resync the node's files.",
-				nodeID, item.Asset.Sequence, actual, rec.RuntimeFilename))
+				nodeID, item.Asset.Sequence, actual, media.Filename))
 		}
 	}
 	switch {

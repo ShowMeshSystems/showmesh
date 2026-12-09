@@ -1575,3 +1575,59 @@ func TestNightAdvanceMultiNodeBackgroundAudio_LowerCounterNodePauseAndResumeSucc
 		t.Fatalf("node-b latest step = %+v, want a confirmed resume - not refused as stale_revision by node-a's own far higher revision", latestB)
 	}
 }
+
+func putReadyRenditionForTest(t *testing.T, st *store.Store, originalHash, renditionHash string) {
+	t.Helper()
+	if err := st.SetAudioRenditionReady(context.Background(), originalHash, store.AudioRenditionReady{
+		ContentHash: renditionHash, SizeBytes: 54321, DurationMillis: 1000, Format: "wav48k16s",
+	}); err != nil {
+		t.Fatalf("SetAudioRenditionReady: %v", err)
+	}
+}
+
+// A node that holds only the WAV rendition holds what it is sent, so it passes.
+func TestNightCheckBackgroundAudioBedTargetCoverage_HealthyWhenNodesHoldOnlyTheRendition(t *testing.T) {
+	h, st, _, _ := nightBackgroundAudioTestHandlers(t)
+	putActiveShowForTest(t, st, "halloween")
+	putBackgroundAudioAsset(t, st, "halloween", "bg-1", "node-a", "asset-1")
+	putBackgroundAudioAsset(t, st, "halloween", "bg-2", "node-a", "asset-2")
+	putReadyRenditionForTest(t, st, "sha256:asset-1", "sha256:asset-1-wav")
+	putReadyRenditionForTest(t, st, "sha256:asset-2", "sha256:asset-2-wav")
+	for _, node := range []string{"node-a", "node-b"} {
+		putNodeInventoryForTest(t, st, node, testNow,
+			store.NodeAssetInventoryRecord{ContentHash: "sha256:asset-1-wav", RuntimeFilename: "asset-1.wav", SizeBytes: 54321},
+			store.NodeAssetInventoryRecord{ContentHash: "sha256:asset-2-wav", RuntimeFilename: "asset-2.wav", SizeBytes: 54321},
+		)
+	}
+	ba := multiNodeBedConfig("node-a", "node-a", "node-b")
+
+	check := h.nightCheckBackgroundAudioBedTargetCoverage(context.Background(), testNow, "halloween", ba, ba.PlaybackNodeIDs())
+	if check.health != nightHealthHealthy() {
+		t.Fatalf("health = %v, reason = %q, want healthy (both nodes hold the WAV they are sent)", check.health, nightCheckText(check))
+	}
+}
+
+// Once a rendition is ready the node is sent the WAV, so holding only the original MP3 fails.
+func TestNightCheckBackgroundAudioBedTargetCoverage_FailsWhenNodeHoldsOnlyTheOriginal(t *testing.T) {
+	h, st, _, _ := nightBackgroundAudioTestHandlers(t)
+	putActiveShowForTest(t, st, "halloween")
+	putBackgroundAudioAsset(t, st, "halloween", "bg-1", "node-a", "asset-1")
+	putBackgroundAudioAsset(t, st, "halloween", "bg-2", "node-a", "asset-2")
+	putReadyRenditionForTest(t, st, "sha256:asset-1", "sha256:asset-1-wav")
+	for _, node := range []string{"node-a", "node-b"} {
+		putNodeInventoryForTest(t, st, node, testNow,
+			store.NodeAssetInventoryRecord{ContentHash: "sha256:asset-1", RuntimeFilename: "asset-1.mp3", SizeBytes: 12345},
+			store.NodeAssetInventoryRecord{ContentHash: "sha256:asset-2", RuntimeFilename: "asset-2.mp3", SizeBytes: 12345},
+		)
+	}
+	ba := multiNodeBedConfig("node-a", "node-a", "node-b")
+
+	check := h.nightCheckBackgroundAudioBedTargetCoverage(context.Background(), testNow, "halloween", ba, ba.PlaybackNodeIDs())
+	if check.health != nightHealthFailed() {
+		t.Fatalf("health = %v, reason = %q, want failed (bg-1 is sent as a WAV neither node holds)", check.health, nightCheckText(check))
+	}
+	text := nightCheckText(check)
+	if !reasonMentionsAll(text, "node-a", "node-b", "bg-1") || strings.Contains(text, "bg-2") {
+		t.Fatalf("reason = %q, want it to name both nodes and bg-1 only", text)
+	}
+}
