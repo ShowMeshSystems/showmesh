@@ -9474,8 +9474,9 @@ paths:
         by `start-night`, for the operator starting a night later than
         planned: the first show of the night otherwise leads its own
         launch by the largest negative `offsetMs` among its `enterShow`
-        cues (RESTING-MODE.md §7.1) or by `lightsFadeOutMs`, whichever
-        is longer, the same lead every later cycle already holds for.
+        cues (RESTING-MODE.md §7.1) or by the longest fade-out plus
+        three seconds, whichever is longer, the same lead every later
+        cycle already holds for.
         Setting it true launches immediately instead, skipping that wait
         and the lights fade-out; an `enterShow` announcement cue still
         dispatches. Every other command ignores the field.
@@ -10017,6 +10018,36 @@ paths:
           headers:
             ShowMesh-API-Version:
               $ref: "#/components/headers/ShowMesh-API-Version"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /integrations/fpp/playlist-entry-observations/clear-mismatched:
+    post:
+      operationId: clearMismatchedFPPPlaylistEntryObservations
+      summary: Clear the stored observation of every instance whose observations are refused
+      description: >-
+        Behind `fpp:command`, the same scope as the per-instance
+        DELETE /integrations/fpp/playlist-entry-observations/{instanceUuid}.
+        Deletes the stored observation and sequence anchor of every
+        instance whose last observation was refused as out of order (its
+        row carries the refusal marker) and leaves every other row
+        untouched. Takes no body. Audited as one entry naming the cleared
+        instances. Succeeds with an empty list when nothing is refused.
+      responses:
+        "200":
+          description: The instances whose stored observation was cleared.
+          headers:
+            ShowMesh-API-Version:
+              $ref: "#/components/headers/ShowMesh-API-Version"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FPPClearMismatchedObservationsResponse"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -21736,6 +21767,20 @@ components:
         serverTime:
           type: string
           format: date-time
+    FPPClearMismatchedObservationsResponse:
+      type: object
+      description: >-
+        The body of POST /integrations/fpp/playlist-entry-observations/clear-mismatched.
+      required: [clearedInstanceUuids, serverTime]
+      properties:
+        clearedInstanceUuids:
+          type: array
+          description: The instance UUIDs whose stored observation was cleared, ascending.
+          items:
+            type: string
+        serverTime:
+          type: string
+          format: date-time
     FPPPlaylistEntryChangedEvent:
       type: object
       description: >-
@@ -22322,6 +22367,13 @@ components:
         sourceName:
           type: string
           minLength: 1
+        leadMs:
+          type: integer
+          minimum: 0
+          maximum: 2000
+          description: >-
+            How many milliseconds ahead of FPP this surface draws, to cancel
+            the delay of the NDI path to the screen. Omitted means 0.
     ConfigShowSurfaceHDMI:
       type: object
       description: show.surface.output.hdmi (ADR-026 - HDMI is a supported alternate).
@@ -24020,6 +24072,14 @@ components:
         wiped state directory), one item of `reasons` per FPP. Cleared by
         the referenced instance's next accepted report or by
         DELETE .../playlist-entry-observations/{instanceUuid}.
+
+        It also checks `night-session-show`: the active night session and
+        the night session this night was prepared with must both play the
+        show `show.active` selects. It fails otherwise, and Prepare site,
+        Start preshow and Start night refuse for the same reason. No
+        `interlockOverrides` entry covers it. With no show selected it
+        passes. When exactly one night session plays the selected show,
+        `nightSessionCandidate` names it.
       required: [name, label, state, stateLabel, reasons, reason]
       properties:
         name:
@@ -24061,6 +24121,19 @@ components:
             Deprecated. Read `reasons`. This is the items of `reasons`
             joined by one space, and the empty string when there are none.
             It stays because a v1 field is never removed.
+        nightSessionCandidate:
+          type: object
+          description: >-
+            Present only on a failed `night-session-show` check when exactly
+            one night session plays the selected show. Activate it with
+            PUT /config/night.session.active.
+          required: [id, label]
+          properties:
+            id:
+              type: string
+            label:
+              type: string
+              description: The night session's label, or its id when it has none.
     NightBlockedCheck:
       type: object
       description: One safety check that refused a night command.
