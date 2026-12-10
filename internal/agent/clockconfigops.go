@@ -65,10 +65,19 @@ type clockBinding struct {
 	haveConfig bool
 	revision   int64
 	cfg        clockNodeConfig
+
+	// onInterfaceChange runs after an accepted configuration changes the
+	// interface currentInterface reports, so the audio pipeline clock follows it.
+	onInterfaceChange func()
 }
 
 func newClockBinding(mgr *clock.Manager, localSocketDir string) *clockBinding {
 	return &clockBinding{mgr: mgr, localSocketDir: localSocketDir}
+}
+
+// SetInterfaceChangeCallback installs f as this binding's onInterfaceChange.
+func (b *clockBinding) SetInterfaceChangeCallback(f func()) {
+	b.onInterfaceChange = f
 }
 
 // applyConfig refuses p.Revision older than the currently held one, is a
@@ -107,9 +116,13 @@ func (b *clockBinding) applyConfig(ctx context.Context, p clockNodeConfig) error
 		return withOperatorReason(fmt.Errorf("node.clock.configure: %w", err), "%s", clock.RejectionReason(cfg))
 	}
 
+	interfaceChanged := !b.haveConfig || b.cfg.Interface != p.Interface
 	b.cfg = p
 	b.revision = p.Revision
 	b.haveConfig = true
+	if interfaceChanged && b.onInterfaceChange != nil {
+		b.onInterfaceChange()
+	}
 	return nil
 }
 

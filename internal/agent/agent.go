@@ -433,6 +433,7 @@ func Run() int {
 	// exists, matching SetAvailabilityChangeCallback's own
 	// post-construction convention above.
 	audioRebuilder.SetPHCInterfaceSource(clockBind.currentInterface)
+	clockBind.SetInterfaceChangeCallback(audioRebuilder.rebuildForClockChange)
 
 	// audioRestoreRetryDone: this node's own bounded, backed-off retry of
 	// every deferred audio restore, re-probing the device on its own

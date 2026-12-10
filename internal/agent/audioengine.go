@@ -257,6 +257,7 @@ type audioEngineRebuilder struct {
 	mu            sync.Mutex
 	haveBuilt     bool
 	builtRevision int64
+	builtNode     audioNodeConfig
 
 	// heldNode is the audioNodeConfig the currently bound real engine was
 	// built from, valid only when heldNodeOK is true (set ONLY on
@@ -496,7 +497,7 @@ func (r *audioEngineRebuilder) rebuildLocked(node audioNodeConfig) audioRebuildO
 		}
 		r.heldNodeOK = false
 		r.bind(gstengine.NewUnavailable(reason))
-		r.builtRevision = node.Revision
+		r.builtRevision, r.builtNode = node.Revision, node
 		r.haveBuilt = true
 		return audioRebuildOutcome{Attempted: true, Available: false, Reason: reason}
 	}
@@ -526,7 +527,7 @@ func (r *audioEngineRebuilder) rebuildLocked(node audioNodeConfig) audioRebuildO
 		}
 		r.heldNodeOK = false
 		r.bind(gstengine.NewUnavailable(err.Error()))
-		r.builtRevision = node.Revision
+		r.builtRevision, r.builtNode = node.Revision, node
 		r.haveBuilt = true
 		return audioRebuildOutcome{Attempted: true, Available: false, Reason: err.Error()}
 	}
@@ -542,9 +543,24 @@ func (r *audioEngineRebuilder) rebuildLocked(node audioNodeConfig) audioRebuildO
 	r.bind(engine)
 	// Advanced only on a revision whose engine is actually bound, so the
 	// guard above never drops a revision on the strength of a failed build.
-	r.builtRevision = node.Revision
+	r.builtRevision, r.builtNode = node.Revision, node
 	r.haveBuilt = true
 	return audioRebuildOutcome{Attempted: true, Available: ok, Reason: reason}
+}
+
+// rebuildForClockChange rebuilds the bound PipeWire engine from the node it
+// was built from, through the same path an audio.node delivery takes, so its
+// pipeline clock follows a changed node.clock interface. alsasink takes no clock.
+func (r *audioEngineRebuilder) rebuildForClockChange() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.haveBuilt || r.builtNode.SinkBackend != pipewireAudioSinkFactory {
+		return
+	}
+	if r.logger != nil {
+		r.logger.Info("rebuilding the audio engine because the node.clock interface changed", "revision", r.builtNode.Revision)
+	}
+	r.rebuildLocked(r.builtNode)
 }
 
 // HeldNode reports the audioNodeConfig the currently bound real engine
