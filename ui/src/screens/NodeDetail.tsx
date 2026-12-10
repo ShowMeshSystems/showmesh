@@ -276,7 +276,7 @@ function NodeSurfaceEditor({
   if (lookups.kind === 'loading') {
     return (
       <>
-        <RuledStrip absence="loading" label="Reading" fact="Asking the coordinator for the list of shows and surfaces." />
+        <RuledStrip absence="loading" label="Reading" fact="Loading shows and surfaces." />
         {close}
       </>
     )
@@ -609,7 +609,7 @@ function DriftRecordingSection({ nodeId, hasAudioCapability, gate }: { nodeId: s
   return (
     <Section id="nd-drift" title="Drift recording">
       {runsState.kind === 'loading' && (
-        <RuledStrip absence="loading" label="Reading" fact="Asking the coordinator for this node's drift recordings." />
+        <RuledStrip absence="loading" label="Reading" fact="Loading drift recordings." />
       )}
       {runsState.kind === 'failed' && <RuledStrip absence="failed" label="Read failed" fact={runsState.reason} />}
       {runsState.kind === 'loaded' && (
@@ -1049,10 +1049,10 @@ export function NodeDetail() {
             Add surface
           </Button>
         }
-        detail="Add, edit or remove the surfaces this node renders. Each one belongs to a show."
+        detail="Surfaces assigned to this node, grouped by show."
       >
         {surfacesState.kind === 'loading' ? (
-          <RuledStrip absence="loading" label="Reading" fact="Asking the coordinator for this node's assigned surfaces." />
+          <RuledStrip absence="loading" label="Reading" fact="Loading assigned surfaces." />
         ) : surfacesState.kind === 'failed' && surfacesState.surfaces.length === 0 ? (
           <RuledStrip
             absence="failed"
@@ -1134,7 +1134,7 @@ export function NodeDetail() {
         </p>
 
         {manifestState.kind === 'loading' && (
-          <RuledStrip absence="loading" label="Reading" fact="Asking the coordinator for this node's asset manifest." />
+          <RuledStrip absence="loading" label="Reading" fact="Loading the asset manifest." />
         )}
         {manifestState.kind === 'failed' && manifestState.manifest === null && (
           <RuledStrip
@@ -1143,7 +1143,7 @@ export function NodeDetail() {
             fact={manifestState.reason}
             detail={
               <>
-This device has never returned an asset list.{' '}
+The asset list has not been received.{' '}
                 <button type="button" className="sm-linkbutton" onClick={reloadManifest}>
                   Try again
                 </button>
@@ -1175,7 +1175,7 @@ This device has never returned an asset list.{' '}
 
             <h3 className="sm-subsection__title">Missing</h3>
             {manifestData.missing.length === 0 ? (
-              <ManifestEmptyRow manifest={manifestData} fact="Nothing this node should hold is missing." />
+              <ManifestEmptyRow manifest={manifestData} fact="No required assets are missing." />
             ) : (
               <TableWrap label="Missing assets, scrollable">
                 <Table minWidth={540}>
@@ -1207,7 +1207,7 @@ This device has never returned an asset list.{' '}
 
             <h3 className="sm-subsection__title">Gaps</h3>
             {manifestData.gaps.length === 0 ? (
-              <ManifestEmptyRow manifest={manifestData} fact="No sequence the active show holds an asset for is uncovered." />
+              <ManifestEmptyRow manifest={manifestData} fact="No asset coverage gaps for this node." />
             ) : (
               <TableWrap label="Uncovered sequences, scrollable">
                 <Table minWidth={520}>
@@ -1231,7 +1231,7 @@ This device has never returned an asset list.{' '}
 
             <h3 className="sm-subsection__title">Extra</h3>
             {manifestData.extra.length === 0 ? (
-              <ManifestEmptyRow manifest={manifestData} fact="This node holds nothing it was not expected to." />
+              <ManifestEmptyRow manifest={manifestData} fact="No extra assets." />
             ) : (
               <TableWrap label="Extra assets, scrollable">
                 <Table minWidth={540}>

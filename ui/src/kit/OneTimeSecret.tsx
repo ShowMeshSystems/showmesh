@@ -26,7 +26,7 @@ export function OneTimeSecret({ headline, value, detail, onDismiss, dismissLabel
     }
     navigator.clipboard.writeText(value).then(
       () => setCopyStatus('Copied.'),
-      () => setCopyStatus('Copy failed. Select the value and copy it by hand.'),
+      () => setCopyStatus('Copy failed. Select and copy the value manually.'),
     )
   }
 

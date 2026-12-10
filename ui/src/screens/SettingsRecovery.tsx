@@ -17,16 +17,16 @@ type LoadState =
   | { kind: 'failed'; reason: string }
 
 const IDLE_OPTIONS: readonly { value: 'black' | 'hold' | 'diagnostic'; title: string; consequence: string }[] = [
-  { value: 'black', title: 'Black', consequence: 'Nothing is being driven, and it looks like nothing.' },
+  { value: 'black', title: 'Black', consequence: 'Display a black frame.' },
   {
     value: 'hold',
     title: 'Hold the last frame',
-    consequence: 'A frozen frame looks like a running show. Pick this only if someone is watching.',
+    consequence: 'A frozen frame can conceal a render failure; use only with operator supervision.',
   },
   {
     value: 'diagnostic',
     title: 'Diagnostic pattern',
-    consequence: 'Clearly not show content. For setup, never with an audience.',
+    consequence: 'Display a test pattern; use only during setup without an audience.',
   },
 ]
 
@@ -124,27 +124,27 @@ export function SettingsRecovery() {
   return (
     <>
       <p className="sm-small sm-muted">Settings <span className="sm-faint">/</span> Render recovery</p>
-      <h2 className="sm-section__title">What a render node shows when nothing is driving it</h2>
+      <h2 className="sm-section__title">Render failure recovery</h2>
 
       {state.kind === 'loading' ? (
-        <RuledStrip absence="loading" label="Reading" fact="Asking the coordinator for render recovery settings." />
+        <RuledStrip absence="loading" label="Reading" fact="Loading render recovery settings." />
       ) : state.kind === 'failed' ? (
         <RuledStrip absence="failed" label="Read failed" fact={state.reason} />
       ) : (
         <>
           <RuledStrip
             absence="stale"
-            label="Read this first"
-            fact="Idle output is what the audience sees when a pipeline has failed."
-            detail="Black is the default. A broken pipeline stops retrying after its limit."
+            label="On render failure"
+            fact="The audience sees the selected idle output after a render failure."
+            detail="Black is the default; automatic retries stop at the configured failure limit."
           />
           {state.response.revision === 0 && state.response.source === 'default' && (
-            <RuledStrip absence="unobserved" label="Default" fact="Nothing saved yet. These are the defaults." />
+            <RuledStrip absence="unobserved" label="Default" fact="Default settings; no configuration saved." />
           )}
 
-          <Section id="st-idle" title="Idle output" detail="What a render pipeline shows while idle.">
+          <Section id="st-idle" title="Idle output">
             <RadioCardList
-              label="What a pipeline puts out when idle"
+              label="Idle output"
               value={idleOutput}
               options={IDLE_OPTIONS.map((option) => ({
                 value: option.value,
@@ -162,7 +162,7 @@ export function SettingsRecovery() {
             />
           </Section>
 
-          <Section id="st-restart" title="Restart policy" detail="Restarts slow down each time, then stop.">
+          <Section id="st-restart" title="Restart policy" detail="Retry delays increase up to the maximum; repeated fast failures stop automatic retries.">
             <div className="sm-grid sm-grid--auto">
               <Field label="Initial delay" help="1 to 60 seconds before the first retry.">
                 {(props) => (
@@ -179,7 +179,7 @@ export function SettingsRecovery() {
                   />
                 )}
               </Field>
-              <Field label="Max delay" help="1 to 300 seconds the backoff caps at.">
+              <Field label="Max delay" help="Maximum retry delay, from 1 to 300 seconds.">
                 {(props) => (
                   <Input
                     {...props}
@@ -243,7 +243,7 @@ export function SettingsRecovery() {
         />
       )}
       {saveError !== null && <RuledStrip absence="failed" label="Save failed" fact={saveError} />}
-      <p className="sm-small sm-faint">Saving restarts nothing. It applies the next time a pipeline fails.</p>
+      <p className="sm-small sm-faint">Changes apply on the next render failure without restarting the pipeline.</p>
     </>
   )
 }

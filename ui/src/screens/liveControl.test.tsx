@@ -294,7 +294,7 @@ describe('Live Control', () => {
       'Macros',
       'Actions',
       'Emergency stop',
-      'What each output is doing',
+      'Output status',
     ])
   })
 
@@ -328,7 +328,7 @@ describe('Live Control', () => {
     const region = screen.getByRole('region', { name: 'Emergency stop' })
     const resume = within(region).getByRole('button', { name: 'Resume' })
     expect(resume).toBeDisabled()
-    expect(resume).toHaveAttribute('title', 'The show is not stopped, so there is nothing to resume.')
+    expect(resume).toHaveAttribute('title', 'Resume requires a stopped show.')
   })
 
   it('sends resume-show from Live Control while Stop holds the night', async () => {
@@ -788,7 +788,7 @@ describe('Live Control', () => {
     fireEvent.click(within(region).getByRole('button', { name: 'Prepare site' }))
     expect(calls).toHaveLength(0)
     const dialog = screen.getByRole('dialog')
-    expect(within(dialog).getByRole('checkbox', { name: /Stop what is playing on/ })).toBeChecked()
+    expect(within(dialog).getByRole('checkbox', { name: /Stop playback on/ })).toBeChecked()
     fireEvent.click(within(dialog).getByRole('button', { name: 'Prepare site' }))
     expect(calls[0]?.[0]).toBe('prepare-site')
     expect(calls[0]?.[1]).toEqual(expect.any(String))
@@ -1225,7 +1225,7 @@ describe('Live Control', () => {
     const region = await renderAudioSessionsReady()
 
     fireEvent.change(within(region).getByLabelText('Fade to'), { target: { value: '-12' } })
-    fireEvent.change(within(region).getByLabelText('Over'), { target: { value: '2000' } })
+    fireEvent.change(within(region).getByLabelText('Duration (ms)'), { target: { value: '2000' } })
     fireEvent.click(within(region).getByRole('button', { name: 'Fade' }))
 
     expect(stubs.fadeAudioSessionGain).toHaveBeenCalledWith('audio-node-01', 'bg-holiday-01', 1n, -12, 2000)

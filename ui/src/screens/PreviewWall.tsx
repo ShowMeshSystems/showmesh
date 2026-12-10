@@ -66,7 +66,7 @@ type SaveResult = { kind: 'saved'; response: DashboardLayoutConfigResponse } | {
 
 /** Writes a layout through the shared stale-save check, sending the version it was read at. */
 async function saveLayout(loaded: SavedLayout, layout: PreviewLayout): Promise<SaveResult> {
-  if (loaded === undefined) return { kind: 'error', reason: 'The saved tile order could not be read, so this change was not saved. Try again in a few seconds.' }
+  if (loaded === undefined) return { kind: 'error', reason: 'Tile order could not be read. Change not saved; try again in a few seconds.' }
   const request = { previews: layout }
   try {
     if (loaded === null) {
@@ -192,7 +192,7 @@ export function PreviewWall() {
         <RuledStrip
           absence="empty"
           label="No tiles"
-          fact={hidden.length > 0 ? 'Every tile is hidden. Show one from Hidden tiles above.' : 'The gateway has announced no sources. Add a camera in Settings, or start an NDI source.'}
+          fact={hidden.length > 0 ? 'All tiles are hidden. Restore a tile from Hidden tiles.' : 'No preview sources reported. Add a camera in Settings, or start an NDI source.'}
         />
       ) : (
         <PreviewGrid>

@@ -8,14 +8,12 @@ const MOVED: readonly { prefixes: readonly string[]; from: string; to: string; l
     from: '/observations',
     to: '/monitor/signals',
     label: 'Monitor › Signals',
-    note: 'by observation, across every resource',
   },
   {
     prefixes: ['/nodes', '/fpp', '/resolume'],
     from: '/nodes · /fpp · /resolume',
     to: '/monitor/fleet',
     label: 'Monitor › Fleet',
-    note: 'one table, Kind as a column',
   },
   {
     prefixes: ['/events', '/audit'],
@@ -42,7 +40,6 @@ const MOVED: readonly { prefixes: readonly string[]; from: string; to: string; l
     from: '/config/show/…/cues',
     to: '/shows/cues',
     label: 'Shows › Cues',
-    note: 'a tab now, so it no longer leaves the show',
   },
 ]
 
@@ -71,10 +68,10 @@ export function NotFound() {
         <h1 className="sm-page__title" id="nf-h">No page at this address</h1>
         <p className="sm-notfound__path sm-data">{pathname}</p>
         <p className="sm-plate__detail">
-          The show is not affected. This address does not exist.
+          Check the address or use the navigation menu.
         </p>
         <p className="sm-plate__detail">
-          {moved === undefined ? 'Nothing is routed here' : `That screen is now ${moved.label}`}
+          {moved === undefined ? 'Page not found' : `That screen is now ${moved.label}`}
         </p>
         <ButtonRow>
           {moved === undefined ? (
@@ -93,8 +90,8 @@ export function NotFound() {
       </section>
       <Section
         id="moved"
-        title="Where it probably went"
-        detail="Six older pages moved into Monitor."
+        title="Moved pages"
+        detail="Previous addresses and current destinations."
       >
         <TableWrap label="Old addresses and where they went">
           <Table minWidth={520}>

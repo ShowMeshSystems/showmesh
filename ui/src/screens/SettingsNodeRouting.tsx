@@ -65,8 +65,8 @@ const OUTPUT_LATENCY_METHOD_OPTIONS: readonly { value: OutputLatencyMethod; labe
 
 const DEFAULT_PROVIDER: NodeClockProvider = 'managed'
 const PROVIDER_OPTIONS: readonly { value: NodeClockProvider; label: string }[] = [
-  { value: 'external', label: "This node's PTP service" },
-  { value: 'managed', label: 'ShowMesh starts its own PTP' },
+  { value: 'external', label: "Node PTP service" },
+  { value: 'managed', label: 'ShowMesh-managed PTP' },
   { value: 'fpp', label: 'Read from FPP' },
 ]
 const INSTALLER_PTP_REASON = 'This node already runs its own PTP service.'
@@ -78,7 +78,7 @@ type ChoicesState = { kind: 'loading' } | { kind: 'loaded'; choices: AudioRoutin
 
 const ENTRY_MODE_OPTIONS: readonly { value: RoutingEntryMode; label: string }[] = [
   { value: 'choices', label: 'From the node' },
-  { value: 'manual', label: 'Enter by hand' },
+  { value: 'manual', label: 'Manual entry' },
 ]
 
 const DISCOVERY_ABSENCE: Record<AudioRoutingChoicesResponse['discovery'], Absence> = {
@@ -189,11 +189,11 @@ export function SettingsNodeRouting() {
   return (
     <>
       <p className="sm-small sm-muted">Settings <span className="sm-faint">/</span> Audio <span className="sm-faint">/</span> Node routing</p>
-      <h2 className="sm-section__title">Where this node's audio leaves the building</h2>
+      <h2 className="sm-section__title">Node audio routing</h2>
 
       <Section id="st-node" title="Node">
         {nodesState.kind === 'loading' ? (
-          <RuledStrip absence="loading" label="Reading" fact="Asking the coordinator for configured audio nodes." />
+          <RuledStrip absence="loading" label="Reading" fact="Loading configured audio nodes." />
         ) : nodesState.kind === 'failed' ? (
           <RuledStrip absence="failed" label="Read failed" fact={nodesState.reason} />
         ) : nodesState.nodes.length === 0 && unconfiguredAudioNodes.length === 0 ? (
@@ -244,7 +244,7 @@ export function SettingsNodeRouting() {
 
       <Section id="st-node-clock-select" title="PTP clock node">
         {nodeClockObjectsState.kind === 'loading' ? (
-          <RuledStrip absence="loading" label="Reading" fact="Asking the coordinator for configured node.clock objects." />
+          <RuledStrip absence="loading" label="Reading" fact="Loading node clock configurations." />
         ) : nodeClockObjectsState.kind === 'failed' ? (
           <RuledStrip absence="failed" label="Read failed" fact={nodeClockObjectsState.reason} />
         ) : (
@@ -423,7 +423,7 @@ function NodeRoutingForm({ nodeId, saveGate, onDeleted, onCreated }: { nodeId: s
       : choices?.ltc.available === false && choices.ltc.reason !== undefined
         ? choices.ltc.reason
         : routeChoice?.programGroups.some((g) => g.ltcChannels.length > 0)
-          ? 'No channel is left for timecode. Turn LTC off or pick other program channels.'
+          ? 'No channel available for LTC. Turn LTC off or pick other program channels.'
           : 'This output has no spare channel for timecode. Turn LTC off or pick another.'
   const choiceReason =
     entryMode !== 'choices'
@@ -581,7 +581,7 @@ function NodeRoutingForm({ nodeId, saveGate, onDeleted, onCreated }: { nodeId: s
   }
 
   if (state.kind === 'loading') {
-    return <RuledStrip absence="loading" label="Reading" fact={`Asking the coordinator for ${nodeId}'s routing.`} />
+    return <RuledStrip absence="loading" label="Reading" fact={`Loading ${nodeId}'s routing.`} />
   }
   if (state.kind === 'failed') {
     return <RuledStrip absence="failed" label="Read failed" fact={state.reason} />
@@ -590,7 +590,7 @@ function NodeRoutingForm({ nodeId, saveGate, onDeleted, onCreated }: { nodeId: s
 
   return (
     <>
-      {isNew && <RuledStrip absence="empty" label="Not set up" fact={`${nodeId} has no audio routing yet. Choose its output below and save to set it up.`} />}
+      {isNew && <RuledStrip absence="empty" label="Not set up" fact={`Audio routing for ${nodeId} is not configured. Select an output and save.`} />}
       <Section id="st-role" title="Role">
         <div className="sm-grid sm-form-column">
           <Segmented
@@ -670,7 +670,7 @@ function NodeRoutingForm({ nodeId, saveGate, onDeleted, onCreated }: { nodeId: s
                     desc:
                       g.ltcChannels.length > 0
                         ? `Timecode can use ${g.ltcChannels.join(', ')}.`
-                        : (routeChoice.ltcReason ?? 'No channel is left for timecode.'),
+                        : (routeChoice.ltcReason ?? 'No channel available for LTC.'),
                   }))}
                   value={chosenGroup?.channels.join(',') ?? ''}
                   onChange={chooseGroup}
@@ -810,7 +810,7 @@ function NodeRoutingForm({ nodeId, saveGate, onDeleted, onCreated }: { nodeId: s
           <div className="sm-grid sm-form-column sm-stack-4">
             {entryMode === 'choices' ? (
               chosenGroup === null ? (
-                <p className="sm-small sm-muted">Choose the program channels first. Timecode uses a channel they leave free.</p>
+                <p className="sm-small sm-muted">Choose the program channels first. LTC requires an unused channel.</p>
               ) : noLtcChannelReason !== null ? (
                 <p className="sm-small sm-muted">{noLtcChannelReason}</p>
               ) : (
@@ -929,7 +929,7 @@ function NodeRoutingForm({ nodeId, saveGate, onDeleted, onCreated }: { nodeId: s
 
       <div className="sm-panel sm-stack-4">
         <div className="sm-inline-row">
-          <StatusPair tone={verdict.ok ? 'good' : 'bad'} label={verdict.ok ? 'Will be accepted' : 'Will be refused'} />
+          <StatusPair tone={verdict.ok ? 'good' : 'bad'} label={verdict.ok ? 'Routing check passed' : 'Routing check failed'} />
         </div>
         <p className="sm-small sm-muted">
           {verdict.ok
@@ -1214,7 +1214,7 @@ function NodeClockSection({ nodeId, saveGate }: { nodeId: string; saveGate: Scop
   if (state.kind === 'loading') {
     return (
       <Section id="st-node-clock" title="PTP clock">
-        <RuledStrip absence="loading" label="Reading" fact={`Asking the coordinator for ${nodeId}'s clock configuration.`} />
+        <RuledStrip absence="loading" label="Reading" fact={`Loading ${nodeId}'s clock configuration.`} />
       </Section>
     )
   }
@@ -1248,7 +1248,7 @@ function NodeClockSection({ nodeId, saveGate }: { nodeId: string; saveGate: Scop
             )}
           </Field>
         ) : (
-          <Field label="Network interface" help="This node does not report its network interfaces yet. Type one, such as eno2.">
+          <Field label="Network interface" help="Network interfaces are not reported. Enter an interface name.">
             {(props) => (
               <Input
                 {...props}
@@ -1294,7 +1294,7 @@ function NodeClockSection({ nodeId, saveGate }: { nodeId: string; saveGate: Scop
                 setClientOnly(e.target.checked)
                 setDirty(true)
               }}
-              label="Client only (this node never attempts to become the domain's grandmaster)"
+              label="Client only (cannot become grandmaster)"
             />
             <Choice
               type="checkbox"
@@ -1363,7 +1363,7 @@ function NodeClockSection({ nodeId, saveGate }: { nodeId: string; saveGate: Scop
         )}
       </div>
       <div className="sm-panel sm-stack-4">
-        <StatusPair tone={verdict.ok ? 'good' : 'bad'} label={verdict.ok ? 'Will be accepted' : 'Will be refused'} />
+        <StatusPair tone={verdict.ok ? 'good' : 'bad'} label={verdict.ok ? 'Clock check passed' : 'Clock check failed'} />
         {!verdict.ok && <p className="sm-small sm-muted">{verdict.reason}</p>}
       </div>
     </>
@@ -1499,9 +1499,9 @@ function NodeClockStatus({ nodeId, savedAt }: { nodeId: string; savedAt: string 
     }
   }, [nodeId, savedAt])
 
-  if (status.kind === 'loading') return <RuledStrip absence="loading" label="Reading" fact={`Asking ${nodeId} for its clock status.`} />
+  if (status.kind === 'loading') return <RuledStrip absence="loading" label="Reading" fact={`Loading clock status for ${nodeId}.`} />
   if (status.kind === 'failed') return <RuledStrip absence="failed" label="Read failed" fact={status.reason} />
-  if (status.waiting) return <RuledStrip absence="loading" label="Waiting" fact={`Waiting for ${nodeId} to answer the saved settings.`} />
+  if (status.waiting) return <RuledStrip absence="loading" label="Waiting" fact={`Waiting for ${nodeId} to report clock status after this save.`} />
   if (status.gaveUp) {
     return <RuledStrip absence="stale" label="No answer" fact={`${nodeId} has not reported its clock since this save. Check that the node is online.`} />
   }
@@ -1554,7 +1554,7 @@ function RoutingChoicesStatus({
   onRefresh: () => void
 }) {
   if (state.kind === 'loading') {
-    return <RuledStrip absence="loading" label="Reading" fact="Asking the coordinator which outputs this node reports." />
+    return <RuledStrip absence="loading" label="Reading" fact="Loading reported node outputs." />
   }
   const refresh = (
     <Button variant="quiet" onClick={onRefresh}>
@@ -1564,7 +1564,7 @@ function RoutingChoicesStatus({
   if (state.kind === 'failed') {
     return (
       <div className="sm-grid sm-stack-4">
-        <RuledStrip absence="failed" label="Read failed" fact={suggestManual && !state.forbidden ? `${state.reason} Enter channels by hand below.` : state.reason} />
+        <RuledStrip absence="failed" label="Read failed" fact={suggestManual && !state.forbidden ? `${state.reason} Enter channels manually below.` : state.reason} />
         <ButtonRow>{refresh}</ButtonRow>
       </div>
     )
@@ -1577,8 +1577,8 @@ function RoutingChoicesStatus({
   }
   const fact =
     choices.discovery === 'available'
-      ? `This node reports no outputs with channels to choose from.${suggestManual ? ' Enter channels by hand below.' : ''}`
-      : (choices.reason ?? `This node reports no outputs.${suggestManual ? ' Enter channels by hand below.' : ''}`)
+      ? `This node reports no outputs with channels to choose from.${suggestManual ? ' Enter channels manually below.' : ''}`
+      : (choices.reason ?? `This node reports no outputs.${suggestManual ? ' Enter channels manually below.' : ''}`)
   return (
     <div className="sm-grid sm-stack-4">
       <RuledStrip absence={DISCOVERY_ABSENCE[choices.discovery]} label={DISCOVERY_LABEL[choices.discovery]} fact={fact} />

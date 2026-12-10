@@ -184,7 +184,7 @@ export function SurfaceEditor({
           )}
         </Field>
         {isNew && (
-          <Field label="Id" help="From the name, editable.">
+          <Field label="Id" help="Generated from the name; editable before creation.">
             {(props) => (
               <Input
                 {...props}
@@ -215,7 +215,7 @@ export function SurfaceEditor({
         {fixedNode !== undefined ? (
           <Field label="Node">{(props) => <Input {...props} className="sm-data" value={fixedNode} disabled readOnly />}</Field>
         ) : (
-        <Field label="Node" help="Nodes that can render. A node listed may be offline.">
+        <Field label="Node" help="Render-capable nodes, including offline nodes.">
           {(props) =>
             nodeOptions.length === 0 ? (
               <RuledStrip absence="empty" label="None" fact="No node can render yet." />
@@ -266,7 +266,6 @@ export function SurfaceEditor({
 
       <div className="sm-inspector__group">
         <h3 className="sm-subsection__title">Output</h3>
-        <p className="sm-small sm-muted">Pick one transport.</p>
         <Segmented
           label="Transport"
           value={transport}
@@ -294,7 +293,7 @@ export function SurfaceEditor({
       </div>
 
       <div className="sm-inspector__group">
-        <Field label="Frame rate" help="1–120. A target profile is unvalidated design intent, not a supported guarantee.">
+        <Field label="Frame rate" help="Target frame rate from 1 to 120 fps; actual output performance is not validated.">
           {(props) => <Input {...props} className="sm-data" value={frameRate} onChange={(e) => setFrameRate(e.target.value)} />}
         </Field>
       </div>
@@ -345,7 +344,7 @@ export function SurfaceEditor({
           disallowedReason={saveGate.allowed ? undefined : saveGate.reason}
           onDelete={remove}
         >
-          <p className="sm-small sm-muted">The node stops rendering this surface. Its output settings stay.</p>
+          <p className="sm-small sm-muted">The node stops rendering this surface. Its output settings remain configured.</p>
         </DeletePanel>
       )}
     </div>

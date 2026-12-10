@@ -120,10 +120,10 @@ export function SettingsMode() {
   return (
     <>
       <p className="sm-small sm-muted">Settings <span className="sm-faint">/</span> Mode</p>
-      <h2 className="sm-section__title">What this installation is for right now</h2>
+      <h2 className="sm-section__title">Operating mode</h2>
 
       {state.kind === 'loading' ? (
-        <RuledStrip absence="loading" label="Reading" fact="Asking the coordinator for the current mode." />
+        <RuledStrip absence="loading" label="Reading" fact="Loading the current mode." />
       ) : state.kind === 'failed' ? (
         <RuledStrip absence="failed" label="Read failed" fact={state.reason} />
       ) : (

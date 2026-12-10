@@ -409,7 +409,7 @@ describe('Shows · Playlists tab editing', () => {
       await openPlaylistRow('Main Show')
       await waitFor(() => expect(screen.getByText('wizards-in-winter.fseq')).toBeInTheDocument())
       expect(screen.getByRole('button', { name: 'Black & silence' })).toBeDisabled()
-      expect(screen.getByText(/Not settable here yet/)).toBeInTheDocument()
+      expect(screen.getByText(/Editing this policy is unavailable/)).toBeInTheDocument()
     })
 
     it('save and discard are disabled without config:write and are actually inert', async () => {

@@ -17,7 +17,7 @@ export function CopyButton({ value, label = 'Copy' }: CopyButtonProps) {
     }
     navigator.clipboard.writeText(value).then(
       () => setStatus('Copied.'),
-      () => setStatus('Copy failed. Select the text and copy it by hand.'),
+      () => setStatus('Copy failed. Select and copy the text manually.'),
     )
   }
 

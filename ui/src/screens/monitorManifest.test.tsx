@@ -167,8 +167,8 @@ describe('Monitor · Manifest', () => {
     // missing and gaps are populated only when state is not_ready, so an empty
     // list under unknown means no verdict, never "nothing is missing".
     await waitFor(() => expect(screen.getAllByText('No verdict').length).toBeGreaterThan(0))
-    expect(screen.queryByText('Nothing this node should hold is missing.')).not.toBeInTheDocument()
-    expect(screen.queryByText('No sequence the active show holds an asset for is uncovered.')).not.toBeInTheDocument()
+    expect(screen.queryByText('No required assets are missing.')).not.toBeInTheDocument()
+    expect(screen.queryByText('All active-show sequences have assigned assets.')).not.toBeInTheDocument()
   })
 
   it('reads an empty list under a ready verdict as a settled zero', async () => {
@@ -176,7 +176,7 @@ describe('Monitor · Manifest', () => {
     renderScreen()
     await waitFor(() => expect(screen.getByText('media-front')).toBeInTheDocument())
     screen.getByRole('row', { name: 'View manifest for media-front' }).click()
-    await waitFor(() => expect(screen.getByText('Nothing this node should hold is missing.')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText('No required assets are missing.')).toBeInTheDocument())
     expect(screen.queryByText('No verdict')).not.toBeInTheDocument()
   })
 })

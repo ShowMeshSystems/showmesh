@@ -58,23 +58,23 @@ export function SettingsSite() {
   return (
     <>
       <p className="sm-small sm-muted">Settings <span className="sm-faint">/</span> Site settings</p>
-      <h2 className="sm-section__title">Power for the whole site</h2>
+      <h2 className="sm-section__title">Site power settings</h2>
       {loaded === null ? (
         readError !== null ? (
           <RuledStrip absence="failed" label="Read failed" fact={readError} />
         ) : (
-          <RuledStrip absence="loading" label="Reading" fact="Asking the coordinator for the site settings." />
+          <RuledStrip absence="loading" label="Reading" fact="Loading the site settings." />
         )
       ) : (
         <>
           <Section
             id="st-site-shutdown"
             title="Shutdown sequences"
-            detail="Every sequence runs at power down, side by side. Steps in a sequence run in order. A step that fails, or does not confirm when it must, stops that sequence so no more power is cut. A night can leave a sequence out."
+            detail="Selected shutdown sequences run in parallel, with steps in order; a failed step or missing required confirmation stops its sequence."
           >
             <ShutdownSequenceEditor sequences={draft.shutdownSequences} savedIds={loaded.shutdownSequences.map((s) => s.id)} options={options} disabledReason={editReason} onChange={(next) => setDraft((d) => ({ ...d, shutdownSequences: next }))} />
           </Section>
-          <Section id="st-site-power-on" title="Power on" detail="Runs in order when someone presses System power on under Testing. Never part of a night.">
+          <Section id="st-site-power-on" title="Power on" detail="Runs in order from Testing > System power on, separately from night sessions.">
             <ActionList label="Power-on actions" value={draft.powerOnActions} options={options} disabledReason={editReason} onChange={(next) => setDraft((d) => ({ ...d, powerOnActions: next }))} />
           </Section>
           {problem !== null && <RuledStrip absence="empty" label="Incomplete" fact={problem} />}

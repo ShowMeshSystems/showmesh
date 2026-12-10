@@ -314,7 +314,7 @@ export function ResolumeConfig() {
         <div>
       <Section id="rz-comp" title="Stored composition" aside={<span className="sm-small sm-muted">Uploaded, not read live</span>}>
         {compositionState.kind === 'loading' && (
-          <RuledStrip absence="loading" label="Reading" fact="Asking the coordinator for the stored composition." />
+          <RuledStrip absence="loading" label="Reading" fact="Loading the stored composition." />
         )}
         {compositionState.kind === 'failed' && (
           <RuledStrip
@@ -331,7 +331,7 @@ export function ResolumeConfig() {
         {(compositionState.kind === 'none' || compositionState.kind === 'loaded') && (
           <>
             {compositionState.kind === 'none' && (
-              <RuledStrip absence="empty" label="None" fact="No composition has been uploaded to this coordinator yet." />
+              <RuledStrip absence="empty" label="None" fact="No composition uploaded." />
             )}
             {compositionState.kind === 'loaded' && (
               <div className="sm-panel">
@@ -447,7 +447,7 @@ export function ResolumeConfig() {
         )}
       </Section>
 
-      <Section id="rz-amb" title="Clips that cannot be named">
+      <Section id="rz-amb" title="Ambiguous clip names">
         {compositionState.kind === 'loaded' ? (
           (() => {
             const composition = compositionState.response
@@ -460,7 +460,7 @@ export function ResolumeConfig() {
                 ) : (
                   <>
                     <StatusPair tone="warn" label={`${ambiguous.length} of ${total}`} />
-                    <TableWrap label="Clips that cannot be named, scrollable">
+                    <TableWrap label="Ambiguous clip names, scrollable">
                       <Table minWidth={680}>
                         <thead>
                           <tr>
@@ -525,7 +525,7 @@ export function ResolumeConfig() {
           ) : undefined
         }
       >
-        {recoveryState.kind === 'loading' && <RuledStrip absence="loading" label="Reading" fact="Asking the coordinator for recovery state." />}
+        {recoveryState.kind === 'loading' && <RuledStrip absence="loading" label="Reading" fact="Loading recovery state." />}
         {recoveryState.kind === 'failed' && (
           <RuledStrip
             absence="failed"
@@ -587,7 +587,7 @@ export function ResolumeConfig() {
 
             <h3 className="sm-subsection__title">Last record</h3>
             {recoveryState.response.record.length === 0 ? (
-              <RuledStrip absence="empty" label="None" fact="Nothing has been recorded yet." />
+              <RuledStrip absence="empty" label="None" fact="No recovery record." />
             ) : (
               <>
                 <p className="sm-small sm-muted">
@@ -636,7 +636,7 @@ export function ResolumeConfig() {
         <div>
       <Section id="rz-last-restore" title="Last restore">
         {recoveryState.kind === 'loading' && (
-          <RuledStrip absence="loading" label="Reading" fact="Asking the coordinator for recovery state." />
+          <RuledStrip absence="loading" label="Reading" fact="Loading recovery state." />
         )}
         {recoveryState.kind === 'failed' && (
           <RuledStrip
@@ -656,7 +656,7 @@ export function ResolumeConfig() {
         {recoveryState.kind === 'loaded' &&
           recoveryState.response.resolumeConfigured &&
           (recoveryState.response.lastRestore === null ? (
-            <RuledStrip absence="empty" label="None" fact="No restore has run yet." />
+            <RuledStrip absence="empty" label="None" fact="No restore recorded." />
           ) : (
             <RestoreReportSection report={recoveryState.response.lastRestore} />
           ))}
@@ -693,7 +693,7 @@ function RestoreReportSection({ report }: { report: NonNullable<ResolumeRecovery
           <thead>
             <tr>
               <th scope="col">Layer</th>
-              <th scope="col">Clip put back</th>
+              <th scope="col">Restored clip</th>
               <th scope="col">Result</th>
             </tr>
           </thead>
@@ -762,7 +762,7 @@ function ResolumeSignalsSection({
     .join('; ')
 
   return (
-    <Section id="rz-obs" title="What Arena is reporting" aside={<Link to="/monitor/signals">All signals</Link>}>
+    <Section id="rz-obs" title="Arena status" aside={<Link to="/monitor/signals">All signals</Link>}>
       {reachableSignal === undefined || reachableSignal.state !== 'current' ? (
         <RuledStrip
           absence={reachableSignal === undefined || reachableSignal.state === 'not_collected' ? 'unobserved' : 'failed'}

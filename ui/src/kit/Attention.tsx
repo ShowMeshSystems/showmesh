@@ -31,7 +31,7 @@ type TileProps = {
   label: string
   /** Tabular numerals: "3 / 4". */
   value: ReactNode
-  detail: ReactNode
+  detail?: ReactNode
   to?: string
   /** Replaces the value with the Not wired stamp: the coordinator serves nothing to show here. */
   notWired?: boolean
@@ -45,7 +45,7 @@ export function StatTile({ label, value, detail, to, notWired = false }: TilePro
       <p className="sm-tile__value">
         {notWired ? <span className="sm-nowire__stamp sm-tile__nowire">Not wired</span> : value}
       </p>
-      <p className="sm-tile__detail">{detail}</p>
+      {detail !== undefined && <p className="sm-tile__detail">{detail}</p>}
     </>
   )
   if (to === undefined) return <div className="sm-tile">{body}</div>

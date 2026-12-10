@@ -8,8 +8,8 @@ type Level = 'stop' | 'stopPowerDown' | 'hardStop'
 
 const LEVELS: readonly { key: Level; title: string; detail: string; sequences?: string }[] = [
   { key: 'stop', title: 'Stop', detail: 'Runs after the show stops and the night is held.' },
-  { key: 'stopPowerDown', title: 'Stop and power down', detail: 'Runs after the show stops and the night starts its normal power down.', sequences: 'Shutdown sequences run with their waits. Untick one to leave it out.' },
-  { key: 'hardStop', title: 'Hard stop', detail: 'Runs after the show stops and the night ends with no waiting.', sequences: 'Every action in a ticked sequence goes out at once, with no waits. Untick one to leave it out.' },
+  { key: 'stopPowerDown', title: 'Stop and power down', detail: 'Runs after playback stops and normal night shutdown begins.', sequences: 'Selected shutdown sequences run with their configured waits.' },
+  { key: 'hardStop', title: 'Hard stop', detail: 'Runs after playback stops and the night ends immediately.', sequences: 'All actions in selected sequences run immediately, without waits.' },
 ]
 
 const emptyPayload = (): ConfigEmergencyStopPayload => ({ stop: { actions: [] }, stopPowerDown: { actions: [] }, hardStop: { actions: [] } })
@@ -68,12 +68,12 @@ export function SettingsEmergencyStop() {
   return (
     <>
       <p className="sm-small sm-muted">Settings <span className="sm-faint">/</span> Emergency stop</p>
-      <h2 className="sm-section__title">What each emergency stop runs after it stops the show</h2>
+      <h2 className="sm-section__title">Emergency stop actions</h2>
       {loaded === null ? (
         readError !== null ? (
           <RuledStrip absence="failed" label="Read failed" fact={readError} />
         ) : (
-          <RuledStrip absence="loading" label="Reading" fact="Asking the coordinator for the emergency stop settings." />
+          <RuledStrip absence="loading" label="Reading" fact="Loading the emergency stop settings." />
         )
       ) : (
         <>

@@ -46,7 +46,7 @@ export function SitePowerTesting() {
         </Button>
       </ButtonRow>
       <WindowDialog open={open} title="Testing" onClose={() => setOpen(false)}>
-        <p className="sm-body">Turn site power on or off outside a night, to check the wiring. Both are refused while a night is open.</p>
+        <p className="sm-body">Test site power outside a night session; both commands are refused while a session is open.</p>
         <ButtonRow>
           <Button disabled={reason !== undefined} title={reason} onClick={() => setConfirm('on')}>
             System power on

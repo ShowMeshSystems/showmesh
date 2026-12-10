@@ -61,7 +61,7 @@ export function MonitorVersions() {
   return (
     <Section id="mo-versions" title="Versions">
       {load.kind === 'loading' ? (
-        <RuledStrip absence="loading" label="Reading" fact="Asking the coordinator what every component runs." />
+        <RuledStrip absence="loading" label="Reading" fact="Loading component versions." />
       ) : load.kind === 'failed' ? (
         <RuledStrip absence="failed" label="Read failed" fact={load.reason} />
       ) : (
@@ -198,10 +198,10 @@ export function SettingsReleaseCheck() {
     <Section
       id="st-release-check"
       title="Release check"
-      detail="The coordinator asks GitHub for the newest release. It installs nothing."
+      detail="Checks GitHub for releases; updates are installed manually."
     >
       {load.kind === 'loading' ? (
-        <RuledStrip absence="loading" label="Reading" fact="Asking the coordinator for the release check setting." />
+        <RuledStrip absence="loading" label="Reading" fact="Loading release check settings." />
       ) : load.kind === 'failed' ? (
         <RuledStrip absence="failed" label="Read failed" fact={load.reason} />
       ) : (

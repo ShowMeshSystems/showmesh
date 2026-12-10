@@ -103,7 +103,7 @@ describe('Shows · list', () => {
     // Two "Reading" strips render while loading: the list itself and the
     // show-activation control's own read of show.active (asserted separately below).
     expect(screen.getAllByText('Reading').length).toBeGreaterThanOrEqual(1)
-    expect(screen.getByText('Asking the coordinator for every configured show.')).toBeInTheDocument()
+    expect(screen.getByText('Loading shows.')).toBeInTheDocument()
   })
 
   it('says none is configured, distinct from a read failure', async () => {

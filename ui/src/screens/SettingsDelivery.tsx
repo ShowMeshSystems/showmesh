@@ -149,7 +149,7 @@ export function SettingsDelivery() {
   return (
     <>
       <p className="sm-small sm-muted">Settings <span className="sm-faint">/</span> Content delivery</p>
-      <h2 className="sm-section__title">Where asset bytes live and when they move</h2>
+      <h2 className="sm-section__title">Asset storage and delivery</h2>
 
       <NotWiredBanner
         what="Store backend and path"
@@ -193,13 +193,13 @@ export function SettingsDelivery() {
       </Section>
 
       {state.kind === 'loading' ? (
-        <RuledStrip absence="loading" label="Reading" fact="Asking the coordinator for asset delivery settings." />
+        <RuledStrip absence="loading" label="Reading" fact="Loading asset delivery settings." />
       ) : state.kind === 'failed' ? (
         <RuledStrip absence="failed" label="Read failed" fact={state.reason} />
       ) : (
         <Section id="st-sync" title="Distribution">
           {state.kind === 'unsaved' && (
-            <p className="sm-small sm-muted">Nothing is saved yet. These are the defaults. Save to keep them.</p>
+            <p className="sm-small sm-muted">Default settings; save to apply them.</p>
           )}
           <div className="sm-grid sm-form-column">
             <Field label="Content base URL">
@@ -230,7 +230,7 @@ export function SettingsDelivery() {
                 />
               )}
             </Field>
-            <Field label="Sync interval (seconds)" help="Plus immediately on every upload.">
+            <Field label="Sync interval (seconds)" help="Uploads also trigger immediate synchronization.">
               {(props) => (
                 <Input
                   {...props}

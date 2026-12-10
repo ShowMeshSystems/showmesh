@@ -76,10 +76,10 @@ export function SettingsMQTTBrokers() {
   return (
     <>
       <p className="sm-small sm-muted">Settings <span className="sm-faint">/</span> MQTT brokers</p>
-      <h2 className="sm-section__title">Where MQTT actions publish</h2>
+      <h2 className="sm-section__title">MQTT action brokers</h2>
 
       {load.kind === 'loading' ? (
-        <RuledStrip absence="loading" label="Reading" fact="Asking the coordinator for the MQTT brokers." />
+        <RuledStrip absence="loading" label="Reading" fact="Loading the MQTT brokers." />
       ) : load.kind === 'failed' ? (
         <RuledStrip absence="failed" label="Read failed" fact={load.reason} />
       ) : (
@@ -87,7 +87,7 @@ export function SettingsMQTTBrokers() {
           {blocked && <RuledStrip absence="stale" label="Set on the coordinator" fact={load.response.editsBlocked} />}
 
           {load.response.brokers.filter((b) => b.builtIn).map((b) => (
-            <Section key={b.id} id="st-mqtt-builtin" title="Built-in broker" detail="Always listed. ShowMesh logs in to it with its own login, which can only use the topics below.">
+            <Section key={b.id} id="st-mqtt-builtin" title="Built-in broker" detail="ShowMesh credentials permit access only to the topics below.">
               <DefinitionStrip
                 items={[
                   { term: 'Id', value: b.id },
@@ -181,7 +181,7 @@ function BrokerFields({ draft, disabled, onChange }: { draft: BrokerDraft; disab
     <>
       <FieldGrid>
         {isNew && (
-          <Field label="Id" help="Actions name the broker by this id. It cannot be changed later.">
+          <Field label="Id" help="Actions reference this permanent broker ID.">
             {(props) => <Input {...props} value={draft.id} disabled={disabled} onChange={(e) => onChange({ id: e.target.value })} className="sm-input--id" />}
           </Field>
         )}

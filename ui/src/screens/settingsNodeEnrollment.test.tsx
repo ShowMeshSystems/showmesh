@@ -102,7 +102,7 @@ describe('SettingsNodeEnrollment', () => {
     expect(screen.queryByText('ABCD-2345')).not.toBeInTheDocument()
 
     fireEvent.change(screen.getByLabelText('Node id'), { target: { value: 'render-01' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Mint enrollment code' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Generate enrollment code' }))
 
     await waitFor(() => expect(screen.getByText('ABCD-2345')).toBeInTheDocument())
     expect(screen.getByText('This code will not be shown again. Copy it now.')).toBeInTheDocument()
@@ -130,16 +130,16 @@ describe('SettingsNodeEnrollment', () => {
       })
     }
     renderScreen()
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Mint enrollment code' })).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Generate enrollment code' })).toBeInTheDocument())
 
     fireEvent.change(screen.getByLabelText('Node id'), { target: { value: 'render-01' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Mint enrollment code' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Generate enrollment code' }))
 
     await waitFor(() => expect(screen.getByRole('dialog', { name: 'Re-enroll this node?' })).toBeInTheDocument())
     expect(screen.getByText(/already enrolled/)).toBeInTheDocument()
     expect(screen.queryByText('WXYZ-9001')).not.toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Mint re-enrollment code' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Generate re-enrollment code' }))
 
     await waitFor(() => expect(screen.getByText('WXYZ-9001')).toBeInTheDocument())
     expect(lastRequest).toEqual({ nodeId: 'render-01', reenroll: true })
@@ -154,13 +154,13 @@ describe('SettingsNodeEnrollment', () => {
       return new Promise(() => {})
     }
     renderScreen()
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Mint enrollment code' })).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Generate enrollment code' })).toBeInTheDocument())
     fireEvent.change(screen.getByLabelText('Node id'), { target: { value: 'render-01' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Mint enrollment code' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Generate enrollment code' }))
     const dialog = await screen.findByRole('dialog', { name: 'Re-enroll this node?' })
 
-    fireEvent.click(screen.getByRole('button', { name: 'Mint re-enrollment code' }))
-    const pending = await within(dialog).findByRole('button', { name: 'Minting…' })
+    fireEvent.click(screen.getByRole('button', { name: 'Generate re-enrollment code' }))
+    const pending = await within(dialog).findByRole('button', { name: 'Generating…' })
     expect(pending).toBeDisabled()
     fireEvent.click(pending)
 
@@ -174,12 +174,12 @@ describe('SettingsNodeEnrollment', () => {
         ? Promise.reject(new ApiError('The coordinator could not mint the code. Try again.', 503))
         : Promise.reject(new ApiError('Node "render-01" is already enrolled.', 409))
     renderScreen()
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Mint enrollment code' })).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Generate enrollment code' })).toBeInTheDocument())
     fireEvent.change(screen.getByLabelText('Node id'), { target: { value: 'render-01' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Mint enrollment code' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Generate enrollment code' }))
     const dialog = await screen.findByRole('dialog', { name: 'Re-enroll this node?' })
 
-    fireEvent.click(screen.getByRole('button', { name: 'Mint re-enrollment code' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Generate re-enrollment code' }))
 
     await waitFor(() => expect(dialog).toHaveTextContent(/could not mint the code/))
   })
@@ -199,9 +199,9 @@ describe('SettingsNodeEnrollment', () => {
     const writeText = vi.fn(() => Promise.resolve())
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
     renderScreen()
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Mint enrollment code' })).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Generate enrollment code' })).toBeInTheDocument())
     fireEvent.change(screen.getByLabelText('Node id'), { target: { value: 'render-01' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Mint enrollment code' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Generate enrollment code' }))
     await screen.findByText('ABCD-2345')
 
     fireEvent.click(screen.getByRole('button', { name: 'Copy command' }))
@@ -212,10 +212,10 @@ describe('SettingsNodeEnrollment', () => {
   it('leaves the mint button disabled with the reason while the node id fails the client-side hint', async () => {
     stubs.listNodeEnrollments = () => Promise.resolve({ serverTime: '2026-08-30T21:07:00Z', enrollments: [] })
     renderScreen()
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Mint enrollment code' })).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Generate enrollment code' })).toBeInTheDocument())
 
     fireEvent.change(screen.getByLabelText('Node id'), { target: { value: 'Render_01' } })
-    const button = screen.getByRole('button', { name: 'Mint enrollment code' })
+    const button = screen.getByRole('button', { name: 'Generate enrollment code' })
     expect(button).toBeDisabled()
     expect(button.title).not.toBe('')
   })
@@ -247,9 +247,9 @@ describe('SettingsNodeEnrollment', () => {
     const listSpy = vi.fn(() => new Promise(() => {}))
     stubs.listNodeEnrollments = listSpy
     renderScreen({ session: session({ scopes: [] }) })
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Mint enrollment code' })).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Generate enrollment code' })).toBeInTheDocument())
 
-    const button = screen.getByRole('button', { name: 'Mint enrollment code' })
+    const button = screen.getByRole('button', { name: 'Generate enrollment code' })
     expect(button).toBeDisabled()
     expect(button.title).toMatch(/node:enroll/)
     expect(screen.getByText(/node:enroll/)).toBeInTheDocument()
