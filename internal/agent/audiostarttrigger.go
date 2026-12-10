@@ -28,6 +28,10 @@ type audioStartTriggerRecord struct {
 	// start actually began, set only by the missed-instant fallback
 	// (multisynccueaudio.go's startLateOnArrival). Zero otherwise.
 	LatenessMs int64
+
+	// Seq is stamped by the registry on every set, so two starts of the
+	// same Cue never compare equal.
+	Seq uint64
 }
 
 // cueActivationTriggerRegistry is this node's ONE shared start-trigger
@@ -56,16 +60,19 @@ var cueActivationTriggerRegistry *audioStartTriggerRegistry
 type audioStartTriggerRegistry struct {
 	mu      sync.Mutex
 	records map[pkgaudio.SessionID]audioStartTriggerRecord
+	lastSeq uint64
 }
 
 func newAudioStartTriggerRegistry() *audioStartTriggerRegistry {
 	return &audioStartTriggerRegistry{records: make(map[pkgaudio.SessionID]audioStartTriggerRecord)}
 }
 
-// set replaces id's start-trigger record.
+// set replaces id's start-trigger record, stamping it with the next Seq.
 func (r *audioStartTriggerRegistry) set(id pkgaudio.SessionID, rec audioStartTriggerRecord) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.lastSeq++
+	rec.Seq = r.lastSeq
 	r.records[id] = rec
 }
 
