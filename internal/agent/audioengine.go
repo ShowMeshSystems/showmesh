@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -259,6 +260,10 @@ type audioEngineRebuilder struct {
 	builtRevision int64
 	builtNode     audioNodeConfig
 
+	// outputHeld is set once an outgoing engine's Close timed out. Its pipeline
+	// may still hold the output, so a later failed build names that as the cause.
+	outputHeld bool
+
 	// heldNode is the audioNodeConfig the currently bound real engine was
 	// built from, valid only when heldNodeOK is true (set ONLY on
 	// rebuildLocked's truly successful branch, engine.Available() == true
@@ -486,11 +491,13 @@ func (r *audioEngineRebuilder) rebuildLocked(node audioNodeConfig) audioRebuildO
 	}
 
 	prev := r.mgr.RebindEngine(r.ctx, r.switchable, nil, audio.RebindReasonEngineRebind)
-	closeReplacedEngine(prev, r.logger)
+	if !closeReplacedEngine(prev, r.logger) {
+		r.outputHeld = true
+	}
 
 	cfg, rateSource, channelCountSource := buildGstEngineConfig(context.Background(), r.assetDir, node)
 	if cfg.SampleRate <= 0 || cfg.ChannelCount <= 0 {
-		reason := fmt.Sprintf("This node has not found output %s, so it plays no audio. Check the output and its cable.", node.ProgramRoute)
+		reason := r.heldOutputReasonOr(fmt.Sprintf("This node has not found output %s, so it plays no audio. Check the output and its cable.", node.ProgramRoute))
 		if r.logger != nil {
 			r.logger.Error("refused to build the real audio engine against a route with no probe evidence", "revision", node.Revision, "program_route", node.ProgramRoute,
 				"sample_rate_source", rateSource, "channel_count_source", channelCountSource)
@@ -525,13 +532,27 @@ func (r *audioEngineRebuilder) rebuildLocked(node audioNodeConfig) audioRebuildO
 		if r.logger != nil {
 			r.logger.Error("failed to build the real audio engine after releasing the outgoing one; this node has no audio engine until the next audio.node.configure", "revision", node.Revision, "error", err)
 		}
+		reason := r.heldOutputReasonOr(err.Error())
 		r.heldNodeOK = false
-		r.bind(gstengine.NewUnavailable(err.Error()))
+		r.bind(gstengine.NewUnavailable(reason))
 		r.builtRevision, r.builtNode = node.Revision, node
 		r.haveBuilt = true
-		return audioRebuildOutcome{Attempted: true, Available: false, Reason: err.Error()}
+		return audioRebuildOutcome{Attempted: true, Available: false, Reason: reason}
 	}
 	ok, reason := engine.Available()
+	if r.outputHeld {
+		if ok {
+			if r.logger != nil {
+				r.logger.Warn("built the audio engine although an earlier engine did not finish shutting down", "revision", node.Revision)
+			}
+		} else {
+			if r.logger != nil {
+				r.logger.Error("the audio engine did not start and an earlier engine did not finish shutting down", "revision", node.Revision, "unavailable_reason", reason)
+			}
+			closeReplacedEngine(engine, r.logger)
+			engine, reason = gstengine.NewUnavailable(outputHeldReason), outputHeldReason
+		}
+	}
 	if r.logger != nil {
 		r.logger.Info("rebuilt the real audio engine from a delivered audio.node binding",
 			"revision", node.Revision, "program_route", node.ProgramRoute,
@@ -687,19 +708,33 @@ func audioSettingsFromWire(p audioSettingsConfig) audio.Settings {
 	}
 }
 
-// closeReplacedEngine releases an outgoing engine's own resources. A
-// gstengine holds its output device until it is closed, so a rebind that
-// skipped this would leave the replacement unable to open the same
-// device. This assumes [audio.Engine.Close] accurately reports the
-// device as released: the real gstengine's Close always returns nil even
-// if its SetState(NULL) teardown exceeded its own timeout, so a stuck
-// teardown is not detected here.
-func closeReplacedEngine(prev audio.Engine, logger *slog.Logger) {
+// outputHeldReason replaces a failed build's reason while an earlier
+// engine's Close has timed out; only an agent restart frees that output.
+const outputHeldReason = "Audio output did not start because the previous output did not shut down. Restart the ShowMesh agent on this node."
+
+// heldOutputReasonOr returns outputHeldReason while an earlier Close has
+// timed out, and reason otherwise. Caller holds r.mu.
+func (r *audioEngineRebuilder) heldOutputReasonOr(reason string) string {
+	if r.outputHeld {
+		return outputHeldReason
+	}
+	return reason
+}
+
+// closeReplacedEngine releases an outgoing engine's own resources and
+// reports whether it did. Only [gstengine.ErrCloseIncomplete] reports
+// false: that teardown timed out and the output may still be held.
+func closeReplacedEngine(prev audio.Engine, logger *slog.Logger) (released bool) {
 	closer, ok := prev.(interface{ Close() error })
 	if !ok {
-		return
+		return true
 	}
-	if err := closer.Close(); err != nil && logger != nil {
-		logger.Warn("failed to close the audio engine a rebind replaced", "error", err)
+	err := closer.Close()
+	if err == nil {
+		return true
 	}
+	if logger != nil {
+		logger.Error("the audio engine a rebind replaced did not shut down cleanly", "error", err)
+	}
+	return !errors.Is(err, gstengine.ErrCloseIncomplete)
 }
