@@ -64,8 +64,10 @@ func (h *handlers) nightWakeLoop() {
 func NewNightLoop(deps Dependencies, opts Options) *NightLoop {
 	deps = deps.withDefaults()
 	opts = opts.withDefaults()
+	h := newBackgroundHandlers(deps, opts)
+	h.nightLoopStartedAt = h.now()
 	return &NightLoop{
-		h:        newBackgroundHandlers(deps, opts),
+		h:        h,
 		interval: opts.NightLoopInterval,
 		logger:   opts.Logger,
 		inFlight: make(chan struct{}, 1),
@@ -160,7 +162,7 @@ func (h *handlers) nightTick(ctx context.Context, now time.Time) {
 	if rec.Degraded && rec.State != nightStateFadingOut {
 		// A degraded power down still runs its sequences, the stop
 		// resend, and end session actions; nothing that starts output.
-		if rec.State == nightStateStopped && rec.ShutdownIntent == "power-down" {
+		if rec.State == nightStateStopped && rec.ShutdownIntent == "power-down" && h.nightDegradedPowerOffArmed(ctx, rec) {
 			h.nightAdvancePowerOff(ctx, now, rec)
 		}
 		return
@@ -262,6 +264,31 @@ func (h *handlers) nightTick(ctx context.Context, now time.Time) {
 	// action here. end-of-night-resting's repeating resting playlist was
 	// already started on the tick that entered it; its only exit is
 	// fade-out-night.
+}
+
+// nightDegradedPowerOffArmed reports whether a degraded stopped power down
+// may run. One that stopped before this process started and never began
+// its power down was parked by an earlier version and is left alone.
+func (h *handlers) nightDegradedPowerOffArmed(ctx context.Context, rec store.NightSessionRecord) bool {
+	if h.nightLoopStartedAt.IsZero() || !rec.StateEnteredAt.Before(h.nightLoopStartedAt) {
+		return true
+	}
+	if b, ok := decodeNightBoundary(rec.BoundaryJSON); ok && b.Kind == nightBoundaryKindStopUnconfirmed {
+		return true
+	}
+	rows, err := h.deps.NightSessions.ListNightCueOutboxRows(ctx, rec.ID, rec.Cycle)
+	if err != nil {
+		h.logWarn("night loop: failed to read whether a degraded power down began", "sessionId", rec.ID, "error", err)
+		return false
+	}
+	for _, row := range rows {
+		switch {
+		case row.Phase == nightPhaseShutdownStep && row.CueName != nightEmergencySelectionName,
+			row.Phase == nightPhaseEndSession && row.CueName != nightEndSessionSkippedName:
+			return true
+		}
+	}
+	return false
 }
 
 // nightTickDuringWeatherDelay advances only what reduces or removes
