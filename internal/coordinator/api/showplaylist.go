@@ -235,6 +235,10 @@ func (h *handlers) reapplyShowmeshAudioPlaylistIfActive(ctx context.Context, now
 		// Not the active Show: nothing authorized to re-apply to (H0.7).
 		return
 	}
+	if !h.nightWantsShowmeshAudioBed(ctx, now) {
+		// An edit reaches nodes only while the night is playing the bed.
+		return
+	}
 	views, err := h.deps.Nodes.Snapshot(ctx, now)
 	if err != nil {
 		h.logWarn("showmesh-audio: list nodes for playlist re-apply failed", "show", showID, "error", err)

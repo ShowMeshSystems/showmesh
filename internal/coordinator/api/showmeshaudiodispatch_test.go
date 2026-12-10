@@ -349,6 +349,11 @@ func showmeshAudioPlaylistHTTPTestSetup(t *testing.T) (setup *audioDispatchTestS
 	deps := setup.deps()
 	deps.AssetManifests = setup.st
 	deps.Nodes = &fakeNodeLister{views: []inventory.NodeView{{NodeID: nodeID}}}
+	deps.NightSessions = setup.st
+	night := store.NightSessionRecord{ID: "night-1", State: nightStatePreshow, StateEnteredAt: testNow, Cycle: 1}
+	if err := setup.st.CreateNightSession(context.Background(), night, testNow); err != nil {
+		t.Fatalf("create night session: %v", err)
+	}
 	api = New(deps, Options{Clock: fixedClock(testNow), Logger: testLogger()})
 
 	admin := mustCreatePrincipal(t, setup.svc, "admin-1", identity.RoleAdmin)
