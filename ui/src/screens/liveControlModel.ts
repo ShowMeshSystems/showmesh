@@ -283,7 +283,7 @@ export function outputRows(model: Model, nowIso: string | null): OutputRow[] {
         where: `${node.nodeId} · ${outputKind(node)}`,
         doing: output.detail === null ? output.label : `${output.label}. ${output.detail}`,
         content: output.playing,
-        tone: EVIDENCE_TONE[evidenceState],
+        tone: evidenceState === 'current' ? output.tone : EVIDENCE_TONE[evidenceState],
         evidence:
           age === null
             ? evidenceState.replace('_', ' ')

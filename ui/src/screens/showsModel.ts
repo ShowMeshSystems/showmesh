@@ -366,6 +366,8 @@ export type SurfaceRenderStatus = {
   detail: string | null
   /** `true` only when nothing has ever reported rendering this surface at all - distinct from a report that is stale or failing. */
   unclaimed: boolean
+  /** The cue catalog deploy restores this surface: nothing claims it, or the node reports it failed or stopped. */
+  needsRedeploy: boolean
 }
 
 /**
@@ -377,7 +379,7 @@ export type SurfaceRenderStatus = {
 export function surfaceRenderStatus(nodes: readonly Node[], nodeId: string, surfaceId: string, nowIso: string | null): SurfaceRenderStatus {
   const node = nodes.find((n) => n.nodeId === nodeId)
   if (node === undefined) {
-    return { tone: 'unknown', label: 'Node not seen', detail: 'This coordinator has never heard from the assigned node.', unclaimed: true }
+    return { tone: 'unknown', label: 'Node not seen', detail: 'This coordinator has never heard from the assigned node.', unclaimed: true, needsRedeploy: true }
   }
   const entries = node.render.filter((entry) => entry.resource.kind === 'surface' && entry.resource.id === surfaceId)
   const stateEntry = entries.find((entry) => entry.signal === 'surface.pipeline.state')
@@ -387,6 +389,7 @@ export function surfaceRenderStatus(nodes: readonly Node[], nodeId: string, surf
       label: 'Not claimed',
       detail: `${node.label ?? node.nodeId} has never reported rendering this surface.`,
       unclaimed: true,
+      needsRedeploy: true,
     }
   }
   const tone = EVIDENCE_TONE[stateEntry.state]
@@ -394,13 +397,15 @@ export function surfaceRenderStatus(nodes: readonly Node[], nodeId: string, surf
   const ageLabel = age === null ? null : `${formatDuration(age)} ago`
   if (stateEntry.state === 'current') {
     const output = describeSurfaceOutput(entries)
-    return { tone, label: output.label, detail: output.detail ?? ageLabel, unclaimed: false }
+    const unassigned = stateEntry.value === 'failed' || stateEntry.value === 'stopped'
+    return { tone: output.tone, label: output.label, detail: output.detail ?? ageLabel, unclaimed: false, needsRedeploy: unassigned }
   }
   return {
     tone,
     label: `${EVIDENCE_LABEL[stateEntry.state]}${ageLabel === null ? '' : ` · ${ageLabel}`}`,
     detail: stateEntry.reason ?? (EVIDENCE_ABSENCE[stateEntry.state] === 'unobserved' ? 'Never reported.' : null),
     unclaimed: false,
+    needsRedeploy: false,
   }
 }
 

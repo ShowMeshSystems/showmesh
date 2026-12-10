@@ -1102,7 +1102,8 @@ export function NodeDetail() {
                           </td>
                           <td className="sm-table__wrap sm-node-surface-cell">
                             <StatusPair tone={status.tone} label={status.label} />
-                            {status.unclaimed && <MissingAssignmentRepair nodeId={node.nodeId} gate={gate} />}
+                            {status.tone === 'bad' && status.detail !== null && <p className="sm-small">{status.detail}</p>}
+                            {status.needsRedeploy && (status.unclaimed || surface.payload.show === activeShowId(model)) && <MissingAssignmentRepair nodeId={node.nodeId} gate={gate} />}
                             <p className="sm-small sm-muted">Maintenance controls</p>
                             <RenderSurfaceControls nodeId={node.nodeId} surfaceId={surface.id} gate={renderGate} />
                           </td>

@@ -863,6 +863,13 @@ describe('Live Control', () => {
     expect(rows[0]?.doing).toBe('Running at 40 fps, output not reported')
   })
 
+  it('shows a freshly reported failed surface as bad, and only a fresh reading takes that tone', () => {
+    const rowFor = (state: 'current' | 'stale') =>
+      outputRows({ ...initialModel(), nodes: [node('barn', [observation('surface.pipeline.state', 'failed', state)])] }, '2026-08-28T21:07:00Z')[0]
+    expect(rowFor('current')?.tone).toBe('bad')
+    expect(rowFor('stale')?.tone).toBe('warn')
+  })
+
   it('shows a held-black surface as black, not as playing its held sequence', () => {
     const held = [
       observation('surface.pipeline.state', 'running'),
