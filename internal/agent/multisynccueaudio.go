@@ -553,14 +553,9 @@ func (c *multiSyncCueAudioTrigger) handleStart(ctx context.Context, mgr *audio.M
 			// second must be left alone the same way.
 			return
 		}
-		// FPP stopped and restarted this sequence, so the song starts over.
-		// Stopping releases the handle, so the cold prepare below runs. The
-		// stop's revision sits just below now so the restart's own steps,
-		// minted from now or later, still outrank it.
-		stopAt := c.now().Add(-time.Nanosecond)
+		// FPP stopped and restarted this sequence. The scheduled start below
+		// starts the loaded song over at T0, with no stop and no reload.
 		c.logger.Info("multisync: sequence restarted, starting its cue audio over", "cue_id", entry.CueID, "sequence_filename", filename)
-		mgr.Stop(ctx, cueActivationAudioSessionID, c.invocation(entry.CueID, "restart-stop", stopAt), c.revision(stopAt, cueactivation.AudioSessionStepApply))
-		cueIdentity, cueReady = mgr.LoadedMediaIdentity(cueActivationAudioSessionID)
 	}
 
 	preparedLate := c.consumePreparedLate(filename)
@@ -627,6 +622,11 @@ func (c *multiSyncCueAudioTrigger) handleStart(ctx context.Context, mgr *audio.M
 	if audioOutcomeFailed(startOutcome) {
 		if startOutcome.Outcome == pkgaudio.OutcomeRefused && strings.HasPrefix(startOutcome.Reason, pkgaudio.ReasonScheduledStartInPast) {
 			c.startLateOnArrival(ctx, mgr, registry, entry, filename, startOffset, sequenceAt, anchorNs, t0, arrivalNs, int64(leadMs), target, startOutcome.Reason)
+			return
+		}
+		if restart {
+			c.logger.Warn("multisync: sequence restarted but its cue audio could not start over, so it keeps playing where it was",
+				"cue_id", entry.CueID, "sequence_filename", filename, "outcome", startOutcome.Outcome, "reason", startOutcome.Reason)
 			return
 		}
 		c.logger.Warn("multisync: cue audio did not start on its sequence's START packet",

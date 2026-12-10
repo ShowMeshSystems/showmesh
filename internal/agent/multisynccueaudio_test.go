@@ -1045,13 +1045,56 @@ func TestMultiSyncCueAudioStartUsesEachCuesLTCOffset(t *testing.T) {
 	}
 }
 
-// restartTestRig plays cue-restart's song from a cold MultiSync START and
-// lets it run 30 seconds, so a later restart is visible as a position jump.
-func restartTestRig(t *testing.T) (*multiSyncCueAudioTrigger, *audio.Manager, *fakeClock, *scriptableClockSource) {
+// restartLoadEngine counts every Load and runs onLoad, if set, inside it, so
+// a test can make a reload cost media-clock time the way a real decode does.
+type restartLoadEngine struct {
+	activationAvailableEngine
+	mu     sync.Mutex
+	loads  int
+	onLoad func()
+}
+
+func (e *restartLoadEngine) Load(ctx context.Context, handle audio.EngineHandle, media pkgaudio.MediaRef, duration time.Duration) (audio.EngineObservation, error) {
+	e.mu.Lock()
+	e.loads++
+	onLoad := e.onLoad
+	e.mu.Unlock()
+	if onLoad != nil {
+		onLoad()
+	}
+	return e.activationAvailableEngine.Load(ctx, handle, media, duration)
+}
+
+func (e *restartLoadEngine) setOnLoad(f func()) {
+	e.mu.Lock()
+	e.onLoad = f
+	e.mu.Unlock()
+}
+
+func (e *restartLoadEngine) loadCount() int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.loads
+}
+
+type restartRig struct {
+	trigger *multiSyncCueAudioTrigger
+	mgr     *audio.Manager
+	engine  *restartLoadEngine
+	clk     *fakeClock
+	media   *scriptableClockSource
+	dir     string
+	out     cuecatalog.AudioOutput
+}
+
+// newRestartRig holds cue-restart, triggered by wake-up.fseq, with nothing
+// playing yet.
+func newRestartRig(t *testing.T) *restartRig {
 	t.Helper()
 	dir := t.TempDir()
 	clk := &fakeClock{t: time.Date(2026, 10, 20, 20, 0, 0, 0, time.UTC)}
-	mgr, _ := newTestAudioManager(t, dir, clk)
+	engine := &restartLoadEngine{activationAvailableEngine: activationAvailableEngine{audio.NewFakeEngine(clk.now)}}
+	mgr := audio.NewManager(engine, audio.NewFileSessionStore(dir), dir, fixedAudioDecoder{}, clk.now, nil)
 	media := newScriptableClockSource(time.Unix(5_000_000_000, 0))
 	media.setStep(time.Millisecond)
 	mgr.SetClockSource(media)
@@ -1070,13 +1113,33 @@ func restartTestRig(t *testing.T) (*multiSyncCueAudioTrigger, *audio.Manager, *f
 	timeline := multisync.NewTimeline(clk.now, multisync.Config{})
 	timeline.SetStepTime(10 * time.Millisecond)
 	trigger.SetSources(catalogStore, mgr, dir, timeline, nil)
+	return &restartRig{
+		trigger: trigger, mgr: mgr, engine: engine, clk: clk, media: media, dir: dir,
+		out: cuecatalog.AudioOutput{Asset: "cue-song-asset", Filename: "cue-song.wav", AssetHashes: []string{hash}},
+	}
+}
 
-	sendSequencePacket(trigger, multisync.SyncActionStart)
-	clk.advance(30 * time.Second)
-	if pos := cueSessionPosition(t, mgr); pos < 29*time.Second {
+// activate fires cue-restart from the coordinator, as an operator re-fire does.
+func (r *restartRig) activate(t *testing.T, activationID string) {
+	t.Helper()
+	act := testActivation(activationID, "cue-restart", 1, "halloween-2026", 3, "rev-a", 0)
+	act.EvidenceAt = r.clk.now()
+	if _, _, err := activateAudio(context.Background(), r.mgr, r.dir, act, r.out, nil, nil, r.clk.now); err != nil {
+		t.Fatalf("activate %s: %v", activationID, err)
+	}
+}
+
+// restartTestRig plays cue-restart's song from a cold MultiSync START and
+// lets it run 30 seconds, so a later restart is visible as a position jump.
+func restartTestRig(t *testing.T) (*multiSyncCueAudioTrigger, *audio.Manager, *fakeClock, *scriptableClockSource) {
+	t.Helper()
+	r := newRestartRig(t)
+	sendSequencePacket(r.trigger, multisync.SyncActionStart)
+	r.clk.advance(30 * time.Second)
+	if pos := cueSessionPosition(t, r.mgr); pos < 29*time.Second {
 		t.Fatalf("position before the restart = %v, want about 30s", pos)
 	}
-	return trigger, mgr, clk, media
+	return r.trigger, r.mgr, r.clk, r.media
 }
 
 func sendSequencePacket(trigger *multiSyncCueAudioTrigger, action multisync.SyncAction) {
@@ -1143,5 +1206,75 @@ func TestMultiSyncCueAudioStartAfterNewerStartDoesNotRestart(t *testing.T) {
 
 	if pos := cueSessionPosition(t, mgr); pos < 29*time.Second {
 		t.Fatalf("position after START = %v, want the newer start left playing at about 30s", pos)
+	}
+}
+
+// TestMultiSyncCueAudioStartAfterCoordinatorRefireDoesNotRestartAgain covers
+// an operator re-firing a coordinator-started Cue between FPP's STOP and
+// START: the re-fire already started the song over, so START must not.
+func TestMultiSyncCueAudioStartAfterCoordinatorRefireDoesNotRestartAgain(t *testing.T) {
+	r := newRestartRig(t)
+	r.activate(t, "act-first")
+	r.clk.advance(30 * time.Second)
+
+	sendSequencePacket(r.trigger, multisync.SyncActionStop)
+	r.clk.advance(time.Millisecond)
+	r.activate(t, "act-refire")
+	r.clk.advance(10 * time.Second)
+	sendSequencePacket(r.trigger, multisync.SyncActionStart)
+
+	if pos := cueSessionPosition(t, r.mgr); pos < 9*time.Second || pos > 11*time.Second {
+		t.Fatalf("position after START = %v, want the re-fired song left playing at about 10s", pos)
+	}
+}
+
+// TestMultiSyncCueAudioRestartStartsOnTimeWithoutReloading makes a reload
+// cost two seconds: a restart that reloaded the song would miss its start
+// and join two seconds in.
+func TestMultiSyncCueAudioRestartStartsOnTimeWithoutReloading(t *testing.T) {
+	r := newRestartRig(t)
+	sendSequencePacket(r.trigger, multisync.SyncActionStart)
+	r.clk.advance(30 * time.Second)
+	loads := r.engine.loadCount()
+	r.engine.setOnLoad(func() { r.media.advance(2 * time.Second) })
+
+	sendSequencePacket(r.trigger, multisync.SyncActionStop)
+	r.clk.advance(time.Millisecond)
+	sendSequencePacket(r.trigger, multisync.SyncActionOpen)
+	r.trigger.waitOpen("wake-up.fseq")
+	sendSequencePacket(r.trigger, multisync.SyncActionStart)
+
+	if got := r.engine.loadCount(); got != loads {
+		t.Fatalf("engine loads after the restart = %d, want %d: the restart reloaded the song", got, loads)
+	}
+	if pos := cueSessionPosition(t, r.mgr); pos > 500*time.Millisecond {
+		t.Fatalf("position after the restart = %v, want the song back at its start on time", pos)
+	}
+}
+
+// TestMultiSyncCueAudioRefusedRestartKeepsPlayingAndSaysSo covers a restart
+// the audio session refuses: the song keeps playing and the node logs why.
+func TestMultiSyncCueAudioRefusedRestartKeepsPlayingAndSaysSo(t *testing.T) {
+	r := newRestartRig(t)
+	logger, logs := capturingLogger()
+	r.trigger.logger = logger
+	sendSequencePacket(r.trigger, multisync.SyncActionStart)
+	r.clk.advance(30 * time.Second)
+
+	// A command from a later revision leaves every step the restart mints stale.
+	future := r.clk.now().Add(time.Hour)
+	if out := r.mgr.Seek(context.Background(), cueActivationAudioSessionID, "test-later-seek", pkgaudio.Revision(cueactivation.AudioSessionRevision(future, 0)), 30*time.Second); audioOutcomeFailed(out) {
+		t.Fatalf("seek = %+v", out)
+	}
+
+	sendSequencePacket(r.trigger, multisync.SyncActionStop)
+	r.clk.advance(time.Millisecond)
+	sendSequencePacket(r.trigger, multisync.SyncActionStart)
+
+	if pos := cueSessionPosition(t, r.mgr); pos < 29*time.Second {
+		t.Fatalf("position after a refused restart = %v, want the song still playing at about 30s", pos)
+	}
+	if !strings.Contains(logs.String(), "could not start over") {
+		t.Fatalf("log = %q, want the refused restart logged", logs.String())
 	}
 }
