@@ -561,8 +561,10 @@ func (h *handlers) renderSurfaceAssignmentEvidence(ctx context.Context, nodeID, 
 		if o.StateAt(h.now()) != observation.StateCurrent {
 			return false, "stale@" + renderEvidenceWitnessTimestamp(o, changedAt, haveChangedAt), nil
 		}
-		if value, _ := o.Value.(string); value == mqttproto.RenderPipelineStateFailed {
-			return false, "failed@" + renderEvidenceWitnessTimestamp(o, changedAt, haveChangedAt), nil
+		// Stopped, like failed, means no working assignment: a cleared surface
+		// is not reported, so only one with nothing applied reads stopped.
+		if value, _ := o.Value.(string); value == mqttproto.RenderPipelineStateFailed || value == mqttproto.RenderPipelineStateStopped {
+			return false, value + "@" + renderEvidenceWitnessTimestamp(o, changedAt, haveChangedAt), nil
 		}
 		return true, "", nil
 	}

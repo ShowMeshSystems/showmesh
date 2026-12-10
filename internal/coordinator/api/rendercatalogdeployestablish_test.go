@@ -303,6 +303,32 @@ func TestCueCatalogDeployReestablishesAfterAssignmentIsLost(t *testing.T) {
 	}
 }
 
+// A restart command on a surface with no assignment reports it stopped. The
+// same unchanged catalog must still restore it, not replay the first attempt.
+func TestCueCatalogDeployReestablishesAStoppedSurface(t *testing.T) {
+	renderCommandConfirmDeadline = 50 * time.Millisecond
+	renderCommandPollInterval = 5 * time.Millisecond
+	defer func() {
+		renderCommandConfirmDeadline = 15 * time.Second
+		renderCommandPollInterval = 250 * time.Millisecond
+	}()
+	api, st, deployPub, renderPub, obs, token := establishTestFixture(t)
+	renderPutSurface(t, st, "wall-1", "halloween-2026", "render-01")
+	renderPutActiveShow(t, st, "halloween-2026")
+	deployConfirmedCatalog(t, api, st, deployPub, "render-01", token)
+
+	at := testNow.Add(time.Minute)
+	obs.setObs([]observation.Observation{surfacePipelineStateObs("render-01", "wall-1", "running", at, at)})
+	deployConfirmedCatalog(t, api, st, deployPub, "render-01", token)
+	before := renderPub.count()
+
+	obs.setObs([]observation.Observation{surfacePipelineStateObs("render-01", "wall-1", "stopped", at, at)})
+	deployConfirmedCatalog(t, api, st, deployPub, "render-01", token)
+	if got := renderPub.count(); got != before+1 {
+		t.Fatalf("render.surface.apply publish count = %d, want %d", got, before+1)
+	}
+}
+
 // TestCueCatalogDeployDoesNotEstablishSurfacesOnOtherNodesOrShows proves
 // establishment is scoped exactly like the deployed catalog itself: only
 // this node's own show.surface objects belonging to the active Show, never

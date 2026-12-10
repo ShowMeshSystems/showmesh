@@ -150,9 +150,10 @@ describe('Shows · Playlists tab, media rows', () => {
     it('editing the repeat field and saving sends the built payload to putMediaPlaylist', async () => {
       setup()
       await openRow('Resting bed')
-      await waitFor(() => expect(screen.getByRole('button', { name: 'None' })).toBeInTheDocument())
-
-      fireEvent.click(screen.getByRole('button', { name: 'None' }))
+      const repeat = await screen.findByRole('combobox', { name: 'Repeat' })
+      expect(screen.getByText('Repeat')).toBeVisible()
+      expect(repeat).toHaveValue('playlist')
+      fireEvent.change(repeat, { target: { value: 'none' } })
 
       let sent: unknown = null
       let sentId: string | null = null
@@ -235,9 +236,8 @@ describe('Shows · Playlists tab, media rows', () => {
       stubs.getMediaPlaylist = (id: string) => Promise.resolve(bedResponse(bed(), id))
       renderWorkspace({ session: signedIn(['config:write']) })
       await openRow('Resting bed')
-      await waitFor(() => expect(screen.getByRole('button', { name: 'None' })).toBeInTheDocument())
-
-      fireEvent.click(screen.getByRole('button', { name: 'None' }))
+      const repeat = await screen.findByRole('combobox', { name: 'Repeat' })
+      fireEvent.change(repeat, { target: { value: 'none' } })
       stubs.putMediaPlaylist = () => Promise.reject(new ApiError('items[0].kind: kind "cue" is reserved but not yet supported', 400, 'invalid-parameter'))
 
       fireEvent.click(screen.getByRole('button', { name: 'Save media playlist' }))
