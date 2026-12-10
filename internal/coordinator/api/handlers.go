@@ -94,6 +94,10 @@ type handlers struct {
 	// — see [Options.NightReadinessMaxAge]'s doc comment in api.go.
 	nightReadinessMaxAge time.Duration
 
+	// nightLoopStartedAt is when this process's night loop was built; zero
+	// outside the night loop.
+	nightLoopStartedAt time.Time
+
 	// notifyStream pokes the stream hub to render and broadcast now,
 	// rather than at the end of its ordinary recompute interval. Set by
 	// [New]; call it through [handlers.notifyStreamNow], which tolerates a
