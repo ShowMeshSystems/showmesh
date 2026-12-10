@@ -860,17 +860,17 @@ func (c *Collector) fetch(ctx context.Context, path string) ([]byte, error) {
 func classifyFetchError(err error) string {
 	var statusErr *httpStatusError
 	if errors.As(err, &statusErr) {
-		return fmt.Sprintf("FPP answered with error %d. Check FPP.", statusErr.StatusCode)
+		return fmt.Sprintf("FPP request failed: HTTP %d.", statusErr.StatusCode)
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
-		return "FPP did not answer in time. Check that FPP is on."
+		return "FPP request timed out. Check the FPP service and connection."
 	}
 	var netErr net.Error
 	if errors.As(err, &netErr) && netErr.Timeout() {
-		return "FPP did not answer in time. Check that FPP is on."
+		return "FPP request timed out. Check the FPP service and connection."
 	}
 	if errors.Is(err, syscall.ECONNREFUSED) {
-		return "FPP refused the connection. Check that FPP is running."
+		return "Connection to FPP refused. Check the address and FPP service."
 	}
-	return "FPP could not be reached. Check that FPP is on."
+	return "FPP connection failed. Check the FPP service and connection."
 }

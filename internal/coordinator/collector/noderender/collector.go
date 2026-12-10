@@ -108,7 +108,7 @@ func (c *Collector) Poll(_ context.Context) ([]observation.Observation, bool) {
 				continue
 			}
 			res := observation.ResourceRef{Kind: observation.ResourceSurface, ID: id}
-			reason := fmt.Sprintf("node %s no longer reports this surface", nodeID)
+			reason := fmt.Sprintf("Node %s no longer reports this surface.", nodeID)
 			obs = append(obs, notCollected(res, SignalSurfacePipelineState, SourceFor(nodeID), reason, rep.receivedAt))
 		}
 		c.known[nodeID] = cur
@@ -357,7 +357,7 @@ func surfaceContentObservations(nodeID string, res observation.ResourceRef, sf m
 // comment.
 func surfaceDrawStateObservations(nodeID string, res observation.ResourceRef, sf mqttproto.RenderSurfaceReport, observedAt time.Time, rep report) []observation.Observation {
 	if sf.Drawing == "" {
-		reason := "This surface is not playing a sequence, so it has no timeline."
+		reason := "No sequence playing on this surface. Timeline unavailable."
 		return []observation.Observation{
 			notCollected(res, SignalSurfaceTimelineState, SourceFor(nodeID), reason, rep.receivedAt),
 			notCollected(res, SignalSurfaceTimelinePositionMS, SourceFor(nodeID), reason, rep.receivedAt),

@@ -23,14 +23,14 @@ func TestOperatorReasonIsOnePlainLine(t *testing.T) {
 		{"missing file", "render.surface.apply", fmt.Errorf("opening: %w", fs.ErrNotExist), reasonFileMissing},
 		{"timeout", "audio.session.start", fmt.Errorf("start: %w", context.DeadlineExceeded), reasonTimedOut},
 		{"cancel is not a timeout", "audio.session.start", fmt.Errorf("start: %w", context.Canceled),
-			"This node could not run the audio request. Check this node's log."},
+			"The node could not process the audio request. Check this node's log."},
 		{"wrapped operator line wins", "asset.fetch",
 			fmt.Errorf("outer: %w", withOperatorReason(errors.New("sha mismatch"), "The file arrived damaged.")), "The file arrived damaged."},
 		{"unknown render failure", "render.surface.apply", errors.New("render.surface.apply: params.geometry is required"),
-			"This node could not change what the surface shows. Check this node's log."},
+			"The node could not update the render surface. Check this node's log."},
 		{"unknown audio failure", "audio.session.prepare", errors.New("params.sessionId is required"),
-			"This node could not run the audio request. Check this node's log."},
-		{"unknown action", "agent.echo", errors.New("boom"), "This node could not finish the request. Check this node's log."},
+			"The node could not process the audio request. Check this node's log."},
+		{"unknown action", "agent.echo", errors.New("boom"), "The node could not finish the request. Check this node's log."},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

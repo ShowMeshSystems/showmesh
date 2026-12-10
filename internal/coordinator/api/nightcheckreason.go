@@ -65,7 +65,7 @@ const (
 	nightActiveShowUnreadReason = "The coordinator could not read which show is active. Run readiness again."
 	nightPlaylistUnreadReason   = "The coordinator could not read playlist %s from FPP. Check that FPP is on, then run readiness again."
 	nightPlaylistEmptyReason    = "Playlist %s has no items. Add a sequence to it in FPP."
-	nightNoFPPForPlaylistReason = "No FPP is set up to read playlist %s from. Check the night definition."
+	nightNoFPPForPlaylistReason = "No FPP instance is configured for playlist %s. Check the night definition."
 )
 
 // nightSecondsWords writes a millisecond length in seconds, as a person
@@ -133,6 +133,6 @@ func nightOperatorReason(stored string) string {
 }
 
 const (
-	nightBedTimecodeNotReadyReason = "The timecode node was not ready in time, so the nodes start on their own."
-	nightBedNoSharedStartReason    = "No shared start time could be picked, so the nodes start on their own."
+	nightBedTimecodeNotReadyReason = "The timecode node was not ready in time. Nodes start without a shared start time."
+	nightBedNoSharedStartReason    = "No shared start time could be selected. Nodes start without a shared start time."
 )

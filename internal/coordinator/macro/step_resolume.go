@@ -49,7 +49,7 @@ func (e *Executor) dispatchResolumeStep(ctx context.Context, run store.MacroRunR
 		return stepResult{
 			outcome:       outcomeFailed,
 			outcomeState:  resolumeStateNotConfigured,
-			outcomeReason: "no Resolume action dispatcher is configured on this coordinator",
+			outcomeReason: "Resolume action execution is not configured on this coordinator.",
 			resolvedAt:    ptrTime(e.now()),
 		}
 	}
@@ -87,7 +87,7 @@ func (e *Executor) dispatchResolumeStep(ctx context.Context, run store.MacroRunR
 		res = stepResult{
 			outcome:       outcomeFailed,
 			outcomeState:  "internal_error",
-			outcomeReason: "The step was not sent because of a ShowMesh error. Run it again or do it by hand.",
+			outcomeReason: "ShowMesh could not send this step. Run it again or run it manually.",
 		}
 	} else {
 		res = mapResolumeActionResult(result)
@@ -157,7 +157,7 @@ func mapResolumeActionResult(result api.ResolumeActionResult) stepResult {
 		// answered rather than silently treated as one of the five.
 		res.outcome = outcomeFailed
 		res.outcomeState = "unrecognized_outcome"
-		res.outcomeReason = fmt.Sprintf("this coordinator's Resolume dispatcher returned an unrecognized outcome %q", result.Outcome)
+		res.outcomeReason = fmt.Sprintf("Resolume command returned an unrecognized outcome %q.", result.Outcome)
 	}
 	return res
 }

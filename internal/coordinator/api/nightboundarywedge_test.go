@@ -213,10 +213,10 @@ func TestNightAdvanceRestingIntershow_DerivedInvalidBoundaryRetriesThenWedgesWhe
 		t.Fatalf("session not degraded after exhausting all %d retries", nightDerivationInvalidRetryLimit)
 	}
 	degradedReason := got.DegradedReason
-	if !strings.Contains(degradedReason, "could not be worked out") {
+	if !strings.Contains(degradedReason, "could not be calculated") {
 		t.Fatalf("DegradedReason = %q, want it to name the invalid boundary", degradedReason)
 	}
-	limitText := fmt.Sprintf("after %d tries", nightDerivationInvalidRetryLimit)
+	limitText := fmt.Sprintf("after %d attempts", nightDerivationInvalidRetryLimit)
 	if !strings.Contains(degradedReason, limitText) {
 		t.Fatalf("DegradedReason = %q, want it to name the exhausted retry count (%q)", degradedReason, limitText)
 	}

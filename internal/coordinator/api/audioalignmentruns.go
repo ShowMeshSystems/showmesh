@@ -210,7 +210,7 @@ func (h *handlers) handleStopAlignmentRun(w http.ResponseWriter, r *http.Request
 	})
 	if errors.Is(writeErr, store.ErrAlignmentRunNotFound) {
 		writeProblem(w, h.logger, now, resourceNotFoundProblem(
-			"no active audio alignment run with that id exists for this node; it is unknown or already stopped"))
+			"No active audio alignment run with this ID exists for this node."))
 		return
 	}
 	if writeErr != nil {

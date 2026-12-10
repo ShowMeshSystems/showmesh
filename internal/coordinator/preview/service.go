@@ -42,16 +42,16 @@ const (
 
 // Messages an operator sees. Each states the fact, then the action.
 const (
-	msgNotConfigured = "No preview gateway is set up. Add its address in Settings to see previews."
-	msgConnecting    = "The preview gateway has not answered yet. Wait a few seconds and reload."
-	msgUnreachable   = "The preview gateway cannot be reached. Check that it is running and that its address and token are right."
-	msgSlowStart     = "The preview took too long to start. Try again in a few seconds."
-	msgNDIGone       = "This source is no longer announced on the network. Check that its sender is running."
-	msgCameraGone    = "The camera did not answer. Check its address and that it is on."
-	msgDisabled      = "This camera is turned off. Turn it on to see it here."
-	msgNDIDisabled   = "This NDI source is turned off. Turn it on to see it here."
-	msgTileError     = "The preview could not start. Check the gateway log."
-	msgCameraRefused = "The gateway did not accept the camera addresses. Check each address and save again."
+	msgNotConfigured = "Preview gateway not configured. Add its address in Settings > Dashboard."
+	msgConnecting    = "Preview gateway response pending."
+	msgUnreachable   = "Preview gateway unavailable. Check the gateway service, address, and token."
+	msgSlowStart     = "Preview startup timed out. Try again."
+	msgNDIGone       = "NDI source no longer announced. Check that its sender is running."
+	msgCameraGone    = "Camera did not respond. Check its address and power."
+	msgDisabled      = "Camera preview disabled. Enable it in Settings > Dashboard."
+	msgNDIDisabled   = "NDI preview disabled. Enable it in Settings > Dashboard."
+	msgTileError     = "Preview failed to start. Check the gateway log."
+	msgCameraRefused = "Preview gateway rejected the camera addresses. Check each address and save again."
 	msgNoDiscovery   = "NDI discovery is not running. Check the preview gateway log."
 )
 
@@ -681,7 +681,7 @@ func (s *Service) wrap(err error) error {
 	}
 	var ge *GatewayError
 	if errors.As(err, &ge) && ge.Status >= 400 && ge.Status < 500 && ge.Status != http.StatusUnauthorized && ge.Status != http.StatusForbidden {
-		return &UnavailableError{Message: "The preview gateway could not serve this tile. Check the tile's state and try again."}
+		return &UnavailableError{Message: "Preview gateway could not serve this tile. Check the tile status and try again."}
 	}
 	return &UnavailableError{Message: msgUnreachable}
 }

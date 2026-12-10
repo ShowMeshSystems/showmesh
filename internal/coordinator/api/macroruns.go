@@ -280,21 +280,21 @@ func (h *handlers) mapMacroRunStep(ctx context.Context, st store.MacroRunStepRec
 // step describes.
 func (h *handlers) mapMacroRunStepCommand(ctx context.Context, commandID *string, attributionDegraded bool) v1.MacroRunStepCommand {
 	if commandID == nil {
-		return v1.MacroRunStepCommand{State: "none", Reason: "this step has no command: either it is an mqtt step, which never has one, or it has not been sent yet"}
+		return v1.MacroRunStepCommand{State: "none", Reason: "No linked command is recorded for this step."}
 	}
 	id := *commandID
 	cmd, err := h.deps.Commands.GetCommand(ctx, id)
 	if errors.Is(err, store.ErrCommandNotFound) {
 		return v1.MacroRunStepCommand{
 			State: "not_retained", ID: &id,
-			Reason: "this command's own row has been removed by this coordinator's retention policy; the step's own recorded outcome above is unaffected",
+			Reason: "Command details expired under the retention policy. The recorded step outcome remains available.",
 		}
 	}
 	if err != nil {
 		h.logger.Warn("api: failed to resolve macro run step command detail", "commandId", id, "error", err)
 		return v1.MacroRunStepCommand{
 			State: "not_retained", ID: &id,
-			Reason: "this command's detail could not be read; the step's own recorded outcome above is unaffected",
+			Reason: "Command details could not be read. The recorded step outcome remains available.",
 		}
 	}
 	detail := mapCommandRecordToResult(cmd, attributionDegraded)

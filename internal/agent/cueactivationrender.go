@@ -53,7 +53,7 @@ func (o *renderOperations) activateRender(act cueactivation.Activation, out cuec
 		return fmt.Errorf("could not load this node's surface assignments: %w", err)
 	}
 	if len(assignments) == 0 {
-		return operatorErrorf("No surface is set up on this node, so Cue %q could not show. Assign a surface.", act.CueID)
+		return operatorErrorf("Cue %q cannot render: no surface configured on this node. Assign a surface.", act.CueID)
 	}
 
 	// Phase 1 validates every surface's new file and reserves all their step

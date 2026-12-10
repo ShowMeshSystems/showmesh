@@ -87,7 +87,7 @@ type engineGlitchCounts interface {
 // noLTCObserverReason is what a nil ltcObserver reports: no LTC source is
 // wired into this report loop at all, which is a different fact from an
 // engine that cannot generate LTC.
-const noLTCObserverReason = "no LTC source is wired into this node's audio report"
+const noLTCObserverReason = "LTC generator status unavailable on this node."
 
 // runAudioReport publishes this node's audio report to nodeID's
 // observed/audio topic on every tick received from ticks. Hardware
@@ -318,7 +318,7 @@ func applyEngineAvailability(payload *mqttproto.AudioPayload, engine engineAvail
 	payload.EngineAvailable = ok
 	payload.EngineReason = reason
 	if !ok && payload.EngineReason == "" {
-		payload.EngineReason = "audio engine probe did not reach PLAYING"
+		payload.EngineReason = "Audio engine probe did not reach PLAYING."
 	}
 }
 
@@ -635,7 +635,7 @@ func buildAudioPayload(d audio.Discovery, probedAt time.Time) mqttproto.AudioPay
 		LTCGeneratorReason: noLTCObserverReason,
 	}
 	if !p.EngineAvailable && p.EngineReason == "" {
-		p.EngineReason = "audio engine probe did not reach PLAYING"
+		p.EngineReason = "Audio engine probe did not reach PLAYING."
 	}
 
 	for _, r := range d.Routes {
@@ -655,12 +655,12 @@ func buildAudioPayload(d audio.Discovery, probedAt time.Time) mqttproto.AudioPay
 		p.DeviceAvailable = true
 		p.ProgramAvailable = true
 	} else {
-		reason := "no real hardware candidate probed to PLAYING"
+		reason := "No hardware audio output reached PLAYING during the probe."
 		if !d.HasHardwareCards {
-			reason = "no ALSA hardware card found on this node"
+			reason = "No ALSA hardware card found on this node."
 		}
 		if d.PipeWireEnumeratedReason != "" {
-			reason = fmt.Sprintf("%s; this node's PipeWire graph could not be read: %s", reason, d.PipeWireEnumeratedReason)
+			reason = fmt.Sprintf("%s PipeWire graph read failed: %s", reason, d.PipeWireEnumeratedReason)
 		}
 		p.DeviceReason = reason
 		p.ProgramReason = reason
@@ -670,7 +670,7 @@ func buildAudioPayload(d audio.Discovery, probedAt time.Time) mqttproto.AudioPay
 		if len(ltc) > 0 {
 			p.LTCAvailable = true
 		} else {
-			p.LTCReason = "no route achieved 3 or more channels on a probe explicitly requesting them"
+			p.LTCReason = "No audio route passed a probe with at least 3 channels."
 		}
 	}
 

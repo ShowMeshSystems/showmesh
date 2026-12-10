@@ -60,7 +60,7 @@ func (e *Executor) dispatchFPPStep(ctx context.Context, run store.MacroRunRecord
 		return stepResult{
 			outcome:       outcomeFailed,
 			outcomeState:  "internal_error",
-			outcomeReason: "The step was not sent because of a ShowMesh error. Run it again or do it by hand.",
+			outcomeReason: "ShowMesh could not send this step. Run it again or run it manually.",
 			resolvedAt:    ptrTime(e.now()),
 		}
 	}

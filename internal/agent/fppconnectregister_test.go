@@ -669,7 +669,7 @@ func TestFPPConnectRegisterEmptySlugFailsWithoutRequest(t *testing.T) {
 	uploadAndBind(t, held, "sequences", "???.fseq", []byte("data"))
 
 	failed := waitForRegistrationState(t, held, "sequences", "???.fseq", fppConnectRegistrationFailed)
-	if !strings.Contains(failed.RegistrationReason, "sequence id") {
+	if !strings.Contains(failed.RegistrationReason, "sequence ID") {
 		t.Fatalf("RegistrationReason = %q, want it to mention the missing sequence id", failed.RegistrationReason)
 	}
 	time.Sleep(100 * time.Millisecond)
@@ -1033,7 +1033,7 @@ func TestFPPConnectRegisterMalformedBaseURLDoesNotLeakTheWriterGoroutine(t *test
 	uploadAndBind(t, held, "sequences", "Malformed.fseq", []byte("data"))
 
 	pending := waitForRegistrationState(t, held, "sequences", "Malformed.fseq", fppConnectRegistrationPending)
-	if !strings.Contains(pending.RegistrationReason, "building registration request") {
+	if !strings.Contains(pending.RegistrationReason, "Cannot build asset registration request") {
 		t.Fatalf("RegistrationReason = %q, want it to name the request-build failure", pending.RegistrationReason)
 	}
 

@@ -169,12 +169,12 @@ func (h *handlers) auditFPPDefinitionRepublishOutcome(r *http.Request, ac authCo
 	case outcome.Applied:
 		entry.Outcome = outcomeWordConfirmed
 		entry.OutcomeReason = fmt.Sprintf(
-			"the plugin agreed to resend: %d definitions cleared, %d still held, %d refused terminally and not re-sent. The sweep is owed, not done; nothing has arrived yet",
+			"FPP resend accepted: %d definitions cleared, %d held, %d permanently refused. Definition delivery not yet confirmed.",
 			outcome.DefinitionsCleared, outcome.DefinitionsHeld, outcome.DefinitionsRefusedTerminally)
 	default:
 		entry.Outcome = outcomeWordConfirmed
 		entry.OutcomeReason = fmt.Sprintf(
-			"this requestId was already applied; nothing cleared. %d definitions held, %d refused terminally, sweep pending %t",
+			"Request already applied: no definitions cleared, %d held, %d permanently refused. Resend pending: %t.",
 			outcome.DefinitionsHeld, outcome.DefinitionsRefusedTerminally, outcome.SweepPending)
 	}
 	if err := h.deps.Identity.WriteAudit(r.Context(), entry); err != nil {

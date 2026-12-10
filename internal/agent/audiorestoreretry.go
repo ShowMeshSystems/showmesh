@@ -199,9 +199,9 @@ func runAudioRestoreRetryTick(
 		// binding raced in and won concurrently — not a build refusal,
 		// but still worth surfacing rather than leaving the prior reason
 		// stale.
-		reason = "New audio settings arrived during the retry. The node tries again with them."
+		reason = "Audio settings changed during recovery. Retrying with the new settings."
 	case reason == "":
-		reason = "The audio engine restarted but audio is not restored yet. The node tries again."
+		reason = "Audio engine restarted. Audio restoration will be retried."
 	}
 	retry.lastReason = reason
 

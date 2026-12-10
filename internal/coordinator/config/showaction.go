@@ -999,7 +999,7 @@ func decodeFPPTarget(targetFields map[string]json.RawMessage, declaredSafetyClas
 	if !stringInSlice(primitive, registry.WireActions()) {
 		return ShowActionTarget{}, &ValidationError{
 			Code: ValidationCodeFieldUnknownReference, Field: "target.primitive",
-			Detail: fmt.Sprintf("primitive %q is not a supported FPP action (supported: %s)", primitive, strings.Join(registry.WireActions(), ", ")),
+			Detail: fmt.Sprintf("Unsupported FPP action %q. Supported actions: %s.", primitive, strings.Join(registry.WireActions(), ", ")),
 		}
 	}
 
@@ -1018,13 +1018,13 @@ func decodeFPPTarget(targetFields map[string]json.RawMessage, declaredSafetyClas
 		// layer down if the two ever disagree.
 		return ShowActionTarget{}, &ValidationError{
 			Code: ValidationCodeFieldInvalid, Field: "target.primitive",
-			Detail: fmt.Sprintf("primitive %q has no registered safety class", primitive),
+			Detail: fmt.Sprintf("FPP action %q has no registered safety class.", primitive),
 		}
 	}
 	if registeredClass != declaredSafetyClass {
 		return ShowActionTarget{}, &ValidationError{
 			Code: ValidationCodeSafetyClassMismatch, Field: "safetyClass",
-			Detail: fmt.Sprintf("Safety class %s does not fit the %s action, which needs %s.", declaredSafetyClass, primitive, registeredClass),
+			Detail: fmt.Sprintf("Safety class %s is invalid for action %s. Use %s.", declaredSafetyClass, primitive, registeredClass),
 		}
 	}
 
@@ -1198,7 +1198,7 @@ func decodeMQTTExpect(fields map[string]json.RawMessage) (ShowActionMQTTExpect, 
 			if isJSONNull(raw) {
 				return ShowActionMQTTExpect{}, &ValidationError{
 					Code: ValidationCodeFieldNull, Field: "target.expect.value",
-					Detail: "value must not be null; omit it to accept receipt without an equality check",
+					Detail: "value must not be null. Omit it to accept any numeric response.",
 				}
 			}
 			var s string
@@ -1211,7 +1211,7 @@ func decodeMQTTExpect(fields map[string]json.RawMessage) (ShowActionMQTTExpect, 
 			if _, err := strconv.ParseFloat(s, 64); err != nil {
 				return ShowActionMQTTExpect{}, &ValidationError{
 					Code: ValidationCodeFieldInvalid, Field: "target.expect.value",
-					Detail: "value must parse as a number for kind \"number\"",
+					Detail: "value must contain a valid number when kind is \"number\".",
 				}
 			}
 			value = &s
@@ -1872,7 +1872,7 @@ func decodeOptionalString(top map[string]json.RawMessage, key, field string) (st
 		return "", nil
 	}
 	if isJSONNull(raw) {
-		return "", &ValidationError{Code: ValidationCodeFieldNull, Field: field, Detail: fmt.Sprintf("%s must not be null; omit it to leave it unset", field)}
+		return "", &ValidationError{Code: ValidationCodeFieldNull, Field: field, Detail: fmt.Sprintf("%s must not be null. Omit it to leave it unset.", field)}
 	}
 	var s string
 	if err := json.Unmarshal(raw, &s); err != nil {
@@ -1894,7 +1894,7 @@ func decodeOptionalStringList(top map[string]json.RawMessage, key, field string)
 		return nil, nil
 	}
 	if isJSONNull(raw) {
-		return nil, &ValidationError{Code: ValidationCodeFieldNull, Field: field, Detail: fmt.Sprintf("%s must not be null; omit it to record no selection at all", field)}
+		return nil, &ValidationError{Code: ValidationCodeFieldNull, Field: field, Detail: fmt.Sprintf("%s must not be null. Omit it to leave the selection unspecified.", field)}
 	}
 	var items []json.RawMessage
 	if err := json.Unmarshal(raw, &items); err != nil {

@@ -603,7 +603,7 @@ func decodeAudioNodeLTC(top map[string]json.RawMessage, programChannels []int) (
 		if ch == ltcChannel {
 			return "", 0, &ValidationError{
 				Code: ValidationCodeAudioNodeChannelOverlap, Field: "ltcChannel",
-				Detail: fmt.Sprintf("ltcChannel %d also appears in programChannels; LTC must be on a channel discrete from program", ltcChannel),
+				Detail: fmt.Sprintf("LTC channel %d overlaps programChannels. Assign LTC a separate channel.", ltcChannel),
 			}
 		}
 	}

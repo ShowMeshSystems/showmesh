@@ -79,7 +79,7 @@ func (m *Manager) StopPersisted(match func(pkgaudio.SessionID) bool) error {
 
 // restoreRetryQueuedReason is reported while a session waits for another
 // restore attempt after one failed.
-const restoreRetryQueuedReason = "This audio could not be restored yet. The node tries again when its audio settings arrive."
+const restoreRetryQueuedReason = "Audio restoration pending. Retrying when audio settings arrive."
 
 // restoreOne rebuilds one session from its persisted record and, for a
 // session that was Playing or mid-advance (Preparing) at last persist,

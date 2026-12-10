@@ -857,7 +857,7 @@ func (f *File) decodeBlock(bi int) error {
 		// any block whose bytes are not consumed exactly by that one frame
 		// is rejected outright rather than partially trusted.
 		if n, err := zstdFrameByteLen(f.rawBuf); err != nil || n != len(f.rawBuf) {
-			return &ErrMalformed{Reason: fmt.Sprintf("block %d is not exactly one zstd frame (RES-017: exactly one zstd frame per block)", bi)}
+			return &ErrMalformed{Reason: fmt.Sprintf("block %d must contain exactly one zstd frame", bi)}
 		}
 		decoded, err := f.dec.DecodeAll(f.rawBuf, f.cachedData[:0])
 		if err != nil {

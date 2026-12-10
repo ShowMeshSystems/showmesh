@@ -1019,7 +1019,7 @@ func (h *handlers) evaluateRenderSurfaceState(ctx context.Context, nodeID, surfa
 	// post-dispatch changed_at (rows only ever move forward).
 	obs, err := h.deps.Observations.ListObservations(ctx, ObservationFilter{ResourceKind: &kind, ResourceID: &surfaceID})
 	if err != nil {
-		return false, string(observation.StateCollectionFailed), "The output state could not be read, so the command could not be confirmed.", false
+		return false, string(observation.StateCollectionFailed), "Render command unconfirmed: output state could not be read.", false
 	}
 	var o, changedAtRow observation.Observation
 	var foundState, foundChangedAt bool
@@ -1065,13 +1065,13 @@ func (h *handlers) evaluateRenderSurfaceState(ctx context.Context, nodeID, surfa
 	transitionAt, changedOutcome, _ := classifyChangedAt(changedAtRow, foundChangedAt)
 	switch changedOutcome {
 	case changedAtNotCollected:
-		return false, string(observation.StateUnknownAge), fmt.Sprintf("Node %s has not said when this output last changed, so the change could not be confirmed.", nodeID), false
+		return false, string(observation.StateUnknownAge), fmt.Sprintf("Node %s: render command unconfirmed because the output change time is missing.", nodeID), false
 	case changedAtUnparsable:
-		return false, string(observation.StateCollectionFailed), fmt.Sprintf("Node %s sent a change time that could not be read, so the change could not be confirmed.", nodeID), false
+		return false, string(observation.StateCollectionFailed), fmt.Sprintf("Node %s: render command unconfirmed because the output change time is invalid.", nodeID), false
 	case changedAtAbsent:
 		if o.ObservedAt == nil {
 			return false, string(observation.StateUnknownAge), fmt.Sprintf(
-				"Node %s's output report has no time, so it could not be confirmed as new.", nodeID), false
+				"Node %s: output report has no timestamp. A new report could not be confirmed.", nodeID), false
 		}
 		transitionAt = *o.ObservedAt
 	}
@@ -1081,7 +1081,7 @@ func (h *handlers) evaluateRenderSurfaceState(ctx context.Context, nodeID, surfa
 
 	state := o.StateAt(h.now())
 	if state != observation.StateCurrent {
-		return false, string(state), "The output report is out of date, so the command could not be confirmed.", false
+		return false, string(state), "Render command unconfirmed: no current output report.", false
 	}
 	v, _ := o.Value.(string)
 	if v == wantState {
@@ -1204,7 +1204,7 @@ func (h *handlers) evaluateRenderTransportProbe(ctx context.Context, nodeID, sur
 	wantSource := renderNodeSourceFor(nodeID)
 	obs, err := h.deps.Observations.ListObservations(ctx, ObservationFilter{ResourceKind: &kind, ResourceID: &surfaceID, Signal: &sig})
 	if err != nil {
-		return false, string(observation.StateCollectionFailed), "The output check could not be read, so it could not be confirmed."
+		return false, string(observation.StateCollectionFailed), "Output check unconfirmed: the result could not be read."
 	}
 	var o observation.Observation
 	var found bool
@@ -1381,7 +1381,7 @@ func (h *handlers) confirmRenderBlackoutAfterUnansweredAwait(ctx context.Context
 		return true, outcomeState, outcomeReason
 	}
 	return false, string(observation.StateNotCollected), fmt.Sprintf(
-		"Node %s did not respond to the blackout command, so it could not be confirmed.", nodeID)
+		"Node %s: blackout unconfirmed because no response arrived.", nodeID)
 }
 
 // evaluateRenderOutputMode reports confirmed=true once a fresh

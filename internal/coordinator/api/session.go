@@ -152,12 +152,12 @@ func (h *handlers) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, identity.ErrInvalidCredential):
 		h.loginLimiter.recordFailure(source)
 		h.auditAuthFailure(r, now, name, "invalid credentials")
-		writeProblem(w, h.logger, now, unauthorizedProblem("The name or password is wrong. Try again."))
+		writeProblem(w, h.logger, now, unauthorizedProblem("Invalid name or password. Try again."))
 		return
 	case errors.Is(err, identity.ErrDisabled):
 		h.loginLimiter.recordFailure(source)
 		h.auditAuthFailure(r, now, name, "principal disabled")
-		writeProblem(w, h.logger, now, unauthorizedProblem("This account is turned off. Ask an administrator to turn it on."))
+		writeProblem(w, h.logger, now, unauthorizedProblem("Account disabled. Ask an administrator to enable it."))
 		return
 	case err != nil:
 		h.writeInternalError(w, now, "authenticate password", err)

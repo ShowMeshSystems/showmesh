@@ -282,7 +282,7 @@ func decodeShowMacroStep(raw json.RawMessage, field string, macroShow string, re
 		return ShowMacroStep{}, &ValidationError{
 			Code: ValidationCodeFieldInvalid, Field: field + ".localFallback.class",
 			Detail: fmt.Sprintf(
-				"%s.localFallback.class must be %q for a Resolume step, which has nothing to run locally.",
+				"%s.localFallback.class must be %q because Resolume actions have no local fallback.",
 				field, ShowMacroLocalFallbackCoordinatorRequired),
 		}
 	}

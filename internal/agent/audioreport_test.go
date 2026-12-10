@@ -159,8 +159,8 @@ func TestBuildAudioPayloadPipeWireReadFailureIsStatedNotSilent(t *testing.T) {
 	if p.DeviceAvailable {
 		t.Fatal("DeviceAvailable = true, want false")
 	}
-	if !strings.Contains(p.DeviceReason, "PipeWire graph could not be read") {
-		t.Errorf("DeviceReason = %q, want it to say the PipeWire graph could not be read", p.DeviceReason)
+	if !strings.Contains(p.DeviceReason, "PipeWire graph read failed") {
+		t.Errorf("DeviceReason = %q, want it to say the PipeWire graph read failed", p.DeviceReason)
 	}
 	if !strings.Contains(p.DeviceReason, "unexpected end of JSON input") {
 		t.Errorf("DeviceReason = %q, want the underlying read failure text carried through", p.DeviceReason)

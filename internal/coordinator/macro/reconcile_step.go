@@ -152,7 +152,7 @@ func (e *Executor) resolveStrandedFPPStep(ctx context.Context, runID string, ste
 	_ = json.Unmarshal([]byte(cmd.ResultJSON), &result)
 
 	outcome := outcomeUnconfirmed
-	reason := fmt.Sprintf("this step was sent before the coordinator restarted; its command resolved %s: %s", result.Outcome, cmd.OutcomeReason)
+	reason := fmt.Sprintf("This step was sent before the coordinator restarted. Command outcome %s: %s", result.Outcome, cmd.OutcomeReason)
 	switch result.Outcome {
 	case outcomeConfirmed:
 		outcome = outcomeConfirmed

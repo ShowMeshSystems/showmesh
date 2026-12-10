@@ -43,7 +43,7 @@ func TestNightCheckAudioClock(t *testing.T) {
 			if len(checks) != 1 || checks[0].name != nightAudioClockCheckPrefix+"node-a" || checks[0].health != tc.want {
 				t.Fatalf("checks = %+v, want one %s check", checks, tc.want)
 			}
-			if tc.want == nightHealthFailed() && !containsAllSubstrings(checks[0].reason, "node-a", "plays nothing", "PTP clock") {
+			if tc.want == nightHealthFailed() && !containsAllSubstrings(checks[0].reason, "node-a", "playback unavailable", "PTP network interface") {
 				t.Fatalf("reason = %q, want the node, the effect, and the fix", checks[0].reason)
 			}
 		})

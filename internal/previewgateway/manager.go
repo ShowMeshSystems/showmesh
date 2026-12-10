@@ -239,7 +239,7 @@ func (m *Manager) Streams(ctx context.Context) []StreamStatus {
 		switch {
 		case !e.applied || listErr != nil:
 			st.State = StateError
-			st.Message = "The video engine is not running this stream. The gateway restarts it automatically."
+			st.Message = "Stream not running in go2rtc. Automatic restart pending."
 		default:
 			gi := info[e.id]
 			st.Consumers = len(gi.Consumers)

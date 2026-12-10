@@ -67,7 +67,7 @@ var subjectCases = []subjectCase{
 	{
 		name: "timeline, agent does not say", signals: timelineSignals,
 		node:      func(p *mqttproto.AudioPayload) {},
-		wantState: observation.StateNotCollected, wantReason: "this node is running no session against a scheduled start instant",
+		wantState: observation.StateNotCollected, wantReason: "No session has a scheduled start time.",
 	},
 	{
 		name:    "timeline, scheduled but clocks unread",
@@ -156,7 +156,7 @@ var subjectCases = []subjectCase{
 	{
 		name: "sink target, backend unreported", signals: []observation.SignalID{SignalEngineSinkTarget},
 		node:      func(p *mqttproto.AudioPayload) {},
-		wantState: observation.StateNotCollected, wantReason: "this node's report did not include an engine sink backend",
+		wantState: observation.StateNotCollected, wantReason: "Node report does not identify the audio output backend.",
 	},
 	{
 		name: "session source role, none set", signals: []observation.SignalID{SignalSessionSourceRole},
@@ -250,7 +250,7 @@ var subjectCases = []subjectCase{
 	{
 		name: "session start, agent does not say", signals: startTriggerSignals,
 		session:   func(s *mqttproto.AudioSessionReport) {},
-		wantState: observation.StateNotCollected, wantReason: "this session has not started, or this node's build does not report how it started",
+		wantState: observation.StateNotCollected, wantReason: "Session not started, or this agent build does not report its start method.",
 	},
 	{
 		name: "session start, started by the coordinator", signals: multisyncSignals,

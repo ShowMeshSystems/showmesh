@@ -89,7 +89,7 @@ func assetTargetRequiredProblem() v1.Problem {
 		Type:   problemBaseURI + "asset-target-required",
 		Title:  "Asset target required",
 		Status: http.StatusBadRequest,
-		Detail: "A file for a node must name the node it belongs to. Choose a node and try again.",
+		Detail: "Target node required for this asset. Choose a node and retry the upload.",
 	}
 }
 
@@ -101,7 +101,7 @@ func assetStorageFullProblem() v1.Problem {
 		Type:   problemBaseURI + "storage-full",
 		Title:  "Storage full",
 		Status: http.StatusInsufficientStorage,
-		Detail: "The asset storage is full, so the upload was discarded. Free some space and upload again.",
+		Detail: "Asset storage full: upload discarded. Free storage space and retry the upload.",
 	}
 }
 
@@ -483,7 +483,7 @@ func (h *handlers) handleListAssets(w http.ResponseWriter, r *http.Request) {
 }
 
 func assetNotFoundProblem(id string) v1.Problem {
-	return resourceNotFoundProblem(fmt.Sprintf("no asset with id %q exists", id))
+	return resourceNotFoundProblem(fmt.Sprintf("Asset %q not found.", id))
 }
 
 func (h *handlers) handleGetAsset(w http.ResponseWriter, r *http.Request) {
@@ -819,7 +819,7 @@ func (h *handlers) handleGetAssetContent(w http.ResponseWriter, r *http.Request)
 // --- GET /assets/{id}/rendition/content ---
 
 func assetRenditionNotFoundProblem(id string) v1.Problem {
-	return resourceNotFoundProblem(fmt.Sprintf("no ready rendition exists for asset %q", id))
+	return resourceNotFoundProblem(fmt.Sprintf("No ready audio rendition exists for asset %q.", id))
 }
 
 // handleGetAssetRenditionContent serves GET /api/v1/assets/{id}/rendition/

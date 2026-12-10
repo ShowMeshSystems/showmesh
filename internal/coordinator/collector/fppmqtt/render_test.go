@@ -204,7 +204,7 @@ func TestPollNeverReceivedTopicIsNotCollected(t *testing.T) {
 	obs, _ := c.Poll(context.Background())
 	got := findObservation(t, obs, SignalStatus)
 	if got.Absence != observation.StateNotCollected {
-		t.Errorf("fpp.status with no message ever received: Absence = %q, want %q", got.Absence, observation.StateNotCollected)
+		t.Errorf("fpp.status with no message ever MQTT response: Absence = %q, want %q", got.Absence, observation.StateNotCollected)
 	}
 	if got.Reason == "" {
 		t.Errorf("fpp.status: empty Reason, want it to say no message has been received")

@@ -342,7 +342,7 @@ func TestShowPlaylistDefinitionMovePreviewNoFilenameDroppedNamesTheSequence(t *t
 	if len(got.Entries) != 2 || got.Entries[1].Outcome != "dropped" || got.Entries[1].To != nil || got.Entries[1].NeedsCheck {
 		t.Fatalf("entries: %s", body)
 	}
-	if want := "No sequence name was saved for this cue. Its position held kpop.fseq, which is no longer in FPP's playlist. This cue will be removed from this playlist."; got.Entries[1].Summary != want {
+	if want := "No saved sequence name for this cue, and its previous sequence kpop.fseq is absent from FPP's playlist. This cue will be removed from the playlist."; got.Entries[1].Summary != want {
 		t.Fatalf("summary = %q", got.Entries[1].Summary)
 	}
 }

@@ -246,7 +246,7 @@ func TestPutAssetsSettingsConfigDeferredMigrationGivesANonDestructiveRemedy(t *t
 		t.Fatalf("status = %d, want 409; body: %s", resp.StatusCode, body)
 	}
 	detail := fmt.Sprint(decodeMap(t, body)["detail"])
-	if !strings.Contains(detail, "do not clear") {
+	if !strings.Contains(strings.ToLower(detail), "do not clear") {
 		t.Errorf("detail = %q, want an explicit warning against clearing the variables while the migration is deferred", detail)
 	}
 }

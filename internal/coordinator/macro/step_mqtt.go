@@ -35,7 +35,7 @@ func (e *Executor) dispatchMQTTStep(ctx context.Context, run store.MacroRunRecor
 		return stepResult{
 			outcome:       outcomeFailed,
 			outcomeState:  "malformed_action",
-			outcomeReason: "this mqtt action is missing its publish or expect definition",
+			outcomeReason: "MQTT action missing a publish or response definition.",
 			resolvedAt:    ptrTime(e.now()),
 		}
 	}
@@ -112,7 +112,7 @@ func (e *Executor) publishAndAwait(ctx context.Context, target config.ShowAction
 		return stepResult{
 			outcome:       outcomeFailed,
 			outcomeState:  mqttStateUnknownBroker,
-			outcomeReason: fmt.Sprintf("no integration broker is configured for this deployment; action names broker %q", target.Broker),
+			outcomeReason: fmt.Sprintf("MQTT broker %q is not configured on this coordinator.", target.Broker),
 		}
 	}
 
@@ -125,7 +125,7 @@ func (e *Executor) publishAndAwait(ctx context.Context, target config.ShowAction
 		return stepResult{
 			outcome:          outcomeUnconfirmable,
 			outcomeState:     mqttStateUnconfirmableByKind,
-			outcomeReason:    "this action declares no expected response",
+			outcomeReason:    "No response expected for this MQTT action.",
 			publishAttempted: true,
 		}
 	}
@@ -154,7 +154,7 @@ func (e *Executor) publishAndAwait(ctx context.Context, target config.ShowAction
 		return stepResult{
 			outcome:      outcomeUnconfirmed,
 			outcomeState: mqttStateDeadlineExceeded,
-			outcomeReason: fmt.Sprintf("the only delivery observed on %q was a retained replay, which cannot confirm it",
+			outcomeReason: fmt.Sprintf("Only a retained message arrived on %q. Action not confirmed.",
 				target.Expect.Topic),
 			publishAttempted: true,
 		}
@@ -166,7 +166,7 @@ func (e *Executor) publishAndAwait(ctx context.Context, target config.ShowAction
 		return stepResult{
 			outcome:      outcomeUnconfirmed,
 			outcomeState: mqttStateDeadlineExceeded,
-			outcomeReason: fmt.Sprintf("no live response arrived on %q within %d seconds",
+			outcomeReason: fmt.Sprintf("No live response arrived on %q within %d seconds.",
 				target.Expect.Topic, target.Expect.DeadlineSeconds),
 			publishAttempted: true,
 		}
@@ -174,7 +174,7 @@ func (e *Executor) publishAndAwait(ctx context.Context, target config.ShowAction
 		return stepResult{
 			outcome:       outcomeFailed,
 			outcomeState:  mqttStateUnknownBroker,
-			outcomeReason: fmt.Sprintf("broker %q is not registered with this coordinator", target.Broker),
+			outcomeReason: fmt.Sprintf("MQTT broker %q is not registered with this coordinator.", target.Broker),
 		}
 	default:
 		return e.mqttPublishErrorResult(err, target.Broker)
@@ -195,7 +195,7 @@ func (e *Executor) mqttPublishErrorResult(err error, brokerID string) stepResult
 	return stepResult{
 		outcome:          outcomeFailed,
 		outcomeState:     mqttStateTransportError,
-		outcomeReason:    fmt.Sprintf("could not publish or subscribe on broker %q", brokerID),
+		outcomeReason:    fmt.Sprintf("MQTT publish or subscription failed on broker %q.", brokerID),
 		publishAttempted: attempted,
 	}
 }
@@ -208,38 +208,38 @@ func resolveMQTTPayload(expect config.ShowActionMQTTExpect, payload []byte) step
 		var b bool
 		if err := json.Unmarshal(payload, &b); err != nil {
 			return stepResult{outcome: outcomeFailed, outcomeState: mqttStateMalformedPayload,
-				outcomeReason: "the response payload was not a valid JSON boolean"}
+				outcomeReason: "MQTT response is not a valid JSON boolean."}
 		}
 		if !b {
 			return stepResult{outcome: outcomeFailed, outcomeState: mqttStateNegativeAnswer,
-				outcomeReason: "The other system answered no."}
+				outcomeReason: "MQTT response: false."}
 		}
 		return stepResult{outcome: outcomeConfirmed, outcomeState: mqttStateConfirmed,
-			outcomeReason: "The other system answered yes."}
+			outcomeReason: "MQTT response: true."}
 
 	case config.MQTTExpectKindNumber:
 		var f float64
 		if err := json.Unmarshal(payload, &f); err != nil {
 			return stepResult{outcome: outcomeFailed, outcomeState: mqttStateMalformedPayload,
-				outcomeReason: "the response payload was not a valid JSON number"}
+				outcomeReason: "MQTT response is not a valid JSON number."}
 		}
 		if expect.Value != nil {
 			want, werr := strconv.ParseFloat(*expect.Value, 64)
 			if werr != nil || f != want {
 				return stepResult{outcome: outcomeFailed, outcomeState: mqttStateNegativeAnswer,
-					outcomeReason: fmt.Sprintf("the response number %v did not equal the expected value %s", f, *expect.Value)}
+					outcomeReason: fmt.Sprintf("MQTT response number %v does not match the expected value %s.", f, *expect.Value)}
 			}
 		}
 		return stepResult{outcome: outcomeConfirmed, outcomeState: mqttStateConfirmed,
-			outcomeReason: fmt.Sprintf("The other system answered %v.", f)}
+			outcomeReason: fmt.Sprintf("MQTT response: %v.", f)}
 
 	case config.MQTTExpectKindText:
 		if !utf8.Valid(payload) {
 			return stepResult{outcome: outcomeFailed, outcomeState: mqttStateMalformedPayload,
-				outcomeReason: "the response payload was not valid UTF-8"}
+				outcomeReason: "MQTT response is not valid UTF-8."}
 		}
 		return stepResult{outcome: outcomeConfirmed, outcomeState: mqttStateConfirmed,
-			outcomeReason: "received: " + truncateForReason(payload)}
+			outcomeReason: "MQTT response: " + truncateForReason(payload)}
 
 	case config.MQTTExpectKindMatch:
 		want := ""
@@ -248,16 +248,16 @@ func resolveMQTTPayload(expect config.ShowActionMQTTExpect, payload []byte) step
 		}
 		if string(payload) != want {
 			return stepResult{outcome: outcomeFailed, outcomeState: mqttStateNegativeAnswer,
-				outcomeReason: fmt.Sprintf("the response payload %q did not equal the expected value %q", truncateForReason(payload), want)}
+				outcomeReason: fmt.Sprintf("MQTT response %q does not match the expected value %q.", truncateForReason(payload), want)}
 		}
 		return stepResult{outcome: outcomeConfirmed, outcomeState: mqttStateConfirmed,
-			outcomeReason: "the response payload matched the expected value"}
+			outcomeReason: "MQTT response matches the expected value."}
 
 	default:
 		// Unreachable given write-time validation of expect.kind's closed
 		// enum; answered rather than silently treated as confirmed.
 		return stepResult{outcome: outcomeFailed, outcomeState: "unknown_expect_kind",
-			outcomeReason: fmt.Sprintf("this action's expect.kind %q is not recognized", expect.Kind)}
+			outcomeReason: fmt.Sprintf("MQTT response type %q is not recognized.", expect.Kind)}
 	}
 }
 

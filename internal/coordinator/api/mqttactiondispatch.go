@@ -75,7 +75,7 @@ func DispatchMQTTAction(ctx context.Context, brokers MQTTBrokerRegistry, target 
 	if target.Publish == nil || target.Expect == nil {
 		// Unreachable given write-time validation; answered rather than
 		// panicking on a nil pointer.
-		return MQTTActionResult{Outcome: outcomeWordFailed, OutcomeReason: "this mqtt action is missing its publish or expect definition", ResolvedAt: now()}
+		return MQTTActionResult{Outcome: outcomeWordFailed, OutcomeReason: "MQTT action missing a publish or response definition.", ResolvedAt: now()}
 	}
 
 	// Mirrors macro/step_mqtt.go's publishAndAwait's identical
@@ -86,7 +86,7 @@ func DispatchMQTTAction(ctx context.Context, brokers MQTTBrokerRegistry, target 
 	if _, unwired := brokers.(noMQTTBrokerRegistry); unwired {
 		return MQTTActionResult{
 			Outcome:       outcomeWordFailed,
-			OutcomeReason: fmt.Sprintf("no integration broker is configured for this deployment; action names broker %q", target.Broker),
+			OutcomeReason: fmt.Sprintf("MQTT broker %q is not configured on this coordinator.", target.Broker),
 			ResolvedAt:    now(),
 		}
 	}
@@ -97,7 +97,7 @@ func DispatchMQTTAction(ctx context.Context, brokers MQTTBrokerRegistry, target 
 		if err := brokers.Publish(ctx, target.Broker, target.Publish.Topic, qos, target.Publish.Retain, []byte(target.Publish.Payload)); err != nil {
 			return mqttActionPublishErrorResult(err, target.Broker, now())
 		}
-		return MQTTActionResult{Outcome: outcomeWordUnconfirmable, OutcomeState: mqttActionStateUnconfirmableByKind, OutcomeReason: "this action declares no expected response", PublishAttempted: true, ResolvedAt: now()}
+		return MQTTActionResult{Outcome: outcomeWordUnconfirmable, OutcomeState: mqttActionStateUnconfirmableByKind, OutcomeReason: "No response expected for this MQTT action.", PublishAttempted: true, ResolvedAt: now()}
 	}
 
 	req := broker.ResponseRequest{
@@ -120,7 +120,7 @@ func DispatchMQTTAction(ctx context.Context, brokers MQTTBrokerRegistry, target 
 		return MQTTActionResult{
 			Outcome:      outcomeWordUnconfirmed,
 			OutcomeState: mqttActionStateDeadlineExceeded,
-			OutcomeReason: fmt.Sprintf("the only delivery observed on %q was a retained replay, which cannot confirm it",
+			OutcomeReason: fmt.Sprintf("Only a retained message arrived on %q. Action not confirmed.",
 				target.Expect.Topic),
 			PublishAttempted: true, ResolvedAt: now(),
 		}
@@ -133,7 +133,7 @@ func DispatchMQTTAction(ctx context.Context, brokers MQTTBrokerRegistry, target 
 		return MQTTActionResult{
 			Outcome:      outcomeWordUnconfirmed,
 			OutcomeState: mqttActionStateDeadlineExceeded,
-			OutcomeReason: fmt.Sprintf("no live response arrived on %q within %d seconds",
+			OutcomeReason: fmt.Sprintf("No live response arrived on %q within %d seconds.",
 				target.Expect.Topic, target.Expect.DeadlineSeconds),
 			PublishAttempted: true, ResolvedAt: now(),
 		}
@@ -141,7 +141,7 @@ func DispatchMQTTAction(ctx context.Context, brokers MQTTBrokerRegistry, target 
 		return MQTTActionResult{
 			Outcome:       outcomeWordFailed,
 			OutcomeState:  mqttActionStateUnknownBroker,
-			OutcomeReason: fmt.Sprintf("broker %q is not registered with this coordinator", target.Broker),
+			OutcomeReason: fmt.Sprintf("MQTT broker %q is not registered with this coordinator.", target.Broker),
 			ResolvedAt:    now(),
 		}
 	default:
@@ -160,7 +160,7 @@ func mqttActionPublishErrorResult(err error, brokerID string, resolvedAt time.Ti
 	return MQTTActionResult{
 		Outcome:          outcomeWordFailed,
 		OutcomeState:     mqttActionStateTransportError,
-		OutcomeReason:    fmt.Sprintf("could not publish or subscribe on broker %q", brokerID),
+		OutcomeReason:    fmt.Sprintf("MQTT publish or subscription failed on broker %q.", brokerID),
 		PublishAttempted: attempted,
 		ResolvedAt:       resolvedAt,
 	}
@@ -174,31 +174,31 @@ func resolveMQTTActionPayload(expect config.ShowActionMQTTExpect, payload []byte
 	case config.MQTTExpectKindBoolean:
 		var b bool
 		if err := json.Unmarshal(payload, &b); err != nil {
-			return MQTTActionResult{Outcome: outcomeWordFailed, OutcomeState: mqttActionStateMalformedPayload, OutcomeReason: "the response payload was not a valid JSON boolean"}
+			return MQTTActionResult{Outcome: outcomeWordFailed, OutcomeState: mqttActionStateMalformedPayload, OutcomeReason: "MQTT response is not a valid JSON boolean."}
 		}
 		if !b {
-			return MQTTActionResult{Outcome: outcomeWordFailed, OutcomeState: mqttActionStateNegativeAnswer, OutcomeReason: "The other system answered no."}
+			return MQTTActionResult{Outcome: outcomeWordFailed, OutcomeState: mqttActionStateNegativeAnswer, OutcomeReason: "MQTT response: false."}
 		}
-		return MQTTActionResult{Outcome: outcomeWordConfirmed, OutcomeState: mqttActionStateConfirmed, OutcomeReason: "The other system answered yes."}
+		return MQTTActionResult{Outcome: outcomeWordConfirmed, OutcomeState: mqttActionStateConfirmed, OutcomeReason: "MQTT response: true."}
 
 	case config.MQTTExpectKindNumber:
 		var f float64
 		if err := json.Unmarshal(payload, &f); err != nil {
-			return MQTTActionResult{Outcome: outcomeWordFailed, OutcomeState: mqttActionStateMalformedPayload, OutcomeReason: "the response payload was not a valid JSON number"}
+			return MQTTActionResult{Outcome: outcomeWordFailed, OutcomeState: mqttActionStateMalformedPayload, OutcomeReason: "MQTT response is not a valid JSON number."}
 		}
 		if expect.Value != nil {
 			want, werr := strconv.ParseFloat(*expect.Value, 64)
 			if werr != nil || f != want {
-				return MQTTActionResult{Outcome: outcomeWordFailed, OutcomeState: mqttActionStateNegativeAnswer, OutcomeReason: fmt.Sprintf("the response number %v did not equal the expected value %s", f, *expect.Value)}
+				return MQTTActionResult{Outcome: outcomeWordFailed, OutcomeState: mqttActionStateNegativeAnswer, OutcomeReason: fmt.Sprintf("MQTT response number %v does not match the expected value %s.", f, *expect.Value)}
 			}
 		}
-		return MQTTActionResult{Outcome: outcomeWordConfirmed, OutcomeState: mqttActionStateConfirmed, OutcomeReason: fmt.Sprintf("The other system answered %v.", f)}
+		return MQTTActionResult{Outcome: outcomeWordConfirmed, OutcomeState: mqttActionStateConfirmed, OutcomeReason: fmt.Sprintf("MQTT response: %v.", f)}
 
 	case config.MQTTExpectKindText:
 		if !utf8.Valid(payload) {
-			return MQTTActionResult{Outcome: outcomeWordFailed, OutcomeState: mqttActionStateMalformedPayload, OutcomeReason: "the response payload was not valid UTF-8"}
+			return MQTTActionResult{Outcome: outcomeWordFailed, OutcomeState: mqttActionStateMalformedPayload, OutcomeReason: "MQTT response is not valid UTF-8."}
 		}
-		return MQTTActionResult{Outcome: outcomeWordConfirmed, OutcomeState: mqttActionStateConfirmed, OutcomeReason: "received: " + truncateMQTTActionReason(payload)}
+		return MQTTActionResult{Outcome: outcomeWordConfirmed, OutcomeState: mqttActionStateConfirmed, OutcomeReason: "MQTT response: " + truncateMQTTActionReason(payload)}
 
 	case config.MQTTExpectKindMatch:
 		want := ""
@@ -206,14 +206,14 @@ func resolveMQTTActionPayload(expect config.ShowActionMQTTExpect, payload []byte
 			want = *expect.Value
 		}
 		if string(payload) != want {
-			return MQTTActionResult{Outcome: outcomeWordFailed, OutcomeState: mqttActionStateNegativeAnswer, OutcomeReason: fmt.Sprintf("the response payload %q did not equal the expected value %q", truncateMQTTActionReason(payload), want)}
+			return MQTTActionResult{Outcome: outcomeWordFailed, OutcomeState: mqttActionStateNegativeAnswer, OutcomeReason: fmt.Sprintf("MQTT response %q does not match the expected value %q.", truncateMQTTActionReason(payload), want)}
 		}
-		return MQTTActionResult{Outcome: outcomeWordConfirmed, OutcomeState: mqttActionStateConfirmed, OutcomeReason: "the response payload matched the expected value"}
+		return MQTTActionResult{Outcome: outcomeWordConfirmed, OutcomeState: mqttActionStateConfirmed, OutcomeReason: "MQTT response matches the expected value."}
 
 	default:
 		// Unreachable given write-time validation of expect.kind's closed
 		// enum; answered rather than silently treated as confirmed.
-		return MQTTActionResult{Outcome: outcomeWordFailed, OutcomeReason: fmt.Sprintf("this action's expect.kind %q is not recognized", expect.Kind)}
+		return MQTTActionResult{Outcome: outcomeWordFailed, OutcomeReason: fmt.Sprintf("MQTT response type %q is not recognized.", expect.Kind)}
 	}
 }
 

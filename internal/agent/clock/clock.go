@@ -346,7 +346,7 @@ type Status struct {
 func StatusUnconfigured(now time.Time) Status {
 	return Status{
 		State:      StateUnsynchronized,
-		Reason:     "no node.clock configuration is active for this node",
+		Reason:     "Node clock not configured.",
 		Provider:   ProviderNone,
 		Timescale:  TimescaleUnknown,
 		ObservedAt: now,
