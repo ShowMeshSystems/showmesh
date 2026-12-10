@@ -10,36 +10,32 @@ import (
 	"github.com/showmeshsystems/showmesh/internal/agent/audio/gstengine"
 )
 
-// incompleteCloseEngine stands in for a gstengine whose Close timed out
-// with its pipeline still holding the output.
-type incompleteCloseEngine struct {
+// closeErrEngine is an available engine whose Close returns closeErr.
+type closeErrEngine struct {
 	*audio.FakeEngine
+	closeErr error
 }
 
-func (incompleteCloseEngine) Available() (bool, string) { return true, "" }
+func (closeErrEngine) Available() (bool, string) { return true, "" }
+func (e closeErrEngine) Close() error            { return e.closeErr }
 
-func (incompleteCloseEngine) Close() error {
-	return errors.New("teardown did not complete")
-}
-
-// TestRebuildAfterAnIncompleteCloseDoesNotBuildOntoTheHeldOutput proves a
-// rebuild whose outgoing engine did not finish closing neither probes nor
-// builds, reports a reason telling the operator to restart, and keeps
-// refusing on later rebuilds, because the held output is never released.
-func TestRebuildAfterAnIncompleteCloseDoesNotBuildOntoTheHeldOutput(t *testing.T) {
-	origNewEngine, origDiscoverer := newGstEngine, audioDiscoverer
-	t.Cleanup(func() { newGstEngine, audioDiscoverer = origNewEngine, origDiscoverer })
+// rebuildAfterClose binds an available engine whose Close returns
+// closeErr, then rebuilds onto second and returns that rebuild's outcome.
+func rebuildAfterClose(t *testing.T, closeErr error, second audio.Engine) audioRebuildOutcome {
+	t.Helper()
+	origNewEngine := newGstEngine
+	t.Cleanup(func() { newGstEngine = origNewEngine })
 	t.Setenv(envGstAudioSinkOverride, "fakesink")
+	withAudioDiscoverer(t, audio.Discovery{})
 
-	probes := 0
-	audioDiscoverer = func(context.Context, audio.Enumerator) audio.Discovery {
-		probes++
-		return audio.Discovery{}
-	}
-	builds := 0
+	engines := []audio.Engine{closeErrEngine{audio.NewFakeEngine(time.Now), closeErr}, second}
 	newGstEngine = func(gstengine.Config) (audio.Engine, error) {
-		builds++
-		return incompleteCloseEngine{audio.NewFakeEngine(time.Now)}, nil
+		if len(engines) == 0 {
+			t.Fatal("more engines built than the test expected")
+		}
+		next := engines[0]
+		engines = engines[1:]
+		return next, nil
 	}
 
 	dir := t.TempDir()
@@ -51,18 +47,38 @@ func TestRebuildAfterAnIncompleteCloseDoesNotBuildOntoTheHeldOutput(t *testing.T
 	if out := r.rebuildResult(node); !out.Available {
 		t.Fatalf("first rebuild: available = false (%q), want true", out.Reason)
 	}
-
-	for rev := int64(2); rev <= 3; rev++ {
-		node.Revision = rev
-		out := r.rebuildResult(node)
-		if out.Available || out.Reason != outputHeldReason {
-			t.Fatalf("rebuild %d after an incomplete Close: available %v, reason %q; want unavailable with %q", rev, out.Available, out.Reason, outputHeldReason)
-		}
-		if ok, reason := switchable.Available(); ok || reason != outputHeldReason {
-			t.Fatalf("rebuild %d: engine reports (%v, %q), want (false, %q)", rev, ok, reason, outputHeldReason)
-		}
+	node.Revision = 2
+	out := r.rebuildResult(node)
+	if ok, reason := switchable.Available(); ok != out.Available || reason != out.Reason {
+		t.Fatalf("bound engine reports (%v, %q), rebuild outcome says (%v, %q)", ok, reason, out.Available, out.Reason)
 	}
-	if builds != 1 || probes != 1 {
-		t.Fatalf("after an incomplete Close: %d builds and %d probes, want only the first rebuild's 1 and 1", builds, probes)
+	return out
+}
+
+func TestIncompleteCloseThenFailedBuildReportsTheHeldOutput(t *testing.T) {
+	out := rebuildAfterClose(t, gstengine.ErrCloseIncomplete, audio.NewFakeEngine(time.Now))
+	if out.Available || out.Reason != outputHeldReason {
+		t.Fatalf("outcome (%v, %q), want (false, %q)", out.Available, out.Reason, outputHeldReason)
+	}
+}
+
+func TestIncompleteCloseThenSuccessfulBuildIsAvailable(t *testing.T) {
+	out := rebuildAfterClose(t, gstengine.ErrCloseIncomplete, availableFakeEngine{audio.NewFakeEngine(time.Now)})
+	if !out.Available {
+		t.Fatalf("outcome (%v, %q), want available", out.Available, out.Reason)
+	}
+}
+
+func TestCleanCloseThenFailedBuildReportsTheOrdinaryReason(t *testing.T) {
+	out := rebuildAfterClose(t, nil, audio.NewFakeEngine(time.Now))
+	if out.Available || out.Reason != audio.FakeEngineUnavailableReason {
+		t.Fatalf("outcome (%v, %q), want (false, %q)", out.Available, out.Reason, audio.FakeEngineUnavailableReason)
+	}
+}
+
+func TestOtherCloseErrorThenFailedBuildReportsTheOrdinaryReason(t *testing.T) {
+	out := rebuildAfterClose(t, errors.New("some other close failure"), audio.NewFakeEngine(time.Now))
+	if out.Available || out.Reason != audio.FakeEngineUnavailableReason {
+		t.Fatalf("outcome (%v, %q), want (false, %q)", out.Available, out.Reason, audio.FakeEngineUnavailableReason)
 	}
 }

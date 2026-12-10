@@ -323,13 +323,13 @@ const closedReason = "engine was closed and released its output device"
 // elements or the device itself may still be live", the fact a caller
 // rebuilding a replacement engine against the same device needs before
 // assuming the device was actually released; internal/agent's rebuild
-// refuses to build onto the output after it. Not wrapped in
+// names it as the cause when the next build fails. Not wrapped in
 // [pkgaudio.ErrEnginePipelineCrash]: Close itself, and the branch or
 // pipeline-NULL timeout that produced this, are not the shared pipeline
 // reporting its own bus-level failure, the class brokenErr reports, so
 // this classifies as [pkgaudio.FaultOther] instead of overloading a
 // class that means something more specific elsewhere in this same file.
-var errCloseIncomplete = fmt.Errorf("gstengine: Close's teardown did not fully complete before its timeout; some elements or the output device itself may still be live")
+var errCloseIncomplete = ErrCloseIncomplete
 
 // Close tears every branch down, stops the bus watcher, and returns the
 // output pipeline to NULL so the device it held is released. Required
