@@ -28,6 +28,7 @@ const nightShutdownStopConfirmDeadline = 90 * time.Second
 const (
 	nightStopUnconfirmedFact = "FPP %s did not confirm the stop, so power down started anyway. The stop is sent again until FPP reports idle."
 	nightStopForcedFact      = "Power down was forced without waiting for FPP %s to stop. The stop is sent again until FPP reports idle."
+	nightStopEndSessionFact  = "The session ended while FPP %s was playing the show, so power down started anyway. The stop is sent until FPP reports idle."
 )
 
 // nightShutdownStopRetryBackoff bounds how often a pre-wire refusal of
@@ -75,15 +76,14 @@ func (h *handlers) nightAdvanceFadingOut(ctx context.Context, now time.Time, rec
 		return
 	}
 
-	instanceID := nightShutdownStopInstance(payload)
+	anchor, has := decodeNightContentAnchor(rec.ContentAnchorJSON)
+	if !has || anchor.Purpose != nightAnchorPurposeShutdownStop || anchor.FPPInstanceID == "" {
+		anchor = nightContentAnchor{Purpose: nightAnchorPurposeShutdownStop, FPPInstanceID: nightShutdownStopInstance(payload)}
+	}
+	instanceID := anchor.FPPInstanceID
 	if instanceID == "" {
 		h.nightDegradeSession(ctx, now, rec, nightDegradedReason(nightDegradedNoFPPToStopFact))
 		return
-	}
-
-	anchor, has := decodeNightContentAnchor(rec.ContentAnchorJSON)
-	if !has || anchor.Purpose != nightAnchorPurposeShutdownStop {
-		anchor = nightContentAnchor{Purpose: nightAnchorPurposeShutdownStop, FPPInstanceID: instanceID}
 	}
 
 	powerDown := rec.ShutdownIntent == "power-down"
@@ -143,6 +143,15 @@ func nightShutdownStopInstance(payload config.NightSessionPayload) string {
 		return payload.Resting.FPPInstanceID
 	}
 	return payload.ShowPlaylist.FPPInstanceID
+}
+
+// nightShutdownStopInstanceFor names the show's FPP while a show is
+// running, since the resting FPP is idle then.
+func nightShutdownStopInstanceFor(payload config.NightSessionPayload, showRunning bool) string {
+	if showRunning && payload.ShowPlaylist.FPPInstanceID != "" {
+		return payload.ShowPlaylist.FPPInstanceID
+	}
+	return nightShutdownStopInstance(payload)
 }
 
 // nightShutdownRetryDue paces retries of a stop that was refused before it

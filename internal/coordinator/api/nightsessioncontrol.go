@@ -1535,9 +1535,15 @@ func (h *handlers) nightPowerDownPresentationApplyWith(ctx context.Context, tx *
 			reason:  "The operator stopped the show before it finished.",
 		}
 	}
-	if skipFade && next.State == nightStateFadingOut {
-		next = h.nightForcedStopTx(ctx, tx, next, now)
-		changed = true
+	if next.State == nightStateFadingOut {
+		stopID := h.nightShutdownStopTargetTx(ctx, tx, *current)
+		switch {
+		case skipFade:
+			next = nightForcedStop(next, now, stopID)
+			changed = true
+		case current.State != nightStateFadingOut && nightShowRunning(*current) && stopID != "":
+			next.ContentAnchorJSON = encodeNightContentAnchor(nightContentAnchor{Purpose: nightAnchorPurposeShutdownStop, FPPInstanceID: stopID})
+		}
 	}
 	if next.State == nightStateStopped && next.PowerPhase == "" {
 		next.PowerPhase = h.nightResolvePowerPhaseTx(ctx, tx, next)
@@ -1559,22 +1565,39 @@ func (h *handlers) nightPowerDownPresentationApplyWith(ctx context.Context, tx *
 	return out, nil, nil
 }
 
-// nightForcedStopTx moves a fading-out power down straight to stopped.
-// The stop is sent by the stopped tick's resend, which keeps sending it
-// until FPP reports idle.
-func (h *handlers) nightForcedStopTx(ctx context.Context, tx *store.Tx, rec store.NightSessionRecord, now time.Time) store.NightSessionRecord {
+// nightForcedStop moves a fading-out power down straight to stopped.
+// The stop to stopID is sent by the stopped tick's resend, which keeps
+// sending it until FPP reports idle.
+func nightForcedStop(rec store.NightSessionRecord, now time.Time, stopID string) store.NightSessionRecord {
 	rec.State = nightStateStopped
 	rec.StateEnteredAt = now
 	rec.ArmedShowID = ""
 	rec.ShowCommitted = false
 	rec.ContentAnchorJSON = ""
 	rec.BoundaryJSON = ""
-	if payload, err := h.getPinnedNightSessionPayloadTx(ctx, tx, rec); err == nil {
-		if id := nightShutdownStopInstance(payload); id != "" {
-			rec.BoundaryJSON = encodeNightBoundary(nightStopUnconfirmedBoundary(nightStopForcedFact, id, nil))
-		}
+	if stopID != "" {
+		rec.BoundaryJSON = encodeNightBoundary(nightStopUnconfirmedBoundary(nightStopForcedFact, stopID, nil))
 	}
 	return rec
+}
+
+// nightShowRunning reports a session whose show is playing or committed to start.
+func nightShowRunning(rec store.NightSessionRecord) bool {
+	return rec.State == nightStateLive || (rec.State == nightStateTransitionToShow && rec.ShowCommitted)
+}
+
+// nightShutdownStopTargetTx names the FPP a power down of rec must stop:
+// the one a stop in flight already targets, else the show's FPP while a
+// show is running, else the resting FPP. Empty when none is configured.
+func (h *handlers) nightShutdownStopTargetTx(ctx context.Context, tx *store.Tx, rec store.NightSessionRecord) string {
+	if a, ok := decodeNightContentAnchor(rec.ContentAnchorJSON); ok && a.Purpose == nightAnchorPurposeShutdownStop && a.FPPInstanceID != "" {
+		return a.FPPInstanceID
+	}
+	payload, err := h.getPinnedNightSessionPayloadTx(ctx, tx, rec)
+	if err != nil {
+		return ""
+	}
+	return nightShutdownStopInstanceFor(payload, nightShowRunning(rec))
 }
 
 // nightResolvePowerPhaseTx is a stopped power down's first power phase:
@@ -1592,12 +1615,18 @@ func (h *handlers) nightResolvePowerPhaseTx(ctx context.Context, tx *store.Tx, r
 
 // nightEndSessionResolvePowerPhase lets the operator's End Session run a
 // requested power down: a stopped power down with no power phase gets
-// one, so its sequences run before the end session actions.
+// one, so its sequences run before the end session actions. A show still
+// playing gets the same unconfirmed stop a forced power down records.
 func (h *handlers) nightEndSessionResolvePowerPhase(ctx context.Context, tx *store.Tx, current *store.NightSessionRecord, out nightCommandOutcome) nightCommandOutcome {
 	if current == nil || out.result.State != nightStateStopped || out.result.ShutdownIntent != "power-down" || out.result.PowerPhase != "" {
 		return out
 	}
 	out.result.PowerPhase = h.nightResolvePowerPhaseTx(ctx, tx, out.result)
+	if nightShowRunning(*current) {
+		if id := h.nightShutdownStopTargetTx(ctx, tx, *current); id != "" {
+			out.result.BoundaryJSON = encodeNightBoundary(nightStopUnconfirmedBoundary(nightStopEndSessionFact, id, nil))
+		}
+	}
 	out.outcome = nightOutcomeApplied
 	out.persist = "update"
 	return out
