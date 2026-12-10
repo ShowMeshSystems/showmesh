@@ -19,7 +19,7 @@ import {
   type ConfigMediaPlaylistItem,
   type MediaPlaylistConfigResponse,
 } from '../api'
-import { Button, ButtonRow, DeletePanel, Field, Input, RevisionHistory, RuledStrip, Section, Segmented, Select, Table, TableWrap } from '../kit'
+import { Button, ButtonRow, DeletePanel, Field, Input, RevisionHistory, RuledStrip, Section, Select, Table, TableWrap } from '../kit'
 import { useModelContext } from '../app/ModelContext'
 import { describeApiError, evaluateScope } from '../domain/session'
 import { guardedCreate, guardedSave, type SaveOutcome } from '../domain/save'
@@ -30,9 +30,9 @@ import { AudioAssetPicker } from './audioAssetPicker'
 type Playlist = MediaPlaylistConfigResponse
 
 const REPEAT_OPTIONS = [
-  { value: 'none', label: 'None' },
-  { value: 'item', label: 'Item' },
-  { value: 'playlist', label: 'Playlist' },
+  { value: 'none', label: 'No repeat' },
+  { value: 'item', label: 'Repeat one item' },
+  { value: 'playlist', label: 'Repeat whole playlist' },
 ] as const
 const RESUME_OPTIONS = [
   { value: 'resume', label: 'Resume' },
@@ -129,7 +129,17 @@ export function BedFields({
       <Field label="Label">{(p) => <Input {...p} value={draft.label} onChange={(e) => onChange({ label: e.target.value })} />}</Field>
 
       <div className="sm-grid sm-grid--auto sm-stack-3">
-        <Segmented label="Repeat" value={draft.repeat} options={REPEAT_OPTIONS} onChange={(value) => onChange({ repeat: value })} />
+        <Field label="Repeat" help="What plays after an item ends.">
+          {(p) => (
+            <Select {...p} value={draft.repeat} onChange={(e) => onChange({ repeat: e.target.value as BedDraft['repeat'] })}>
+              {REPEAT_OPTIONS.map((o) => (
+                <option key={o.value} value={o.value}>
+                  {o.label}
+                </option>
+              ))}
+            </Select>
+          )}
+        </Field>
         <Field label="Resume" help="Playback position when background audio resumes.">
           {(p) => (
             <Select {...p} value={draft.resume} onChange={(e) => onChange({ resume: e.target.value as BedDraft['resume'] })}>

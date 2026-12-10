@@ -3304,7 +3304,7 @@ export interface paths {
          *
          *     `idempotencyKey` (optional request body field) is honored only by `prepare-site`, the one command that creates something new; a repeat with the same key returns the original session. The other six commands are already idempotent by lifecycle state and ignore the field.
          *
-         *     `skipEnterShowLead` (optional request body field) is honored only by `start-night`, for the operator starting a night later than planned: the first show of the night otherwise leads its own launch by the largest negative `offsetMs` among its `enterShow` cues (RESTING-MODE.md §7.1) or by `lightsFadeOutMs`, whichever is longer, the same lead every later cycle already holds for. Setting it true launches immediately instead, skipping that wait and the lights fade-out; an `enterShow` announcement cue still dispatches. Every other command ignores the field.
+         *     `skipEnterShowLead` (optional request body field) is honored only by `start-night`, for the operator starting a night later than planned: the first show of the night otherwise leads its own launch by the largest negative `offsetMs` among its `enterShow` cues (RESTING-MODE.md §7.1) or by the longest fade-out plus three seconds, whichever is longer, the same lead every later cycle already holds for. Setting it true launches immediately instead, skipping that wait and the lights fade-out; an `enterShow` announcement cue still dispatches. Every other command ignores the field.
          *
          *     `power-down-presentation` reaches `stopped` once FPP reports idle after the shutdown stop, or once 90 seconds pass without that (ADR-069). In the second case the power down sequences start anyway, `boundary.reason` states that FPP did not confirm the stop, and the stop is sent again every 90 seconds until FPP reports idle. A degraded session still runs its power down sequences and end session actions once stopped.
          *
@@ -3455,6 +3455,26 @@ export interface paths {
          * @description Behind `fpp:command`, deliberately NOT `fpp:observe`: clearing wedged evidence and manufacturing it are different powers, and `fpp:observe` stays out of the operator bundle so an operator credential cannot forge plugin evidence. This is the only path that clears a stored observation and its sequence anchor (FPP-PLUGIN-COORDINATOR-CONTRACTS.md §1.5: "the stored per-instance sequence is cleared only by an explicit, authenticated operator action"). Exists because a single observation carrying a wildly high sequence otherwise refuses every later legitimate observation for that instance permanently. Idempotent and audited: whether or not a row existed, the post-condition (no stored observation for this instance) is the same, so this always succeeds rather than 404ing on a caller unsure whether the instance is actually wedged.
          */
         delete: operations["deleteFPPPlaylistEntryObservation"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/integrations/fpp/playlist-entry-observations/clear-mismatched": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Clear the stored observation of every instance whose observations are refused
+         * @description Behind `fpp:command`, the same scope as the per-instance DELETE /integrations/fpp/playlist-entry-observations/{instanceUuid}. Deletes the stored observation and sequence anchor of every instance whose last observation was refused as out of order (its row carries the refusal marker) and leaves every other row untouched. Takes no body. Audited as one entry naming the cleared instances. Succeeds with an empty list when nothing is refused.
+         */
+        post: operations["clearMismatchedFPPPlaylistEntryObservations"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -7936,6 +7956,13 @@ export interface components {
             /** Format: date-time */
             serverTime: string;
         };
+        /** @description The body of POST /integrations/fpp/playlist-entry-observations/clear-mismatched. */
+        FPPClearMismatchedObservationsResponse: {
+            /** @description The instance UUIDs whose stored observation was cleared, ascending. */
+            clearedInstanceUuids: string[];
+            /** Format: date-time */
+            serverTime: string;
+        };
         /** @description The payload of an "fppPlaylistEntry.changed" SSE event (FPP-PLUGIN-COORDINATOR-CONTRACTS.md §1.6 step 10): one instance's latest observation, full-frame only - no ADR-023 delta narrowing exists for this resource. */
         FPPPlaylistEntryChangedEvent: {
             /** @description Per-connection only; never a durable cursor. */
@@ -8129,6 +8156,8 @@ export interface components {
         /** @description show.surface.output.ndi (ADR-026 - NDI is the reference transport). */
         ConfigShowSurfaceNDIOutput: {
             sourceName: string;
+            /** @description How many milliseconds ahead of FPP this surface draws, to cancel the delay of the NDI path to the screen. Omitted means 0. */
+            leadMs?: number;
         };
         /** @description show.surface.output.hdmi (ADR-026 - HDMI is a supported alternate). */
         ConfigShowSurfaceHDMI: {
@@ -8692,6 +8721,7 @@ export interface components {
          *     Every configured `audio.node` also gets `audio:clock:<nodeId>`, which fails when the node plays through PipeWire (`node.audio.engine.sink_backend` is `pipewiresink`) on GStreamer's default clock (`node.audio.engine.clock_source` is `default`). That node stalls the whole PipeWire graph and plays nothing while its engine still reports usable. It is `not_verifiable` while the node has not reported both signals.
          *     It also checks every configured `audio.node` object's measured program-to-LTC alignment against `audio.settings`' `driftIgnoreThresholdMs` (`audio:alignment:<nodeId>`): `degraded` (never `failed`) once the measured offset exceeds the threshold, naming both numbers in `reasons`, `healthy` once it is within the threshold, and `not_verifiable` whenever this coordinator holds no current measurement for that node. A drifting show still runs; this is a warning, never a reason `outcome` blocks `start-night`.
          *     It also checks `fpp-plugin-reports-refused`: one fleet-wide check, not one per instance, that fails when any FPP instance this session binds is currently refusing the plugin's playlist-entry reports (a sequence regression, most often a plugin reinstall or a wiped state directory), one item of `reasons` per FPP. Cleared by the referenced instance's next accepted report or by DELETE .../playlist-entry-observations/{instanceUuid}.
+         *     It also checks `night-session-show`: the active night session and the night session this night was prepared with must both play the show `show.active` selects. It fails otherwise, and Prepare site, Start preshow and Start night refuse for the same reason. No `interlockOverrides` entry covers it. With no show selected it passes. When exactly one night session plays the selected show, `nightSessionCandidate` names it.
          */
         NightReadinessCheck: {
             name: string;
@@ -8711,6 +8741,12 @@ export interface components {
              * @description Deprecated. Read `reasons`. This is the items of `reasons` joined by one space, and the empty string when there are none. It stays because a v1 field is never removed.
              */
             reason: string;
+            /** @description Present only on a failed `night-session-show` check when exactly one night session plays the selected show. Activate it with PUT /config/night.session.active. */
+            nightSessionCandidate?: {
+                id: string;
+                /** @description The night session's label, or its id when it has none. */
+                label: string;
+            };
         };
         /** @description One safety check that refused a night command. */
         NightBlockedCheck: {
@@ -16653,6 +16689,31 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    clearMismatchedFPPPlaylistEntryObservations: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The instances whose stored observation was cleared. */
+            200: {
+                headers: {
+                    "ShowMesh-API-Version": components["headers"]["ShowMesh-API-Version"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FPPClearMismatchedObservationsResponse"];
+                };
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
