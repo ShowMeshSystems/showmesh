@@ -23,7 +23,10 @@ import (
 // silent no-op.
 type resumeDecision struct {
 	Authorized bool
-	Reason     string
+	// Idle resumes the surface without its sequence, which a deployed
+	// catalog no longer lists.
+	Idle   bool
+	Reason string
 }
 
 // decideBootResume applies TRACK-H-H3-SPEC.md section 7's boot-clearing
@@ -40,7 +43,8 @@ type resumeDecision struct {
 //   - a.Auth == nil (an assignment persisted before this field existed, or
 //     applied without a coordinator that sends it yet): discarded, never
 //     grandfathered in.
-//   - a.Auth's Show, Generation, and CatalogRevision must ALL equal held's
+//   - a.IdleAuth equal to held: the surface resumes without its sequence.
+//   - otherwise a.Auth's Show, Generation, and CatalogRevision must ALL equal held's
 //     — any one of the three differing means the assignment was authorized
 //     under a Show, generation, or catalog this node no longer holds.
 func decideBootResume(a pipeline.Assignment, held heldcatalog.HeldCatalog, hasCatalog bool, weatherDelayActive bool) resumeDecision {
@@ -56,9 +60,20 @@ func decideBootResume(a pipeline.Assignment, held heldcatalog.HeldCatalog, hasCa
 		return resumeDecision{Authorized: false, Reason: fmt.Sprintf(
 			"%q was cleared because its approval is missing. Deploy it again.", a.SurfaceID)}
 	}
-	if a.Auth.Show != held.Show || a.Auth.Generation != held.Generation || a.Auth.CatalogRevision != held.Revision {
-		return resumeDecision{Authorized: false, Reason: fmt.Sprintf(
-			"%q's saved assignment is for a different show and was cleared. Redeploy it.", a.SurfaceID)}
+	current := pipeline.AssignmentAuth{Show: held.Show, Generation: held.Generation, CatalogRevision: held.Revision}
+	switch {
+	case *a.Auth == current:
+		return resumeDecision{Authorized: true}
+	case a.IdleAuth != nil && *a.IdleAuth == current:
+		return resumeDecision{Authorized: true, Idle: true}
+	case a.Auth.Show != held.Show:
+		return resumeDecision{Reason: fmt.Sprintf(
+			"%q was cleared because it was saved for another show. Deploy the cue catalog to this node.", a.SurfaceID)}
+	case a.Auth.Generation != held.Generation:
+		return resumeDecision{Reason: fmt.Sprintf(
+			"%q was cleared because the show was selected again since. Deploy the cue catalog to this node.", a.SurfaceID)}
+	default:
+		return resumeDecision{Reason: fmt.Sprintf(
+			"%q was cleared because the cue catalog changed since. Deploy the cue catalog to this node.", a.SurfaceID)}
 	}
-	return resumeDecision{Authorized: true}
 }
