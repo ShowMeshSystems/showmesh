@@ -322,8 +322,8 @@ const closedReason = "engine was closed and released its output device"
 // "torn down cleanly, the device is free" from "teardown abandoned,
 // elements or the device itself may still be live", the fact a caller
 // rebuilding a replacement engine against the same device needs before
-// assuming the device was actually released. No caller in this
-// repository consumes that distinction yet. Not wrapped in
+// assuming the device was actually released; internal/agent's rebuild
+// refuses to build onto the output after it. Not wrapped in
 // [pkgaudio.ErrEnginePipelineCrash]: Close itself, and the branch or
 // pipeline-NULL timeout that produced this, are not the shared pipeline
 // reporting its own bus-level failure, the class brokenErr reports, so

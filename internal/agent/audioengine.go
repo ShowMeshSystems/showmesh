@@ -259,6 +259,10 @@ type audioEngineRebuilder struct {
 	builtRevision int64
 	builtNode     audioNodeConfig
 
+	// outputHeld latches once an outgoing engine's Close did not finish: its
+	// pipeline may still hold the output, so no later rebuild builds onto it.
+	outputHeld bool
+
 	// heldNode is the audioNodeConfig the currently bound real engine was
 	// built from, valid only when heldNodeOK is true (set ONLY on
 	// rebuildLocked's truly successful branch, engine.Available() == true
@@ -486,7 +490,19 @@ func (r *audioEngineRebuilder) rebuildLocked(node audioNodeConfig) audioRebuildO
 	}
 
 	prev := r.mgr.RebindEngine(r.ctx, r.switchable, nil, audio.RebindReasonEngineRebind)
-	closeReplacedEngine(prev, r.logger)
+	if !closeReplacedEngine(prev, r.logger) {
+		r.outputHeld = true
+	}
+	if r.outputHeld {
+		if r.logger != nil {
+			r.logger.Error("refused to build the real audio engine because an earlier engine did not finish shutting down", "revision", node.Revision)
+		}
+		r.heldNodeOK = false
+		r.bind(gstengine.NewUnavailable(outputHeldReason))
+		r.builtRevision, r.builtNode = node.Revision, node
+		r.haveBuilt = true
+		return audioRebuildOutcome{Attempted: true, Available: false, Reason: outputHeldReason}
+	}
 
 	cfg, rateSource, channelCountSource := buildGstEngineConfig(context.Background(), r.assetDir, node)
 	if cfg.SampleRate <= 0 || cfg.ChannelCount <= 0 {
@@ -687,19 +703,23 @@ func audioSettingsFromWire(p audioSettingsConfig) audio.Settings {
 	}
 }
 
-// closeReplacedEngine releases an outgoing engine's own resources. A
-// gstengine holds its output device until it is closed, so a rebind that
-// skipped this would leave the replacement unable to open the same
-// device. This assumes [audio.Engine.Close] accurately reports the
-// device as released: the real gstengine's Close always returns nil even
-// if its SetState(NULL) teardown exceeded its own timeout, so a stuck
-// teardown is not detected here.
-func closeReplacedEngine(prev audio.Engine, logger *slog.Logger) {
+// outputHeldReason is the engine reason a node reports after an outgoing
+// engine's Close did not finish; only an agent restart frees that output.
+const outputHeldReason = "The previous audio output did not shut down, so this node plays no audio. Restart the ShowMesh agent on this node."
+
+// closeReplacedEngine releases an outgoing engine's own resources and
+// reports whether it did. false means Close returned an error, such as a
+// gstengine teardown that timed out, so the output may still be held.
+func closeReplacedEngine(prev audio.Engine, logger *slog.Logger) (released bool) {
 	closer, ok := prev.(interface{ Close() error })
 	if !ok {
-		return
+		return true
 	}
-	if err := closer.Close(); err != nil && logger != nil {
-		logger.Warn("failed to close the audio engine a rebind replaced", "error", err)
+	if err := closer.Close(); err != nil {
+		if logger != nil {
+			logger.Error("the audio engine a rebind replaced did not finish shutting down", "error", err)
+		}
+		return false
 	}
+	return true
 }
