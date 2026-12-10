@@ -475,7 +475,11 @@ func (h *handlers) dispatchCueCatalogDeploy(ctx context.Context, now time.Time, 
 		// for this deploy's whole lifetime, never h.now() at whichever
 		// moment this line happens to run — see showmeshAudioAttempt's own
 		// doc comment for why a moving time here would break replay.
-		h.applyShowmeshAudioPlaylistIfAny(ctx, h.now(), nodeID, active, showmeshAudioAttempt{ID: idempotencyKey, At: dispatchedAt})
+		// A deploy only catches a node up to a bed the night is playing; it
+		// never starts one an operator or an ended night had stopped.
+		if h.nightWantsShowmeshAudioBed(ctx, h.now()) {
+			h.applyShowmeshAudioPlaylistIfAny(ctx, h.now(), nodeID, active, showmeshAudioAttempt{ID: idempotencyKey, At: dispatchedAt})
+		}
 
 		// A node that just proved it holds the active Show's authorized
 		// Cue catalog is exactly the node whose show.surface objects

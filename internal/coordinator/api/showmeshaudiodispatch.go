@@ -283,3 +283,33 @@ func showmeshAudioPlaylistWireParams(ref pkgaudio.PlaylistRef) map[string]any {
 		"items": wireItems, "repeat": string(ref.Repeat),
 	}
 }
+
+// nightWantsShowmeshAudioBed reports whether the current night session is
+// in a state where the background bed plays, using the night loop's own
+// rule. No session, an unreadable one, or any hold answers false.
+func (h *handlers) nightWantsShowmeshAudioBed(ctx context.Context, now time.Time) bool {
+	if h.deps.NightSessions == nil {
+		return false
+	}
+	rec, ok, err := h.deps.NightSessions.GetCurrentNightSession(ctx)
+	if err != nil {
+		h.logWarn("showmesh-audio: read current night session failed; not starting background audio", "error", err)
+		return false
+	}
+	if !ok || rec.Degraded || nightStopHoldStands(rec) {
+		return false
+	}
+	if h.deps.WeatherDelay != nil {
+		delayed, err := h.weatherDelayActive(ctx)
+		if err != nil || delayed {
+			return false
+		}
+	}
+	switch rec.State {
+	case nightStatePreshow, nightStateEndOfNightResting:
+		return true
+	case nightStateRestingIntershow:
+		return !h.nightBackgroundAudioFadeDownDue(ctx, now, rec)
+	}
+	return false
+}
