@@ -151,6 +151,9 @@ type branch struct {
 	fadeStartGain  pkgaudio.Gain
 	fadeDuration   time.Duration
 	fadeTargetGain pkgaudio.Gain
+	// fadeLanded is true once observe has seen this fade arrive, until
+	// another fade or an explicit gain replaces it.
+	fadeLanded bool
 
 	// fadeSyncedPos is the PTS of the last buffer actually seen at
 	// volume's own sink pad while a fade is active: the exact input
@@ -516,6 +519,49 @@ func (b *branch) setElementsLocked(locked bool) {
 // otherwise wait for a thread that only the mix moving could free.
 func (b *branch) freeStreamingThreads() {
 	b.queue.GetStaticPad("src").PushEvent(gst.NewEventFlushStart())
+}
+
+// fadeOutLimit bounds a release's wait for the end of a fade to be mixed.
+// MEASURED: the queue and the mixer pads behind it hold up to 260ms.
+const fadeOutLimit = 3 * queueMaxSizeTime
+
+// awaitFadeOut waits, up to fadeOutLimit, until the mixers have mixed the
+// end of a completed fade to silence. FadeActive clears at volume, ahead of
+// everything the queue and mixer pads still hold.
+func (b *branch) awaitFadeOut(ctx context.Context) {
+	b.mu.Lock()
+	silent := b.fadeLanded && gainWithin(b.fadeTargetGain, 0, fadeGainTolerance)
+	fadeEnd := b.fadeStartPos + b.fadeDuration
+	b.mu.Unlock()
+	if !silent {
+		return
+	}
+	limit := time.NewTimer(fadeOutLimit)
+	defer limit.Stop()
+	for !b.mixedPast(fadeEnd) {
+		select {
+		case <-limit.C:
+			return
+		case <-ctx.Done():
+			return
+		case <-b.engine.done:
+			return
+		case <-time.After(2 * time.Millisecond):
+		}
+	}
+}
+
+// mixedPast reports whether every mixer's output has reached b's own
+// position pos.
+func (b *branch) mixedPast(pos time.Duration) bool {
+	local := b.localRunningTime(pos)
+	for k, mixer := range b.engine.channelMixers {
+		mixed, ok := mixer.GetStaticPad("src").QueryPosition(gst.FormatTime)
+		if !ok || time.Duration(mixed) < local+time.Duration(b.deinterleaveSrcPads[k].GetOffset()) {
+			return false
+		}
+	}
+	return true
 }
 
 // stateChangeOrder is the order to walk els in for a transition to
@@ -912,6 +958,7 @@ func (b *branch) observe(now time.Time) agentaudio.EngineObservation {
 	if arrived {
 		fadeActive = false
 		b.fadeActive = false
+		b.fadeLanded = true
 	}
 	b.mu.Unlock()
 	if arrived {
@@ -1124,6 +1171,7 @@ func (b *branch) startFadeFrom(fade pkgaudio.Fade, basePos time.Duration, startG
 
 	b.mu.Lock()
 	b.fadeActive = true
+	b.fadeLanded = false
 	b.fadeStartPos = basePos
 	b.fadeStartGain = startGain
 	b.fadeDuration = fade.Duration
@@ -1176,6 +1224,7 @@ func (b *branch) cancelFade() {
 	volObj.SetControlBindingDisabled("volume", true)
 	b.mu.Lock()
 	b.fadeActive = false
+	b.fadeLanded = false
 	b.mu.Unlock()
 	b.removeFadeSyncProbe()
 }

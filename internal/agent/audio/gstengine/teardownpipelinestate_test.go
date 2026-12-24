@@ -93,15 +93,28 @@ func TestCloseStopsABranchLeftDetachedByADeferredTeardown(t *testing.T) {
 	}
 }
 
+// unevenToneHz has no whole number of cycles in any audio buffer a mixer or
+// decoder here uses, so losing whole buffers still breaks the sine.
+const unevenToneHz = 997.3
+
+func writeToneWAV(t *testing.T, path string, length time.Duration) {
+	t.Helper()
+	samples := make([]int16, int(length.Seconds()*ltcLagSampleRate))
+	for i := range samples {
+		samples[i] = int16(math.Round(16000 * math.Sin(2*math.Pi*unevenToneHz*float64(i)/ltcLagSampleRate)))
+	}
+	writeMonoWAV(t, path, samples, ltcLagSampleRate)
+}
+
 // TestReleasingABranchLeavesAPlayingSiblingsSamplesUnbroken proves the mix
-// of a playing 440Hz sine stays that one sine while silent siblings are
-// swapped and released: a gap, skip or burst breaks its recurrence.
+// of a playing sine stays that one sine while silent siblings are
+// swapped and released: a gap, skip or burst breaks its recurrence. See unevenToneHz.
 func TestReleasingABranchLeavesAPlayingSiblingsSamplesUnbroken(t *testing.T) {
 	e, capture := newLTCLagEngine(t)
 	ctx, cancel := context.WithTimeout(context.Background(), engineOpTimeout)
 	defer cancel()
 	wav := filepath.Join(t.TempDir(), "tone.wav")
-	generateWAV(t, wav, 10)
+	writeToneWAV(t, wav, 10*time.Second)
 	start := func(h agentaudio.EngineHandle, silent bool) {
 		if _, err := e.Load(ctx, h, mediaRef(wav), 10*time.Second); err != nil {
 			t.Fatalf("Load %s: %v", h, err)
@@ -138,7 +151,7 @@ func TestReleasingABranchLeavesAPlayingSiblingsSamplesUnbroken(t *testing.T) {
 	}
 	// Three samples rounded to 16 bits, so a few counts of error are normal.
 	const tolerance = 8.0
-	k := 2 * math.Cos(2*math.Pi*440/ltcLagSampleRate)
+	k := 2 * math.Cos(2*math.Pi*unevenToneHz/ltcLagSampleRate)
 	peak := 0.0
 	for i := from + 1; i < len(mix)-1; i++ {
 		peak = math.Max(peak, math.Abs(float64(mix[i])))
@@ -160,6 +173,8 @@ func TestReleaseReturnsPromptlyWhileTheMixersAreStalled(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), engineOpTimeout)
 	defer cancel()
 	loadPlaying(t, e, ctx, "stalled1", "stalled2")
+	// A faded sound's release waits for the mix, so it needs its own bound.
+	fadeToSilence(t, ctx, e, "stalled2")
 
 	parked := make(chan struct{}, len(e.channelMixers))
 	for _, mixer := range e.channelMixers {
