@@ -580,8 +580,45 @@ func (h *handlers) handleGetShowSurfaceRevisions(w http.ResponseWriter, r *http.
 // show.surface id from another configuration object (its own references
 // run outward, to a show and a declared node, never inward), so there is
 // no dangling reference to consider and no live selector to protect.
+//
+// A committed delete pushes to the node the surface was on, which just lost
+// this surface's channel range (ADR-044 decision 5).
 func (h *handlers) handleDeleteShowSurface(w http.ResponseWriter, r *http.Request) {
-	h.handleDeleteShowConfigObject(w, r, config.ShowSurfaceConfigKind, nil)
+	id := r.PathValue("id")
+	var node string
+	readNode := func(ctx context.Context, tx *store.Tx) error {
+		var err error
+		if node, err = storedSurfaceNode(ctx, tx, id); err != nil {
+			h.logWarn("failed to read a show.surface's node before deleting it; that node will not be pushed", "surface_id", id, "error", err)
+		}
+		return nil
+	}
+	if h.handleDeleteShowConfigObject(w, r, config.ShowSurfaceConfigKind, readNode) && node != "" {
+		h.pushFPPConnectToNode(r.Context(), node)
+	}
+}
+
+// storedSurfaceNode returns the node live surface id is on, or "" when its
+// stored revision names none.
+func storedSurfaceNode(ctx context.Context, tx *store.Tx, id string) (string, error) {
+	obj, err := tx.GetConfigObject(ctx, config.ShowSurfaceConfigKind, id)
+	if err != nil {
+		return "", err
+	}
+	if obj.CurrentRevision == 0 {
+		return "", nil
+	}
+	rev, err := tx.GetConfigRevision(ctx, config.ShowSurfaceConfigKind, id, obj.CurrentRevision)
+	if err != nil {
+		return "", err
+	}
+	var head struct {
+		Node string `json:"node"`
+	}
+	if err := jsonUnmarshalStrict(rev.PayloadJSON, &head); err != nil {
+		return "", err
+	}
+	return head.Node, nil
 }
 
 func mapConfigShowSurfaceOutput(o config.ShowSurfaceOutput) v1.ConfigShowSurfaceOutput {
