@@ -17,6 +17,7 @@ import (
 	v1 "github.com/showmeshsystems/showmesh/internal/coordinator/api/v1"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/config"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/identity"
+	"github.com/showmeshsystems/showmesh/internal/coordinator/sendsignal"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/store"
 	pkgaudio "github.com/showmeshsystems/showmesh/pkg/audio"
 	"github.com/showmeshsystems/showmesh/pkg/command"
@@ -376,7 +377,7 @@ func (h *handlers) handleInvokeAction(w http.ResponseWriter, r *http.Request) {
 	dispatchCtx, dispatchCancel := context.WithTimeout(bgCtx, actionInvokeHTTPWriteDeadline-actionInvokeBookkeepingBudget)
 	defer dispatchCancel()
 
-	outcome, outcomeState, outcomeReason, dispatchedAt, resolvedAt := h.dispatchActionTarget(dispatchCtx, payload, cmdID, callerIntent, rev.Revision, ac, h.clientAddr(r), auditExempt)
+	outcome, outcomeState, outcomeReason, dispatchedAt, resolvedAt := h.dispatchActionTargetRecorded(dispatchCtx, payload, cmdID, callerIntent, rev.Revision, ac, h.clientAddr(r), auditExempt)
 
 	// evidenceState is currently unused on the wire directly but kept for
 	// parity with the outcome-audit entry below, which does carry it.
@@ -501,6 +502,42 @@ func (h *handlers) resolveActionInvokeRevision(ctx context.Context, id string, r
 // macro/vocab.go's identical split, applied here instead of re-deriving a
 // second classification for the same dispatch.
 func (h *handlers) dispatchActionTarget(ctx context.Context, payload config.ShowActionPayload, cmdID, callerIntent string, revision int64, ac authContext, clientAddr string, auditExempt bool) (outcome, outcomeState, outcomeReason string, dispatchedAt *time.Time, resolvedAt time.Time) {
+	return h.dispatchActionTargetNotifying(ctx, payload, cmdID, callerIntent, revision, ac, clientAddr, auditExempt, nil)
+}
+
+// dispatchActionTargetRecorded is dispatchActionTarget for a caller whose
+// cmdID names a command row: the sent time is saved on that row on its own,
+// before this returns. A failed save is logged and changes nothing else.
+func (h *handlers) dispatchActionTargetRecorded(ctx context.Context, payload config.ShowActionPayload, cmdID, callerIntent string, revision int64, ac authContext, clientAddr string, auditExempt bool) (outcome, outcomeState, outcomeReason string, dispatchedAt *time.Time, resolvedAt time.Time) {
+	record := func(at time.Time) {
+		if err := h.updateActionInvokeOutcomeBounded(context.WithoutCancel(ctx), cmdID, store.CommandOutcomeUpdate{DispatchedAt: &at}); err != nil {
+			h.logWarn("failed to record action dispatch time", "commandId", cmdID, "error", err)
+		}
+	}
+
+	// Saved beside the wait for an answer, never in front of it: a slow
+	// store must not use up the action's response deadline.
+	var recorded chan struct{}
+	outcome, outcomeState, outcomeReason, dispatchedAt, resolvedAt = h.dispatchActionTargetNotifying(ctx, payload, cmdID, callerIntent, revision, ac, clientAddr, auditExempt, func(at time.Time) {
+		recorded = make(chan struct{})
+		go func() {
+			defer close(recorded)
+			record(at)
+		}()
+	})
+	switch {
+	case recorded != nil:
+		<-recorded
+	case dispatchedAt != nil:
+		record(*dispatchedAt)
+	}
+	return outcome, outcomeState, outcomeReason, dispatchedAt, resolvedAt
+}
+
+// dispatchActionTargetNotifying is dispatchActionTarget's body. onPublished,
+// when set, runs once an mqtt action's message is published and before its
+// answer is awaited, with the same time later returned as dispatchedAt.
+func (h *handlers) dispatchActionTargetNotifying(ctx context.Context, payload config.ShowActionPayload, cmdID, callerIntent string, revision int64, ac authContext, clientAddr string, auditExempt bool, onPublished func(time.Time)) (outcome, outcomeState, outcomeReason string, dispatchedAt *time.Time, resolvedAt time.Time) {
 	target := payload.Target
 	switch target.Integration {
 	case config.ShowActionIntegrationFPP:
@@ -546,7 +583,15 @@ func (h *handlers) dispatchActionTarget(ctx context.Context, payload config.Show
 		// never the instant the wait resolved — an mqtt action can wait
 		// up to expect.deadlineSeconds (120s max) between the two.
 		dispatchAttemptedAt := h.now()
-		res := DispatchMQTTAction(ctx, h.deps.MQTTBrokers, target, h.now)
+		publishCtx := ctx
+		if onPublished != nil {
+			// A hook hides the one already on ctx, so pass the signal on.
+			publishCtx = sendsignal.WithHook(ctx, func() {
+				sendsignal.Sent(ctx)
+				onPublished(dispatchAttemptedAt)
+			})
+		}
+		res := DispatchMQTTAction(publishCtx, h.deps.MQTTBrokers, target, h.now)
 		var dispatched *time.Time
 		if res.PublishAttempted {
 			dispatched = &dispatchAttemptedAt
