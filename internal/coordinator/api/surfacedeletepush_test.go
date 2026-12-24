@@ -1,15 +1,17 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"sort"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/showmeshsystems/showmesh/internal/coordinator/config"
+	"github.com/showmeshsystems/showmesh/internal/coordinator/fppconnectpush"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/identity"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/store"
 )
@@ -35,6 +37,7 @@ type surfaceDeleteFixture struct {
 	st    *store.Store
 	pub   *fakeRenderPublisher
 	hook  *beforeWriteIdentity
+	logs  *bytes.Buffer // read only after waitForPushes
 	token string
 }
 
@@ -46,8 +49,11 @@ func newSurfaceDeleteFixture(t *testing.T) surfaceDeleteFixture {
 	pub := &fakeRenderPublisher{}
 	deps := showObjectsTestDeps(hook, st)
 	deps.RenderPublisher = pub
+	deps.FPPConnectStatus = fppconnectpush.NewStatusStore()
+	logs := &bytes.Buffer{}
 	opts := Options{Clock: fixedClock(testNow), Logger: testLogger()}
-	f := surfaceDeleteFixture{setup: New(showObjectsTestDeps(svc, st), opts), api: New(deps, opts), st: st, pub: pub, hook: hook, token: token}
+	f := surfaceDeleteFixture{setup: New(showObjectsTestDeps(svc, st), opts), st: st, pub: pub, hook: hook, logs: logs, token: token}
+	f.api = New(deps, Options{Clock: fixedClock(testNow), Logger: slog.New(slog.NewTextHandler(logs, nil))})
 	mustDeclareNode(t, st, "render-01")
 	mustDeclareNode(t, st, "render-02")
 	mustPutShow(t, f.setup, token, "halloween-2026", `{"name":"Halloween 2026"}`)
@@ -64,11 +70,24 @@ func (f surfaceDeleteFixture) deleteGarage(t *testing.T, headers map[string]stri
 	return resp.StatusCode
 }
 
+// waitForPushes returns once every push a finished request started has ended.
+func (f surfaceDeleteFixture) waitForPushes() { f.api.h.fppConnectPushWG.Wait() }
+
+// assertNoPush checks the push warning as well as the publisher: a push for
+// an empty node id fails with that warning before it reaches the publisher.
 func (f surfaceDeleteFixture) assertNoPush(t *testing.T) {
 	t.Helper()
-	time.Sleep(100 * time.Millisecond)
+	f.waitForPushes()
 	if got := fppConnectConfigureTargetNodeIDs(t, f.pub); len(got) != 0 {
 		t.Errorf("pushed nodes = %v, want none", got)
+	}
+	for _, node := range []string{"render-01", "render-02"} {
+		if obs := f.api.h.deps.FPPConnectStatus.NodeFPPConnectObservations(node); obs != nil {
+			t.Errorf("push status for node %q = %v, want none", node, obs)
+		}
+	}
+	if strings.Contains(f.logs.String(), "fppconnect config push failed") {
+		t.Errorf("log = %s, want no attempted push", f.logs)
 	}
 }
 
@@ -126,6 +145,12 @@ func TestDeleteShowSurfaceSucceedsWhenThePushFails(t *testing.T) {
 	}
 	if _, err := f.st.GetConfigObject(context.Background(), config.ShowSurfaceConfigKind, "garage"); !errors.Is(err, store.ErrConfigObjectNotFound) {
 		t.Errorf("read deleted surface: err = %v, want not found", err)
+	}
+	f.waitForPushes()
+	for _, want := range []string{"fppconnect config push failed", "node_id=render-01", "broker unavailable"} {
+		if !strings.Contains(f.logs.String(), want) {
+			t.Errorf("log = %s, want the failed push to render-01 (missing %q)", f.logs, want)
+		}
 	}
 }
 
