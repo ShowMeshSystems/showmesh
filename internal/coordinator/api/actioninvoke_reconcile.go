@@ -101,7 +101,13 @@ func reconcileStrandedActionInvocations(ctx context.Context, deps Dependencies, 
 			continue
 		}
 
-		outcomeWord, outcomeState, reason := reconcileActionInvokeOutcome(ctx, deps, rec)
+		outcomeWord, outcomeState, reason, childDispatchedAt := reconcileActionInvokeOutcome(ctx, deps, rec)
+
+		// Only a missing sent time is filled in; a stored one is never replaced.
+		var dispatchedAt *time.Time
+		if rec.DispatchedAt == nil {
+			dispatchedAt = childDispatchedAt
+		}
 
 		var stored actionInvokeResultPayload
 		_ = json.Unmarshal([]byte(rec.ResultJSON), &stored)
@@ -113,7 +119,7 @@ func reconcileStrandedActionInvocations(ctx context.Context, deps Dependencies, 
 		resultStr := string(resultJSON)
 		resolvedState := "resolved"
 		if err := deps.Commands.UpdateCommandOutcome(ctx, rec.ID, store.CommandOutcomeUpdate{
-			ResolvedAt: &nowT, State: &resolvedState, ResultJSON: &resultStr,
+			DispatchedAt: dispatchedAt, ResolvedAt: &nowT, State: &resolvedState, ResultJSON: &resultStr,
 			OutcomeState: &outcomeState, OutcomeReason: &reason,
 		}); err != nil {
 			if logger != nil {
@@ -164,8 +170,9 @@ func reconcileStrandedActionInvocations(ctx context.Context, deps Dependencies, 
 // confirmed outer result; an absent or ambiguous child (no child row, or
 // a child that itself resolved something other than confirmed) yields
 // explicit unconfirmed with a reason — never a silent guess and never an
-// overwrite of stronger evidence.
-func reconcileActionInvokeOutcome(ctx context.Context, deps Dependencies, rec store.CommandRecord) (outcomeWord, outcomeState, reason string) {
+// overwrite of stronger evidence. childDispatchedAt is the child's own sent
+// time, nil when there is no child or it was never sent.
+func reconcileActionInvokeOutcome(ctx context.Context, deps Dependencies, rec store.CommandRecord) (outcomeWord, outcomeState, reason string, childDispatchedAt *time.Time) {
 	child, err := deps.Commands.GetCommandByIdempotencyKey(ctx, actionInvokeFPPChildIdempotencyKeyPrefix+rec.ID)
 	switch {
 	case err == nil && child.State == "resolved":
@@ -173,15 +180,15 @@ func reconcileActionInvokeOutcome(ctx context.Context, deps Dependencies, rec st
 		_ = json.Unmarshal([]byte(child.ResultJSON), &childPayload)
 		if childPayload.Outcome == outcomeWordConfirmed {
 			return outcomeWordConfirmed, string(observation.StateNotCollected), fmt.Sprintf(
-				"Settled after a restart from its FPP command %s, which was confirmed: %s", child.ID, child.OutcomeReason)
+				"Settled after a restart from its FPP command %s, which was confirmed: %s", child.ID, child.OutcomeReason), child.DispatchedAt
 		}
 		return outcomeWordUnconfirmed, string(observation.StateNotCollected), fmt.Sprintf(
-			"Settled after a restart as unconfirmed: its FPP command %s ended %q, not confirmed: %s", child.ID, childPayload.Outcome, child.OutcomeReason)
+			"Settled after a restart as unconfirmed: its FPP command %s ended %q, not confirmed: %s", child.ID, childPayload.Outcome, child.OutcomeReason), child.DispatchedAt
 	case err == nil:
 		return outcomeWordUnconfirmed, string(observation.StateNotCollected), fmt.Sprintf(
-			"Settled after a restart as unconfirmed: its FPP command %s has no result yet.", child.ID)
+			"Settled after a restart as unconfirmed: its FPP command %s has no result yet.", child.ID), child.DispatchedAt
 	default:
 		return outcomeWordUnconfirmed, string(observation.StateNotCollected),
-			"Settled after a restart as unconfirmed: no FPP command is on record for it."
+			"Settled after a restart as unconfirmed: no FPP command is on record for it.", nil
 	}
 }

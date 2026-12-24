@@ -26,6 +26,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/eclipse/paho.golang/autopaho"
 	"github.com/eclipse/paho.golang/paho"
 
 	"github.com/showmeshsystems/showmesh/internal/coordinator/sendsignal"
@@ -150,6 +151,9 @@ func (b *BrokerManager) Publish(ctx context.Context, topic string, qos byte, ret
 		Payload: payload,
 	})
 	if err != nil {
+		if errors.Is(err, autopaho.ConnectionDownError) {
+			return fmt.Errorf("%w: cannot publish to %q", ErrBrokerUnavailable, topic)
+		}
 		if resp != nil && isAuthReasonCode(resp.ReasonCode) {
 			return fmt.Errorf("%w: topic %q, reason code %d: %w", ErrPublishNotAuthorized, topic, resp.ReasonCode, err)
 		}

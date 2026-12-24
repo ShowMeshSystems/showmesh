@@ -112,7 +112,7 @@ func (e *Executor) publishAndAwait(ctx context.Context, target config.ShowAction
 		return stepResult{
 			outcome:       outcomeFailed,
 			outcomeState:  mqttStateUnknownBroker,
-			outcomeReason: fmt.Sprintf("MQTT broker %q is not configured on this coordinator.", target.Broker),
+			outcomeReason: fmt.Sprintf("MQTT broker %s is not set up. Add it in Settings, MQTT brokers.", target.Broker),
 		}
 	}
 
@@ -174,7 +174,7 @@ func (e *Executor) publishAndAwait(ctx context.Context, target config.ShowAction
 		return stepResult{
 			outcome:       outcomeFailed,
 			outcomeState:  mqttStateUnknownBroker,
-			outcomeReason: fmt.Sprintf("MQTT broker %q is not registered with this coordinator.", target.Broker),
+			outcomeReason: fmt.Sprintf("MQTT broker %s is not set up. Add it in Settings, MQTT brokers.", target.Broker),
 		}
 	default:
 		return e.mqttPublishErrorResult(err, target.Broker)
@@ -195,7 +195,7 @@ func (e *Executor) mqttPublishErrorResult(err error, brokerID string) stepResult
 	return stepResult{
 		outcome:          outcomeFailed,
 		outcomeState:     mqttStateTransportError,
-		outcomeReason:    fmt.Sprintf("MQTT publish or subscription failed on broker %q.", brokerID),
+		outcomeReason:    fmt.Sprintf("MQTT broker %s did not accept the message. Check that the broker is running and reachable.", brokerID),
 		publishAttempted: attempted,
 	}
 }
