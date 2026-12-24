@@ -33,6 +33,7 @@ const stubs = vi.hoisted(() => ({
   getResolumeComposition: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
   submitMacroRun: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
   invokeAction: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
+  listIntegrationBrokers: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
 }))
 
 vi.mock('../api', async () => {
@@ -55,6 +56,7 @@ vi.mock('../api', async () => {
     getResolumeComposition: (...args: never[]) => stubs.getResolumeComposition(...args),
     submitMacroRun: (...args: never[]) => stubs.submitMacroRun(...args),
     invokeAction: (...args: never[]) => stubs.invokeAction(...args),
+    listIntegrationBrokers: (...args: never[]) => stubs.listIntegrationBrokers(...args),
   }
 })
 
@@ -198,6 +200,7 @@ function renderWorkspace(model: Partial<Model> = {}, path = '/shows/winter-ridge
 
 describe('Shows · Automation tab', () => {
   afterEach(() => {
+    stubs.listIntegrationBrokers = () => new Promise(() => {})
     cleanup()
     vi.restoreAllMocks()
   })
@@ -713,6 +716,26 @@ describe('Shows · Automation tab', () => {
       const blackoutButton = await within(aside).findByRole('button', { name: 'Blackout' })
       expect(blackoutButton).toBeDisabled()
       expect(blackoutButton).toHaveAttribute('aria-pressed', 'true')
+    })
+
+    it('keeps the Broker field when no broker is set up and none is picked', async () => {
+      stubs.listIntegrationBrokers = () => Promise.resolve({ brokers: [], editsBlocked: '' })
+      setup()
+      fireEvent.click(await screen.findByRole('button', { name: 'New action' }))
+      const aside = screen.getByRole('dialog')
+      fireEvent.click(within(aside).getByRole('button', { name: 'MQTT' }))
+      expect(await within(aside).findByText(/No MQTT broker is set up/)).toBeInTheDocument()
+      expect(within(aside).getByLabelText('Broker')).toHaveDisplayValue('Pick a broker')
+    })
+
+    it('shows the named broker as missing when no broker is set up', async () => {
+      stubs.listIntegrationBrokers = () => Promise.resolve({ brokers: [], editsBlocked: '' })
+      setupWithAction({ target: { integration: 'mqtt', broker: 'lot-a', publish: { topic: 'sign/set', payload: '', qos: 0, retain: false }, expect: { kind: 'none' } } })
+      fireEvent.click(await screen.findByRole('row', { name: 'Edit Start Preshow Playlist' }))
+      const aside = screen.getByRole('dialog')
+      expect(await within(aside).findByText(/No MQTT broker is set up/)).toBeInTheDocument()
+      expect(within(aside).getByLabelText(/^Broker/)).toHaveDisplayValue('lot-a')
+      expect(within(aside).getByText('Broker lot-a no longer exists. Pick another one.')).toBeInTheDocument()
     })
 
     it('leaves mqtt safety class unanswered and withholds the save until it is answered', async () => {

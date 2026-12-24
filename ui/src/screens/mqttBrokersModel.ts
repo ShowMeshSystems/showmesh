@@ -21,6 +21,24 @@ export function emptyDraft(): BrokerDraft {
   return { id: '', url: '', username: '', password: '', clearPassword: false, loaded: null }
 }
 
+export type BrokerCards = { brokers: IntegrationBroker[]; drafts: BrokerDraft[] }
+
+/** Replaces one broker and its card with `current`, or drops both when null. Every other card is returned untouched. */
+export function replaceBroker(cards: BrokerCards, id: string, current: IntegrationBroker | null): BrokerCards {
+  return {
+    brokers: replaceById(cards.brokers, id, current, (b) => b.builtIn),
+    drafts: replaceById(cards.drafts, id, current === null || current.builtIn ? null : draftFrom(current), () => false),
+  }
+}
+
+/** Keeps the coordinator's order: the built-in broker first, then by id. */
+function replaceById<T extends { id: string }>(items: T[], id: string, next: T | null, pinned: (item: T) => boolean): T[] {
+  if (next === null) return items.filter((item) => item.id !== id)
+  if (items.some((item) => item.id === id)) return items.map((item) => (item.id === id ? next : item))
+  const at = items.findIndex((item) => !pinned(item) && item.id > id)
+  return at === -1 ? [...items, next] : [...items.slice(0, at), next, ...items.slice(at)]
+}
+
 /** The first thing stopping the draft from saving, or null. `taken` lists ids already in use. */
 export function brokerDraftError(draft: BrokerDraft, taken: readonly string[]): string | null {
   const id = draft.id.trim()
