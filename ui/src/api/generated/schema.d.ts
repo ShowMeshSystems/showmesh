@@ -6253,7 +6253,7 @@ export interface components {
                 master: number;
             };
         };
-        /** @description `action: "launchGroupColumn"`: launches a column inside one layer group only. On a REST instance it connects the column's clip on each layer of the group and clears each layer whose slot is empty, one request per layer, then confirms from reads of those clips and layers. A layer or slot set to ignore column triggers is left alone. It is refused, with nothing sent, when the column's deck is not selected, when the group itself ignores column triggers, or when the group or the column differs in Arena from the uploaded composition. It is `failed` when Arena rejects any request, naming the layer. On an instance set to OSC control (ADR-066) it selects the column's deck, then launches the column, and is `unconfirmable` because OSC sends no reply. */
+        /** @description `action: "launchGroupColumn"`: launches a column inside one layer group only. On a REST instance it connects the column's clip on each layer of the group and clears each layer whose slot is empty, one request per layer, then confirms from reads of those clips and layers. A layer or slot set to ignore column triggers is left alone. It is refused, with nothing sent, when the column's deck is not selected, or when the group or the column differs in Arena from the uploaded composition. The group's own setting to ignore column triggers has no effect on this action. It is `failed` when Arena rejects any request, naming the layer. On an instance set to OSC control (ADR-066) it selects the column's deck, then launches the column, and is `unconfirmable` because OSC sends no reply. */
         ResolumeLaunchGroupColumnActionRequest: {
             /**
              * @description discriminator enum property added by openapi-typescript
@@ -6270,7 +6270,7 @@ export interface components {
                 deck: string;
             };
         };
-        /** @description `action: "clearGroup"`: disconnects every layer in one layer group. On a REST instance it clears each layer Arena reports in the group with its own request, then confirms from reads of those layers. It is refused when the group cannot be read, and `failed` when Arena rejects any request, naming the layer; the other layers are still sent. On an instance set to OSC control (ADR-066) it is `unconfirmable` because OSC sends no reply. */
+        /** @description `action: "clearGroup"`: disconnects every layer in one layer group. On a REST instance it sends one clear for the group, then confirms from reads of the layers Arena reports in it. If Arena does not have that route, it clears each of those layers with its own request. When the layers cannot be read first the clear is still sent and the result is `unconfirmable`. It is `failed` when Arena rejects the clear. On an instance set to OSC control (ADR-066) it is `unconfirmable` because OSC sends no reply. */
         ResolumeClearGroupActionRequest: {
             /**
              * @description discriminator enum property added by openapi-typescript

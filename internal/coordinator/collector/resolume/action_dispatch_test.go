@@ -221,6 +221,17 @@ func (a *fakeArena) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		_, _ = w.Write([]byte(layerJSON(l)))
 
+	case r.Method == http.MethodPost && strings.HasPrefix(path, "/api/v1/composition/layergroups/by-id/") && strings.HasSuffix(path, "/clear"):
+		var group struct{ Layers []struct{ ID ObjectID } }
+		_ = json.Unmarshal([]byte(a.groups[idFromTail(strings.TrimSuffix(path, "/clear"))]), &group)
+		for _, member := range group.Layers {
+			if l, ok := a.layers[member.ID]; ok {
+				l.clearPending = true
+				l.clearReadyAt = a.now.Add(l.pendingClearDelay)
+			}
+		}
+		w.WriteHeader(http.StatusNoContent)
+
 	case r.Method == http.MethodGet && strings.HasPrefix(path, "/api/v1/composition/layergroups/by-id/"):
 		body, ok := a.groups[idFromTail(path)]
 		if !ok {

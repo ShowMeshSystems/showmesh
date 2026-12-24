@@ -241,6 +241,9 @@ func getByID[T any](ctx context.Context, c *Client, path string) (T, error) {
 	return getByIDBounded[T](ctx, c, path, maxByIDResponseBytes)
 }
 
+// errResponseTooLarge marks a by-id read whose body passed its limit.
+var errResponseTooLarge = errors.New("response exceeded the limit")
+
 func getByIDBounded[T any](ctx context.Context, c *Client, path string, maxBytes int64) (T, error) {
 	var zero T
 
@@ -260,7 +263,7 @@ func getByIDBounded[T any](ctx context.Context, c *Client, path string, maxBytes
 		return zero, fmt.Errorf("resolume: reading %s response: %w", path, err)
 	}
 	if int64(len(body)) > maxBytes {
-		return zero, fmt.Errorf("resolume: %s response exceeded %d byte limit", path, maxBytes)
+		return zero, fmt.Errorf("resolume: %s: %w of %d bytes", path, errResponseTooLarge, maxBytes)
 	}
 
 	var v T

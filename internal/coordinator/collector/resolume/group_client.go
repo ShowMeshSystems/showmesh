@@ -3,6 +3,8 @@ package resolume
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"net/http"
 	"strings"
 )
 
@@ -10,8 +12,8 @@ import (
 // in full at about 63 KB each.
 const maxGroupResponseBytes = 4 << 20 // 4 MiB
 
-// triggerSetting is an "ignore column trigger" value: a boolean on a layer or
-// group, a named choice on a clip. Anything unrecognized stays unknown and
+// triggerSetting is an "ignore column trigger" value: a boolean on a layer, a
+// named choice on a clip. Anything unrecognized stays unknown and
 // never fails the decode, so the caller decides what unknown means.
 type triggerSetting struct {
 	known  bool
@@ -56,10 +58,10 @@ type launchLayer struct {
 }
 
 // liveGroup is a group's current membership. Layers is nil when Arena did not
-// report it.
+// report it. The group's own ignorecolumntrigger is left out on purpose: per the
+// 7.29 vendor text it concerns composition columns, not the group's own.
 type liveGroup struct {
-	IgnoreColumnTrigger triggerSetting `json:"ignorecolumntrigger"`
-	Layers              []struct {
+	Layers []struct {
 		ID   ObjectID         `json:"id"`
 		Name ParamStringField `json:"name"`
 	} `json:"layers"`
@@ -71,4 +73,16 @@ func (c *Client) launchLayer(ctx context.Context, id ObjectID) (launchLayer, err
 
 func (c *Client) liveGroup(ctx context.Context, id ObjectID) (liveGroup, error) {
 	return getByIDBounded[liveGroup](ctx, c, "/composition/layergroups/by-id/"+id.String(), maxGroupResponseBytes)
+}
+
+// clearLayerGroup is in Arena's 7.29 API spec. Whether 7.23.2 has the route is
+// unmeasured; see [isRouteMissing].
+func (c *Client) clearLayerGroup(ctx context.Context, id ObjectID) error {
+	return c.doWrite(ctx, http.MethodPost, "/composition/layergroups/by-id/"+id.String()+"/clear", nil)
+}
+
+// isRouteMissing reports an answer that means Arena does not have the route.
+func isRouteMissing(err error) bool {
+	var se *StatusError
+	return errors.As(err, &se) && (se.StatusCode == http.StatusNotFound || se.StatusCode == http.StatusMethodNotAllowed)
 }

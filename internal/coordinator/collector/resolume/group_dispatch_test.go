@@ -4,16 +4,21 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/showmeshsystems/showmesh/internal/coordinator/sendsignal"
 	"github.com/showmeshsystems/showmesh/pkg/resolumecomp"
 )
 
 const (
 	testGroupOne   ObjectID = 4000000000001
 	testGroupTwo   ObjectID = 4000000000002
+	testGroupEmpty ObjectID = 4000000000003
 	testLayerThree ObjectID = 3000000000003
 	testLayerFour  ObjectID = 3000000000004
 	testColumnTwo  ObjectID = 5000000000002
@@ -32,7 +37,7 @@ func groupFixture(t *testing.T, now *time.Time) (*ActionDispatcher, *fakeArena) 
 		Name:        "group fixture",
 		WrittenBy:   resolumecomp.WrittenBy{Product: "Resolume Arena", Major: 7, Minor: 23, Micro: 2, Revision: 1},
 		Decks:       []resolumecomp.Deck{{ID: deck1, Name: "Deck One"}, {ID: deck2, Name: "Deck Two"}},
-		LayerGroups: []resolumecomp.LayerGroup{{ID: testGroupOne.String()}, {ID: testGroupTwo.String(), Index: 1}},
+		LayerGroups: []resolumecomp.LayerGroup{{ID: testGroupOne.String()}, {ID: testGroupTwo.String(), Index: 1}, {ID: testGroupEmpty.String(), Index: 2}},
 		Layers: []resolumecomp.Layer{
 			{ID: testLayerOne.String(), Index: 0, Name: "One", LayerGroupIndex: g(0)},
 			{ID: testLayerTwo.String(), Index: 1, Name: "Two", LayerGroupIndex: g(0)},
@@ -69,8 +74,9 @@ func groupFixture(t *testing.T, now *time.Time) (*ActionDispatcher, *fakeArena) 
 		l.ignoreTrigger = triggerOff
 	}
 	arena.groups = map[ObjectID]string{
-		testGroupOne: groupJSON(triggerOff, testLayerOne, testLayerTwo, testLayerThree),
-		testGroupTwo: groupJSON(triggerOff, testLayerFour),
+		testGroupOne:   groupJSON(triggerOff, testLayerOne, testLayerTwo, testLayerThree),
+		testGroupTwo:   groupJSON(triggerOff, testLayerFour),
+		testGroupEmpty: groupJSON(triggerOff),
 	}
 	return newTestActionDispatcherWithComposition(t, arena, now, identifiedSnapshot(*now), comp), arena
 }
@@ -121,8 +127,9 @@ func requireWrites(t *testing.T, a *fakeArena, want ...string) {
 	}
 }
 
-func clearOf(id ObjectID) string   { return "layers/by-id/" + id.String() + "/clear" }
-func connectOf(id ObjectID) string { return "clips/by-id/" + id.String() + "/connect" }
+func clearOf(id ObjectID) string      { return "layers/by-id/" + id.String() + "/clear" }
+func clearGroupOf(id ObjectID) string { return "layergroups/by-id/" + id.String() + "/clear" }
+func connectOf(id ObjectID) string    { return "clips/by-id/" + id.String() + "/connect" }
 
 var launchGroupOne = ActionParams{GroupID: testGroupOne, ColumnID: testColumnOne}
 
@@ -244,12 +251,10 @@ func TestLaunchGroupColumnRefusalsSendNothing(t *testing.T) {
 		}, "could not tell"},
 		"layer setting missing":   {launchGroupOne, func(a *fakeArena) { a.layers[testLayerThree].ignoreTrigger = "" }, "could not tell"},
 		"layer setting valueless": {launchGroupOne, func(a *fakeArena) { a.layers[testLayerThree].ignoreTrigger = `{"id":1}` }, "could not tell"},
-		"group setting missing": {launchGroupOne, func(a *fakeArena) {
-			a.groups[testGroupOne] = strings.Replace(a.groups[testGroupOne], "ignorecolumntrigger", "other", 1)
-		}, "could not tell"},
-		"group ignores triggers": {launchGroupOne, func(a *fakeArena) {
-			a.groups[testGroupOne] = groupJSON(triggerOn, testLayerOne, testLayerTwo, testLayerThree)
-		}, "set to ignore column triggers"},
+		"group has no layers":     {ActionParams{GroupID: testGroupEmpty, ColumnID: testColumnOne}, nil, "Add layers to it in Arena"},
+		"group answer too large": {launchGroupOne, func(a *fakeArena) {
+			a.groups[testGroupOne] = `{"pad":"` + strings.Repeat("x", maxGroupResponseBytes) + `"}`
+		}, "Arena's answer for layer group 1 was too large to read, so nothing was sent."},
 		"layer added to the group": {launchGroupOne, func(a *fakeArena) {
 			a.groups[testGroupOne] = groupJSON(triggerOff, testLayerOne, testLayerTwo, testLayerThree, testLayerFour)
 		}, "Upload the composition again"},
@@ -271,6 +276,9 @@ func TestLaunchGroupColumnRefusalsSendNothing(t *testing.T) {
 			out := dispatchGroup(t, d, ActionLaunchGroupColumn, tt.params, ActionRefused)
 			if !strings.Contains(out.Reason, tt.says) {
 				t.Errorf("Reason = %q, want it to contain %q", out.Reason, tt.says)
+			}
+			if strings.Count(out.Reason, "Check ") > 1 {
+				t.Errorf("Reason = %q gives the advice twice", out.Reason)
 			}
 			if strings.Contains(out.Reason, "00000000") {
 				t.Errorf("Reason = %q shows an Arena object id", out.Reason)
@@ -321,7 +329,7 @@ func TestClearGroupClearsOnlyItsOwnLayers(t *testing.T) {
 	now := time.Now()
 	d, arena := groupFixture(t, &now)
 	dispatchGroup(t, d, ActionClearGroup, ActionParams{GroupID: testGroupOne}, ActionConfirmed)
-	requireWrites(t, arena, clearOf(testLayerOne), clearOf(testLayerTwo), clearOf(testLayerThree))
+	requireWrites(t, arena, clearGroupOf(testGroupOne))
 	if arena.layers[testLayerFour].activeClip == nil {
 		t.Error("the layer outside the group was cleared")
 	}
@@ -358,36 +366,111 @@ func TestClearGroupOutcomes(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			now := time.Now()
 			d, arena := groupFixture(t, &now)
+			withoutGroupClear(arena, http.StatusMethodNotAllowed)
 			tt.setup(arena)
 			out := dispatchGroup(t, d, ActionClearGroup, ActionParams{GroupID: testGroupOne}, tt.want)
 			if !strings.Contains(out.Reason, tt.names) {
 				t.Errorf("Reason = %q, want it to contain %q", out.Reason, tt.names)
 			}
-			requireWrites(t, arena, clearOf(testLayerOne), clearOf(testLayerTwo), clearOf(testLayerThree))
+			requireWrites(t, arena, clearGroupOf(testGroupOne), clearOf(testLayerOne), clearOf(testLayerTwo), clearOf(testLayerThree))
 		})
 	}
 }
 
-func TestClearGroupRefusesWhenItCannotTellTheLayers(t *testing.T) {
+// withoutGroupClear makes the fake an Arena that has no group clear route.
+func withoutGroupClear(a *fakeArena, status int) {
+	a.failStatus["POST /api/v1/composition/"+clearGroupOf(testGroupOne)] = status
+}
+
+func TestClearGroupWithOneRequestOutcomes(t *testing.T) {
 	for name, tt := range map[string]struct {
-		group ObjectID
-		body  string
+		setup func(*fakeArena)
+		want  ActionOutcomeState
+		says  string
 	}{
-		"unknown group":       {1, ""},
-		"group unreadable":    {testGroupOne, ""},
-		"layers not reported": {testGroupOne, `{"id":1}`},
-		"layer without an id": {testGroupOne, `{"id":1,"layers":[{"id":3000000000001},{}]}`},
-		"no layers":           {testGroupOne, `{"id":1,"layers":[]}`},
+		"never clears":     {func(a *fakeArena) { a.layers[testLayerTwo].pendingClearDelay = time.Hour }, ActionUnconfirmed, `"Two"`},
+		"rejected":         {func(a *fakeArena) { withoutGroupClear(a, 500) }, ActionFailed, "The layer group clear failed. Resolume request failed: HTTP 500. Check Arena, then retry."},
+		"layer unreadable": {func(a *fakeArena) { a.failStatus["GET /api/v1/composition/layers/by-id/"+testLayerTwo.String()] = 500 }, ActionUnconfirmable, "was sent"},
+		"group unreadable": {func(a *fakeArena) {
+			a.failStatus["GET /api/v1/composition/layergroups/by-id/"+testGroupOne.String()] = 500
+		}, ActionUnconfirmable, "was sent"},
+		"layers not reported": {func(a *fakeArena) { a.groups[testGroupOne] = `{"id":1}` }, ActionUnconfirmable, "was sent"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			now := time.Now()
 			d, arena := groupFixture(t, &now)
-			delete(arena.groups, testGroupOne)
-			if tt.body != "" {
-				arena.groups[testGroupOne] = tt.body
+			d.collector.recoverySetClip(testLayerTwo, testClipB, RecoverySourceAction, now)
+			tt.setup(arena)
+			out := dispatchGroup(t, d, ActionClearGroup, ActionParams{GroupID: testGroupOne}, tt.want)
+			if !strings.Contains(out.Reason, tt.says) {
+				t.Errorf("Reason = %q, want it to contain %q", out.Reason, tt.says)
 			}
-			dispatchGroup(t, d, ActionClearGroup, ActionParams{GroupID: tt.group}, ActionRefused)
+			requireWrites(t, arena, clearGroupOf(testGroupOne))
+			if e := findRecoveryEntry(t, d.collector.RecoveryRecord(), "Two"); e.State != RecoveryLayerUnknown {
+				t.Errorf("recovery for Two = %+v, want unknown", e)
+			}
+		})
+	}
+}
+
+// Layer Four joined the group in Arena, but the group cannot be read. Recovery
+// must not bring back the clip this clear may have taken off it.
+func TestClearGroupWithUnknownLayersDropsEveryRecoveryEntry(t *testing.T) {
+	now := time.Now()
+	d, arena := groupFixture(t, &now)
+	d.collector.recoverySetClip(testLayerFour, testClipOther, RecoverySourceAction, now)
+	arena.groups[testGroupOne] = `{"id":1}`
+	dispatchGroup(t, d, ActionClearGroup, ActionParams{GroupID: testGroupOne}, ActionUnconfirmable)
+	if e := findRecoveryEntry(t, d.collector.RecoveryRecord(), "Four"); e.State != RecoveryLayerUnknown {
+		t.Errorf("recovery for Four = %+v, want unknown", e)
+	}
+}
+
+func TestClearGroupRefusals(t *testing.T) {
+	for name, tt := range map[string]struct {
+		group ObjectID
+		says  string
+	}{
+		"unknown group": {1, "Upload the composition again"},
+		"no layers":     {testGroupEmpty, "Check that this is the right group."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			now := time.Now()
+			d, arena := groupFixture(t, &now)
+			out := dispatchGroup(t, d, ActionClearGroup, ActionParams{GroupID: tt.group}, ActionRefused)
+			if !strings.Contains(out.Reason, tt.says) {
+				t.Errorf("Reason = %q, want it to contain %q", out.Reason, tt.says)
+			}
 			requireWrites(t, arena)
+		})
+	}
+}
+
+// With no group clear route and no layer list, there is nothing to send, and
+// nothing changed, so recovery keeps what it knew.
+func TestClearGroupFailsWhenItCannotTellTheLayersToClear(t *testing.T) {
+	for name, body := range map[string]string{
+		"group unreadable":    "",
+		"layers not reported": `{"id":1}`,
+		"layer without an id": `{"id":1,"layers":[{"id":3000000000001},{}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			now := time.Now()
+			d, arena := groupFixture(t, &now)
+			d.collector.recoverySetClip(testLayerOne, testClipA, RecoverySourceAction, now)
+			withoutGroupClear(arena, http.StatusNotFound)
+			delete(arena.groups, testGroupOne)
+			if body != "" {
+				arena.groups[testGroupOne] = body
+			}
+			out := dispatchGroup(t, d, ActionClearGroup, ActionParams{GroupID: testGroupOne}, ActionFailed)
+			if !strings.Contains(out.Reason, "Clear the layers one at a time.") {
+				t.Errorf("Reason = %q, want a next step", out.Reason)
+			}
+			requireWrites(t, arena, clearGroupOf(testGroupOne))
+			if e := findRecoveryEntry(t, d.collector.RecoveryRecord(), "One"); e.State != RecoveryLayerClip {
+				t.Errorf("recovery for One = %+v, want it kept", e)
+			}
 		})
 	}
 }
@@ -398,10 +481,11 @@ func TestClearGroupFollowsTheLiveGroup(t *testing.T) {
 	const added ObjectID = 3000000000077
 	now := time.Now()
 	d, arena := groupFixture(t, &now)
+	withoutGroupClear(arena, http.StatusNotFound)
 	arena.layers[added] = &faLayer{activeClip: idPtr(testClipOld)}
 	arena.groups[testGroupOne] = groupJSON(`{"id":1}`, testLayerOne, testLayerFour, added)
 	dispatchGroup(t, d, ActionClearGroup, ActionParams{GroupID: testGroupOne}, ActionConfirmed)
-	requireWrites(t, arena, clearOf(testLayerOne), clearOf(testLayerFour), clearOf(added))
+	requireWrites(t, arena, clearGroupOf(testGroupOne), clearOf(testLayerOne), clearOf(testLayerFour), clearOf(added))
 
 	arena.layers[added].activeClip = idPtr(testClipOld)
 	arena.layers[added].pendingClearDelay = time.Hour
@@ -411,19 +495,118 @@ func TestClearGroupFollowsTheLiveGroup(t *testing.T) {
 	}
 }
 
-func TestGroupActionReadTimeoutsSayArenaDidNotAnswer(t *testing.T) {
-	for _, name := range []ActionName{ActionLaunchGroupColumn, ActionClearGroup} {
+func TestLaunchGroupColumnReadTimeoutSaysArenaDidNotAnswer(t *testing.T) {
+	now := time.Now()
+	d, arena := groupFixture(t, &now)
+	arena.perRequestDelay = MaxBaselinePhaseBudget
+	out := dispatchGroup(t, d, ActionLaunchGroupColumn, launchGroupOne, ActionRefused)
+	if want := "Resolume did not answer in time, so nothing was sent. Check that Arena is running."; out.Reason != want {
+		t.Errorf("Reason = %q, want %q", out.Reason, want)
+	}
+	requireWrites(t, arena)
+}
+
+// A group with its own columns has this setting on, so it must not matter.
+func TestLaunchGroupColumnDisregardsTheGroupsOwnIgnoreSetting(t *testing.T) {
+	for _, setting := range []string{triggerOn, `{"id":1}`, `null`} {
 		now := time.Now()
 		d, arena := groupFixture(t, &now)
-		arena.perRequestDelay = MaxBaselinePhaseBudget
-		if name == ActionClearGroup {
-			d.collector.client.requestTimeout = time.Nanosecond
-		}
-		out := dispatchGroup(t, d, name, launchGroupOne, ActionRefused)
-		if want := "Resolume did not answer in time, so nothing was sent. Check that Arena is running."; out.Reason != want {
-			t.Errorf("%s: Reason = %q, want %q", name, out.Reason, want)
-		}
-		requireWrites(t, arena)
+		arena.groups[testGroupOne] = groupJSON(setting, testLayerOne, testLayerTwo, testLayerThree)
+		dispatchGroup(t, d, ActionLaunchGroupColumn, launchGroupOne, ActionConfirmed)
+		requireWrites(t, arena, connectOf(testClipA), connectOf(testClipB), clearOf(testLayerThree))
+	}
+}
+
+// Three's empty slot in this file has a saved setting, so the upload counts it
+// as a clip while Arena reports it empty. Uploading again cannot change that.
+func TestLaunchGroupColumnWithASettingSavedOnAnEmptySlot(t *testing.T) {
+	const slotID ObjectID = 6000000000070
+	f, err := os.Open("testdata/group-empty-slot-setting.avc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	comp, err := resolumecomp.Parse(f)
+	if err != nil || len(comp.Clips) != 3 {
+		t.Fatalf("Parse = %+v, err %v, want the empty slot counted as a third clip", comp, err)
+	}
+	for name, tt := range map[string]struct {
+		slot   string
+		state  ActionOutcomeState
+		writes []string
+	}{
+		"follows column triggers": {slotJSON(slotID, "Empty", "Off"), ActionConfirmed, []string{connectOf(testClipA), connectOf(testClipB), clearOf(testLayerThree)}},
+		"ignores column triggers": {slotJSON(slotID, "Empty", "On"), ActionConfirmed, []string{connectOf(testClipA), connectOf(testClipB)}},
+		"another slot is there":   {slotJSON(77, "Empty", "Off"), ActionRefused, nil},
+		"persistent clip over it": {slotJSON(testPersistA, "Disconnected", "Off"), ActionConfirmed, []string{connectOf(testClipA), connectOf(testClipB), connectOf(testPersistA)}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			now := time.Now()
+			_, arena := groupFixture(t, &now)
+			arena.layers[testLayerThree].slots[0] = tt.slot
+			d := newTestActionDispatcherWithComposition(t, arena, &now, identifiedSnapshot(now), comp)
+			dispatchGroup(t, d, ActionLaunchGroupColumn, launchGroupOne, tt.state)
+			requireWrites(t, arena, tt.writes...)
+		})
+	}
+}
+
+// A slot that ignores column triggers is skipped even when the upload is stale.
+func TestLaunchGroupColumnSkipsAnIgnoringSlotTheUploadDoesNotKnow(t *testing.T) {
+	now := time.Now()
+	d, arena := groupFixture(t, &now)
+	arena.layers[testLayerThree].slots[0] = slotJSON(77, "Connected", "On")
+	dispatchGroup(t, d, ActionLaunchGroupColumn, launchGroupOne, ActionConfirmed)
+	requireWrites(t, arena, connectOf(testClipA), connectOf(testClipB))
+}
+
+// A cue holds its next action until this one signals that it was sent, so the
+// signal must come before the confirming reads even when nothing answered.
+func TestGroupActionSignalsSentWhenEveryRequestTimesOut(t *testing.T) {
+	for name, tt := range map[string]struct {
+		action       ActionName
+		groupMissing bool
+	}{
+		"launch":          {ActionLaunchGroupColumn, false},
+		"clear":           {ActionClearGroup, false},
+		"clear by layers": {ActionClearGroup, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			now := time.Now()
+			d, arena := groupFixture(t, &now)
+			if tt.groupMissing {
+				withoutGroupClear(arena, http.StatusNotFound)
+			}
+			var sent atomic.Bool
+			var readsBeforeSignal, readsAfterSignal, writes atomic.Int32
+			d.collector.client.http.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if r.Method == http.MethodGet {
+					if writes.Load() > 0 && !sent.Load() {
+						readsBeforeSignal.Add(1)
+					} else if sent.Load() {
+						readsAfterSignal.Add(1)
+					}
+					return http.DefaultTransport.RoundTrip(r)
+				}
+				if tt.groupMissing && strings.HasSuffix(r.URL.Path, clearGroupOf(testGroupOne)) {
+					return http.DefaultTransport.RoundTrip(r)
+				}
+				writes.Add(1)
+				<-r.Context().Done()
+				return nil, r.Context().Err()
+			})
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			d.collector.client.requestTimeout = 100 * time.Millisecond
+			out, err := d.Dispatch(sendsignal.WithHook(ctx, func() { sent.Store(true) }), tt.action, launchGroupOne)
+			if err != nil || out.State != ActionUnconfirmed || !strings.Contains(out.Reason, "did not answer in time") {
+				t.Fatalf("outcome = %+v, err %v, want unconfirmed for want of an answer", out, err)
+			}
+			if !sent.Load() || readsBeforeSignal.Load() != 0 || readsAfterSignal.Load() == 0 {
+				t.Errorf("signaled %t, reads before it %d, after it %d; want the signal before the confirming reads",
+					sent.Load(), readsBeforeSignal.Load(), readsAfterSignal.Load())
+			}
+		})
 	}
 }
 
@@ -442,6 +625,7 @@ func TestGroupActionNotFullyConfirmedDropsTheRecoveryRecord(t *testing.T) {
 			now := time.Now()
 			d, arena := groupFixture(t, &now)
 			dispatchGroup(t, d, ActionLaunchGroupColumn, launchGroupOne, ActionConfirmed)
+			withoutGroupClear(arena, http.StatusNotFound)
 			tt.spoil(arena)
 			dispatchGroup(t, d, ActionClearGroup, ActionParams{GroupID: testGroupOne}, tt.want)
 			for _, layer := range []string{"One", "Two", "Three"} {
@@ -495,6 +679,7 @@ func TestGroupActionWithATimedOutRequestStillReadsTheResult(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			now := time.Now()
 			d, arena := groupFixture(t, &now)
+			withoutGroupClear(arena, http.StatusNotFound)
 			hung := clearOf(testLayerOne)
 			want := []string{hung, clearOf(testLayerTwo), clearOf(testLayerThree)}
 			if tt.action == ActionLaunchGroupColumn {
@@ -528,6 +713,9 @@ func TestGroupActionWithATimedOutRequestStillReadsTheResult(t *testing.T) {
 			if tt.want == ActionUnconfirmed && !strings.Contains(out.Reason, `did not answer in time for layer "One"`) {
 				t.Errorf("Reason = %q, want it to name layer One", out.Reason)
 			}
+			if tt.action == ActionClearGroup {
+				want = append([]string{clearGroupOf(testGroupOne)}, want...)
+			}
 			requireWrites(t, arena, want...)
 		})
 	}
@@ -545,4 +733,31 @@ func TestClearGroupReadsALargeGroup(t *testing.T) {
 	arena.groups[testGroupOne] = strings.Replace(arena.groups[testGroupOne], `"id":1`,
 		`"pad":"`+strings.Repeat("x", 2*maxByIDResponseBytes)+`","id":1`, 1)
 	dispatchGroup(t, d, ActionClearGroup, ActionParams{GroupID: testGroupOne}, ActionConfirmed)
+}
+
+func TestGroupActionFailuresGiveTheAdviceOnce(t *testing.T) {
+	for name, tt := range map[string]struct {
+		action ActionName
+		method string
+		want   ActionOutcomeState
+	}{
+		"read":        {ActionLaunchGroupColumn, http.MethodGet, ActionRefused},
+		"launch send": {ActionLaunchGroupColumn, http.MethodPost, ActionFailed},
+		"clear send":  {ActionClearGroup, http.MethodPost, ActionFailed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			now := time.Now()
+			d, _ := groupFixture(t, &now)
+			d.collector.client.http.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if r.Method == tt.method {
+					return nil, syscall.ECONNREFUSED
+				}
+				return http.DefaultTransport.RoundTrip(r)
+			})
+			out := dispatchGroup(t, d, tt.action, launchGroupOne, tt.want)
+			if strings.Count(out.Reason, "Check ") != 1 {
+				t.Errorf("Reason = %q, want one piece of advice", out.Reason)
+			}
+		})
+	}
 }

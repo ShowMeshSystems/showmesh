@@ -160,7 +160,7 @@ func (a *e2eFakeArena) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.layerActiveClip = &id
 		w.WriteHeader(http.StatusNoContent)
 
-	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/composition/layers/by-id/"+e2eLayerID+"/clear":
+	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/composition/layergroups/by-id/6001/clear":
 		a.clipConnected = "Disconnected"
 		a.layerActiveClip = nil
 		w.WriteHeader(http.StatusNoContent)
@@ -783,7 +783,7 @@ func TestResolumeRESTAdapterSendsLayerGroupActions(t *testing.T) {
 	}{
 		{"launchGroupColumn", "4001", "POST /api/v1/composition/clips/by-id/" + e2eClipID + "/connect",
 			map[string]any{"group": 1.0, "column": "Column 1", "deck": "Deck One"}},
-		{"clearGroup", "6001", "POST /api/v1/composition/layers/by-id/" + e2eLayerID + "/clear", map[string]any{"group": 1.0}},
+		{"clearGroup", "6001", "POST /api/v1/composition/layergroups/by-id/6001/clear", map[string]any{"group": 1.0}},
 	} {
 		res, err := adapter.Dispatch(ctx, tt.action, tt.params, time.Now())
 		if err != nil || res.Outcome != api.ResolumeOutcomeConfirmed || res.ResolvedID != tt.resolvedID {

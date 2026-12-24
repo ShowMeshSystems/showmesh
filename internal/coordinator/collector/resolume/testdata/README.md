@@ -29,6 +29,9 @@ These are **hand-built, synthetic fixtures**, not raw captures.
   (only `id`, and for the deck fixture, `closed`, remain). Distinct from
   the `_null_terms` fixtures on purpose: `PresenceAbsent` and
   `PresenceNull` must be two different outcomes, not one.
+- `group-empty-slot-setting.avc`: a small composition file, invented rather
+  than captured, whose empty clip slot has a saved setting. How Arena really
+  saves a setting on an empty slot is not measured.
 - `composition_bypassed.json`, `composition_master.json`,
   `composition_name.json` — rung-1 bodies for TRACK-D-D2-SPEC.md §4's
   composition-level parameter ladder (`GET /composition/bypassed`,
