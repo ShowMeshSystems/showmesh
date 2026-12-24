@@ -50,6 +50,8 @@ that only Cues a show playlist references reach a node's catalog, and
    Cue's audio exactly like a `triggers` filename, and a `triggers` filename
    wins when both name the same file. While a night session is open the
    coordinator's activation decision is exactly what it was before this ADR.
+   Note, 2026-12-24: only nodes that advertise the `cue.testtriggers`
+   capability are sent `night.state.set`.
 6. A filename that a playlist entry of the same show already plays for a
    different Cue, or that another row maps to a different Cue, is refused at
    save. The same Cue named twice is accepted.
