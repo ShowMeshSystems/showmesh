@@ -38,6 +38,7 @@ quoted-name	problem fpp-definition-republish-failed in handleFPPDefinitionRepubl
 capital	problem fpp-start-playlist-busy in handleFPPCommand
 capital	problem interlock-shutdown-phase-requires-override in handlePutNightSession
 quoted-name	problem interlock-shutdown-phase-requires-override in handlePutNightSession
+quoted-name	problem invalid-parameter in deleteConnection
 capital	problem invalid-parameter in dispatchAudioSessionCommand
 full-stop	problem invalid-parameter in dispatchAudioSessionCommand
 joined	problem invalid-parameter in dispatchAudioSessionCommand

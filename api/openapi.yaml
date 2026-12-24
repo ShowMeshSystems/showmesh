@@ -4119,6 +4119,61 @@ paths:
           $ref: "#/components/responses/Conflict"
         "500":
           $ref: "#/components/responses/InternalError"
+  /config/resolume.instances/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+        description: The id of the saved Resolume instance.
+    delete:
+      operationId: deleteResolumeInstance
+      summary: Delete one Resolume connection
+      description: >-
+        Requires `config:write` and an explicit `{"confirm":true}` body.
+        Writes a new `resolume.instances` revision without this entry. It
+        takes effect without a restart, as the PUT does. `404` when no saved
+        Resolume instance has this id.
+
+        Refused with `409` while a show, a Resolume action or a weather
+        delay power group uses this instance; `detail` lists each one by
+        kind and name. A Resolume action names no instance and counts as a
+        use of the only one. Only current revisions count. Also refused with
+        `409` when `If-Match` is stale, and while `SHOWMESH_RESOLUME_URL` is
+        still set. Stored observations are kept.
+      parameters:
+        - $ref: "#/components/parameters/ConfigRevisionIfMatch"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConfigObjectDeleteRequest"
+      responses:
+        "200":
+          description: OK. The newly activated revision, without the deleted entry.
+          headers:
+            ShowMesh-API-Version:
+              $ref: "#/components/headers/ShowMesh-API-Version"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResolumeInstancesConfigResponse"
+        "400":
+          $ref: "#/components/responses/InvalidParameter"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/ResourceNotFound"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalError"
   /config/resolume.instances/revisions:
     get:
       operationId: getResolumeInstancesConfigRevisions
@@ -5766,6 +5821,61 @@ paths:
           $ref: "#/components/responses/ResourceNotFound"
         "405":
           $ref: "#/components/responses/MethodNotAllowed"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /config/fpp.endpoints/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+        description: The id of the saved FPP connection.
+    delete:
+      operationId: deleteFPPEndpoint
+      summary: Delete one FPP connection
+      description: >-
+        Requires `config:write` and an explicit `{"confirm":true}` body.
+        Writes a new `fpp.endpoints` revision without this entry and leaves
+        every other entry unchanged. It takes effect without a restart, as
+        the PUT does. `404` when no saved FPP has this id.
+
+        Refused with `409` while a show, an action, a night session, a
+        weather delay power group or an `fpp.mqtt` host names this FPP;
+        `detail` lists each one by kind and name. Only current revisions
+        count. Also refused with `409` when `If-Match` is stale, and while
+        `SHOWMESH_FPP_ENDPOINTS` is still set. Stored observations and the
+        FPP's pairing are kept.
+      parameters:
+        - $ref: "#/components/parameters/ConfigRevisionIfMatch"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConfigObjectDeleteRequest"
+      responses:
+        "200":
+          description: OK. The newly activated revision, without the deleted entry.
+          headers:
+            ShowMesh-API-Version:
+              $ref: "#/components/headers/ShowMesh-API-Version"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FPPEndpointsConfigResponse"
+        "400":
+          $ref: "#/components/responses/InvalidParameter"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/ResourceNotFound"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "409":
+          $ref: "#/components/responses/Conflict"
         "500":
           $ref: "#/components/responses/InternalError"
   /config/fpp.endpoints/revisions:

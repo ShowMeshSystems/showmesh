@@ -11,9 +11,11 @@ import { normalizePairingCode, pairingSentence } from './fppPairingModel'
 const stubs = vi.hoisted(() => ({
   getFPPEndpointsConfig: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
   putFPPEndpointsConfig: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
+  deleteFPPEndpoint: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
   getFPPEndpointsConfigRevisions: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
   getResolumeInstancesConfig: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
   putResolumeInstancesConfig: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
+  deleteResolumeInstance: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
   getResolumeInstancesConfigRevisions: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
   getFPPMQTTConfig: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
   putFPPMQTTConfig: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
@@ -61,9 +63,11 @@ vi.mock('../api', async () => {
     getReleaseSettingsConfig: () => new Promise(() => {}),
     getFPPEndpointsConfig: (...args: never[]) => stubs.getFPPEndpointsConfig(...args),
     putFPPEndpointsConfig: (...args: never[]) => stubs.putFPPEndpointsConfig(...args),
+    deleteFPPEndpoint: (...args: never[]) => stubs.deleteFPPEndpoint(...args),
     getFPPEndpointsConfigRevisions: (...args: never[]) => stubs.getFPPEndpointsConfigRevisions(...args),
     getResolumeInstancesConfig: (...args: never[]) => stubs.getResolumeInstancesConfig(...args),
     putResolumeInstancesConfig: (...args: never[]) => stubs.putResolumeInstancesConfig(...args),
+    deleteResolumeInstance: (...args: never[]) => stubs.deleteResolumeInstance(...args),
     getResolumeInstancesConfigRevisions: (...args: never[]) => stubs.getResolumeInstancesConfigRevisions(...args),
     getFPPMQTTConfig: (...args: never[]) => stubs.getFPPMQTTConfig(...args),
     putFPPMQTTConfig: (...args: never[]) => stubs.putFPPMQTTConfig(...args),
@@ -468,6 +472,106 @@ describe('Settings › Connections', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save connections' }))
 
     await waitFor(() => expect(putFPPMQTTConfig).toHaveBeenCalledWith(expect.objectContaining({ hosts: { 'shed-player': 'FPP-Shed' } })))
+  })
+})
+
+describe('Settings › Connections: deleting a connection', () => {
+  afterEach(() => {
+    cleanup()
+    vi.restoreAllMocks()
+  })
+
+  const barn = { id: 'barn', url: '10.20.0.14' }
+  const shed = { id: 'shed', url: '10.20.0.15' }
+  const arena = { id: 'arena', url: 'http://10.20.0.30:8080', control: 'rest' }
+  const saved = (kind: string, revision: number, payload: unknown) => ({
+    serverTime: '2026-08-30T21:00:00Z',
+    kind,
+    revision,
+    payload,
+    updatedAt: '2026-08-30T18:00:00Z',
+    createdByPrincipalId: 'p1',
+    createdByPrincipalName: 'admin',
+    source: 'api',
+    restartRequired: false,
+    restartRequiredReason: '',
+  })
+  const rowOf = (id: string) => within(screen.getByDisplayValue(id).closest('.sm-inline-row') as HTMLElement)
+  const confirmDelete = (id: string, button: string) => {
+    fireEvent.click(rowOf(id).getByRole('button', { name: 'Remove' }))
+    expect(screen.getByRole('button', { name: button })).toBeDisabled()
+    fireEvent.change(screen.getByLabelText(`Type ${id} to confirm`), { target: { value: id } })
+    fireEvent.click(screen.getByRole('button', { name: button }))
+  }
+
+  async function open() {
+    stubs.getFPPEndpointsConfig = () => Promise.resolve(saved('fpp.endpoints', 3, { endpoints: [barn, shed] }))
+    stubs.getResolumeInstancesConfig = () => Promise.resolve(saved('resolume.instances', 5, { instances: [arena] }))
+    stubs.getFPPMQTTConfig = () => notConfigured('nothing has ever been configured')
+    stubs.putFPPEndpointsConfig = vi.fn(() => new Promise(() => {}))
+    renderAt('/settings/connections')
+    await screen.findByDisplayValue('shed')
+    await screen.findByDisplayValue('arena')
+  }
+
+  it("shows the coordinator's refusal and keeps an unsaved edit on another row", async () => {
+    const refusal = 'Not deleted: FPP barn is still used by show Halloween. Change or remove each of those, then try again.'
+    stubs.deleteFPPEndpoint = () => Promise.reject(new ApiError(refusal, 409, 'https://showmesh.dev/problems/conflict'))
+    await open()
+    fireEvent.change(screen.getByDisplayValue('10.20.0.15'), { target: { value: '10.20.0.99' } })
+    confirmDelete('barn', 'Delete player')
+
+    expect(await screen.findByText(refusal)).toBeInTheDocument()
+    expect(screen.getAllByLabelText('Player id')).toHaveLength(2)
+    expect(screen.getByDisplayValue('10.20.0.99')).toBeInTheDocument()
+    expect(stubs.putFPPEndpointsConfig).not.toHaveBeenCalled()
+  })
+
+  it('deletes one saved player by id and keeps edits made before and during the delete', async () => {
+    let finish: (response: unknown) => void = () => {}
+    const remove = vi.fn(() => new Promise((resolve) => { finish = resolve }))
+    stubs.deleteFPPEndpoint = remove
+    await open()
+    fireEvent.change(screen.getByDisplayValue('shed'), { target: { value: 'shed-2' } })
+    confirmDelete('barn', 'Delete player')
+    expect(remove).toHaveBeenCalledWith('barn', 3)
+    fireEvent.change(screen.getByDisplayValue('10.20.0.15'), { target: { value: '10.20.0.99' } })
+    finish(saved('fpp.endpoints', 4, { endpoints: [shed] }))
+
+    await waitFor(() => expect(screen.queryByDisplayValue('barn')).not.toBeInTheDocument())
+    expect(screen.queryByLabelText('Type barn to confirm')).not.toBeInTheDocument()
+    stubs.getFPPEndpointsConfig = () => Promise.resolve(saved('fpp.endpoints', 4, { endpoints: [shed] }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save connections' }))
+    await waitFor(() => expect(stubs.putFPPEndpointsConfig).toHaveBeenCalledWith({ endpoints: [{ id: 'shed-2', url: '10.20.0.99' }] }))
+  })
+
+  it('leaves nothing to save after a delete with no other edits', async () => {
+    stubs.deleteFPPEndpoint = () => Promise.resolve(saved('fpp.endpoints', 4, { endpoints: [shed] }))
+    await open()
+    confirmDelete('barn', 'Delete player')
+    await waitFor(() => expect(screen.queryByDisplayValue('barn')).not.toBeInTheDocument())
+    expect(screen.getByRole('button', { name: 'Save connections' })).toBeDisabled()
+  })
+
+  it('drops an unsaved row without asking the coordinator', async () => {
+    const remove = vi.fn(() => new Promise(() => {}))
+    stubs.deleteFPPEndpoint = remove
+    await open()
+    fireEvent.click(screen.getByRole('button', { name: 'Add a player' }))
+    fireEvent.change(screen.getAllByLabelText('Player id')[2] as HTMLElement, { target: { value: 'attic' } })
+    fireEvent.click(rowOf('attic').getByRole('button', { name: 'Remove' }))
+    expect(screen.queryByDisplayValue('attic')).not.toBeInTheDocument()
+    expect(screen.getAllByLabelText('Player id')).toHaveLength(2)
+    expect(remove).not.toHaveBeenCalled()
+  })
+
+  it('deletes the saved Resolume instance by its saved id', async () => {
+    const remove = vi.fn(() => Promise.resolve(saved('resolume.instances', 6, { instances: [] })))
+    stubs.deleteResolumeInstance = remove
+    await open()
+    confirmDelete('arena', 'Delete instance')
+    await waitFor(() => expect(screen.queryByDisplayValue('arena')).not.toBeInTheDocument())
+    expect(remove).toHaveBeenCalledWith('arena', 5)
   })
 })
 

@@ -4,12 +4,14 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/url"
 	"time"
 )
 
 // This file is Track G seam G-2's showmeshctl surface (ADR-039):
 // `resolume instance list|set|remove`, over GET/PUT
-// /api/v1/config/resolume.instances and GET
+// /api/v1/config/resolume.instances, DELETE
+// /api/v1/config/resolume.instances/{id} and GET
 // /api/v1/config/resolume.instances/revisions. Deliberately its own
 // top-level subcommand tree under "resolume instance", not folded into
 // `showmeshctl config` — that command's help text, payload shapes, and
@@ -19,10 +21,8 @@ import (
 //
 // At most one instance is accepted today (validated server-side —
 // config.ValidateResolumeInstances), so "set" takes one (id, url) pair
-// rather than a file of many, and "remove" takes none: it always PUTs an
-// empty list, which is the only way to deliberately configure zero
-// instances (mirroring `config set`'s own "an absent/null endpoints key is
-// refused, an empty array is accepted" rule for its own kind).
+// rather than a file of many, and "remove" takes an optional id: without
+// one it deletes the configured instance.
 
 // resolumeInstanceConfig is one element of resolumeInstancesPayload.instances
 // (Track G seam G-2): the same (id, url) pair SHOWMESH_RESOLUME_URL/
@@ -97,7 +97,8 @@ Subcommands:
   set       write a new configuration revision naming exactly one instance
             (--id, --url, optional --osc-port and --control); at most one
             instance is supported today
-  remove    write a new configuration revision naming zero instances
+  remove    delete the configured instance; refused while a show, action or
+            weather delay power group still uses it
 
 A configuration change here takes effect without a restart: the
 Resolume collector set follows within about ten seconds. "resolume
@@ -238,70 +239,82 @@ func cmdResolumeInstanceSet(args []string, stdout, stderr io.Writer, clock func(
 }
 
 // cmdResolumeInstanceRemove implements `showmeshctl resolume instance
-// remove` (PUT /api/v1/config/resolume.instances with an empty list —
-// the only way to deliberately configure zero instances; an absent or
-// null "instances" key is refused server-side, never treated as "leave it
-// alone" or "wipe implicitly").
+// remove [id]` (DELETE /api/v1/config/resolume.instances/{id}). Without an
+// id it deletes the configured instance.
 func cmdResolumeInstanceRemove(args []string, stdout, stderr io.Writer, clock func() time.Time) int {
-	fs, g := newFlagSet("showmeshctl resolume instance remove", stderr)
+	const name = "resolume instance remove"
+	fs, g := newFlagSet("showmeshctl "+name, stderr)
 	ifMatchFlag, forceFlag := registerIfMatchFlags(fs)
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(stderr, "usage: showmeshctl resolume instance remove [flags]")
-		_, _ = fmt.Fprintln(stderr, "\nWrite a new resolume.instances configuration revision naming zero")
-		_, _ = fmt.Fprintln(stderr, "instances (requires config:write, admin only).")
+		_, _ = fmt.Fprintln(stderr, "usage: showmeshctl resolume instance remove [flags] [id]")
+		_, _ = fmt.Fprintln(stderr, "\nDelete the saved Resolume connection (requires config:write, admin")
+		_, _ = fmt.Fprintln(stderr, "only). Without an id it deletes the configured instance. Refused while")
+		_, _ = fmt.Fprintln(stderr, "a show, action or weather delay power group still uses it.")
 		_, _ = fmt.Fprintln(stderr, "\nThis takes effect without a restart: the collector set")
 		_, _ = fmt.Fprintln(stderr, "stops within about ten seconds.")
 		_, _ = fmt.Fprintln(stderr, "\nSends If-Match by default (a fresh read), refusing with a 409 if the")
 		_, _ = fmt.Fprintln(stderr, "configuration changed since it was read.")
 		fs.PrintDefaults()
 	}
-	if err := fs.Parse(args); err != nil {
+	pos, err := parseInterleaved(fs, args)
+	if err != nil {
 		return flagParseExit(err)
 	}
 	if err := validateOutput(g); err != nil {
-		return reportError(stderr, "resolume instance remove", err)
+		return reportError(stderr, name, err)
 	}
-	if extra := fs.Args(); len(extra) > 0 {
+	if len(pos) > 1 {
 		fs.Usage()
 		return exitUsage
 	}
 
 	c, err := newRequestClient(g)
 	if err != nil {
-		return reportError(stderr, "resolume instance remove", err)
+		return reportError(stderr, name, err)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), g.timeout)
 	defer cancel()
 
-	const apiPath = "/api/v1/config/resolume.instances"
-	ifMatchRevision, ifMatchSet := ifMatchFlag()
-	ifMatch, err := resolveIfMatch(forceFlag(), ifMatchRevision, ifMatchSet, 0, func() (int64, error) {
-		var r resolumeInstancesConfigResponse
-		if err := c.getJSON(ctx, apiPath, nil, &r); err != nil {
-			return 0, err
+	var current resolumeInstancesConfigResponse
+	if err := c.getJSON(ctx, "/api/v1/config/resolume.instances", nil, &current); err != nil {
+		return reportError(stderr, name, err)
+	}
+	var id string
+	switch {
+	case len(pos) == 1:
+		id = pos[0]
+	case len(current.Payload.Instances) == 0:
+		if g.output == outputJSON {
+			if err := printJSON(stdout, current); err != nil {
+				return reportError(stderr, name, err)
+			}
 		}
-		return r.Revision, nil
-	})
+		_, _ = fmt.Fprintln(stderr, "No Resolume instance is configured. Nothing was removed.")
+		return exitOK
+	default:
+		id = current.Payload.Instances[0].ID
+	}
+	ifMatchRevision, ifMatchSet := ifMatchFlag()
+	ifMatch, err := resolveIfMatch(forceFlag(), ifMatchRevision, ifMatchSet, current.Revision, nil)
 	if err != nil {
-		return reportError(stderr, "resolume instance remove", err)
+		return reportError(stderr, name, err)
 	}
 
-	payload := resolumeInstancesPayload{Instances: []resolumeInstanceConfig{}}
 	var resp resolumeInstancesConfigResponse
-	if err := c.putJSON(ctx, apiPath, ifMatch, payload, &resp); err != nil {
-		return reportError(stderr, "resolume instance remove", err)
+	if err := c.deleteJSONIfMatch(ctx, "/api/v1/config/resolume.instances/"+url.PathEscape(id), ifMatch, configObjectDeleteRequest{Confirm: true}, &resp); err != nil {
+		return reportError(stderr, name, err)
 	}
 
 	printClockSkew(stderr, resp.ServerTime, clock())
 
 	if g.output == outputJSON {
 		if err := printJSON(stdout, resp); err != nil {
-			return reportError(stderr, "resolume instance remove", err)
+			return reportError(stderr, name, err)
 		}
 		return exitOK
 	}
 	printResolumeInstancesConfig(stdout, resp)
-	_, _ = fmt.Fprintf(stderr, "\nshowmeshctl resolume instance remove: revision %d is now active. %s\n", resp.Revision, resp.RestartRequiredReason)
+	_, _ = fmt.Fprintf(stderr, "\nshowmeshctl resolume instance remove: %s was removed. %s\n", id, resp.RestartRequiredReason)
 	return exitOK
 }

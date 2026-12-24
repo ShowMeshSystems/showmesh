@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import {
   ApiError,
+  deleteFPPEndpoint,
+  deleteResolumeInstance,
   getFPPEndpointsConfig,
   getFPPEndpointsConfigRevisions,
   getFPPMQTTConfig,
@@ -20,9 +22,11 @@ import {
   type ConfigResolumeInstance,
   type Evidence,
   type FPPBrightnessExcludedRangesResponse,
+  type FPPEndpointsConfigResponse,
   type FPPPairingStateResponse,
+  type ResolumeInstancesConfigResponse,
 } from '../api'
-import { AbsenceLabel, Button, ButtonRow, Choice, DefinitionStrip, Drawer, Field, Input, NotWired, NotWiredBanner, RevisionHistory, RuledStrip, Section, Select, StatusPair } from '../kit'
+import { AbsenceLabel, Button, ButtonRow, Choice, DefinitionStrip, DeletePanel, Drawer, Field, Input, NotWired, NotWiredBanner, RevisionHistory, RuledStrip, Section, Select, StatusPair } from '../kit'
 import { useModelContext } from '../app/ModelContext'
 import { describeApiError, evaluateScope } from '../domain/session'
 import { formatClock } from '../domain/time'
@@ -33,9 +37,14 @@ import { fppHealthFor, resolumeHealthFor, hostRowsToMap, hostsMapToRows, HEALTH_
 import { SettingsReleaseCheck } from './SystemVersions'
 import { brightnessReadout, CHANNEL_RANGES_FORM_ERROR, formatChannelRanges, normalizePairingCode, pairingSentence, parseChannelRanges, type SignalFact } from './fppPairingModel'
 
-type Load<R> = { kind: 'loading' } | { kind: 'loaded'; response: R } | { kind: 'notConfigured'; detail: string } | { kind: 'failed'; reason: string }
+type Load<R> = { kind: 'loading' } | { kind: 'loaded'; response: R; removedIndex?: number } | { kind: 'notConfigured'; detail: string } | { kind: 'failed'; reason: string }
 
 function useConfigLoad<R>(fetcher: () => Promise<R>, attempt: number): Load<R> {
+  return useReplaceableConfigLoad(fetcher, attempt)[0]
+}
+
+/** useConfigLoad plus a way to put a delete's own response in place of what was read. The row at removedIndex is the one deleted. */
+function useReplaceableConfigLoad<R>(fetcher: () => Promise<R>, attempt: number): [Load<R>, (response: R, removedIndex: number) => void] {
   const [state, setState] = useState<Load<R>>({ kind: 'loading' })
   useEffect(() => {
     let cancelled = false
@@ -57,8 +66,11 @@ function useConfigLoad<R>(fetcher: () => Promise<R>, attempt: number): Load<R> {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [attempt])
-  return state
+  return [state, (response, removedIndex) => setState({ kind: 'loaded', response, removedIndex })]
 }
+
+/** An open or running delete of one saved connection, by its saved id. */
+type Removal = { kind: 'fpp' | 'resolume'; id: string; deleting: boolean; error: string | null }
 
 type RowOutcome = { savedAt: number } | { stale: StaleWrite } | { error: string } | null
 
@@ -73,8 +85,8 @@ export function SettingsConnections() {
   const reloadAll = () => setAttempt((n) => n + 1)
   const [detailInstanceId, setDetailInstanceId] = useState<string | null>(null)
 
-  const fppLoad = useConfigLoad(getFPPEndpointsConfig, attempt)
-  const resolumeLoad = useConfigLoad(getResolumeInstancesConfig, attempt)
+  const [fppLoad, replaceFppLoad] = useReplaceableConfigLoad<FPPEndpointsConfigResponse>(getFPPEndpointsConfig, attempt)
+  const [resolumeLoad, replaceResolumeLoad] = useReplaceableConfigLoad<ResolumeInstancesConfigResponse>(getResolumeInstancesConfig, attempt)
   const mqttLoad = useConfigLoad(getFPPMQTTConfig, attempt)
 
   const [endpoints, setEndpoints] = useState<ConfigFPPEndpoint[]>([])
@@ -92,25 +104,43 @@ export function SettingsConnections() {
   const [resolumeOutcome, setResolumeOutcome] = useState<RowOutcome>(null)
   const [mqttOutcome, setMqttOutcome] = useState<RowOutcome>(null)
   const [saving, setSaving] = useState(false)
+  const [removal, setRemoval] = useState<Removal | null>(null)
+  const [removals, setRemovals] = useState(0)
 
   useEffect(() => {
     if (fppLoad.kind === 'loaded') {
+      if (fppLoad.removedIndex !== undefined) {
+        const rows = endpoints.filter((_, i) => i !== fppLoad.removedIndex)
+        setEndpoints(rows)
+        setEndpointsDirty(JSON.stringify(rows) !== JSON.stringify(fppLoad.response.payload.endpoints))
+        return
+      }
       setEndpoints(fppLoad.response.payload.endpoints)
       setEndpointsDirty(false)
     } else if (fppLoad.kind === 'notConfigured') {
       setEndpoints([])
       setEndpointsDirty(false)
     }
+    // Reads the rows as they are when a delete finishes; editing them must not rerun this.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fppLoad])
 
   useEffect(() => {
     if (resolumeLoad.kind === 'loaded') {
+      if (resolumeLoad.removedIndex !== undefined) {
+        const rows = instances.filter((_, i) => i !== resolumeLoad.removedIndex)
+        setInstances(rows)
+        setInstancesDirty(JSON.stringify(rows) !== JSON.stringify(resolumeLoad.response.payload.instances))
+        return
+      }
       setInstances(resolumeLoad.response.payload.instances)
       setInstancesDirty(false)
     } else if (resolumeLoad.kind === 'notConfigured') {
       setInstances([])
       setInstancesDirty(false)
     }
+    // Reads the rows as they are when a delete finishes; editing them must not rerun this.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [resolumeLoad])
 
   useEffect(() => {
@@ -132,6 +162,29 @@ export function SettingsConnections() {
   }, [mqttLoad])
 
   const anyDirty = endpointsDirty || instancesDirty || mqttDirty
+
+  // Saved rows keep the saved list's order and new rows follow them, so a saved row's index is its index in the saved list.
+  const removeConnection = async ({ kind, id }: Removal) => {
+    setRemoval({ kind, id, deleting: true, error: null })
+    try {
+      if (kind === 'fpp' && fppLoad.kind === 'loaded') {
+        const index = fppLoad.response.payload.endpoints.findIndex((row) => row.id === id)
+        replaceFppLoad(await deleteFPPEndpoint(id, fppLoad.response.revision), index)
+        setFppOutcome(null)
+      } else if (kind === 'resolume' && resolumeLoad.kind === 'loaded') {
+        const index = resolumeLoad.response.payload.instances.findIndex((row) => row.id === id)
+        replaceResolumeLoad(await deleteResolumeInstance(id, resolumeLoad.response.revision), index)
+        setResolumeOutcome(null)
+      }
+      setRemoval(null)
+      setRemovals((n) => n + 1)
+    } catch (err: unknown) {
+      setRemoval({ kind, id, deleting: false, error: describeApiError(err) })
+    }
+  }
+  const deleting = removal?.deleting === true
+  const removalOpen = (kind: Removal['kind'], id: string | undefined) => removal !== null && removal.kind === kind && removal.id === id
+  const toggleRemoval = (kind: Removal['kind'], id: string) => setRemoval(removalOpen(kind, id) ? null : { kind, id, deleting: false, error: null })
 
   const saveConnections = async () => {
     setSaving(true)
@@ -341,12 +394,17 @@ export function SettingsConnections() {
                       </Button>
                       <Button
                         variant="quiet"
+                        disabled={saving || deleting}
                         onClick={() => {
+                          if (loadedRow !== undefined) {
+                            toggleRemoval('fpp', loadedRow.id)
+                            return
+                          }
                           setEndpoints(endpoints.filter((_, i) => i !== index))
                           setEndpointsDirty(true)
                         }}
                       >
-                        Remove
+                        {removalOpen('fpp', loadedRow?.id) ? 'Cancel' : 'Remove'}
                       </Button>
                       {rowDirty && <StatusPair tone="warn" label="Unsaved" />}
                     </div>
@@ -358,6 +416,22 @@ export function SettingsConnections() {
                       </p>
                     ) : (
                       <p className="sm-small sm-faint">No polling result reported.</p>
+                    )}
+                    {removal !== null && removalOpen('fpp', loadedRow?.id) && (
+                      <DeletePanel
+                        key={removal.id}
+                        title="Delete this FPP player"
+                        confirmValue={removal.id}
+                        confirmNoun="the connection's saved id"
+                        actionLabel="Delete player"
+                        deleting={removal.deleting}
+                        error={removal.error}
+                        allowed={gate.allowed && !saving}
+                        disallowedReason={gate.allowed ? 'Wait for the save to finish.' : gate.reason}
+                        onDelete={() => void removeConnection(removal)}
+                      >
+                        <p className="sm-small sm-muted">Deletes the saved connection now. The player's stored history and pairing are kept, and unsaved changes to other rows stay.</p>
+                      </DeletePanel>
                     )}
                   </div>
                 )
@@ -459,12 +533,17 @@ export function SettingsConnections() {
                       </NotWired>
                       <Button
                         variant="quiet"
+                        disabled={saving || deleting}
                         onClick={() => {
+                          if (loadedRow !== undefined) {
+                            toggleRemoval('resolume', loadedRow.id)
+                            return
+                          }
                           setInstances(instances.filter((_, i) => i !== index))
                           setInstancesDirty(true)
                         }}
                       >
-                        Remove
+                        {removalOpen('resolume', loadedRow?.id) ? 'Cancel' : 'Remove'}
                       </Button>
                       {rowDirty && <StatusPair tone="warn" label="Unsaved" />}
                     </div>
@@ -483,6 +562,22 @@ export function SettingsConnections() {
                       </p>
                     ) : (
                       <p className="sm-small sm-faint">No polling result reported.</p>
+                    )}
+                    {removal !== null && removalOpen('resolume', loadedRow?.id) && (
+                      <DeletePanel
+                        key={removal.id}
+                        title="Delete this Resolume instance"
+                        confirmValue={removal.id}
+                        confirmNoun="the connection's saved id"
+                        actionLabel="Delete instance"
+                        deleting={removal.deleting}
+                        error={removal.error}
+                        allowed={gate.allowed && !saving}
+                        disallowedReason={gate.allowed ? 'Wait for the save to finish.' : gate.reason}
+                        onDelete={() => void removeConnection(removal)}
+                      >
+                        <p className="sm-small sm-muted">Deletes the saved connection now. Its stored history is kept, and unsaved changes to other rows stay.</p>
+                      </DeletePanel>
                     )}
                   </div>
                 )
@@ -633,19 +728,19 @@ export function SettingsConnections() {
         <Button
           variant="primary"
           onClick={saveConnections}
-          disabled={!anyDirty || saving || !gate.allowed}
+          disabled={!anyDirty || saving || deleting || !gate.allowed}
           title={gate.allowed ? undefined : gate.reason}
         >
           {saving ? 'Saving…' : 'Save connections'}
         </Button>
-        <Button variant="quiet" onClick={discard} disabled={!anyDirty || saving}>
+        <Button variant="quiet" onClick={discard} disabled={!anyDirty || saving || deleting}>
           Discard changes
         </Button>
         <div className="sm-push-end">
           <p className="sm-small sm-faint">FPP players</p>
-          <RevisionHistory id="st-fpp-rev" fetch={getFPPEndpointsConfigRevisions} reloadKey={attempt} />
+          <RevisionHistory id="st-fpp-rev" fetch={getFPPEndpointsConfigRevisions} reloadKey={attempt + removals} />
           <p className="sm-small sm-faint">Resolume</p>
-          <RevisionHistory id="st-res-rev" fetch={getResolumeInstancesConfigRevisions} reloadKey={attempt} />
+          <RevisionHistory id="st-res-rev" fetch={getResolumeInstancesConfigRevisions} reloadKey={attempt + removals} />
           <p className="sm-small sm-faint">Event feed</p>
           <RevisionHistory id="st-mqtt-rev" fetch={getFPPMQTTConfigRevisions} reloadKey={attempt} />
         </div>
