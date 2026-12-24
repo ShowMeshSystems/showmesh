@@ -303,3 +303,25 @@ func TestRemoveDropsOneLoginAndUndoRestoresIt(t *testing.T) {
 		t.Error("Remove of a fixed role succeeded")
 	}
 }
+
+func TestFailedRemoveSaysWhetherTheLoginIsGone(t *testing.T) {
+	old := []byte("render-01:$7$101$c$d\n")
+	cause, restore := errors.New("write failed"), errors.New("restore failed")
+	for _, tc := range []struct {
+		name, passwdNow string
+		restore         error
+		notRestored     bool
+	}{
+		{"restored", "", nil, false},
+		{"restore failed, login gone", "", restore, true},
+		{"restore failed, login still there", string(old), restore, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files := NewBrokerFiles(brokerDir(t, tc.passwdNow, true))
+			err := files.failedRemove("render-01", old, cause, tc.restore)
+			if !errors.Is(err, cause) || errors.Is(err, ErrBrokerLoginNotRestored) != tc.notRestored {
+				t.Fatalf("err = %v, want not-restored %v", err, tc.notRestored)
+			}
+		})
+	}
+}
