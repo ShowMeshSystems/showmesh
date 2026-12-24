@@ -1003,6 +1003,7 @@ func (b *branch) doTeardown(ctx context.Context) error {
 	stateCtx, cancel := context.WithTimeout(ctx, teardownTimeout)
 	defer cancel()
 	b.detachFromPipelineState()
+	b.freeStreamingThreads()
 	if err := b.setElementsState(stateCtx, gst.StateNull); err != nil {
 		slog.Warn("gstengine: branch teardown did not reach NULL in time; leaving its elements in the pipeline rather than removing them concurrently with the abandoned state change", "branch", b.id, "error", err)
 		b.engine.markTeardownDeferred()

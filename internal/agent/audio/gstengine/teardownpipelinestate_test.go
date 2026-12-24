@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -124,6 +125,7 @@ func TestReleasingABranchLeavesAPlayingSiblingsSamplesUnbroken(t *testing.T) {
 		if _, err := e.Seek(ctx, h, time.Second); err != nil {
 			t.Fatalf("Seek %s: %v", h, err)
 		}
+		waitForPosition(t, e, string(h), 1200*time.Millisecond, 5*time.Second)
 		if err := e.Release(ctx, h); err != nil {
 			t.Fatalf("Release %s: %v", h, err)
 		}
@@ -148,4 +150,44 @@ func TestReleasingABranchLeavesAPlayingSiblingsSamplesUnbroken(t *testing.T) {
 		t.Fatalf("the captured tone peaks at %.0f, want it audible", peak)
 	}
 	t.Logf("checked %d consecutive samples", len(mix)-from-2)
+}
+
+// TestReleaseReturnsPromptlyWhileTheMixersAreStalled proves a release does
+// not wait for the mix to move: with every mixer output parked, a branch's
+// streaming threads are parked behind it and only teardown can free them.
+func TestReleaseReturnsPromptlyWhileTheMixersAreStalled(t *testing.T) {
+	e := newTestEngine(t)
+	ctx, cancel := context.WithTimeout(context.Background(), engineOpTimeout)
+	defer cancel()
+	loadPlaying(t, e, ctx, "stalled1", "stalled2")
+
+	parked := make(chan struct{}, len(e.channelMixers))
+	for _, mixer := range e.channelMixers {
+		src := mixer.GetStaticPad("src")
+		var once sync.Once
+		id := src.AddProbe(gst.PadProbeTypeBlockDownstream, func(gst.Pad, *gst.PadProbeInfo) gst.PadProbeReturn {
+			once.Do(func() { parked <- struct{}{} })
+			return gst.PadProbeOK
+		})
+		defer src.RemoveProbe(id)
+	}
+	for range e.channelMixers {
+		select {
+		case <-parked:
+		case <-time.After(5 * time.Second):
+			t.Fatal("a mixer never parked; the stall this test needs did not happen")
+		}
+	}
+	// Longer than a branch's queue and its mixer pads can absorb.
+	time.Sleep(5 * queueMaxSizeTime)
+
+	for _, h := range []agentaudio.EngineHandle{"stalled1", "stalled2"} {
+		relCtx, relCancel := context.WithTimeout(ctx, 3*time.Second)
+		began := time.Now()
+		err := e.Release(relCtx, h)
+		relCancel()
+		if took := time.Since(began); err != nil || took > time.Second {
+			t.Fatalf("Release %s took %s with error %v, want it done within 1s of a stalled mix", h, took, err)
+		}
+	}
 }

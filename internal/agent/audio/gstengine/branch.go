@@ -511,6 +511,13 @@ func (b *branch) setElementsLocked(locked bool) {
 	}
 }
 
+// freeStreamingThreads wakes any thread parked in queue or in a mixer pad
+// behind it. The walk to NULL reaches decodebin before queue, so it would
+// otherwise wait for a thread that only the mix moving could free.
+func (b *branch) freeStreamingThreads() {
+	b.queue.GetStaticPad("src").PushEvent(gst.NewEventFlushStart())
+}
+
 // stateChangeOrder is the order to walk els in for a transition to
 // state: downstream first on the way up, source first on the way down,
 // the same direction a GstBin uses for its own children. Bringing the
