@@ -110,12 +110,15 @@ func nightAppliedEventRecord(now time.Time, cmd, sessionID, outcome string) stor
 	})
 }
 
-// appendNightAppliedTx records the applied event in the command's own transaction.
-// A failure is logged and never fails the command.
-func (h *handlers) appendNightAppliedTx(ctx context.Context, tx *store.Tx, now time.Time, cmd string, out nightCommandOutcome) {
+// appendNightAppliedTx records the applied event in the command's own transaction and
+// reports whether it was written. A failure can roll the whole transaction back, so
+// the caller must still apply the command when the commit then fails.
+func (h *handlers) appendNightAppliedTx(ctx context.Context, tx *store.Tx, now time.Time, cmd string, out nightCommandOutcome) bool {
 	if _, err := tx.AppendEvent(ctx, nightAppliedEventRecord(now, cmd, out.result.ID, out.outcome)); err != nil {
 		h.logWarn("night events: failed to append applied event", "command", cmd, "error", err)
+		return false
 	}
+	return true
 }
 
 // nightReadinessEventRecord is the event for a readiness run; failed names the checks that did not pass.

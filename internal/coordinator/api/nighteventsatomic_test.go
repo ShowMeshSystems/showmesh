@@ -155,7 +155,9 @@ func (r *nightEventRig) sessionState(t *testing.T) string {
 	return cur.State
 }
 
-func (r *nightEventRig) failAppliedEvents(t *testing.T) {
+// failAppliedEvents makes every applied event write fail. raise is ABORT to undo only
+// that statement, or ROLLBACK to undo the whole transaction as a full disk can.
+func (r *nightEventRig) failAppliedEvents(t *testing.T, raise string) {
 	t.Helper()
 	raw, err := sql.Open("sqlite", "file:"+filepath.Join(r.storeDir, "showmesh.db"))
 	if err != nil {
@@ -165,7 +167,7 @@ func (r *nightEventRig) failAppliedEvents(t *testing.T) {
 	if _, err := raw.ExecContext(context.Background(), `
 		CREATE TRIGGER fail_applied BEFORE INSERT ON events
 		WHEN NEW.category = 'night.command.applied'
-		BEGIN SELECT RAISE(ABORT, 'injected event failure'); END;
+		BEGIN SELECT RAISE(`+raise+`, 'injected event failure'); END;
 	`); err != nil {
 		t.Fatalf("install event failure trigger: %v", err)
 	}
@@ -251,7 +253,7 @@ func TestNightEvents_AuditFailureStillLeavesOneAppliedEvent(t *testing.T) {
 func TestNightEvents_FailedEventWriteNeverFailsTheCommand(t *testing.T) {
 	for _, auditFails := range []bool{false, true} {
 		rig := newNightEventRig(t, nil)
-		rig.failAppliedEvents(t)
+		rig.failAppliedEvents(t, "ABORT")
 		if auditFails {
 			installFailAuditTrigger(t, rig.storeDir)
 		}
@@ -266,6 +268,51 @@ func TestNightEvents_FailedEventWriteNeverFailsTheCommand(t *testing.T) {
 		if got := len(nightEventsByCategory(t, rig.st, eventCategoryNightCommandApplied)); got != 0 {
 			t.Fatalf("applied events = %d, so the event write did not fail", got)
 		}
+	}
+}
+
+func TestNightEvents_EventFailureThatRollsBackNeverFailsAStopCommand(t *testing.T) {
+	for command, state := range map[string]string{
+		nightCommandEndSession:            nightStateStopped,
+		nightCommandPowerDownPresentation: nightStateFadingOut,
+		nightCommandFadeOutNight:          nightStateFadingOut,
+	} {
+		t.Run(command, func(t *testing.T) {
+			healthy := newNightEventRig(t, nil)
+			mustNightCommand(t, healthy.api, healthy.token, nightCommandPrepareSite)
+			mustNightCommand(t, healthy.api, healthy.token, command)
+			if got := healthy.sessionState(t); got != state {
+				t.Fatalf("state with a working event history = %q, want %q", got, state)
+			}
+
+			rig := newNightEventRig(t, nil)
+			mustNightCommand(t, rig.api, rig.token, nightCommandPrepareSite)
+			rig.failAppliedEvents(t, "ROLLBACK")
+
+			out := mustNightCommand(t, rig.api, rig.token, command)
+			if out.Command.Outcome != nightOutcomeApplied || out.Command.AttributionDegraded {
+				t.Fatalf("command = %+v, want applied with its audit entry", out.Command)
+			}
+			if got := rig.sessionState(t); got != state {
+				t.Fatalf("state = %q, want %q", got, state)
+			}
+			if got := len(rig.appliedFor(t, command)); got != 0 {
+				t.Fatalf("applied events = %d, so the event write did not fail", got)
+			}
+		})
+	}
+}
+
+func TestNightEvents_EventFailureThatRollsBackNeverFailsAGatedCommand(t *testing.T) {
+	rig := newNightEventRig(t, nil)
+	rig.failAppliedEvents(t, "ROLLBACK")
+
+	out := mustNightCommand(t, rig.api, rig.token, nightCommandPrepareSite)
+	if out.Command.Outcome != nightOutcomeApplied || !out.Command.AttributionDegraded {
+		t.Fatalf("command = %+v, want applied through the audit failure path", out.Command)
+	}
+	if got := rig.sessionState(t); got != nightStatePreparing {
+		t.Fatalf("state = %q, want %q", got, nightStatePreparing)
 	}
 }
 

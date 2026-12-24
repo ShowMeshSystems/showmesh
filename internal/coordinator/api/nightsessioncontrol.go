@@ -492,6 +492,7 @@ func (h *handlers) nightRunExempt(ctx context.Context, now time.Time, cmd string
 ) (nightCommandOutcome, *v1.Problem, error) {
 	var out nightCommandOutcome
 	var problem *v1.Problem
+	eventFailed := false
 	txErr := h.deps.NightSessions.InTx(ctx, func(ctx context.Context, tx *store.Tx) error {
 		current, hasCurrent, err := tx.GetCurrentNightSession(ctx)
 		if err != nil {
@@ -538,10 +539,14 @@ func (h *handlers) nightRunExempt(ctx context.Context, now time.Time, cmd string
 			}
 		}
 		if applied {
-			h.appendNightAppliedTx(ctx, tx, now, cmd, out)
+			eventFailed = !h.appendNightAppliedTx(ctx, tx, now, cmd, out)
 		}
 		return nil
 	})
+	if eventFailed && errors.Is(txErr, store.ErrCommitFailed) {
+		// The failed event took the command's own writes with it. Run once more without it.
+		return h.nightRunExempt(ctx, now, cmd, issuer, attributionDegraded, nightOmitApplied, decide)
+	}
 	if txErr != nil {
 		return nightCommandOutcome{}, nil, txErr
 	}
