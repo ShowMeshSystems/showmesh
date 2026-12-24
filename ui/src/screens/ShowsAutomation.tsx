@@ -1430,11 +1430,8 @@ function BrokerField({ value, brokers, onChange }: { value: string; brokers: Bro
       </Field>
     )
   }
-  if (brokers.brokers.length === 0) {
-    return <RuledStrip absence="empty" label="No MQTT brokers" fact="No MQTT broker is set up. Add one in Settings, MQTT brokers." />
-  }
   const missing = value !== '' && !brokers.brokers.some((b) => b.id === value)
-  return (
+  const field = (
     <Field label="Broker" help={missing ? `Broker ${value} no longer exists. Pick another one.` : undefined}>
       {(props) => (
         <Select {...props} className="sm-data" value={value} onChange={(e) => onChange(e.target.value)}>
@@ -1448,6 +1445,12 @@ function BrokerField({ value, brokers, onChange }: { value: string; brokers: Bro
         </Select>
       )}
     </Field>
+  )
+  return (
+    <>
+      {field}
+      {brokers.brokers.length === 0 && <RuledStrip absence="empty" label="No MQTT brokers" fact="No MQTT broker is set up. Add one in Settings, MQTT brokers." />}
+    </>
   )
 }
 

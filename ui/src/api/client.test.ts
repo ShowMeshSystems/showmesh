@@ -15,6 +15,7 @@ import {
   MIN_FPP_COMMAND_CLIENT_TIMEOUT_MS,
   MIN_RENDER_COMMAND_CLIENT_TIMEOUT_MS,
   NIGHT_PREPARE_SITE_STOP_REQUEST_TIMEOUT_MS,
+  NIGHT_READINESS_REQUEST_TIMEOUT_MS,
   MIN_RESOLUME_ACTION_CLIENT_TIMEOUT_MS,
   MIN_RESOLUME_RECOVERY_RESTORE_SERVER_BOUND_MS,
   RENDER_COMMAND_REQUEST_TIMEOUT_MS,
@@ -302,6 +303,12 @@ describe('ApiClient error dispatch (ADR-024)', () => {
 describe('NIGHT_PREPARE_SITE_STOP_REQUEST_TIMEOUT_MS', () => {
   it('outlasts the FPP confirmation deadline by more than the default budget does', () => {
     expect(NIGHT_PREPARE_SITE_STOP_REQUEST_TIMEOUT_MS).toBeGreaterThanOrEqual(MIN_FPP_COMMAND_CLIENT_TIMEOUT_MS + 30_000)
+  })
+})
+
+describe('NIGHT_READINESS_REQUEST_TIMEOUT_MS', () => {
+  it('outlasts the coordinator night command write deadline', () => {
+    expect(NIGHT_READINESS_REQUEST_TIMEOUT_MS).toBeGreaterThan(215_000)
   })
 })
 

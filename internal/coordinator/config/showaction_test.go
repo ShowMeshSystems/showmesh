@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 )
@@ -1126,12 +1127,33 @@ func TestDecodeShowActionPayloadShowMustExist(t *testing.T) {
 // not refused — only silent mangling was the defect).
 func TestDecodeRequiredIntPreservesValuesOutsideFloat64ExactRange(t *testing.T) {
 	top := map[string]json.RawMessage{"n": json.RawMessage("9007199254740993")}
-	v, verr := decodeRequiredInt(top, "n", "n")
+	v, verr := decodeRequiredInt64(top, "n", "n")
 	if verr != nil {
 		t.Fatalf("unexpected error: %+v", verr)
 	}
 	if v != 9007199254740993 {
 		t.Fatalf("v = %d, want 9007199254740993 (the exact literal, not the float64-mangled 9007199254740992)", v)
+	}
+}
+
+func TestDecodeRequiredInt64Limits(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want int64
+		ok   bool
+	}{
+		{"-9223372036854775808", math.MinInt64, true},
+		{"9223372036854775807", math.MaxInt64, true},
+		{"-9223372036854775809", 0, false},
+		{"9223372036854775808", 0, false},
+	} {
+		v, verr := decodeRequiredInt64(map[string]json.RawMessage{"n": json.RawMessage(tc.raw)}, "n", "n")
+		if tc.ok && (verr != nil || v != tc.want) {
+			t.Errorf("%s: got %d, %+v, want %d", tc.raw, v, verr, tc.want)
+		}
+		if !tc.ok && (verr == nil || verr.Code != ValidationCodeFieldInvalid || verr.Detail != "n must be a whole number") {
+			t.Errorf("%s: got %d, %+v, want field-invalid", tc.raw, v, verr)
+		}
 	}
 }
 

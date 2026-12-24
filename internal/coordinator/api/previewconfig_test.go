@@ -615,3 +615,55 @@ func TestPreviewNDISourceRefusesBadWrites(t *testing.T) {
 		t.Fatalf("a refused write created the source: GET status = %d", resp.StatusCode)
 	}
 }
+
+// checkIfMatchOnRemovedPreview proves a version-matched write to a deleted or
+// never-created object answers with the conflict even when its fields are bad.
+func checkIfMatchOnRemovedPreview(t *testing.T, kind, createBody, badBody string) {
+	t.Helper()
+	api, _, admin, _ := previewTestAPI(t, nil)
+	path := "/api/v1/config/" + kind + "/one"
+	put := func(target string, headers map[string]string) (*http.Response, []byte) {
+		h := bearer(admin)
+		for k, v := range headers {
+			h[k] = v
+		}
+		return doRawRequest(t, api.Handler, newJSONRequest(t, http.MethodPut, target, badBody, h))
+	}
+	ifMatch := map[string]string{"If-Match": `"1"`}
+
+	if resp, body := send(t, api, http.MethodPut, path, createBody, admin); resp.StatusCode != http.StatusOK {
+		t.Fatalf("setup PUT = %d: %s", resp.StatusCode, body)
+	}
+	if resp, body := send(t, api, http.MethodDelete, path, `{"confirm":true}`, admin); resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("setup DELETE = %d: %s", resp.StatusCode, body)
+	}
+
+	resp, body := put(path, ifMatch)
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("If-Match on a deleted object = %d, want 409: %s", resp.StatusCode, body)
+	}
+	problem := decodeMap(t, body)
+	detail, _ := problem["detail"].(string)
+	if problem["type"] != ProblemTypeConfigRevisionPreconditionFailed || !strings.Contains(detail, "deleted") {
+		t.Errorf("problem = %s, want the deleted conflict", body)
+	}
+	if resp, _ := doRequest(t, api.Handler, http.MethodGet, path, bearer(admin)); resp.StatusCode != http.StatusNotFound {
+		t.Errorf("GET after the refused write = %d, want 404", resp.StatusCode)
+	}
+
+	resp, body = put("/api/v1/config/"+kind+"/never", ifMatch)
+	if resp.StatusCode != http.StatusConflict || strings.Contains(string(body), "deleted") {
+		t.Errorf("If-Match on a never-created object = %d, want 409 without a deletion claim: %s", resp.StatusCode, body)
+	}
+	if resp, body := put(path, nil); resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("bad fields without a header = %d, want 400: %s", resp.StatusCode, body)
+	}
+}
+
+func TestPreviewCameraIfMatchOnRemovedObjectIsAConflictBeforeFieldChecks(t *testing.T) {
+	checkIfMatchOnRemovedPreview(t, config.PreviewCameraConfigKind, `{"name":"One","url":"rtsp://cam:554/a"}`, `{"enabled":false}`)
+}
+
+func TestPreviewNDISourceIfMatchOnRemovedObjectIsAConflictBeforeFieldChecks(t *testing.T) {
+	checkIfMatchOnRemovedPreview(t, config.PreviewNDIConfigKind, `{"label":"One","ndiName":"HOST (One)"}`, `{"enabled":false}`)
+}

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { IntegrationBroker } from '../api'
-import { brokerDraftDirty, brokerDraftError, brokerRequest, draftFrom, emptyDraft, topicRule } from './mqttBrokersModel'
+import { brokerDraftDirty, brokerDraftError, brokerRequest, draftFrom, emptyDraft, replaceBroker, topicRule } from './mqttBrokersModel'
 
 const saved: IntegrationBroker = {
   id: 'ha', url: 'tcp://10.0.0.5:1883', username: 'showmesh', passwordSet: true, builtIn: false, topicPrefix: '',
@@ -25,6 +25,25 @@ describe('mqttBrokersModel', () => {
     expect(brokerRequest({ ...draft, password: 'new' })).toEqual({ password: 'new' })
     expect(brokerRequest({ ...draft, clearPassword: true })).toEqual({ password: null })
     expect(brokerRequest({ ...emptyDraft(), id: 'x', url: ' tcp://h:1883 ' })).toEqual({ url: 'tcp://h:1883', username: '' })
+  })
+
+  it('replaces, inserts and drops one broker, leaving other cards as they were', () => {
+    const builtIn = { ...saved, id: 'built-in', builtIn: true }
+    const other = { ...saved, id: 'projectors' }
+    const edited = { ...draftFrom(other), password: 'typed' }
+    const cards = { brokers: [builtIn, saved, other], drafts: [draftFrom(saved), edited] }
+
+    const replaced = replaceBroker(cards, 'ha', { ...saved, revision: 3 })
+    expect(replaced.drafts[0]?.loaded?.revision).toBe(3)
+    expect(replaced.drafts[1]).toBe(edited)
+
+    const inserted = replaceBroker(cards, 'alpha', { ...saved, id: 'alpha' })
+    expect(inserted.brokers.map((b) => b.id)).toEqual(['built-in', 'alpha', 'ha', 'projectors'])
+    expect(inserted.drafts.map((d) => d.id)).toEqual(['alpha', 'ha', 'projectors'])
+
+    const dropped = replaceBroker(cards, 'ha', null)
+    expect(dropped.brokers.map((b) => b.id)).toEqual(['built-in', 'projectors'])
+    expect(dropped.drafts).toEqual([edited])
   })
 
   it('describes the topic rule', () => {

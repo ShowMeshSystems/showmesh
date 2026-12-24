@@ -384,6 +384,9 @@ type CollectorStatusLister interface {
 // anyway, so there is nothing a narrower write method would add.
 type ConfigStore interface {
 	GetConfigObject(ctx context.Context, kind, id string) (store.ConfigObjectRecord, error)
+	// GetConfigObjectIncludingDeleted also returns a deleted object, for a
+	// caller that must tell "deleted" from "never created".
+	GetConfigObjectIncludingDeleted(ctx context.Context, kind, id string) (store.ConfigObjectRecord, error)
 	GetConfigRevision(ctx context.Context, kind, id string, revision int64) (store.ConfigRevisionRecord, error)
 	ListConfigRevisions(ctx context.Context, kind, id string) ([]store.ConfigRevisionRecord, error)
 

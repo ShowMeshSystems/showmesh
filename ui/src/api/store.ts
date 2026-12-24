@@ -62,6 +62,7 @@ import {
   AUDIO_COMMAND_REQUEST_TIMEOUT_MS,
   FPP_COMMAND_REQUEST_TIMEOUT_MS,
   NIGHT_PREPARE_SITE_STOP_REQUEST_TIMEOUT_MS,
+  NIGHT_READINESS_REQUEST_TIMEOUT_MS,
   RENDER_COMMAND_REQUEST_TIMEOUT_MS,
   RESOLUME_ACTION_REQUEST_TIMEOUT_MS,
   RESOLUME_RECOVERY_RESTORE_REQUEST_TIMEOUT_MS,
@@ -675,11 +676,14 @@ export class ApiStore {
     }
   }
 
-  /** `PUT /api/v1/config/integration.broker/{id}`. A field left out keeps the stored value; a null password clears it. */
-  async putIntegrationBroker(id: string, request: SchemaIntegrationBrokerPutRequest): Promise<SchemaIntegrationBrokerResponse> {
+  /**
+   * `PUT /api/v1/config/integration.broker/{id}`. A field left out keeps the stored value; a null password clears it.
+   * A revision is sent as If-Match; 'none' sends If-None-Match to add a broker.
+   */
+  async putIntegrationBroker(id: string, request: SchemaIntegrationBrokerPutRequest, ifMatchRevision: number | 'none'): Promise<SchemaIntegrationBrokerResponse> {
     const controller = this.beginSideCall()
     try {
-      return await this.client.putJson<SchemaIntegrationBrokerResponse>(`/config/integration.broker/${encodeURIComponent(id)}`, request, controller.signal)
+      return await this.client.putJson<SchemaIntegrationBrokerResponse>(`/config/integration.broker/${encodeURIComponent(id)}`, request, controller.signal, ifMatchRevision)
     } finally {
       this.endSideCall(controller)
     }
@@ -3408,7 +3412,11 @@ export class ApiStore {
         `/night/commands/${encodeURIComponent(command)}`,
         body,
         controller.signal,
-        body.stopFppPlayback === true ? NIGHT_PREPARE_SITE_STOP_REQUEST_TIMEOUT_MS : undefined,
+        command === 'run-readiness'
+          ? NIGHT_READINESS_REQUEST_TIMEOUT_MS
+          : body.stopFppPlayback === true
+            ? NIGHT_PREPARE_SITE_STOP_REQUEST_TIMEOUT_MS
+            : undefined,
       )
     } finally {
       this.endSideCall(controller)

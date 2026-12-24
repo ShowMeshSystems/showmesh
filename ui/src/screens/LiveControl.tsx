@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { SitePowerTesting } from './SitePowerTesting'
 import {
@@ -110,6 +110,7 @@ import {
   type CommandOutcome,
   type StartPlaylistConflictReason,
 } from './liveControlModel'
+import { readinessOutcome, sentOutcome, type NightCommandOutcome } from './showNightModel'
 import { usePowerDownConfirm } from './usePowerDownConfirm'
 import { usePrepareSiteConfirm } from './usePrepareSiteConfirm'
 
@@ -173,12 +174,15 @@ function useFPPPlaylistDefinitions(): PlaylistDefinitionsState {
   return state
 }
 
-function Outcome({ outcome }: { outcome: CommandOutcome | null }) {
+function Outcome({ outcome }: { outcome: CommandOutcome | NightCommandOutcome | null }) {
   if (outcome === null) return null
+  const lines = 'lines' in outcome ? outcome.lines : [outcome.detail]
   return (
     <div className="sm-outcome">
       <StatusPair tone={outcome.tone} label={outcome.label} />
-      <p className="sm-outcome__detail">{outcome.detail}</p>
+      {lines.map((line, index) => (
+        <p key={`${index}:${line}`} className="sm-outcome__detail">{line}</p>
+      ))}
     </div>
   )
 }
@@ -358,7 +362,9 @@ export function LiveControl() {
   const [selected, setSelected] = useState<string | null>(null)
   const instance = model.fpp.find((entry) => entry.instanceId === selected) ?? model.fpp[0]
   const [outcome, setOutcome] = useState<CommandOutcome | null>(null)
-  const [nightOutcome, setNightOutcome] = useState<CommandOutcome | null>(null)
+  const [nightOutcome, setNightOutcome] = useState<NightCommandOutcome | null>(null)
+  // Only the latest night command may write the outcome.
+  const nightRequest = useRef(0)
   const [volume, setVolume] = useState('')
   const [startPlaylistName, setStartPlaylistName] = useState('')
   const [startRepeat, setStartRepeat] = useState(false)
@@ -413,6 +419,8 @@ export function LiveControl() {
 
   const night = useCallback(
     (command: NightCommandName, stopFppPlayback?: boolean, force?: boolean) => {
+      const request = ++nightRequest.current
+      setNightOutcome(sentOutcome(command))
       dispatchNightCommand(
         command,
         command === 'prepare-site' ? prepareSiteKey : undefined,
@@ -424,16 +432,19 @@ export function LiveControl() {
         .then((response) => {
           if (command === 'start-night') setSkipEnterShowLead(false)
           if (command === 'prepare-site') setPrepareSiteKey(randomUUIDv4())
+          if (request !== nightRequest.current) return
+          if (command === 'run-readiness' && response.command.outcome === 'applied') {
+            setNightOutcome(readinessOutcome(response.session.readiness, 'Open Show Night to see each check under Status.'))
+            return
+          }
           const reason = response.command.reason
-          setNightOutcome({
-            tone: 'warn',
-            label: 'Accepted',
-            detail: `${command} was accepted. Show Night shows what the session does.${reason === undefined || reason === '' ? '' : ` ${reason}`}`,
-          })
+          const line = `${command} was accepted. Show Night shows what the session does.${reason === undefined || reason === '' ? '' : ` ${reason}`}`
+          setNightOutcome({ tone: 'warn', label: 'Accepted', lines: [line], blocked: [] })
         })
         .catch((err: unknown) => {
           if (command === 'prepare-site') setPrepareSiteKey(randomUUIDv4())
-          setNightOutcome({ tone: 'bad', label: 'Refused', detail: `${command}: ${describeApiError(err)}` })
+          if (request !== nightRequest.current) return
+          setNightOutcome({ tone: 'bad', label: 'Refused', lines: [`${command}: ${describeApiError(err)}`], blocked: [] })
         })
     },
     [skipEnterShowLead, prepareSiteKey],

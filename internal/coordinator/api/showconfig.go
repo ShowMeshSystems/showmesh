@@ -659,8 +659,8 @@ const (
 	// the revision it expects to still be current.
 	revisionPreconditionIfMatch
 	// revisionPreconditionIfNoneMatchCreate is a create guard
-	// (If-None-Match: *): the request expects no revision has ever been
-	// activated for this id yet.
+	// (If-None-Match: *): the request expects nothing live under this id,
+	// so a deleted object satisfies it.
 	revisionPreconditionIfNoneMatchCreate
 )
 
@@ -743,13 +743,20 @@ func parseQuotedRevisionETag(v string) (int64, bool) {
 // (identity.Service.AuditedWrite's own doc comment), so every call site
 // tells it apart from a generic store failure with errors.As rather than
 // string-matching an error message.
+//
+// deleted reports that the object was deleted; actualRevision is then 0,
+// because no revision a client could name would match.
 type errConfigRevisionPreconditionFailed struct {
 	kind, id       string
 	precondition   revisionPrecondition
 	actualRevision int64
+	deleted        bool
 }
 
 func (e *errConfigRevisionPreconditionFailed) Error() string {
+	if e.deleted {
+		return fmt.Sprintf("config revision precondition failed for %s/%s: the object is deleted", e.kind, e.id)
+	}
 	return fmt.Sprintf("config revision precondition failed for %s/%s: current revision is %d", e.kind, e.id, e.actualRevision)
 }
 
@@ -765,6 +772,9 @@ const ProblemTypeConfigRevisionPreconditionFailed = ProblemBaseURI + "config-rev
 func configRevisionConflictProblem(e *errConfigRevisionPreconditionFailed) v1.Problem {
 	var detail string
 	noun := configKindNoun(e.kind)
+	if e.deleted {
+		return configDeletedConflictProblem(fmt.Sprintf("The %s %s has been deleted. Create it again if you still need it.", noun, e.id))
+	}
 	if e.precondition.Mode == revisionPreconditionIfNoneMatchCreate {
 		detail = fmt.Sprintf("A %s named %s already exists. Open it to change it.", noun, e.id)
 	} else {
@@ -773,6 +783,17 @@ func configRevisionConflictProblem(e *errConfigRevisionPreconditionFailed) v1.Pr
 	return v1.Problem{
 		Type:   ProblemTypeConfigRevisionPreconditionFailed,
 		Title:  "Config write refused: a newer version was saved first",
+		Status: http.StatusConflict,
+		Detail: detail,
+	}
+}
+
+// configDeletedConflictProblem is the 409 for an If-Match against a deleted
+// object. It never suggests a reload and retry, which could not succeed.
+func configDeletedConflictProblem(detail string) v1.Problem {
+	return v1.Problem{
+		Type:   ProblemTypeConfigRevisionPreconditionFailed,
+		Title:  "Config write refused: this has been deleted",
 		Status: http.StatusConflict,
 		Detail: detail,
 	}
@@ -791,15 +812,21 @@ func configRevisionConflictProblem(e *errConfigRevisionPreconditionFailed) v1.Pr
 // (as a plain error, so callers assign it straight into an `error`-typed
 // return without a typed-nil footgun) when it may not - always checked,
 // and always returned, BEFORE tx.CreateConfigRevision runs.
-func checkRevisionPrecondition(kind, id string, precondition revisionPrecondition, currentRevision int64) error {
+//
+// deleted makes the object count as absent whatever currentRevision says.
+// A caller whose read already hides deleted objects passes false.
+func checkRevisionPrecondition(kind, id string, precondition revisionPrecondition, currentRevision int64, deleted bool) error {
+	if deleted {
+		currentRevision = 0
+	}
 	switch precondition.Mode {
 	case revisionPreconditionIfMatch:
 		if currentRevision != precondition.Revision {
-			return &errConfigRevisionPreconditionFailed{kind: kind, id: id, precondition: precondition, actualRevision: currentRevision}
+			return &errConfigRevisionPreconditionFailed{kind: kind, id: id, precondition: precondition, actualRevision: currentRevision, deleted: deleted}
 		}
 	case revisionPreconditionIfNoneMatchCreate:
 		if currentRevision != 0 {
-			return &errConfigRevisionPreconditionFailed{kind: kind, id: id, precondition: precondition, actualRevision: currentRevision}
+			return &errConfigRevisionPreconditionFailed{kind: kind, id: id, precondition: precondition, actualRevision: currentRevision, deleted: deleted}
 		}
 	}
 	return nil
@@ -836,6 +863,7 @@ func (h *handlers) writeShowConfigRevisionChecked(r *http.Request, now time.Time
 	)
 	writeErr := h.deps.Identity.AuditedWrite(r.Context(), func(ctx context.Context, tx *store.Tx) (identity.AuditEntry, error) {
 		currentRevision := int64(0)
+		deleted := false
 		nextRevisionNo = 1
 		// GetConfigObjectIncludingDeleted, not the plain, tombstone-filtered
 		// GetConfigObject: a PUT that re-creates a tombstoned id must compute
@@ -848,12 +876,13 @@ func (h *handlers) writeShowConfigRevisionChecked(r *http.Request, now time.Time
 		// with no special case in this function beyond this accessor choice.
 		if obj, gerr := tx.GetConfigObjectIncludingDeleted(ctx, kind, id); gerr == nil {
 			currentRevision = obj.CurrentRevision
+			deleted = obj.DeletedAt != nil
 			nextRevisionNo = obj.CurrentRevision + 1
 		} else if !errors.Is(gerr, store.ErrConfigObjectNotFound) {
 			return identity.AuditEntry{}, gerr
 		}
 
-		if err := checkRevisionPrecondition(kind, id, precondition, currentRevision); err != nil {
+		if err := checkRevisionPrecondition(kind, id, precondition, currentRevision, deleted); err != nil {
 			return identity.AuditEntry{}, err
 		}
 		if check != nil {
@@ -921,7 +950,7 @@ func decodeConfigDeleteConfirmBody(r *http.Request) *v1.Problem {
 
 // parseDeleteRevisionPrecondition is [parseRevisionPrecondition] with one
 // added rule: If-None-Match has no coherent meaning on a DELETE (it is a
-// PUT create-guard, "only if this id has never been activated"), so this
+// PUT create-guard, "only if nothing live has this id"), so this
 // rejects it with 400 rather than silently accepting a header that would
 // always refuse against a live object anyway. If-Match is unchanged: the
 // same "delete only if this is still the revision I expect" guard PUT
@@ -989,9 +1018,8 @@ func configObjectCurrentlyActiveProblem(e *errConfigObjectCurrentlyActive) v1.Pr
 // night.session, which have exactly one live "what is running now"
 // singleton apiece to protect (show.active, night.session.active).
 //
-// [store.Store.TombstoneConfigObject] itself is what actually decides
-// "not found" (covering both "never existed" and "already deleted"
-// uniformly): this function does not duplicate that check.
+// "Never existed" and "already deleted" are both "not found", decided
+// before the precondition so an absent object never answers with a conflict.
 func (h *handlers) deleteConfigObjectRevision(r *http.Request, now time.Time, ac authContext, kind, id string, precondition revisionPrecondition, refuseIfActive func(ctx context.Context, tx *store.Tx) error) (int64, error) {
 	var revisionAtDelete int64
 	writeErr := h.deps.Identity.AuditedWrite(r.Context(), func(ctx context.Context, tx *store.Tx) (identity.AuditEntry, error) {
@@ -999,7 +1027,11 @@ func (h *handlers) deleteConfigObjectRevision(r *http.Request, now time.Time, ac
 		if gerr != nil {
 			return identity.AuditEntry{}, gerr
 		}
-		if err := checkRevisionPrecondition(kind, id, precondition, obj.CurrentRevision); err != nil {
+		// Deleting what is already deleted is "not found", with or without If-Match.
+		if obj.DeletedAt != nil {
+			return identity.AuditEntry{}, store.ErrConfigObjectNotFound
+		}
+		if err := checkRevisionPrecondition(kind, id, precondition, obj.CurrentRevision, false); err != nil {
 			return identity.AuditEntry{}, err
 		}
 		if refuseIfActive != nil {

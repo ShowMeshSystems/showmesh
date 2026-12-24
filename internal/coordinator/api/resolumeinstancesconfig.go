@@ -250,7 +250,7 @@ func (h *handlers) handlePutResolumeInstancesConfig(w http.ResponseWriter, r *ht
 		} else if !errors.Is(gerr, store.ErrConfigObjectNotFound) {
 			return identity.AuditEntry{}, gerr
 		}
-		if err := checkRevisionPrecondition(config.ResolumeInstancesConfigKind, config.ResolumeInstancesConfigObjectID, precondition, currentRevision); err != nil {
+		if err := checkRevisionPrecondition(config.ResolumeInstancesConfigKind, config.ResolumeInstancesConfigObjectID, precondition, currentRevision, false); err != nil {
 			return identity.AuditEntry{}, err
 		}
 

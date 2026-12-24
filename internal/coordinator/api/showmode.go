@@ -206,7 +206,7 @@ func (h *handlers) handlePutShowModeConfig(w http.ResponseWriter, r *http.Reques
 		} else if !errors.Is(gerr, store.ErrConfigObjectNotFound) {
 			return identity.AuditEntry{}, gerr
 		}
-		if err := checkRevisionPrecondition(config.ShowModeConfigKind, config.ShowModeConfigObjectID, precondition, currentRevision); err != nil {
+		if err := checkRevisionPrecondition(config.ShowModeConfigKind, config.ShowModeConfigObjectID, precondition, currentRevision, false); err != nil {
 			return identity.AuditEntry{}, err
 		}
 

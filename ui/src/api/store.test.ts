@@ -1,5 +1,6 @@
 import type { Socket } from 'node:net'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { ApiClient, NIGHT_READINESS_REQUEST_TIMEOUT_MS } from './client'
 import { ApiStore } from './store'
 import { getStoredToken, setStoredToken } from './token'
 import { FakeClock } from './test-support/fake-clock'
@@ -3574,6 +3575,28 @@ describe('ApiStore: Step 7 seam C — stopFPPPlaylist (this application\'s first
 
     const result = await resultPromise
     expect(result.outcome).toBe('confirmed')
+  })
+})
+
+describe('ApiStore: dispatchNightCommand request timeout', () => {
+  it('passes the longer timeout for run-readiness only', async () => {
+    const postJson = vi.spyOn(ApiClient.prototype, 'postJson').mockResolvedValue({})
+    const store = makeStore('http://127.0.0.1:1')
+    const commands = [
+      'prepare-site',
+      'run-readiness',
+      'start-preshow',
+      'start-night',
+      'request-final-show',
+      'fade-out-night',
+      'power-down-presentation',
+      'end-session',
+    ] as const
+    for (const command of commands) await store.dispatchNightCommand(command)
+    expect(postJson.mock.calls.map((call) => call[3])).toEqual(
+      commands.map((command) => (command === 'run-readiness' ? NIGHT_READINESS_REQUEST_TIMEOUT_MS : undefined)),
+    )
+    postJson.mockRestore()
   })
 })
 

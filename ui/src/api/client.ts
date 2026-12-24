@@ -122,6 +122,9 @@ export const FPP_COMMAND_REQUEST_TIMEOUT_MS = 35_000
  */
 export const NIGHT_PREPARE_SITE_STOP_REQUEST_TIMEOUT_MS = FPP_COMMAND_REQUEST_TIMEOUT_MS + 30_000
 
+/** `run-readiness` answers after its checks; the coordinator's night command write deadline is 215s. */
+export const NIGHT_READINESS_REQUEST_TIMEOUT_MS = 230_000
+
 /**
  * The reconciliation TARGET for [FPP_COMMAND_REQUEST_TIMEOUT_MS] — never
  * itself the value a request uses. A FOURTH independently chosen literal,
