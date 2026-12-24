@@ -1918,7 +1918,7 @@ func decodeOptionalStringList(top map[string]json.RawMessage, key, field string)
 	return &out, nil
 }
 
-// decodeRequiredInt reads key from top as a required, non-null whole
+// decodeRequiredInt64 reads key from top as a required, non-null whole
 // number. It decodes as json.Number and parses with strconv.ParseInt
 // rather than round-tripping through float64: a float64 guard
 // (`f != float64(int(f))`) cannot detect a JSON integer literal outside
@@ -1928,7 +1928,7 @@ func decodeOptionalStringList(top map[string]json.RawMessage, key, field string)
 // overflowing visibly. json.Number preserves the literal's exact decimal
 // text, so a non-integer, an out-of-range value, or too many digits is
 // refused outright instead of silently returning a mangled value.
-func decodeRequiredInt(top map[string]json.RawMessage, key, field string) (int, *ValidationError) {
+func decodeRequiredInt64(top map[string]json.RawMessage, key, field string) (int64, *ValidationError) {
 	raw, present := top[key]
 	if !present {
 		return 0, &ValidationError{Code: ValidationCodeFieldRequired, Field: field, Detail: fmt.Sprintf("%s is required", field)}
@@ -1943,6 +1943,15 @@ func decodeRequiredInt(top map[string]json.RawMessage, key, field string) (int, 
 	v, err := strconv.ParseInt(n.String(), 10, 64)
 	if err != nil {
 		return 0, &ValidationError{Code: ValidationCodeFieldInvalid, Field: field, Detail: fmt.Sprintf("%s must be a whole number", field)}
+	}
+	return v, nil
+}
+
+// decodeRequiredInt is [decodeRequiredInt64] limited to the platform int range.
+func decodeRequiredInt(top map[string]json.RawMessage, key, field string) (int, *ValidationError) {
+	v, verr := decodeRequiredInt64(top, key, field)
+	if verr != nil {
+		return 0, verr
 	}
 	if v < math.MinInt || v > math.MaxInt {
 		return 0, &ValidationError{Code: ValidationCodeFieldInvalid, Field: field, Detail: fmt.Sprintf("%s must be a whole number", field)}

@@ -37,10 +37,29 @@ func TestFPPConnectSettingsDefaultPayloadValues(t *testing.T) {
 		t.Error("FPPConnectSettingsDefaultPayload.Enabled = false, want true (builder default)")
 	}
 	if FPPConnectSettingsDefaultPayload.MaxFileBytes != 2*bytesPerGiB {
-		t.Errorf("MaxFileBytes = %d, want %d (2 GiB)", FPPConnectSettingsDefaultPayload.MaxFileBytes, 2*bytesPerGiB)
+		t.Errorf("MaxFileBytes = %d, want %d (2 GiB)", FPPConnectSettingsDefaultPayload.MaxFileBytes, int64(2*bytesPerGiB))
 	}
 	if FPPConnectSettingsDefaultPayload.MaxAssetDirBytes != 20*bytesPerGiB {
-		t.Errorf("MaxAssetDirBytes = %d, want %d (20 GiB)", FPPConnectSettingsDefaultPayload.MaxAssetDirBytes, 20*bytesPerGiB)
+		t.Errorf("MaxAssetDirBytes = %d, want %d (20 GiB)", FPPConnectSettingsDefaultPayload.MaxAssetDirBytes, int64(20*bytesPerGiB))
+	}
+}
+
+func TestDecodeFPPConnectSettingsPayloadAcceptsCapsAbove32Bits(t *testing.T) {
+	for _, want := range []FPPConnectSettingsPayload{
+		FPPConnectSettingsDefaultPayload,
+		{Enabled: true, MaxFileBytes: 1, MaxAssetDirBytes: 2147483648},
+	} {
+		raw, err := EncodeFPPConnectSettingsPayload(want)
+		if err != nil {
+			t.Fatalf("encode: %v", err)
+		}
+		got, verr := DecodeFPPConnectSettingsPayload(raw)
+		if verr != nil {
+			t.Fatalf("decode %s: %v", raw, verr)
+		}
+		if got != want {
+			t.Errorf("round trip = %+v, want %+v", got, want)
+		}
 	}
 }
 

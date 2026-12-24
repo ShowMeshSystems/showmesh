@@ -55,7 +55,7 @@ var ErrInvalidState = errors.New("weatherdelay: invalid state")
 // StartedAt and StartedBy are all set while Active and all unset otherwise.
 func (s State) Validate() error {
 	if s.Revision < 0 || s.Revision > MaxSafeRevision {
-		return fmt.Errorf("%w: revision %d is out of range [0, %d]", ErrInvalidState, s.Revision, MaxSafeRevision)
+		return fmt.Errorf("%w: revision %d is out of range [0, %d]", ErrInvalidState, s.Revision, int64(MaxSafeRevision))
 	}
 	if s.Active {
 		if !ValidKind(s.Kind) {
