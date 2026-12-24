@@ -972,7 +972,35 @@ func TestFPPConnectFPPDRestartRoute(t *testing.T) {
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("%s: status = %d, want 200; body=%s", path, resp.StatusCode, body)
 		}
+		head, err := http.Head(srv.URL + path)
+		if err != nil || head.StatusCode != http.StatusOK {
+			t.Fatalf("HEAD %s: %v %v, want 200", path, head, err)
+		}
+		_ = head.Body.Close()
+		for _, sent := range []string{"", `{"any":"thing"}`} {
+			status, got := fppConnectPost(t, srv.URL+path, sent)
+			if status != http.StatusOK || got != string(body) {
+				t.Fatalf("POST %s with body %q: %d %s, want the GET answer %s", path, sent, status, got, body)
+			}
+		}
 	}
+	if status, _ := fppConnectPost(t, srv.URL+"/api/system/info", ""); status != http.StatusNotFound {
+		t.Fatalf("POST /api/system/info = %d, want 404", status)
+	}
+}
+
+func fppConnectPost(t *testing.T, url, body string) (int, string) {
+	t.Helper()
+	resp, err := http.Post(url, "application/json", strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("POST %s: %v", url, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	got, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read %s: %v", url, err)
+	}
+	return resp.StatusCode, string(got)
 }
 
 // fppConnectAssignmentCountingView wraps a fakeFPPConnectView and counts
@@ -1011,6 +1039,14 @@ func TestFPPConnectFPPDRestartChangesNoState(t *testing.T) {
 	}
 	if _, body := getBody(t, srv.URL+"/api/system/fppd/restart"); calls != 0 {
 		t.Fatalf("Assignments() called %d times by GET /api/system/fppd/restart, want 0; body=%s", calls, body)
+	}
+
+	for _, path := range []string{"/api/system/fppd/restart?quick=1", "/api/system/fppd/restart"} {
+		for _, sent := range []string{"", `{"any":"thing"}`} {
+			if status, body := fppConnectPost(t, srv.URL+path, sent); status != http.StatusOK || calls != 0 {
+				t.Fatalf("POST %s: status %d, Assignments() calls %d, want 200 and 0; body=%s", path, status, calls, body)
+			}
+		}
 	}
 
 	// GET /api/models still sees the untouched assignment afterward,

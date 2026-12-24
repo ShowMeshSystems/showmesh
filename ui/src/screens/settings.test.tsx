@@ -584,7 +584,7 @@ describe('Settings › Connections › FPP instance detail', () => {
     stubs.getResolumeInstancesConfig = () => notConfigured('nothing has ever been configured')
     stubs.getFPPMQTTConfig = () => notConfigured('nothing has ever been configured')
     stubs.getFPPPairing = () => Promise.resolve(pairingNone())
-    const reason = "This player does not report brightness. Install or update the ShowMesh plugin to 0.2 or later."
+    const reason = "This player does not report brightness because the ShowMesh plugin on it is not loaded or is too old. Install or reinstall it in FPP's Plugin Manager."
     const absent = (signal: string) => makeEvidence({ signal, value: null, state: 'unsupported', reason })
 
     renderAt('/settings/connections', {

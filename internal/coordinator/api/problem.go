@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -9,6 +10,8 @@ import (
 
 	v1 "github.com/showmeshsystems/showmesh/internal/coordinator/api/v1"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/assetsync"
+	"github.com/showmeshsystems/showmesh/internal/coordinator/fppcommand"
+	"github.com/showmeshsystems/showmesh/internal/coordinator/fppplugin"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/identity"
 )
 
@@ -753,12 +756,20 @@ func fppStartPlaylistBusyProblem(instanceID, currentlyPlaying string) v1.Problem
 // wording, and paraphrasing it would cost the operator the only
 // description of what the FPP host actually said.
 func fppDefinitionRepublishFailedProblem(instanceID string, err error) v1.Problem {
+	detail := fmt.Sprintf("FPP %q playlist resend returned no usable result: %v", instanceID, err)
+	if errors.Is(err, fppcommand.ErrPluginRouteMissing) {
+		detail = fppDefinitionRepublishPluginMissing(instanceID)
+	}
 	return v1.Problem{
 		Type:   ProblemTypeFPPDefinitionRepublishFailed,
 		Title:  "FPP playlist definition republish failed",
 		Status: http.StatusBadGateway,
-		Detail: fmt.Sprintf("FPP %q playlist resend returned no usable result: %v", instanceID, err),
+		Detail: detail,
 	}
+}
+
+func fppDefinitionRepublishPluginMissing(instanceID string) string {
+	return fppplugin.Missing(fmt.Sprintf("FPP %q did not resend its playlists", instanceID), "it")
 }
 
 // fppPairingNotWaitingProblem is the claim route's single refusal. The
