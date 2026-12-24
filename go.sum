@@ -8,8 +8,8 @@ github.com/eclipse/paho.golang v0.23.0 h1:KHgl2wz6EJo7cMBmkuhpt7C576vP+kpPv7jjvS
 github.com/eclipse/paho.golang v0.23.0/go.mod h1:nQRhTkoZv8EAiNs5UU0/WdQIx2NrnWUpL9nsGJTQN04=
 github.com/go-gst/go-glib v0.0.5 h1:ymJ3io8/lnaSwOox1HibSLqak1R+0QgtI9LmcSMwp+0=
 github.com/go-gst/go-glib v0.0.5/go.mod h1:cHWRWZCiwhx4CmW92T0/+cxn69AquI7aj2mIk96WgEI=
-github.com/go-gst/go-gst v0.0.2 h1:WVhfnSPUq9+Ilre50iP7lPklr35l3jyiPY+cq8bpTVk=
-github.com/go-gst/go-gst v0.0.2/go.mod h1:NPMsDZ4Bq3TzTWxUYMYnOyclGNHQUEV9EcbUc6jN7cM=
+github.com/go-gst/go-gst v0.0.4 h1:I2H1UrgeVeukYcRhxrKWurgvE2NbKNhr+Te5NzMP7pc=
+github.com/go-gst/go-gst v0.0.4/go.mod h1:1L2gyNBJAJf96pFqBzwbb7Ir5okPcj3O0egbqUDShkk=
 github.com/google/go-cmp v0.7.0 h1:wk8382ETsv4JYUZwIsn6YpYiWiBsYLSJiTsyBybVuN8=
 github.com/google/go-cmp v0.7.0/go.mod h1:pXiqmnSA92OHEEa9HXL2W4E7lf9JzCmGVUdgjX3N/iU=
 github.com/google/pprof v0.0.0-20261016150608-1facf8f91b50 h1:PlNWJRxu5APSV0pWqfIsZ0qt9OOGHSWfZQ4zvx+WgWs=
