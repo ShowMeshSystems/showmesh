@@ -656,9 +656,9 @@ func TestListener_FullQueueDropsSyncAndKeepsStop(t *testing.T) {
 
 	for end := time.Now().Add(recvTimeout); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
 		mu.Lock()
-		n := len(actions)
+		stopped := len(actions) > 0 && actions[len(actions)-1] == SyncActionStop
 		mu.Unlock()
-		if n > 0 && actions[n-1] == SyncActionStop {
+		if stopped {
 			return
 		}
 	}
