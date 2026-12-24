@@ -1135,6 +1135,8 @@ func Run() int {
 		Identity: identitySvc,
 		Dispatch: macroDispatcher,
 		Brokers:  integrationBrokers,
+
+		IntegrationBrokers: integrationBrokerSet,
 		// ResolumeActions is the SAME value apiDeps.ResolumeActions holds
 		// (resolumeMgr, wired above) — Track D seam C's own "one dispatch
 		// path" rule: a macro's Resolume step and the HTTP endpoint dispatch

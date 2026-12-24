@@ -118,6 +118,8 @@ describe('SettingsMQTTBrokers', () => {
     renderScreen()
     for (const notice of notices) expect(await screen.findByText(notice)).toBeTruthy()
     expect((screen.getByRole('button', { name: 'Add a broker' }) as HTMLButtonElement).disabled).toBe(false)
+    expect(screen.getByText(/No broker is available to MQTT actions/)).toBeTruthy()
+    expect(screen.queryByText(/Only the built-in broker is set/)).toBeNull()
   })
 
   it('shows the server refusal when a broker in use is removed', async () => {

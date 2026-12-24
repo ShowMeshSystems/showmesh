@@ -387,7 +387,8 @@ type mqttClient interface {
 // broker, each fails the one operation attempted rather than blocking or
 // panicking (see response.go).
 type BrokerManager struct {
-	cm mqttClient
+	cm        mqttClient
+	stopProbe context.CancelFunc
 
 	// logger is used by response.go's best-effort housekeeping (an
 	// unsubscribe issued after the last response waiter on a topic
@@ -550,9 +551,8 @@ func (b *BrokerManager) log() *slog.Logger {
 // every subscription (its own doc comment explains why that survives a
 // broker restart), and dispatchReconnectInventoryRequests asks every
 // declared node for a fresh asset inventory. b.cm is used directly rather
-// than a parameter here: it is set once, synchronously, right after
-// autopaho.NewConnection returns in NewBrokerManager below, strictly
-// before this callback can ever fire.
+// than a parameter here: NewBrokerManager sets it once and holds every
+// OnConnectionUp until it has.
 func (b *BrokerManager) onConnectionUp(ctx context.Context, logger *slog.Logger) {
 	// Re-subscribing here, unconditionally, on every call (including every
 	// reconnect) is what makes a subscription survive a broker restart;
@@ -577,8 +577,7 @@ func (b *BrokerManager) onConnectionUp(ctx context.Context, logger *slog.Logger)
 // connection itself and no message traffic.
 //
 // The probe goroutine that periodically re-confirms BrokerState is tied to
-// ctx: it exits when ctx is done, so callers must cancel ctx (or call
-// Disconnect) on shutdown to avoid leaking it.
+// ctx and to Disconnect: either one ends it.
 //
 // nodeLister, when non-nil, is called on every successful connection to
 // dispatch "asset.inventory.request" to every node it lists, per
@@ -623,6 +622,7 @@ func NewBrokerManager(ctx context.Context, cfg config.Config, logger *slog.Logge
 		bm.dispatchToWaiters(m)
 	}
 
+	ready := make(chan struct{})
 	clientCfg := autopaho.ClientConfig{
 		ServerUrls: []*url.URL{serverURL},
 		// KeepAlive is deliberately tied to evidenceStalenessWindow (above):
@@ -638,6 +638,7 @@ func NewBrokerManager(ctx context.Context, cfg config.Config, logger *slog.Logge
 		ConnectTimeout:   10 * time.Second,
 		ReconnectBackoff: autopaho.DefaultExponentialBackoff(),
 		OnConnectionUp: func(_ *autopaho.ConnectionManager, _ *paho.Connack) {
+			<-ready
 			bm.setConnected(true)
 			logger.Info("mqtt broker connection up", "broker", cfg.MQTTBroker, "client_id", cfg.MQTTClientID)
 			bm.onConnectionUp(ctx, logger)
@@ -687,9 +688,12 @@ func NewBrokerManager(ctx context.Context, cfg config.Config, logger *slog.Logge
 		return nil, fmt.Errorf("starting mqtt connection manager: %w", err)
 	}
 	bm.cm = cm
+	close(ready)
 
+	probeCtx, stopProbe := context.WithCancel(ctx)
+	bm.stopProbe = stopProbe
 	bm.wg.Add(1)
-	go bm.runProbe(ctx)
+	go bm.runProbe(probeCtx)
 
 	return bm, nil
 }
@@ -898,14 +902,13 @@ func (b *BrokerManager) Readiness() readiness.Report {
 }
 
 // Disconnect shuts down the broker connection cleanly, honoring ctx's
-// deadline. The probe goroutine is stopped via ctx cancellation by the
-// caller (the same ctx passed to NewBrokerManager, which the caller must
-// cancel before or during the call to Disconnect); Disconnect then waits
-// for that goroutine to actually exit before returning, so shutdown joins
-// it instead of leaking it. The wait is bounded by ctx: a probe goroutine
-// that fails to exit (e.g. because the caller never canceled its ctx)
-// cannot block shutdown past ctx's own deadline.
+// deadline. It stops the probe goroutine and waits for it to exit, so
+// neither shutdown nor a replaced connection leaks it. The wait is bounded
+// by ctx.
 func (b *BrokerManager) Disconnect(ctx context.Context) error {
+	if b.stopProbe != nil {
+		b.stopProbe()
+	}
 	var err error
 	if b.cm != nil {
 		err = b.cm.Disconnect(ctx)

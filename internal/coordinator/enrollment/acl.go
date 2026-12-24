@@ -16,14 +16,24 @@ var reservedBrokerUsernames = map[string]bool{
 // IsReservedNodeID reports whether nodeID names a fixed broker role.
 func IsReservedNodeID(nodeID string) bool { return reservedBrokerUsernames[nodeID] }
 
+const integrationUsername = "integration"
+
+// hasIntegrationNodeBlock reports whether a generated access list grants a
+// node named integration its topics.
+func hasIntegrationNodeBlock(acl []byte) bool {
+	return bytes.Contains(acl, []byte("\n# Provisioned ShowMesh agent: "+integrationUsername+"\n"))
+}
+
 // renderACL builds acl.generated.conf from acl.conf and the password file
 // by the rules of render_acl in deploy/mosquitto/generate-credentials.sh,
-// byte for byte.
-func renderACL(base, passwd []byte) ([]byte, error) {
+// byte for byte. keepIntegrationNode keeps the agent block of a node enrolled
+// as integration before that name was reserved.
+func renderACL(base, passwd []byte, keepIntegrationNode bool) ([]byte, error) {
 	var out bytes.Buffer
 	out.Write(base)
 	for _, username := range passwdUsernames(passwd) {
-		if username == "" || reservedBrokerUsernames[username] {
+		keep := username == integrationUsername && keepIntegrationNode
+		if username == "" || (reservedBrokerUsernames[username] && !keep) {
 			continue
 		}
 		if mqttproto.ValidateNodeID(username) != nil {

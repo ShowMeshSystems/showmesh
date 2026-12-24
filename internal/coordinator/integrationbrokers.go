@@ -35,7 +35,7 @@ const (
 // Operator notices, served beside the broker list.
 const (
 	builtInIDInVariableNotice = "SHOWMESH_INTEGRATION_BROKERS names a broker built-in, an id reserved for the built-in broker, so messages to built-in are not sent. " +
-		"Remove the variable, restart the coordinator, add that broker under another id, then move its actions to the new id."
+		"Remove the variable, restart the coordinator, add that broker under another id, then move its actions to the new id; actions not moved will use ShowMesh's own broker."
 	builtInLoginIsNodeNotice = "A node named integration uses the broker login reserved for MQTT actions, so the built-in broker is not available to actions. " +
 		"Enroll that node under another id, then remove the integration line from the broker's passwd file."
 	builtInLoginOwnerUnknownNotice = "The coordinator could not check whether a node uses the integration broker login, so the built-in broker is not available to actions. " +

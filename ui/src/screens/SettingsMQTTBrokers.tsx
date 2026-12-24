@@ -103,7 +103,7 @@ export function SettingsMQTTBrokers() {
 
           <Section id="st-mqtt-brokers" title="Other brokers" detail="A password is stored and never shown again.">
             {drafts.length === 0 && adding === null ? (
-              <RuledStrip absence="empty" label="No other brokers" fact="Only the built-in broker is set. Add another broker to publish somewhere else." />
+              <RuledStrip absence="empty" label="No other brokers" fact={load.response.brokers.some((b) => b.builtIn) ? 'Only the built-in broker is set. Add another broker to publish somewhere else.' : 'No broker is available to MQTT actions. Add a broker to publish to.'} />
             ) : (
               <div className="sm-stack-4">
                 {drafts.map((draft, index) => {

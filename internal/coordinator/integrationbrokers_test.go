@@ -125,6 +125,7 @@ type fakeMQTTBroker struct {
 	refuseAll bool
 	conns     map[string]net.Conn
 	evicted   int
+	published int
 }
 
 func startFakeMQTTBroker(t *testing.T, files *fakeLoginFiles) *fakeMQTTBroker {
@@ -172,19 +173,43 @@ func (f *fakeMQTTBroker) serve(c net.Conn) {
 			if _, err := ack.WriteTo(c); err != nil {
 				return
 			}
+		case *packets.Subscribe:
+			ack := packets.NewControlPacket(packets.SUBACK)
+			ack.Content.(*packets.Suback).PacketID = m.PacketID
+			ack.Content.(*packets.Suback).Reasons = make([]byte, len(m.Subscriptions))
+			_, _ = ack.WriteTo(c)
+		case *packets.Unsubscribe:
+			ack := packets.NewControlPacket(packets.UNSUBACK)
+			ack.Content.(*packets.Unsuback).PacketID = m.PacketID
+			ack.Content.(*packets.Unsuback).Reasons = make([]byte, len(m.Topics))
+			_, _ = ack.WriteTo(c)
+		case *packets.Publish:
+			f.mu.Lock()
+			f.published++
+			f.mu.Unlock()
 		case *packets.Pingreq:
 			_, _ = packets.NewControlPacket(packets.PINGRESP).WriteTo(c)
 		}
 	}
 }
 
-// answerAfterSetup holds every CONNACK until the connecting manager is fully built.
-func (f *fakeMQTTBroker) answerAfterSetup(s *integrationBrokerSet) {
-	s.connect = func(ctx context.Context, b config.IntegrationBroker, clientID string) (*broker.BrokerManager, error) {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		return s.connectBroker(ctx, b, clientID)
+// deliver sends a live message to the client that connected as clientID.
+func (f *fakeMQTTBroker) deliver(t *testing.T, clientID, topic, payload string) {
+	t.Helper()
+	p := packets.NewControlPacket(packets.PUBLISH)
+	p.Content.(*packets.Publish).Topic = topic
+	p.Content.(*packets.Publish).Payload = []byte(payload)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, err := p.WriteTo(f.conns[clientID]); err != nil {
+		t.Fatal(err)
 	}
+}
+
+func (f *fakeMQTTBroker) publishCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.published
 }
 
 func (f *fakeMQTTBroker) accepted() (clientIDs []string, evicted int) {
@@ -281,7 +306,6 @@ func TestBuiltInIntegrationBrokerIsNotOfferedWhenItCannotBeManaged(t *testing.T)
 func TestReplacedConnectionKeepsItsOwnClientID(t *testing.T) {
 	mqtt := startFakeMQTTBroker(t, newFakeLoginFiles(map[string]string{"": ""}))
 	s, st, _ := newTestBrokerSet(t, config.Config{BrokerMode: "external"}, nil, nil, nil)
-	mqtt.answerAfterSetup(s)
 	ctx := context.Background()
 
 	putStoredBroker(t, st, "ha", mqtt.url, 1)
@@ -307,6 +331,43 @@ func TestReplacedConnectionKeepsItsOwnClientID(t *testing.T) {
 	}
 }
 
+func TestActionWaitingOnAReplacedConnectionGetsItsAnswer(t *testing.T) {
+	if replacedIntegrationBrokerGrace <= broker.MaxResponseDeadline {
+		t.Fatalf("a replaced connection closes after %v, before the longest wait of %v ends", replacedIntegrationBrokerGrace, broker.MaxResponseDeadline)
+	}
+	mqtt := startFakeMQTTBroker(t, newFakeLoginFiles(map[string]string{"": ""}))
+	s, st, _ := newTestBrokerSet(t, config.Config{BrokerMode: "external"}, nil, nil, nil)
+	ctx := context.Background()
+	putStoredBroker(t, st, "ha", mqtt.url, 1)
+	s.reconcile(ctx)
+	waitForBroker(t, "the first connection is up", func() bool { return brokerState(s, "ha").Connected })
+
+	type answer struct {
+		payload string
+		err     error
+	}
+	got := make(chan answer, 1)
+	go func() {
+		m, err := s.registry.AwaitResponse(ctx, "ha", broker.ResponseRequest{
+			PublishTopic: "ask", PublishPayload: []byte("on"), ResponseTopic: "answer",
+			Deadline: 10 * time.Second, Match: func(broker.Message) bool { return true },
+		})
+		got <- answer{string(m.Payload), err}
+	}()
+	waitForBroker(t, "the action is published", func() bool { return mqtt.publishCount() == 1 })
+
+	putStoredBroker(t, st, "ha", mqtt.url+"/", 2)
+	s.reconcile(ctx)
+	waitForBroker(t, "the replacement is up", func() bool { return brokerState(s, "ha").Connected })
+	mqtt.deliver(t, "test-integration-ha", "answer", "done")
+	if a := <-got; a.err != nil || a.payload != "done" {
+		t.Fatalf("waiting action got %q, %v, want its answer", a.payload, a.err)
+	}
+	if _, evicted := mqtt.accepted(); evicted != 0 {
+		t.Fatalf("the replacement evicted the waiting connection %d times", evicted)
+	}
+}
+
 func TestRejectedBuiltInLoginIsRecreatedWithoutARestart(t *testing.T) {
 	for name, change := range map[string]func(*fakeLoginFiles){
 		"another password": func(f *fakeLoginFiles) { f.set("integration", "changed-by-hand") },
@@ -317,7 +378,6 @@ func TestRejectedBuiltInLoginIsRecreatedWithoutARestart(t *testing.T) {
 			mqtt := startFakeMQTTBroker(t, files)
 			change(files)
 			s, _, _ := newTestBrokerSet(t, builtInCfgAt(mqtt.url), files, login, nil)
-			mqtt.answerAfterSetup(s)
 			ctx := context.Background()
 			if name == "login removed" {
 				// The start already recreated it, so remove it again behind the running set.
@@ -348,7 +408,6 @@ func TestRejectedLoginThatMatchesIsNotRewrittenAndIsReported(t *testing.T) {
 	mqtt := startFakeMQTTBroker(t, files)
 	mqtt.refuseAll = true
 	s, _, clock := newTestBrokerSet(t, builtInCfgAt(mqtt.url), files, newMemLoginStore("stored"), nil)
-	mqtt.answerAfterSetup(s)
 	ctx := context.Background()
 	s.reconcile(ctx)
 	waitForBroker(t, "the login is rejected", func() bool { return brokerState(s, "built-in").Rejected })
@@ -372,7 +431,6 @@ func TestBuiltInLoginRewritesAreLimited(t *testing.T) {
 	mqtt := startFakeMQTTBroker(t, files)
 	files.set("integration", "other-1")
 	s, _, clock := newTestBrokerSet(t, builtInCfgAt(mqtt.url), files, newMemLoginStore("stored"), nil)
-	mqtt.answerAfterSetup(s)
 	ctx := context.Background()
 	rejected := func() bool { return brokerState(s, "built-in").Rejected }
 
