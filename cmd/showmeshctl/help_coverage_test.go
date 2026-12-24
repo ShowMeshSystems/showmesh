@@ -425,3 +425,21 @@ func TestEveryRegisteredSubcommandIsInTopLevelHelp(t *testing.T) {
 			len(missing), strings.Join(missing, "\n  "))
 	}
 }
+
+func TestHelpPowerDownAndSequenceTestEntries(t *testing.T) {
+	var stdout bytes.Buffer
+	printTopLevelUsage(&stdout)
+	block := commandsBlock(t, stdout.String())
+
+	for _, want := range []string{
+		"--force skips the wait but not a blocking safety rule)\n",
+		"  seqtest set --show <id>             write a show's sequence test list from a JSON payload\n" +
+			"                                       (write, full replacement, requires config:write)\n",
+		"  seqtest sequences                   list the sequence files the configured FPPs hold\n" +
+			"  weather-delay start ",
+	} {
+		if !strings.Contains(block, want) {
+			t.Errorf("showmeshctl --help is missing:\n%s", want)
+		}
+	}
+}
