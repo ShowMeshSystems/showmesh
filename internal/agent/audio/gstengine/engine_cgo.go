@@ -390,6 +390,7 @@ func (e *Engine) Close() error {
 		// call is bounded by ctx, so the worst case is one bounded wait
 		// before reporting incomplete, not an unbounded hang.
 		if e.pipeline != nil {
+			e.reattachRemainingBranches()
 			ctx, cancel := context.WithTimeout(context.Background(), teardownTimeout)
 			err := boundedCall(ctx, func() error {
 				if e.pipeline.SetState(gst.StateNull) == gst.StateChangeFailure {
@@ -441,6 +442,23 @@ func (e *Engine) Close() error {
 		}
 	})
 	return e.closeErr
+}
+
+// reattachRemainingBranches lets the pipeline's own NULL transition reach
+// every branch a teardown detached but never removed. elementIndex also
+// holds branches still being built, whose elements must not be read here.
+func (e *Engine) reattachRemainingBranches() {
+	e.mu.Lock()
+	remaining := make(map[*branch]struct{})
+	for _, b := range e.elementIndex {
+		if b.detached.Load() {
+			remaining[b] = struct{}{}
+		}
+	}
+	e.mu.Unlock()
+	for b := range remaining {
+		b.setElementsLocked(false)
+	}
 }
 
 // markTeardownDeferred latches anyTeardownIncomplete; see its doc

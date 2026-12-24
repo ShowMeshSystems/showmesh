@@ -185,6 +185,10 @@ type branch struct {
 	// is nonzero; see awaitNoElementRace.
 	pendingStateChanges atomic.Int32
 
+	// detached is true once a teardown has detached this branch's elements
+	// from the shared pipeline's own state changes.
+	detached atomic.Bool
+
 	// released is true once teardown has actually removed this branch's
 	// elements from the pipeline: the only outcome teardown caches. A
 	// deferred attempt (see errTeardownDeferredForRace) is deliberately
@@ -489,6 +493,22 @@ func setElementsStateNow(b *branch, state gst.State) error {
 		}
 	}
 	return nil
+}
+
+// detachFromPipelineState stops the shared pipeline's own state changes
+// from reaching b's elements. Otherwise the pipeline can raise filesrc again
+// mid-teardown, and its push task deadlocks against decodebin's pull task.
+func (b *branch) detachFromPipelineState() {
+	b.setElementsLocked(true)
+	b.detached.Store(true)
+}
+
+func (b *branch) setElementsLocked(locked bool) {
+	for _, el := range b.elements() {
+		if el != nil {
+			el.SetLockedState(locked)
+		}
+	}
 }
 
 // stateChangeOrder is the order to walk els in for a transition to
