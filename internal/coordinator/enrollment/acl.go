@@ -24,10 +24,9 @@ func hasIntegrationNodeBlock(acl []byte) bool {
 	return bytes.Contains(acl, []byte("\n# Provisioned ShowMesh agent: "+integrationUsername+"\n"))
 }
 
-// renderACL builds acl.generated.conf from acl.conf and the password file
-// by the rules of render_acl in deploy/mosquitto/generate-credentials.sh,
-// byte for byte. keepIntegrationNode keeps the agent block of a node enrolled
-// as integration before that name was reserved.
+// renderACL builds acl.generated.conf byte for byte as render_acl in
+// deploy/mosquitto/generate-credentials.sh does. keepIntegrationNode keeps the
+// block of a node enrolled as integration before that name was reserved.
 func renderACL(base, passwd []byte, keepIntegrationNode bool) ([]byte, error) {
 	var out bytes.Buffer
 	out.Write(base)

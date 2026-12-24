@@ -7,7 +7,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/eclipse/paho.golang/autopaho"
 	"github.com/eclipse/paho.golang/packets"
+	"github.com/eclipse/paho.golang/paho"
 
 	"github.com/showmeshsystems/showmesh/internal/coordinator/config"
 )
@@ -76,4 +78,46 @@ func TestReplacedManagersLeaveNoGoroutinesBehind(t *testing.T) {
 		done()
 	}
 	waitFor("goroutines to return to the baseline", func() bool { return runtime.NumGoroutine() <= baseline })
+}
+
+func TestConnectionUpWaitsUntilTheManagerIsBuilt(t *testing.T) {
+	entered, finished := make(chan struct{}), make(chan any, 1)
+	ranEarly := false
+	original := newConnection
+	t.Cleanup(func() { newConnection = original })
+	newConnection = func(ctx context.Context, cfg autopaho.ClientConfig) (*autopaho.ConnectionManager, error) {
+		up := cfg.OnConnectionUp
+		cfg.OnConnectionUp = func(cm *autopaho.ConnectionManager, ack *paho.Connack) {
+			defer func() { finished <- recover() }()
+			close(entered)
+			up(cm, ack)
+		}
+		cm, err := original(ctx, cfg)
+		<-entered
+		select {
+		case <-finished:
+			ranEarly = true
+		case <-time.After(200 * time.Millisecond):
+		}
+		return cm, err
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	bm, err := NewBrokerManager(ctx, config.Config{MQTTBroker: startAcceptingBroker(t), MQTTClientID: "test"}, testLogger(), []Subscription{{Filter: "a/b"}}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = bm.Disconnect(ctx) }()
+	if ranEarly {
+		t.Fatal("the connection-up callback ran before the manager had its connection")
+	}
+	select {
+	case p := <-finished:
+		if p != nil {
+			t.Fatalf("the connection-up callback panicked: %v", p)
+		}
+	case <-ctx.Done():
+		t.Fatal("the connection-up callback never finished")
+	}
 }

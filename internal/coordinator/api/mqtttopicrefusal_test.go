@@ -39,7 +39,7 @@ func TestActionSavedForAnotherBrokerNamedBuiltIn(t *testing.T) {
 	for id, wantState := range map[string]string{"relay-on": "ok", "old-relay": "broken"} {
 		_, body := doRequest(t, api.Handler, http.MethodGet, "/api/v1/actions/"+id+"/binding", bearer(token))
 		binding := decodeMap(t, body)["binding"].(map[string]any)
-		if binding["state"] != wantState || (wantState == "broken" && !strings.Contains(binding["reason"].(string), "Start the topic with showmesh-actions/")) {
+		if binding["state"] != wantState || (wantState == "broken" && !strings.Contains(binding["reason"].(string), "Pick the broker this action was made for, or start the topic with showmesh-actions/.")) {
 			t.Errorf("%s binding = %v, want %s", id, binding, wantState)
 		}
 	}

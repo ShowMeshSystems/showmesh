@@ -565,6 +565,9 @@ func (b *BrokerManager) onConnectionUp(ctx context.Context, logger *slog.Logger)
 	b.dispatchReconnectInventoryRequests(ctx, logger)
 }
 
+// newConnection is a variable so a test can delay its return.
+var newConnection = autopaho.NewConnection
+
 // NewBrokerManager begins connecting to cfg.MQTTBroker in the background and
 // returns immediately. It does not wait for the connection to come up, and
 // it does not return an error merely because the broker is currently
@@ -681,7 +684,7 @@ func NewBrokerManager(ctx context.Context, cfg config.Config, logger *slog.Logge
 		clientCfg.ConnectPassword = []byte(cfg.MQTTPassword)
 	}
 
-	cm, err := autopaho.NewConnection(ctx, clientCfg)
+	cm, err := newConnection(ctx, clientCfg)
 	if err != nil {
 		// This only happens for programmer errors (e.g. no server URLs);
 		// it is not a "broker unreachable" condition.
