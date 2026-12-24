@@ -117,3 +117,10 @@ func TestRoleRecoveryHoldsExactlyResolumeAction(t *testing.T) {
 		t.Fatalf("RoleRecovery.Scopes() = %v, want exactly [%q]", scopes, ScopeResolumeAction)
 	}
 }
+
+func TestDeletePrincipalRefusesReserved(t *testing.T) {
+	svc, _, _ := newTestService(t, nil)
+	if err := svc.DeletePrincipal(context.Background(), ReservedResolumeRecoveryPrincipalID); !errors.Is(err, ErrReservedPrincipal) {
+		t.Fatalf("err = %v, want ErrReservedPrincipal", err)
+	}
+}

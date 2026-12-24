@@ -2436,6 +2436,17 @@ export class ApiStore {
     }
   }
 
+  /** `DELETE /api/v1/principals/{id}` with `{"confirm":true}`. Throws (409) for the signed-in account or the last administrator who can sign in. */
+  async deletePrincipal(id: string): Promise<void> {
+    const controller = this.beginSideCall()
+    try {
+      const body: SchemaConfigObjectDeleteRequest = { confirm: true }
+      await this.client.deleteJson(`/principals/${encodeURIComponent(id)}`, body, controller.signal)
+    } finally {
+      this.endSideCall(controller)
+    }
+  }
+
   /** `POST /api/v1/principals/{id}/enable` (Track G seam G-5). Never refused for lockout — enabling only ever adds back a way to authenticate. */
   async enablePrincipal(id: string): Promise<SchemaPrincipalResponse> {
     const controller = this.beginSideCall()

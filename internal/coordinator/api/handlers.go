@@ -183,6 +183,9 @@ type handlers struct {
 	fppPairings      *fppPairingStore
 	fppPairingClaims *fppPairingClaimLimiter
 
+	// principalDeleteMu serializes account deletes; see handleDeletePrincipal.
+	principalDeleteMu sync.Mutex
+
 	// emergencyStopArms is the emergency-stop feature's own hard-stop arm/fire deliberate-
 	// intent gate state. See [emergencyStopArmStore]'s own doc comment
 	// for why this is in-memory, unpersisted, and a single-process

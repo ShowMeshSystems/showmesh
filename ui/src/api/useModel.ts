@@ -1032,6 +1032,10 @@ export function setPrincipalRole(id: string, payload: SetPrincipalRoleRequest): 
   return store.setPrincipalRole(id, payload)
 }
 
+export function deletePrincipal(id: string): Promise<void> {
+  return store.deletePrincipal(id)
+}
+
 export function disablePrincipal(id: string): Promise<PrincipalResponse> {
   return store.disablePrincipal(id)
 }

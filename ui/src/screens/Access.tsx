@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
   createPrincipal,
+  deletePrincipal,
   disablePrincipal,
   enablePrincipal,
   getCurrentNightSession,
@@ -23,6 +24,7 @@ import {
   Button,
   ButtonRow,
   DefinitionStrip,
+  DeletePanel,
   Drawer,
   Field,
   Input,
@@ -273,6 +275,11 @@ export function Access() {
                   session={model.session}
                   writeGate={writeGate}
                   onChanged={reload}
+                  onDeleted={() => {
+                    setSelectedId(null)
+                    closeInspector()
+                    reload()
+                  }}
                 />
                 <CredentialsPanel
                   principal={selectedPrincipal}
@@ -426,11 +433,13 @@ function AdministrationPanel({
   session,
   writeGate,
   onChanged,
+  onDeleted,
 }: {
   principal: PrincipalObject
   session: Model['session']
   writeGate: ScopeGate
   onChanged: () => void
+  onDeleted: () => void
 }) {
   const isSelf = isSignedInPrincipal(session, principal)
   const reservedReason = principal.reserved
@@ -461,6 +470,10 @@ function AdministrationPanel({
   const [passwordError, setPasswordError] = useState<string | null>(null)
   const [passwordOutcome, setPasswordOutcome] = useState<string | null>(null)
 
+  const [deleteConfirming, setDeleteConfirming] = useState(false)
+  const [deleting, setDeleting] = useState(false)
+  const [deleteError, setDeleteError] = useState<string | null>(null)
+
   useEffect(() => {
     setRole(principal.role)
     setRoleConfirming(false)
@@ -476,6 +489,8 @@ function AdministrationPanel({
     setPasswordConfirmText('')
     setPasswordError(null)
     setPasswordOutcome(null)
+    setDeleteConfirming(false)
+    setDeleteError(null)
     // Deliberately keyed on id alone: a reload after a successful write
     // brings a new principal.role for the same id, and the draft above
     // must not be clobbered by it while the outcome line is still on screen.
@@ -538,6 +553,22 @@ function AdministrationPanel({
       .finally(() => setResetting(false))
   }
 
+  const confirmDelete = () => {
+    setDeleting(true)
+    setDeleteError(null)
+    deletePrincipal(principal.id)
+      .then(() => onDeleted())
+      .catch((err: unknown) => setDeleteError(describeApiError(err)))
+      .finally(() => setDeleting(false))
+  }
+  const deleteReason = !writeGate.allowed
+    ? writeGate.reason
+    : principal.reserved
+      ? 'The Resolume recovery user cannot be deleted.'
+      : isSelf
+        ? 'You cannot delete your own signed-in user. Sign in as another administrator to delete it.'
+        : undefined
+
   return (
     <div className="sm-inspector__group">
       <h3 className="sm-subsection__title">Administration</h3>
@@ -555,6 +586,7 @@ function AdministrationPanel({
         <Button
           size="compact"
           onClick={() => {
+            setDeleteConfirming(false)
             setRoleConfirming(true)
             setRoleConfirmText('')
             setRoleError(null)
@@ -580,6 +612,7 @@ function AdministrationPanel({
             variant="danger"
             className="sm-push-end"
             onClick={() => {
+              setDeleteConfirming(false)
               setDisableConfirming(true)
               setDisableConfirmText('')
               setDisableError(null)
@@ -590,7 +623,46 @@ function AdministrationPanel({
             Disable
           </Button>
         )}
+        <Button
+          size="compact"
+          variant="danger"
+          onClick={() => {
+            setRoleConfirming(false)
+            setDisableConfirming(false)
+            setPasswordConfirming(false)
+            setDeleteError(null)
+            setDeleteConfirming(true)
+          }}
+          disabled={deleteReason !== undefined}
+          title={deleteReason}
+        >
+          Delete
+        </Button>
       </div>
+      {deleteConfirming && (
+        <>
+          <DeletePanel
+            key={principal.id}
+            confirmValue={principal.name}
+            confirmNoun="the user's name"
+            actionLabel="Delete user"
+            deleting={deleting}
+            error={deleteError}
+            allowed={deleteReason === undefined}
+            disallowedReason={deleteReason}
+            onDelete={confirmDelete}
+          >
+            <p className="sm-small sm-muted">
+              Its tokens and sign-ins stop working. A node, FPP plugin or companion using this account loses access.
+            </p>
+          </DeletePanel>
+          <ButtonRow>
+            <Button variant="quiet" onClick={() => setDeleteConfirming(false)} disabled={deleting}>
+              Cancel
+            </Button>
+          </ButtonRow>
+        </>
+      )}
       {roleConfirming && (
         <div className="sm-panel">
           <Field label={`Type ${principal.name} to confirm`}>
@@ -652,6 +724,7 @@ function AdministrationPanel({
             <Button
               size="compact"
               onClick={() => {
+                setDeleteConfirming(false)
                 setPasswordConfirming(true)
                 setPasswordConfirmText('')
                 setPasswordError(null)

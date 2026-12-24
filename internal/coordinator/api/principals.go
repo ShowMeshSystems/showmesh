@@ -179,6 +179,74 @@ func (h *handlers) handleCreatePrincipal(w http.ResponseWriter, r *http.Request)
 	jsonWrite(w, v1.PrincipalResponse{ServerTime: formatTime(now), Principal: mapPrincipalObject(created)})
 }
 
+// handleDeletePrincipal serves DELETE /api/v1/principals/{id}. Requires
+// principal:write. Refuses the caller's own account, the built-in recovery
+// account, and the last administrator who can sign in.
+func (h *handlers) handleDeletePrincipal(w http.ResponseWriter, r *http.Request) {
+	now := h.now()
+	id := r.PathValue("id")
+
+	if decodeConfigDeleteConfirmBody(r) != nil {
+		writeProblem(w, h.logger, now, invalidParameterProblem(
+			"This delete was not confirmed. Send it again with confirm set to true."))
+		return
+	}
+	if id == authFromContext(r.Context()).result.Principal.ID {
+		writeProblem(w, h.logger, now, principalDeleteSelfProblem())
+		return
+	}
+	if id == identity.ReservedResolumeRecoveryPrincipalID {
+		writeProblem(w, h.logger, now, invalidParameterProblem("The built-in Resolume recovery account cannot be deleted."))
+		return
+	}
+
+	// Serialized so two administrators deleting each other cannot both pass
+	// the lockout check.
+	h.principalDeleteMu.Lock()
+	defer h.principalDeleteMu.Unlock()
+
+	notFound := func() {
+		writeProblem(w, h.logger, now, resourceNotFoundProblem("This account does not exist. Reload the list and try again."))
+	}
+	target, err := h.deps.Identity.GetPrincipal(r.Context(), id)
+	if errors.Is(err, store.ErrPrincipalNotFound) {
+		notFound()
+		return
+	}
+	if err != nil {
+		h.writeInternalError(w, now, "get principal", err)
+		return
+	}
+	if isEnabledAdmin(target) {
+		locked, lerr := h.wouldLockOutAdministration(r.Context(), now, id, "")
+		if lerr != nil {
+			h.writeInternalError(w, now, "check administrator lockout", lerr)
+			return
+		}
+		if locked {
+			writeProblem(w, h.logger, now, principalLockoutProblem(
+				"This is the last administrator who can sign in. Make another account an administrator first."))
+			return
+		}
+	}
+
+	mutateErr, dispatchOK := h.auditPrincipalWrite(w, r, now, "principal.delete", id,
+		map[string]any{"name": target.Name, "kind": string(target.Kind), "role": string(target.Role)},
+		func() error { return h.deps.Identity.DeletePrincipal(r.Context(), id) })
+	if !dispatchOK {
+		return
+	}
+	if errors.Is(mutateErr, store.ErrPrincipalNotFound) {
+		notFound()
+		return
+	}
+	if mutateErr != nil {
+		h.writeInternalError(w, now, "delete principal", mutateErr)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // handleSetPrincipalRole serves PUT /api/v1/principals/{id}/role. Requires
 // principal:write. Guarded by [handlers.wouldLockOutAdministration] when
 // the requested role would no longer hold principal:write — demoting the

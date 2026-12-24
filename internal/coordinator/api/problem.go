@@ -551,6 +551,16 @@ func assetsSettingsMigrationDeferredProblem() v1.Problem {
 // declared node in the installation reading not_seen, because whichever
 // run's RecordNodeDiscoverySeen pass lands last wins "the most recent run"
 // regardless of which one an operator actually meant to be looking at.
+// principalDeleteSelfProblem refuses deleting the account making the request.
+func principalDeleteSelfProblem() v1.Problem {
+	return v1.Problem{
+		Type:   ProblemTypeConflict,
+		Title:  "Refused: you are signed in with this account",
+		Status: http.StatusConflict,
+		Detail: "You cannot delete the account you are signed in with. Sign in as another administrator to delete it.",
+	}
+}
+
 // principalLockoutProblem is Track G seam G-5's own 409 (requirement 3 /
 // ADR-039 decision 8): the request would leave no enabled principal able
 // to reach principal:write, either by disabling the last enabled admin, by

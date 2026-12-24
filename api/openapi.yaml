@@ -3475,6 +3475,49 @@ paths:
           $ref: "#/components/responses/MethodNotAllowed"
         "500":
           $ref: "#/components/responses/InternalError"
+    delete:
+      operationId: deletePrincipal
+      summary: Delete a principal with its tokens and sessions
+      description: >-
+        Requires `principal:write` and a `{"confirm":true}` body. The
+        principal's tokens and sessions are removed, and an open change stream
+        using them is closed. Audit history keeps the principal's id and name.
+        The name can be used again by a new principal with a new id. Refused
+        with `409` for the caller's own principal and for the last
+        administrator who can sign in, and with `400` for the built-in
+        recovery principal.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConfigObjectDeleteRequest"
+      responses:
+        "204":
+          description: The principal was deleted.
+          headers:
+            ShowMesh-API-Version:
+              $ref: "#/components/headers/ShowMesh-API-Version"
+        "400":
+          $ref: "#/components/responses/InvalidParameter"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/ResourceNotFound"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalError"
   /principals/{id}/role:
     put:
       operationId: setPrincipalRole
