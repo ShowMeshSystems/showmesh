@@ -85,6 +85,9 @@ export function SettingsMQTTBrokers() {
       ) : (
         <>
           {blocked && <RuledStrip absence="stale" label="Set on the coordinator" fact={load.response.editsBlocked} />}
+          {load.response.notices.map((notice) => (
+            <RuledStrip key={notice} absence="failed" label="Needs attention" fact={notice} />
+          ))}
 
           {load.response.brokers.filter((b) => b.builtIn).map((b) => (
             <Section key={b.id} id="st-mqtt-builtin" title="Built-in broker" detail="ShowMesh credentials permit access only to the topics below.">

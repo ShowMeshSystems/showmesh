@@ -11677,7 +11677,10 @@ paths:
         its actions must use topics that start with `topicPrefix`. The
         stored brokers follow, sorted by id. Passwords are never returned.
         `editsBlocked` is empty when brokers can be edited, and otherwise
-        says why they cannot.
+        says why they cannot. `notices` holds a message for each broker
+        problem an operator must act on. While a node or
+        `SHOWMESH_INTEGRATION_BROKERS` claims the built-in broker's login
+        or id, the built-in broker is not listed and a notice says why.
       responses:
         "200":
           description: OK
@@ -16570,7 +16573,7 @@ components:
     IntegrationBrokersListResponse:
       type: object
       description: The body of GET /config/integration.broker.
-      required: [serverTime, brokers, editsBlocked]
+      required: [serverTime, brokers, editsBlocked, notices]
       properties:
         serverTime:
           type: string
@@ -16582,6 +16585,11 @@ components:
         editsBlocked:
           type: string
           description: Empty when brokers can be edited, and otherwise the reason they cannot.
+        notices:
+          type: array
+          description: Messages about brokers that need attention, to show as written. Empty when none do.
+          items:
+            type: string
     IntegrationBrokerResponse:
       type: object
       description: The body of GET and PUT /config/integration.broker/{id}.

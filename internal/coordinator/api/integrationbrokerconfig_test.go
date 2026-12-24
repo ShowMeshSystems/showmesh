@@ -17,6 +17,7 @@ const integrationBrokerSecret = "ha-pass-71c2"
 type storeBrokerSource struct {
 	st       *store.Store
 	builtIn  *config.IntegrationBroker
+	notices  []string
 	notified int
 }
 
@@ -41,6 +42,8 @@ func (s *storeBrokerSource) BuiltIn() (config.IntegrationBroker, bool) {
 	}
 	return *s.builtIn, true
 }
+
+func (s *storeBrokerSource) Notices() []string { return s.notices }
 
 func (s *storeBrokerSource) Notify() { s.notified++ }
 
@@ -241,4 +244,22 @@ func TestOpenAPIIntegrationBrokerResponsesMatchRealResponses(t *testing.T) {
 	assertMatchesSchema(t, c, "IntegrationBrokersListResponse", got)
 	_, got = doRequest(t, api.Handler, http.MethodGet, path+"/revisions", bearer(admin))
 	assertMatchesSchema(t, c, "ConfigRevisionsResponse", got)
+}
+
+func TestIntegrationBrokerListCarriesNotices(t *testing.T) {
+	api, _, src, admin := integrationBrokerTestAPI(t, false)
+	c := newOpenAPICompiler(t)
+	for _, notices := range [][]string{nil, {"The built-in broker refuses the login. Restart it."}} {
+		src.notices = notices
+		resp, body := doRequest(t, api.Handler, http.MethodGet, "/api/v1/config/integration.broker", bearer(admin))
+		got := decodeMap(t, body)
+		list, ok := got["notices"].([]any)
+		if resp.StatusCode != http.StatusOK || !ok || len(list) != len(notices) {
+			t.Fatalf("list = %d: %s", resp.StatusCode, body)
+		}
+		if len(notices) == 1 && list[0] != notices[0] {
+			t.Fatalf("notice = %v", list[0])
+		}
+		assertMatchesSchema(t, c, "IntegrationBrokersListResponse", body)
+	}
 }

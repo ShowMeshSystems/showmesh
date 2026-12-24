@@ -19,6 +19,8 @@ import (
 type IntegrationBrokerSource interface {
 	IntegrationBrokers(ctx context.Context) ([]config.IntegrationBroker, error)
 	BuiltIn() (config.IntegrationBroker, bool)
+	// Notices are the operator's messages about brokers that need attention.
+	Notices() []string
 	// Notify asks the connections to follow a broker change now.
 	Notify()
 }
@@ -32,7 +34,8 @@ func (s StaticIntegrationBrokers) IntegrationBrokers(context.Context) ([]config.
 func (StaticIntegrationBrokers) BuiltIn() (config.IntegrationBroker, bool) {
 	return config.IntegrationBroker{}, false
 }
-func (StaticIntegrationBrokers) Notify() {}
+func (StaticIntegrationBrokers) Notices() []string { return nil }
+func (StaticIntegrationBrokers) Notify()           {}
 
 const (
 	maxIntegrationBrokerRequestBodyBytes = 16 * 1024
@@ -97,7 +100,10 @@ func (h *handlers) handleListIntegrationBrokers(w http.ResponseWriter, r *http.R
 		}
 		out = append(out, mapStoredIntegrationBroker(rev, obj, p))
 	}
-	resp := v1.IntegrationBrokersListResponse{ServerTime: formatTime(now), Brokers: out}
+	resp := v1.IntegrationBrokersListResponse{ServerTime: formatTime(now), Brokers: out, Notices: h.deps.IntegrationBrokers.Notices()}
+	if resp.Notices == nil {
+		resp.Notices = []string{}
+	}
 	if h.deps.IntegrationBrokersEnvVarSet {
 		resp.EditsBlocked = integrationBrokerEditsBlocked
 	}

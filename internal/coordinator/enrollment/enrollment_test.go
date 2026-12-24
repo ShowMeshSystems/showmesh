@@ -265,3 +265,36 @@ func TestTrimFieldDropsNonPrintableAndCutsOnARuneBoundary(t *testing.T) {
 		t.Fatalf("trimField(%d bytes) = %q (%d bytes), want 127 a's cut before the two-byte rune", len(long), got, len(got))
 	}
 }
+
+func TestPasswordMatches(t *testing.T) {
+	good, err := passwdEntry("integration", "right")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := passwdEntry("integration", "other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		passwd string
+		want   bool
+	}{
+		"same password":     {"coordinator:x\n" + good + "\n", true},
+		"another password":  {other + "\n", false},
+		"no login":          {"coordinator:x\n", false},
+		"conflicting lines": {good + "\n" + other + "\n", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "passwd"), []byte(tc.passwd), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := NewBrokerFiles(dir).PasswordMatches("integration", "right"); err != nil || got != tc.want {
+				t.Fatalf("PasswordMatches = %v, %v, want %v", got, err, tc.want)
+			}
+		})
+	}
+	if _, err := NewBrokerFiles(t.TempDir()).PasswordMatches("integration", "right"); !errors.Is(err, ErrBrokerFilesUnavailable) {
+		t.Fatalf("missing password file: err = %v", err)
+	}
+}

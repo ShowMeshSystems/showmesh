@@ -551,9 +551,9 @@ func Run() int {
 	// login, plus every stored integration.broker. Connected before apiDeps
 	// because the macro executor and the action dispatcher share the registry.
 	brokerFiles := enrollment.NewBrokerFiles(cfg.BrokerConfigDir)
-	builtInBroker := ensureBuiltInIntegrationBroker(ctx, cfg, brokerFiles, st, logger)
+	builtInBrokerLogin := newBuiltInLogin(cfg, brokerFiles, st, logger)
 	envBrokerFallback := migrateIntegrationBrokersFromEnv(ctx, st, identitySvc, cfg.IntegrationBrokers, time.Now, logger)
-	integrationBrokerSet := newIntegrationBrokerSet(st, cfg.MQTTClientID, builtInBroker, envBrokerFallback, logger)
+	integrationBrokerSet := newIntegrationBrokerSet(ctx, st, cfg.MQTTClientID, builtInBrokerLogin, cfg.IntegrationBrokers, envBrokerFallback, logger)
 	integrationBrokerSet.reconcile(ctx)
 	integrationBrokers := integrationBrokerSet.registry
 
