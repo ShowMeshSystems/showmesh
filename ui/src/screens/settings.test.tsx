@@ -1028,7 +1028,6 @@ describe('Settings › Weather delay', () => {
     )
 
     renderAt('/settings/weather-delay')
-    
     fireEvent.click(await screen.findByRole('button', { name: 'Add power group' }))
     fireEvent.change(screen.getByLabelText('Id'), { target: { value: 'lighting' } })
     fireEvent.change(screen.getByLabelText('Label'), { target: { value: 'Lighting' } })
@@ -1064,7 +1063,6 @@ describe('Settings › Weather delay', () => {
     )
 
     renderAt('/settings/weather-delay')
-    
     fireEvent.click(await screen.findByRole('checkbox', { name: /enable the weather service poller/i }))
     fireEvent.change(screen.getByLabelText('Latitude'), { target: { value: '43.07' } })
     fireEvent.change(screen.getByLabelText('Longitude'), { target: { value: '-89.4' } })
@@ -1097,7 +1095,6 @@ describe('Settings › Weather delay', () => {
     stubs.putWeatherDelayConfig = vi.fn(() => Promise.resolve(weatherDelayConfig({}, 2)))
 
     renderAt('/settings/weather-delay')
-    
     fireEvent.click(await screen.findByRole('checkbox', { name: /enable the weather service poller/i }))
     fireEvent.click(screen.getByRole('button', { name: 'Save weather delay' }))
 
