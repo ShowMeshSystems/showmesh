@@ -46,8 +46,8 @@ const nightCatalogCurrentCheckPrefix = "catalog:" + string(fppreconcile.Readines
 
 // nightCheckCatalogCurrent is this file's own entry point, called from
 // nightComputeReadinessChecks. It resolves show's participating nodes,
-// every node [assetsync.ResolveCueCatalog] resolves at least one non-empty
-// output for ([assetsync.Catalog.HasAnyOutput]), and returns one check per
+// every node that draws the resting sequence or has an output that counts for
+// readiness ([assetsync.Catalog.HasReadinessOutput]), and returns one check per
 // participating node. A node with no resolved output has no catalog
 // obligation at all and produces no check, matching
 // [fppreconcile.NodeCatalogAckStatus]'s own currentRevision == "" rule.
@@ -108,10 +108,10 @@ func (h *handlers) nightCheckNodeCatalogCurrent(ctx context.Context, now time.Ti
 	if err != nil {
 		return unreadable(err), true
 	}
-	if !catalog.HasAnyOutput() {
+	if !catalog.HasReadinessOutput() && catalog.Resting == nil && catalog.RestingCoveredByCue == "" {
 		return nightReadinessCheck{}, false
 	}
-	if cues := nightCatalogLTCWithoutAudio(catalog.Entries); len(cues) > 0 {
+	if cues := nightCatalogLTCWithoutAudio(catalog.ReadinessEntries()); len(cues) > 0 {
 		return nightReadinessCheck{name: name, health: nightHealthFailed(), reason: fmt.Sprintf(
 			"Node %s receives timecode without audio for %s and will refuse those cues. Send the cues' audio to node %s.",
 			nodeID, nightNames(cues), nodeID)}, true
