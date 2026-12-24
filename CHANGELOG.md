@@ -11,6 +11,18 @@ not the public API version (`/api/v1` moves independently).
 
 ## Unreleased
 
+## 0.6.1 - 2026-12-24
+
+Fix release on the 0.6 line, cut from the build the show fleet runs. Upgrade
+the coordinator, the operator UI and every node agent together.
+
+### Audio
+
+- The "Background audio files on every node" readiness check compares node
+  inventory against the WAV a node is sent instead of the original upload, so
+  tracks whose WAV finished before the first file sync no longer fail
+  readiness.
+
 ## 0.6.0 - 2026-11-28
 
 Feature release on the 0.x line. Pre-alpha. Upgrade the coordinator, the
