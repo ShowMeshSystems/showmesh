@@ -662,6 +662,9 @@ func mapDashboardLayoutResponse(now time.Time, rev store.ConfigRevisionRecord, o
 
 // previewConflictProblem is the 409 for a refused If-Match or If-None-Match on a preview kind.
 func previewConflictProblem(e *errConfigRevisionPreconditionFailed) v1.Problem {
+	if e.deleted {
+		return configDeletedConflictProblem("These settings have been deleted. Create them again if you still need them.")
+	}
 	detail := "A newer version was saved first. Read the current settings again and retry."
 	if e.precondition.Mode == revisionPreconditionIfNoneMatchCreate {
 		detail = "These settings already exist. Read the current settings and save again to change them."

@@ -210,7 +210,7 @@ func (h *handlers) handlePutAudioSettingsConfig(w http.ResponseWriter, r *http.R
 		} else if !errors.Is(gerr, store.ErrConfigObjectNotFound) {
 			return identity.AuditEntry{}, gerr
 		}
-		if err := checkRevisionPrecondition(config.AudioSettingsConfigKind, config.AudioSettingsConfigObjectID, precondition, currentRevision); err != nil {
+		if err := checkRevisionPrecondition(config.AudioSettingsConfigKind, config.AudioSettingsConfigObjectID, precondition, currentRevision, false); err != nil {
 			return identity.AuditEntry{}, err
 		}
 

@@ -168,7 +168,7 @@ func (h *handlers) handlePutFPPConnectSettingsConfig(w http.ResponseWriter, r *h
 		} else if !errors.Is(gerr, store.ErrConfigObjectNotFound) {
 			return identity.AuditEntry{}, gerr
 		}
-		if err := checkRevisionPrecondition(config.FPPConnectSettingsConfigKind, config.FPPConnectSettingsConfigObjectID, precondition, currentRevision); err != nil {
+		if err := checkRevisionPrecondition(config.FPPConnectSettingsConfigKind, config.FPPConnectSettingsConfigObjectID, precondition, currentRevision, false); err != nil {
 			return identity.AuditEntry{}, err
 		}
 

@@ -333,7 +333,7 @@ func (h *handlers) handlePutAssetsSettingsConfig(w http.ResponseWriter, r *http.
 		} else if !errors.Is(gerr, store.ErrConfigObjectNotFound) {
 			return identity.AuditEntry{}, gerr
 		}
-		if err := checkRevisionPrecondition(config.AssetSettingsConfigKind, config.AssetSettingsConfigObjectID, precondition, currentRevision); err != nil {
+		if err := checkRevisionPrecondition(config.AssetSettingsConfigKind, config.AssetSettingsConfigObjectID, precondition, currentRevision, false); err != nil {
 			return identity.AuditEntry{}, err
 		}
 

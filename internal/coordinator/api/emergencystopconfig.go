@@ -146,7 +146,7 @@ func (h *handlers) handlePutEmergencyStopConfig(w http.ResponseWriter, r *http.R
 		} else if !errors.Is(gerr, store.ErrConfigObjectNotFound) {
 			return identity.AuditEntry{}, gerr
 		}
-		if err := checkRevisionPrecondition(config.ShowEmergencyStopConfigKind, config.ShowEmergencyStopConfigObjectID, precondition, currentRevision); err != nil {
+		if err := checkRevisionPrecondition(config.ShowEmergencyStopConfigKind, config.ShowEmergencyStopConfigObjectID, precondition, currentRevision, false); err != nil {
 			return identity.AuditEntry{}, err
 		}
 

@@ -157,7 +157,7 @@ func (h *handlers) handlePutEventsMQTTConfig(w http.ResponseWriter, r *http.Requ
 		} else if !errors.Is(gerr, store.ErrConfigObjectNotFound) {
 			return identity.AuditEntry{}, gerr
 		}
-		if err := checkRevisionPrecondition(config.EventsMQTTConfigKind, config.EventsMQTTConfigObjectID, precondition, currentRevision); err != nil {
+		if err := checkRevisionPrecondition(config.EventsMQTTConfigKind, config.EventsMQTTConfigObjectID, precondition, currentRevision, false); err != nil {
 			return identity.AuditEntry{}, err
 		}
 		rec, cerr := tx.CreateConfigRevision(ctx, store.ConfigRevisionRecord{

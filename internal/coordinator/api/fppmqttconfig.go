@@ -385,7 +385,7 @@ func (h *handlers) handlePutFPPMQTTConfig(w http.ResponseWriter, r *http.Request
 		} else if !errors.Is(gerr, store.ErrConfigObjectNotFound) {
 			return identity.AuditEntry{}, gerr
 		}
-		if err := checkRevisionPrecondition(config.FPPMQTTConfigKind, config.FPPMQTTConfigObjectID, precondition, currentRevision); err != nil {
+		if err := checkRevisionPrecondition(config.FPPMQTTConfigKind, config.FPPMQTTConfigObjectID, precondition, currentRevision, false); err != nil {
 			return identity.AuditEntry{}, err
 		}
 
