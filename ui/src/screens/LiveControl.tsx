@@ -1284,13 +1284,15 @@ function audioSessionSignal(observations: ObservationEntry[], sessionId: string,
   )
 }
 
+type ApplyParams = Parameters<typeof applyAudioSession>[3]
+
 /**
  * Parses the Apply session textarea. Empty input maps to `undefined`, mirroring
  * `applyAudioSession`'s own "omitted entirely, not sent as {}" contract and
  * `showmeshctl audio session apply`'s optional positional argument. A parse
  * or shape failure never reaches the network: it is reported locally.
  */
-function parseAudioSessionApplyParams(raw: string): { params: Record<string, unknown> | undefined } | { error: string } {
+function parseAudioSessionApplyParams(raw: string): { params: ApplyParams } | { error: string } {
   const trimmed = raw.trim()
   if (trimmed === '') return { params: undefined }
   let parsed: unknown
@@ -1305,7 +1307,7 @@ function parseAudioSessionApplyParams(raw: string): { params: Record<string, unk
       error: `Not sent. The payload must be a JSON object, not ${kind}.`,
     }
   }
-  return { params: parsed as Record<string, unknown> }
+  return { params: parsed as ApplyParams }
 }
 
 /**

@@ -779,7 +779,7 @@ export function applyAudioSession(
   nodeId: string,
   sessionId: string,
   revision: bigint,
-  params?: Record<string, unknown>,
+  params?: components['schemas']['AudioSessionApplyParams'],
 ): Promise<AudioSessionCommandResult> {
   return store.applyAudioSession(nodeId, sessionId, revision, params)
 }
