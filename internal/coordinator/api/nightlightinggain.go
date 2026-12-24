@@ -2,12 +2,14 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
 
 	"github.com/showmeshsystems/showmesh/internal/coordinator/config"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/fppcommand"
+	"github.com/showmeshsystems/showmesh/internal/coordinator/fppplugin"
 )
 
 // The write that makes a night lighting cue's fade actually happen, and
@@ -124,11 +126,19 @@ func (h *handlers) nightApplyLightingFade(ctx context.Context, cueName string, t
 	wg.Wait()
 
 	var res nightGainResult
-	var failedOn []string
+	var failedOn, noPlugin, noAnswer, refused []string
 	for i, ep := range endpoints {
 		if errs[i] != nil {
 			h.logWarn("night loop: lighting fade could not be written", "cue", cueName, "instanceId", ep.ID, "targetPercent", fade.TargetPercent, "error", errs[i])
 			failedOn = append(failedOn, ep.ID)
+			switch {
+			case errors.Is(errs[i], fppcommand.ErrPluginRouteMissing):
+				noPlugin = append(noPlugin, ep.ID)
+			case outcomes[i].StatusCode == 0:
+				noAnswer = append(noAnswer, ep.ID)
+			default:
+				refused = append(refused, ep.ID)
+			}
 			continue
 		}
 		if len(res.accepted) == 0 {
@@ -138,13 +148,32 @@ func (h *handlers) nightApplyLightingFade(ctx context.Context, cueName string, t
 		h.logDebug("night loop: lighting fade written", "cue", cueName, "instanceId", ep.ID, "applied", outcomes[i].Applied, "ceiling", outcomes[i].Ceiling, "effectiveOutput", outcomes[i].EffectiveOutput)
 	}
 	if len(failedOn) > 0 {
-		failed := strings.Join(failedOn, ", ")
 		res.failed = true
-		res.note = fmt.Sprintf("The lights on %s could not be faded to %d%%. Check the brightness on those players.", failed, fade.TargetPercent)
-		if len(res.accepted) > 0 {
-			res.note = fmt.Sprintf("The lights on %s could not be faded to %d%%, but %s took the fade. Check the brightness on %s.",
-				failed, fade.TargetPercent, strings.Join(res.accepted, ", "), failed)
+		var notes []string
+		for _, f := range []struct {
+			players []string
+			note    func(consequence, players string) string
+		}{
+			{noPlugin, fppplugin.Missing},
+			{noAnswer, func(consequence, players string) string {
+				return consequence + " because " + players + " did not answer. Check that each is on and reachable."
+			}},
+			{refused, func(consequence, players string) string {
+				return consequence + " because " + players + " answered with an error. Check the brightness there."
+			}},
+		} {
+			if len(f.players) == 0 {
+				continue
+			}
+			names := strings.Join(f.players, ", ")
+			consequence := fmt.Sprintf("The lights on %s could not be faded to %d%%", names, fade.TargetPercent)
+			if len(res.accepted) > 0 && len(notes) == 0 {
+				consequence = fmt.Sprintf("The lights on %s could not be faded to %d%% although %s took the fade",
+					names, fade.TargetPercent, strings.Join(res.accepted, ", "))
+			}
+			notes = append(notes, f.note(consequence, names))
 		}
+		res.note = strings.Join(notes, " ")
 		return res
 	}
 	// Recorded on a repeat too, so a resumed transition shows it acted.

@@ -778,9 +778,10 @@ Coordinator behavior:
 - A `200` fills `fpp.brightness.ceiling`, `fpp.brightness.transition_gain` and
   `fpp.brightness.effective_output` with the integers (unit percent) and
   `fpp.brightness.fade_active` with the boolean.
-- A `404` means the plugin predates this route or is not installed. Each of the
+- A `404` means the plugin predates this route or is not loaded. Each of the
   four signals then reads unsupported, with the reason "This player does not
-  report brightness. Install or update the ShowMesh plugin to 0.2 or later."
+  report brightness because the ShowMesh plugin on it is not loaded or is too
+  old. Install or reinstall it in FPP's Plugin Manager."
 - Any other status, a transport error, a body over 64 KiB, or a body that is
   not JSON reads collection failed for all four signals, with the cause as the
   reason.

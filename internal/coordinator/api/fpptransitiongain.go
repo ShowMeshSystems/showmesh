@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 
 	v1 "github.com/showmeshsystems/showmesh/internal/coordinator/api/v1"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/fppcommand"
+	"github.com/showmeshsystems/showmesh/internal/coordinator/fppplugin"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/identity"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/store"
 )
@@ -172,7 +174,15 @@ func fppTransitionGainResult(instanceID, requestID string, outcome fppcommand.Tr
 	res := v1.FPPTransitionGainResult{InstanceID: instanceID, RequestID: requestID}
 	if err != nil {
 		res.Outcome = v1.FPPTransitionGainFailed
-		res.Reason = fmt.Sprintf("The gain on the player %s was not set. Check that it is on and its ShowMesh plugin is installed.", instanceID)
+		notSet := fmt.Sprintf("The gain on the player %s was not set", instanceID)
+		switch {
+		case errors.Is(err, fppcommand.ErrPluginRouteMissing):
+			res.Reason = fppplugin.Missing(notSet, "it")
+		case outcome.StatusCode != 0:
+			res.Reason = notSet + " because it answered with an error. Check its ShowMesh plugin."
+		default:
+			res.Reason = notSet + " because it did not answer. Check that it is on and reachable."
+		}
 		return res
 	}
 	res.Outcome = v1.FPPTransitionGainApplied
@@ -198,6 +208,9 @@ func (h *handlers) auditFPPTransitionGainOutcome(r *http.Request, ac authContext
 	case writeErr != nil:
 		entry.Outcome = outcomeWordFailed
 		entry.OutcomeReason = writeErr.Error()
+		if errors.Is(writeErr, fppcommand.ErrPluginRouteMissing) {
+			entry.OutcomeReason = res.Reason
+		}
 	case res.Outcome == v1.FPPTransitionGainApplied:
 		entry.Outcome = outcomeWordConfirmed
 		entry.OutcomeReason = fmt.Sprintf("gain %d to %d over %ds; ceiling %d, effective output %d",

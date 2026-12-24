@@ -141,6 +141,9 @@ func (c *Client) RepublishDefinitions(ctx context.Context, requestID string) (Re
 	}
 
 	outcome := RepublishDefinitionsOutcome{StatusCode: resp.StatusCode, Body: string(body)}
+	if resp.StatusCode == http.StatusNotFound {
+		return outcome, fmt.Errorf("fppcommand: dispatching definition republish: %w", ErrPluginRouteMissing)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return outcome, fmt.Errorf("fppcommand: dispatching definition republish: %w", &httpStatusError{StatusCode: resp.StatusCode})
 	}

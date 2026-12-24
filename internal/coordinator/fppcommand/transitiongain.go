@@ -159,6 +159,9 @@ func (c *Client) SetScheduledTransitionGain(ctx context.Context, targetPercent, 
 	}
 
 	outcome := TransitionGainOutcome{StatusCode: resp.StatusCode, Body: string(body)}
+	if resp.StatusCode == http.StatusNotFound {
+		return outcome, fmt.Errorf("fppcommand: dispatching transition gain: %w", ErrPluginRouteMissing)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return outcome, fmt.Errorf("fppcommand: dispatching transition gain: %w", &httpStatusError{StatusCode: resp.StatusCode})
 	}

@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/showmeshsystems/showmesh/internal/coordinator/collector"
+	"github.com/showmeshsystems/showmesh/internal/coordinator/fppplugin"
 	"github.com/showmeshsystems/showmesh/pkg/mqttproto"
 	"github.com/showmeshsystems/showmesh/pkg/observation"
 )
@@ -57,7 +58,7 @@ const PluginPath = "/api/plugin-apis/showmesh/brightness"
 
 // absentOn404Reason is what an operator reads when the host answers but
 // the plugin is not there to answer for it.
-const absentOn404Reason = "This player does not report brightness. Install or update the ShowMesh plugin to 0.2 or later."
+var absentOn404Reason = fppplugin.Missing("This player does not report brightness", "it")
 
 // absentOnUnreadReason is what an operator reads when the plugin answered
 // with the all-zero document it sends when it could not render its state.

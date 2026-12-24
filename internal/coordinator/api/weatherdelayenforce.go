@@ -12,6 +12,7 @@ import (
 	v1 "github.com/showmeshsystems/showmesh/internal/coordinator/api/v1"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/config"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/fppcommand"
+	"github.com/showmeshsystems/showmesh/internal/coordinator/fppplugin"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/identity"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/store"
 	"github.com/showmeshsystems/showmesh/pkg/mqttproto"
@@ -380,7 +381,7 @@ func (h *handlers) weatherDelayFPPMemberDark(ctx context.Context, now time.Time,
 		return false, fmt.Sprintf("Player %s has not reported a gate reading yet.", instanceID)
 	}
 	if !gate.supported {
-		return false, fmt.Sprintf("Player %s cannot be held dark by ShowMesh.", instanceID)
+		return false, fppplugin.Missing(fmt.Sprintf("Player %s cannot be held dark", instanceID), "it")
 	}
 	if gate.unreadable {
 		return false, fmt.Sprintf("Player %s's gate could not be read.", instanceID)
@@ -592,10 +593,14 @@ func (h *handlers) weatherDelaySetOneGate(ctx context.Context, now time.Time, ep
 	if err != nil {
 		if errors.Is(err, fppcommand.ErrWeatherGateUnsupported) {
 			h.deps.WeatherDelayGateCache.setGate(ep.ID, weatherDelayGateStatus{supported: false, observedAt: now})
-			return v1.WeatherDelayTargetOutcome{InstanceID: ep.ID, TargetKind: v1.WeatherDelayTargetKindGate, Outcome: "refused", OutcomeReason: "This FPP cannot be held dark by ShowMesh. Update the ShowMesh plugin on it.", DispatchedAt: &dispatchedAt}
+			return v1.WeatherDelayTargetOutcome{InstanceID: ep.ID, TargetKind: v1.WeatherDelayTargetKindGate, Outcome: "refused", OutcomeReason: fppplugin.Missing("This FPP cannot be held dark", "it"), DispatchedAt: &dispatchedAt}
 		}
 		h.logWarn("weather delay: gate write failed", "instance", ep.ID, "error", err)
-		return v1.WeatherDelayTargetOutcome{InstanceID: ep.ID, TargetKind: v1.WeatherDelayTargetKindGate, Outcome: "failed", OutcomeReason: weatherGateFailedReason, DispatchedAt: &dispatchedAt}
+		failedReason := weatherGateFailedReason
+		if outcome.StatusCode == 0 {
+			failedReason = weatherGateNoAnswerReason
+		}
+		return v1.WeatherDelayTargetOutcome{InstanceID: ep.ID, TargetKind: v1.WeatherDelayTargetKindGate, Outcome: "failed", OutcomeReason: failedReason, DispatchedAt: &dispatchedAt}
 	}
 	h.deps.WeatherDelayGateCache.setGate(ep.ID, weatherDelayGateStatus{
 		closed: outcome.Closed, supported: true, effectiveOutputPercent: outcome.EffectiveOutputPercent, observedAt: now,
@@ -608,4 +613,7 @@ func (h *handlers) weatherDelaySetOneGate(ctx context.Context, now time.Time, ep
 	return v1.WeatherDelayTargetOutcome{InstanceID: ep.ID, TargetKind: v1.WeatherDelayTargetKindGate, Outcome: "confirmed", OutcomeReason: reason, DispatchedAt: &dispatchedAt}
 }
 
-const weatherGateFailedReason = "FPP did not accept the weather gate. Check that FPP is running."
+const (
+	weatherGateFailedReason   = "FPP did not accept the weather gate. Check that FPP is running."
+	weatherGateNoAnswerReason = "FPP did not answer the weather gate. Check that FPP is on and reachable."
+)

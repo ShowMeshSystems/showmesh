@@ -237,8 +237,8 @@ func TestExcludedRangesCarriesThePluginsOwnRefusal(t *testing.T) {
 func TestExcludedRangesSaysToUpdateAPluginWithoutTheRoute(t *testing.T) {
 	plugin := &fakeExcludedRangesPlugin{holds: `[]`, status: http.StatusNotFound}
 	resp, body, _ := putExcludedRanges(t, plugin, "bench-fpp", `{"ranges":[]}`)
-	if resp.StatusCode != http.StatusBadGateway || !strings.Contains(string(body), "Update the plugin.") {
-		t.Fatalf("status = %d body = %s, want a 502 that says to update the plugin", resp.StatusCode, body)
+	if resp.StatusCode != http.StatusBadGateway || !strings.Contains(string(body), "Install or reinstall it") {
+		t.Fatalf("status = %d body = %s, want a 502 that says to reinstall the plugin", resp.StatusCode, body)
 	}
 }
 

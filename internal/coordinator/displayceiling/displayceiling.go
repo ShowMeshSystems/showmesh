@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/showmeshsystems/showmesh/internal/coordinator/fppcommand"
+	"github.com/showmeshsystems/showmesh/internal/coordinator/fppplugin"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/store"
 )
 
@@ -461,7 +462,7 @@ func (r *Reconciler) statusLocked(id string, now time.Time) FPPStatus {
 		s.State, s.Reason = StateNotReporting, fmt.Sprintf("FPP %s: brightness not reported. Check that the player is on and reachable.", id)
 		return s
 	case rd.NotFound:
-		s.State, s.Reason = StateNotReporting, fmt.Sprintf("FPP %s cannot follow display brightness without brightness reports. Install or update its ShowMesh plugin.", id)
+		s.State, s.Reason = StateNotReporting, fppplugin.Missing(fmt.Sprintf("FPP %s cannot follow display brightness", id), "it")
 		return s
 	case rd.Err != nil:
 		s.State, s.Reason = StateNotReporting, fmt.Sprintf("FPP %s: brightness could not be read. Check that the player is on and reachable.", id)

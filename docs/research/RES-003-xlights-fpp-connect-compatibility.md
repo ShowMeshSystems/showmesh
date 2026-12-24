@@ -219,6 +219,8 @@ The transfer itself had already succeeded. A 131,586,970 byte sequence was recei
 
 **Consequence for this listener.** The path is answered with the success shape the client expects and nothing is done: a ShowMesh render node has no `fppd`, and an uploaded sequence needs no restart to be usable. Restarting anything in response to this call would interrupt a render for a client-side bookkeeping step. What the response body has to contain for the client to accept it is a source-reading question that this observation does not answer; it establishes only that a 404 is read as failure.
 
+**2026-12-24.** The listener now also accepts `POST` on this path, in both forms, and answers it like `GET`. This is ahead of need: FPP 11 is expected to require `POST` for its restart route, and no xLights has been seen sending it to this listener.
+
 ### 9.8 What this research could not determine
 
 Recorded because an honest unknown is worth more than a plausible guess.

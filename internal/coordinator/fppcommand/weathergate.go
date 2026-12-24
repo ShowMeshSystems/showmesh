@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -19,7 +18,7 @@ const WeatherGatePath = "/api/plugin-apis/showmesh/brightness/weather-gate"
 
 // ErrWeatherGateUnsupported means the plugin has no weather gate route (404).
 // Report the player as unable to be held dark, never as open or closed.
-var ErrWeatherGateUnsupported = errors.New("fppcommand: this FPP host's plugin has no weather gate route; it cannot be held dark by ShowMesh")
+var ErrWeatherGateUnsupported = fmt.Errorf("fppcommand: this FPP host cannot be held dark: %w", ErrPluginRouteMissing)
 
 type weatherGateRequest struct {
 	Closed   bool  `json:"closed"`
