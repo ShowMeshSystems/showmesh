@@ -2,6 +2,7 @@ package audio
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
@@ -135,7 +136,9 @@ func (m *Manager) startLTCLocked(ctx context.Context, s *Session, position time.
 	if err != nil {
 		m.ltc.release(s.id)
 		s.ltcClaimState, s.ltcClaimReason = LTCClaimNone, ""
-		m.logLTC(s.id, "audio: StartLTC failed", err.Error())
+		if !errors.Is(err, ErrNoLTCOutput) {
+			m.logLTC(s.id, "audio: StartLTC failed", err.Error())
+		}
 	}
 }
 

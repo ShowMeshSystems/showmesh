@@ -4,6 +4,7 @@ package gstengine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -337,6 +338,15 @@ func (ch *ltcChannel) closeEncoder() {
 
 const ltcNoChannelReason = "this node has no configured LTC output channel"
 
+// noLTCChannelError marks only a running engine configured without LTC. An
+// engine that never built is a fault the caller must report.
+func (e *Engine) noLTCChannelError() error {
+	if e.availOK && e.cfg.LTCChannel == 0 {
+		return fmt.Errorf("gstengine: %w", agentaudio.ErrNoLTCOutput)
+	}
+	return errors.New("gstengine: LTC is unavailable because the audio engine is not running")
+}
+
 // StartLTC builds a fresh encoder at spec's rate and start timecode and
 // makes it the channel's current run, replacing and closing whatever run
 // preceded it — the realignment a seek uses. It never leaves the channel
@@ -345,7 +355,7 @@ func (e *Engine) StartLTC(ctx context.Context, spec agentaudio.LTCSpec) (agentau
 	now := e.cfg.now()
 	if e.ltc == nil {
 		obs := agentaudio.LTCObservation{State: agentaudio.LTCUnsupported, Reason: ltcNoChannelReason, ObservedAt: now}
-		return obs, fmt.Errorf("gstengine: %s", ltcNoChannelReason)
+		return obs, e.noLTCChannelError()
 	}
 	if err := e.brokenErr(); err != nil {
 		return e.ltc.observe(now), err
@@ -410,7 +420,7 @@ func (e *Engine) StopLTC(ctx context.Context) (agentaudio.LTCObservation, error)
 	now := e.cfg.now()
 	if e.ltc == nil {
 		obs := agentaudio.LTCObservation{State: agentaudio.LTCUnsupported, Reason: ltcNoChannelReason, ObservedAt: now}
-		return obs, fmt.Errorf("gstengine: %s", ltcNoChannelReason)
+		return obs, e.noLTCChannelError()
 	}
 
 	e.ltc.mu.Lock()
