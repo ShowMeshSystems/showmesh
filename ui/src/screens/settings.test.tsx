@@ -520,6 +520,7 @@ describe('Settings › Connections: deleting a connection', () => {
     await open()
     fireEvent.change(screen.getByDisplayValue('10.20.0.15'), { target: { value: '10.20.0.99' } })
     confirmDelete('barn', 'Delete player')
+    expect(screen.getByText(/Emergency stop and weather delay no longer reach this player/)).toBeInTheDocument()
 
     expect(await screen.findByText(refusal)).toBeInTheDocument()
     expect(screen.getAllByLabelText('Player id')).toHaveLength(2)

@@ -15,6 +15,7 @@ capital	problem conflict in handleInvokeAction
 hex	problem conflict in handleInvokeAction
 joined	problem conflict in handleInvokeAction
 kind-name	problem conflict in handleInvokeAction
+length	problem conflict in deleteConnection
 length	problem conflict in handleInvokeAction
 quoted-name	problem conflict in handleInvokeAction
 capital	problem conflict in handlePostFPPPlaylistEntryObservation

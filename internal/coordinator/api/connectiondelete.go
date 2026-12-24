@@ -20,36 +20,223 @@ import (
 type connectionKind struct {
 	kind, objectID, listKey, source string
 	// noun is what an operator calls one entry.
-	noun  string
-	users func(ctx context.Context, tx *store.Tx, id string) ([]connectionUser, error)
+	noun string
+	// heldDark is true when a weather delay can hold an entry dark.
+	heldDark bool
+	// users lists what still uses id once the list has left other entries.
+	users func(ctx context.Context, tx *store.Tx, id string, left int) ([]connectionUser, error)
 }
 
-// connectionUser is one stored object that names a connection.
-type connectionUser struct{ noun, name string }
+func (h *handlers) fppConnectionKind() connectionKind {
+	return connectionKind{
+		kind: config.FPPEndpointsConfigKind, objectID: config.FPPEndpointsConfigObjectID, listKey: "endpoints",
+		source: config.FPPEndpointsSourceAPI, noun: "FPP", heldDark: true, users: h.fppEndpointUsers,
+	}
+}
 
-func (u connectionUser) String() string { return u.noun + " " + u.name }
+func resolumeConnectionKind() connectionKind {
+	return connectionKind{
+		kind: config.ResolumeInstancesConfigKind, objectID: config.ResolumeInstancesConfigObjectID, listKey: "instances",
+		source: config.ResolumeInstancesSourceAPI, noun: "Resolume", users: resolumeInstanceUsers,
+	}
+}
 
-type errConnectionInUse struct{ users []connectionUser }
+// userGroup is a set of users that a refusal lists together, because the
+// operator changes them the same way.
+type userGroup struct{ one, many string }
+
+var (
+	showUsers         = userGroup{"show", "shows"}
+	actionUsers       = userGroup{"action", "actions"}
+	orphanActionUsers = userGroup{"action left from a deleted show,", "actions left from deleted shows"}
+	powerGroupUsers   = userGroup{"weather delay power group", "weather delay power groups"}
+	nightUsers        = userGroup{"night session", "night sessions"}
+	openNightUsers    = userGroup{"the open night", "open nights"}
+	feedHostUsers     = userGroup{"event feed host", "event feed hosts"}
+)
+
+// connectionUser is one stored object that uses a connection.
+type connectionUser struct {
+	group    userGroup
+	name, id string
+}
+
+// maxUsersShown is how many users of one group a refusal names.
+const maxUsersShown = 3
+
+// errConnectionInUse refuses to take a connection out of its list.
+type errConnectionInUse struct {
+	noun, id string
+	users    []connectionUser
+	// unreadable names a stored object that could not be checked.
+	unreadable string
+	// delayActive is true when the reason is an active weather delay.
+	delayActive bool
+}
 
 func (e *errConnectionInUse) Error() string {
-	return fmt.Sprintf("connection is still used by %d stored objects", len(e.users))
+	return fmt.Sprintf("%s %s cannot be removed: %d users, unreadable %q, weather delay active %t", e.noun, e.id, len(e.users), e.unreadable, e.delayActive)
 }
 
-func connectionInUseProblem(noun, id string, users []connectionUser) v1.Problem {
-	names := make([]string, 0, len(users))
+// errStoredObjectUnreadable is a stored payload that cannot be decoded.
+type errStoredObjectUnreadable struct {
+	name string
+	err  error
+}
+
+func (e *errStoredObjectUnreadable) Error() string { return "decode " + e.name + ": " + e.err.Error() }
+func (e *errStoredObjectUnreadable) Unwrap() error { return e.err }
+
+// problem is the refusal of a delete, or of a list save that drops the entry.
+func (e *errConnectionInUse) problem(deleting bool) v1.Problem {
+	title, verdict := "Save refused: a removed connection is still in use", "Not saved: the list leaves out "
+	if deleting {
+		title, verdict = "Delete refused: this connection is still in use", "Not deleted: "
+	}
+	name := e.noun + " " + e.id
+	subject := name + ", which"
+	if deleting {
+		subject = name
+	}
+	var detail string
+	switch {
+	case e.delayActive:
+		detail = verdict + subject + " could stay dark after the active weather delay. Press Resume first, then try again."
+	case e.unreadable != "":
+		remedy := "Save that again or delete it"
+		if e.unreadable == openNightUsers.one {
+			remedy = "End the open night"
+		}
+		detail = verdict + subject + " may still be used by " + e.unreadable + ", which cannot be read. " + remedy + ", then try again."
+	default:
+		detail = verdict + subject + " is still used by " + describeUsers(e.users) + ". " + userRemedy(e.users)
+	}
+	return v1.Problem{Type: ProblemTypeConflict, Title: title, Status: http.StatusConflict, Detail: detail}
+}
+
+func joinWithAnd(parts []string) string {
+	last := len(parts) - 1
+	if last < 1 {
+		return strings.Join(parts, "")
+	}
+	return strings.Join(parts[:last], ", ") + " and " + parts[last]
+}
+
+// describeUsers names up to maxUsersShown users of each group and counts the rest.
+func describeUsers(users []connectionUser) string {
+	var order []userGroup
+	names := map[userGroup][]string{}
 	for _, u := range users {
-		names = append(names, u.String())
+		if names[u.group] == nil {
+			order = append(order, u.group)
+		}
+		names[u.group] = append(names[u.group], u.name)
 	}
-	list := names[0]
-	if last := len(names) - 1; last > 0 {
-		list = strings.Join(names[:last], ", ") + " and " + names[last]
+	parts := make([]string, 0, len(order))
+	for _, group := range order {
+		all := names[group]
+		if len(all) == 1 {
+			parts = append(parts, group.one+" "+all[0])
+			continue
+		}
+		shown := all
+		if len(all) > maxUsersShown {
+			shown = append(slices.Clone(all[:maxUsersShown]), fmt.Sprintf("%d more", len(all)-maxUsersShown))
+		}
+		parts = append(parts, fmt.Sprintf("%d %s (%s)", len(all), group.many, joinWithAnd(shown)))
 	}
-	return v1.Problem{
-		Type:   ProblemTypeConflict,
-		Title:  "Delete refused: this connection is still in use",
-		Status: http.StatusConflict,
-		Detail: fmt.Sprintf("Not deleted: %s %s is still used by %s. Change or remove each of those, then try again.", noun, id, list),
+	return joinWithAnd(parts)
+}
+
+// userRemedy is the sentence that says what to do about users.
+func userRemedy(users []connectionUser) string {
+	var orphans []string
+	openNight, others := false, false
+	for _, u := range users {
+		switch u.group {
+		case orphanActionUsers:
+			orphans = append(orphans, u.id)
+		case openNightUsers:
+			openNight = true
+		default:
+			others = true
+		}
 	}
+	var steps []string
+	if openNight {
+		steps = append(steps, "end the open night")
+	}
+	if others && (openNight || len(orphans) > 0) {
+		steps = append(steps, "change or remove the others")
+	} else if others {
+		steps = append(steps, "change or remove each of those")
+	}
+	if len(orphans) == 1 {
+		steps = append(steps, "run showmeshctl action delete --confirm "+orphans[0])
+	} else if len(orphans) > 1 {
+		steps = append(steps, "run showmeshctl action delete --confirm with the id of each action left from a deleted show")
+	}
+	text := joinWithAnd(steps)
+	return strings.ToUpper(text[:1]) + text[1:] + ", then try again."
+}
+
+// checkConnectionUnused returns an [errConnectionInUse] while anything still
+// needs id. left is how many entries the list keeps without it. delayActive is
+// read before the transaction and covers a delay that could not be stored.
+func checkConnectionUnused(ctx context.Context, tx *store.Tx, ck connectionKind, id string, left int, delayActive bool) error {
+	refusal := &errConnectionInUse{noun: ck.noun, id: id}
+	if ck.heldDark {
+		rec, err := tx.GetWeatherDelayState(ctx)
+		if err != nil {
+			return err
+		}
+		if rec.Active || delayActive {
+			refusal.delayActive = true
+			return refusal
+		}
+	}
+	users, err := ck.users(ctx, tx, id, left)
+	var unreadable *errStoredObjectUnreadable
+	if errors.As(err, &unreadable) {
+		refusal.unreadable = unreadable.name
+		return refusal
+	}
+	if err != nil {
+		return err
+	}
+	if len(users) > 0 {
+		refusal.users = users
+		return refusal
+	}
+	return nil
+}
+
+// checkDroppedConnections runs [checkConnectionUnused] for every id in the
+// stored list that kept leaves out. A renamed entry counts as dropped. A
+// stored list that cannot be read is not checked, so a save can repair it.
+func checkDroppedConnections(ctx context.Context, tx *store.Tx, ck connectionKind, currentRevision int64, kept []string, delayActive bool) error {
+	if currentRevision == 0 {
+		return nil
+	}
+	stored, err := tx.GetConfigRevision(ctx, ck.kind, ck.objectID, currentRevision)
+	if err != nil {
+		return err
+	}
+	var list map[string][]struct {
+		ID string `json:"id"`
+	}
+	if json.Unmarshal([]byte(stored.PayloadJSON), &list) != nil {
+		return nil
+	}
+	for _, entry := range list[ck.listKey] {
+		if slices.Contains(kept, entry.ID) {
+			continue
+		}
+		if err := checkConnectionUnused(ctx, tx, ck, entry.ID, len(kept), delayActive); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // handleDeleteFPPEndpoint serves DELETE /api/v1/config/fpp.endpoints/{id}.
@@ -62,10 +249,7 @@ func (h *handlers) handleDeleteFPPEndpoint(w http.ResponseWriter, r *http.Reques
 		writeProblem(w, h.logger, h.now(), problem)
 		return
 	}
-	rev, obj, ok := h.deleteConnection(w, r, connectionKind{
-		kind: config.FPPEndpointsConfigKind, objectID: config.FPPEndpointsConfigObjectID,
-		listKey: "endpoints", source: config.FPPEndpointsSourceAPI, noun: "FPP", users: h.fppEndpointUsers,
-	})
+	rev, obj, ok := h.deleteConnection(w, r, h.fppConnectionKind())
 	if !ok {
 		return
 	}
@@ -88,10 +272,7 @@ func (h *handlers) handleDeleteResolumeInstance(w http.ResponseWriter, r *http.R
 		writeProblem(w, h.logger, h.now(), problem)
 		return
 	}
-	rev, obj, ok := h.deleteConnection(w, r, connectionKind{
-		kind: config.ResolumeInstancesConfigKind, objectID: config.ResolumeInstancesConfigObjectID,
-		listKey: "instances", source: config.ResolumeInstancesSourceAPI, noun: "Resolume", users: resolumeInstanceUsers,
-	})
+	rev, obj, ok := h.deleteConnection(w, r, resolumeConnectionKind())
 	if !ok {
 		return
 	}
@@ -120,6 +301,7 @@ func (h *handlers) deleteConnection(w http.ResponseWriter, r *http.Request, ck c
 		return rev, obj, false
 	}
 
+	delayActive, _ := h.weatherDelayActive(r.Context())
 	err := h.deps.Identity.AuditedWrite(r.Context(), func(ctx context.Context, tx *store.Tx) (identity.AuditEntry, error) {
 		current, err := tx.GetConfigObject(ctx, ck.kind, ck.objectID)
 		if err != nil {
@@ -132,7 +314,7 @@ func (h *handlers) deleteConnection(w http.ResponseWriter, r *http.Request, ck c
 		if err != nil {
 			return identity.AuditEntry{}, err
 		}
-		payloadJSON, found, err := withoutListEntry(stored.PayloadJSON, ck.listKey, id)
+		payloadJSON, left, found, err := withoutListEntry(stored.PayloadJSON, ck.listKey, id)
 		if err != nil {
 			return identity.AuditEntry{}, err
 		}
@@ -142,12 +324,8 @@ func (h *handlers) deleteConnection(w http.ResponseWriter, r *http.Request, ck c
 		if err := checkRevisionPrecondition(ck.kind, ck.objectID, precondition, current.CurrentRevision, false); err != nil {
 			return identity.AuditEntry{}, err
 		}
-		users, err := ck.users(ctx, tx, id)
-		if err != nil {
+		if err := checkConnectionUnused(ctx, tx, ck, id, left, delayActive); err != nil {
 			return identity.AuditEntry{}, err
-		}
-		if len(users) > 0 {
-			return identity.AuditEntry{}, &errConnectionInUse{users: users}
 		}
 
 		next := current.CurrentRevision + 1
@@ -180,7 +358,7 @@ func (h *handlers) deleteConnection(w http.ResponseWriter, r *http.Request, ck c
 	case errors.As(err, &conflict):
 		writeProblem(w, h.logger, now, configRevisionConflictProblem(conflict))
 	case errors.As(err, &inUse):
-		writeProblem(w, h.logger, now, connectionInUseProblem(ck.noun, id, inUse.users))
+		writeProblem(w, h.logger, now, inUse.problem(true))
 	default:
 		h.writeInternalError(w, now, "delete "+ck.kind+" entry", err)
 	}
@@ -188,15 +366,15 @@ func (h *handlers) deleteConnection(w http.ResponseWriter, r *http.Request, ck c
 }
 
 // withoutListEntry drops the entry whose "id" is id from payloadJSON's
-// listKey array. Every other entry keeps its stored bytes.
-func withoutListEntry(payloadJSON, listKey, id string) (string, bool, error) {
+// listKey array. Every other entry keeps its stored bytes, and left counts them.
+func withoutListEntry(payloadJSON, listKey, id string) (out string, left int, found bool, err error) {
 	var top map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(payloadJSON), &top); err != nil {
-		return "", false, fmt.Errorf("decode stored connection list: %w", err)
+		return "", 0, false, fmt.Errorf("decode stored connection list: %w", err)
 	}
 	var entries []json.RawMessage
 	if err := json.Unmarshal(top[listKey], &entries); err != nil {
-		return "", false, fmt.Errorf("decode stored connection list: %w", err)
+		return "", 0, false, fmt.Errorf("decode stored connection list: %w", err)
 	}
 	kept := make([]json.RawMessage, 0, len(entries))
 	for _, entry := range entries {
@@ -204,7 +382,7 @@ func withoutListEntry(payloadJSON, listKey, id string) (string, bool, error) {
 			ID string `json:"id"`
 		}
 		if err := json.Unmarshal(entry, &head); err != nil {
-			return "", false, fmt.Errorf("decode stored connection: %w", err)
+			return "", 0, false, fmt.Errorf("decode stored connection: %w", err)
 		}
 		if head.ID != id {
 			kept = append(kept, entry)
@@ -212,16 +390,16 @@ func withoutListEntry(payloadJSON, listKey, id string) (string, bool, error) {
 	}
 	list, err := json.Marshal(kept)
 	if err != nil {
-		return "", false, err
+		return "", 0, false, err
 	}
 	top[listKey] = list
-	out, err := json.Marshal(top)
-	return string(out), len(kept) < len(entries), err
+	encoded, err := json.Marshal(top)
+	return string(encoded), len(kept), len(kept) < len(entries), err
 }
 
 // eachCurrentPayload calls visit with the id and current payload of every
-// live object of kind. A payload that cannot be decoded is an error, so a
-// delete never goes ahead on an incomplete check.
+// live object of kind. A payload that cannot be decoded is an
+// [errStoredObjectUnreadable], so nothing goes ahead on an incomplete check.
 func eachCurrentPayload[P any](ctx context.Context, tx *store.Tx, kind string, visit func(id string, payload P)) error {
 	objs, err := tx.ListConfigObjects(ctx, kind)
 	if err != nil {
@@ -237,11 +415,21 @@ func eachCurrentPayload[P any](ctx context.Context, tx *store.Tx, kind string, v
 		}
 		var payload P
 		if err := json.Unmarshal([]byte(rev.PayloadJSON), &payload); err != nil {
-			return fmt.Errorf("decode %s %s: %w", kind, obj.ID, err)
+			return &errStoredObjectUnreadable{name: storedObjectName(kind, obj.ID), err: err}
 		}
 		visit(obj.ID, payload)
 	}
 	return nil
+}
+
+func storedObjectName(kind, id string) string {
+	switch kind {
+	case config.ShowWeatherDelayConfigKind:
+		return "the weather delay setting"
+	case config.FPPMQTTConfigKind:
+		return "the event feed setting"
+	}
+	return configKindNoun(kind) + " " + id
 }
 
 func nameOr(name, id string) string {
@@ -257,16 +445,24 @@ func connectionUsersInCommonKinds(ctx context.Context, tx *store.Tx, id string,
 	inShow func(config.ShowPayload) *[]string, inAction func(config.ShowActionTarget) bool, inGroup func(config.WeatherDelayPowerGroupPayload) []string,
 ) ([]connectionUser, error) {
 	var users []connectionUser
+	showNames := map[string]string{}
 	if err := eachCurrentPayload(ctx, tx, config.ShowConfigKind, func(objID string, p config.ShowPayload) {
+		showNames[objID] = nameOr(p.Name, objID)
 		if ids := inShow(p); ids != nil && slices.Contains(*ids, id) {
-			users = append(users, connectionUser{configKindNoun(config.ShowConfigKind), nameOr(p.Name, objID)})
+			users = append(users, connectionUser{showUsers, showNames[objID], objID})
 		}
 	}); err != nil {
 		return nil, err
 	}
 	if err := eachCurrentPayload(ctx, tx, config.ShowActionConfigKind, func(objID string, p config.ShowActionPayload) {
-		if inAction(p.Target) {
-			users = append(users, connectionUser{configKindNoun(config.ShowActionConfigKind), nameOr(p.Label, objID)})
+		if !inAction(p.Target) {
+			return
+		}
+		name := nameOr(p.Label, objID)
+		if show, ok := showNames[p.Show]; ok {
+			users = append(users, connectionUser{actionUsers, name + " in " + show + " with id " + objID, objID})
+		} else {
+			users = append(users, connectionUser{orphanActionUsers, name + " with id " + objID, objID})
 		}
 	}); err != nil {
 		return nil, err
@@ -274,7 +470,7 @@ func connectionUsersInCommonKinds(ctx context.Context, tx *store.Tx, id string,
 	err := eachCurrentPayload(ctx, tx, config.ShowWeatherDelayConfigKind, func(_ string, p config.WeatherDelayPayload) {
 		for _, group := range p.PowerGroups {
 			if slices.Contains(inGroup(group), id) {
-				users = append(users, connectionUser{"weather delay power group", nameOr(group.Label, group.ID)})
+				users = append(users, connectionUser{powerGroupUsers, nameOr(group.Label, group.ID), group.ID})
 			}
 		}
 	})
@@ -283,7 +479,7 @@ func connectionUsersInCommonKinds(ctx context.Context, tx *store.Tx, id string,
 
 // fppEndpointUsers lists what still names FPP id. An event feed host counts:
 // the coordinator refuses to start with a host whose FPP is not configured.
-func (h *handlers) fppEndpointUsers(ctx context.Context, tx *store.Tx, id string) ([]connectionUser, error) {
+func (h *handlers) fppEndpointUsers(ctx context.Context, tx *store.Tx, id string, _ int) ([]connectionUser, error) {
 	users, err := connectionUsersInCommonKinds(ctx, tx, id,
 		func(p config.ShowPayload) *[]string { return p.FPPInstances },
 		func(t config.ShowActionTarget) bool {
@@ -294,12 +490,17 @@ func (h *handlers) fppEndpointUsers(ctx context.Context, tx *store.Tx, id string
 		return nil, err
 	}
 	if err := eachCurrentPayload(ctx, tx, config.NightSessionConfigKind, func(objID string, p config.NightSessionPayload) {
-		if p.ShowPlaylist.FPPInstanceID == id || p.Resting.FPPInstanceID == id {
-			users = append(users, connectionUser{configKindNoun(config.NightSessionConfigKind), nameOr(p.Label, objID)})
+		if nightUsesFPP(p, id) {
+			users = append(users, connectionUser{nightUsers, nameOr(p.Label, objID), objID})
 		}
 	}); err != nil {
 		return nil, err
 	}
+	openNight, err := h.openNightUsingFPP(ctx, tx, id)
+	if err != nil {
+		return nil, err
+	}
+	users = append(users, openNight...)
 	hostName, mapped := h.deps.FPPMQTTHostIDs[id]
 	if err := eachCurrentPayload(ctx, tx, config.FPPMQTTConfigKind, func(_ string, p config.FPPMQTTPayload) {
 		if name, ok := p.Hosts[id]; ok {
@@ -309,16 +510,44 @@ func (h *handlers) fppEndpointUsers(ctx context.Context, tx *store.Tx, id string
 		return nil, err
 	}
 	if mapped {
-		users = append(users, connectionUser{"event feed host", nameOr(hostName, id)})
+		users = append(users, connectionUser{feedHostUsers, nameOr(hostName, id), id})
 	}
 	return users, nil
 }
 
+func nightUsesFPP(p config.NightSessionPayload, id string) bool {
+	return p.ShowPlaylist.FPPInstanceID == id || p.Resting.FPPInstanceID == id
+}
+
+// openNightUsingFPP returns the open night when it uses FPP id. A night runs
+// on the definition revision it was opened with, not on the current one.
+func (h *handlers) openNightUsingFPP(ctx context.Context, tx *store.Tx, id string) ([]connectionUser, error) {
+	rec, ok, err := tx.GetCurrentNightSession(ctx)
+	if err != nil || !ok || rec.State == nightStateStopped {
+		return nil, err
+	}
+	payload, err := h.getPinnedNightSessionPayloadTx(ctx, tx, rec)
+	var syntax *json.SyntaxError
+	var mismatch *json.UnmarshalTypeError
+	if errors.As(err, &syntax) || errors.As(err, &mismatch) {
+		return nil, &errStoredObjectUnreadable{name: openNightUsers.one, err: err}
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !nightUsesFPP(payload, id) {
+		return nil, nil
+	}
+	return []connectionUser{{openNightUsers, nameOr(payload.Label, rec.ConfigObjectID), rec.ConfigObjectID}}, nil
+}
+
 // resolumeInstanceUsers lists what still uses Resolume instance id. A
-// Resolume action names no instance and always means the only one there is.
-func resolumeInstanceUsers(ctx context.Context, tx *store.Tx, id string) ([]connectionUser, error) {
+// Resolume action names no instance, so it only needs one to be left.
+func resolumeInstanceUsers(ctx context.Context, tx *store.Tx, id string, left int) ([]connectionUser, error) {
 	return connectionUsersInCommonKinds(ctx, tx, id,
 		func(p config.ShowPayload) *[]string { return p.ResolumeInstances },
-		func(t config.ShowActionTarget) bool { return t.Integration == config.ShowActionIntegrationResolume },
+		func(t config.ShowActionTarget) bool {
+			return left == 0 && t.Integration == config.ShowActionIntegrationResolume
+		},
 		func(g config.WeatherDelayPowerGroupPayload) []string { return g.ResolumeInstanceIDs })
 }

@@ -3946,6 +3946,10 @@ paths:
         once that check has already let the request through. `detail`
         always names which of the two caused a given `409`.
 
+        A list that drops or renames an FPP id still in use, or does so
+        while a weather delay is active, is refused with `409` as
+        `DELETE /config/fpp.endpoints/{id}` is.
+
         On success, appends a new immutable revision and activates it in
         the SAME transaction as its audit log entry (ADR-024 decision 11's
         same-transaction rule for `config:write`) - with the audit store
@@ -4071,6 +4075,10 @@ paths:
         evaluated once that check has already let the request through.
         `detail` always names which of the two caused a given `409`.
 
+        A list that drops or renames an instance id still in use is refused
+        with `409` as `DELETE /config/resolume.instances/{id}` is. A
+        Resolume action counts only when the new list is empty.
+
         On success, appends a new immutable revision and activates it in
         the SAME transaction as its audit log entry (ADR-024 decision 11).
         A cookie-authenticated request additionally requires
@@ -4137,9 +4145,11 @@ paths:
         Resolume instance has this id.
 
         Refused with `409` while a show, a Resolume action or a weather
-        delay power group uses this instance; `detail` lists each one by
-        kind and name. A Resolume action names no instance and counts as a
-        use of the only one. Only current revisions count. Also refused with
+        delay power group uses this instance, or when a stored object that
+        may use it cannot be read. `detail` groups the uses by kind, names
+        up to three of each and counts the rest. A Resolume action names no
+        instance and counts as a use of the only one. Only current revisions
+        count. Also refused with
         `409` when `If-Match` is stale, and while `SHOWMESH_RESOLUME_URL` is
         still set. Stored observations are kept.
       parameters:
@@ -5841,9 +5851,12 @@ paths:
         the PUT does. `404` when no saved FPP has this id.
 
         Refused with `409` while a show, an action, a night session, a
-        weather delay power group or an `fpp.mqtt` host names this FPP;
-        `detail` lists each one by kind and name. Only current revisions
-        count. Also refused with `409` when `If-Match` is stale, and while
+        weather delay power group or an `fpp.mqtt` host names this FPP, or
+        when a stored object that may name it cannot be read. `detail`
+        groups the uses by kind, names up to three of each and counts the
+        rest. Only current revisions count, and the revision an open night
+        was opened with. Also refused with `409` while a weather delay is
+        active, when `If-Match` is stale, and while
         `SHOWMESH_FPP_ENDPOINTS` is still set. Stored observations and the
         FPP's pairing are kept.
       parameters:

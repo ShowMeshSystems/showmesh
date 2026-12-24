@@ -96,7 +96,8 @@ Subcommands:
   list      show the active configuration
   set       write a new configuration revision naming exactly one instance
             (--id, --url, optional --osc-port and --control); at most one
-            instance is supported today
+            instance is supported today; a new --id is refused while a show
+            or weather delay power group still uses the old one
   remove    delete the configured instance; refused while a show, action or
             weather delay power group still uses it
 

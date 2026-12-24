@@ -19,8 +19,8 @@ func cmdFPPRemove(args []string, stdout, stderr io.Writer, clock func() time.Tim
 		_, _ = fmt.Fprintln(stderr, "usage: showmeshctl fpp remove --confirm <instance-id>")
 		_, _ = fmt.Fprintln(stderr, "\nDelete one saved FPP connection (requires config:write, admin only).")
 		_, _ = fmt.Fprintln(stderr, "Refused while a show, action, night session, weather delay power group")
-		_, _ = fmt.Fprintln(stderr, "or event feed host still uses it. Every other FPP is left unchanged,")
-		_, _ = fmt.Fprintln(stderr, "and no restart is needed.")
+		_, _ = fmt.Fprintln(stderr, "or event feed host still uses it, and while a weather delay is active.")
+		_, _ = fmt.Fprintln(stderr, "Every other FPP is left unchanged, and no restart is needed.")
 		fs.PrintDefaults()
 	}
 	pos, err := parseInterleaved(fs, args)

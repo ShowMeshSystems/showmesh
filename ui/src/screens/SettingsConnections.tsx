@@ -430,7 +430,7 @@ export function SettingsConnections() {
                         disallowedReason={gate.allowed ? 'Wait for the save to finish.' : gate.reason}
                         onDelete={() => void removeConnection(removal)}
                       >
-                        <p className="sm-small sm-muted">Deletes the saved connection now. The player's stored history and pairing are kept, and unsaved changes to other rows stay.</p>
+                        <p className="sm-small sm-muted">Deletes the saved connection now. Emergency stop and weather delay no longer reach this player. Its stored history and pairing are kept, and unsaved changes to other rows stay.</p>
                       </DeletePanel>
                     )}
                   </div>
@@ -576,7 +576,7 @@ export function SettingsConnections() {
                         disallowedReason={gate.allowed ? 'Wait for the save to finish.' : gate.reason}
                         onDelete={() => void removeConnection(removal)}
                       >
-                        <p className="sm-small sm-muted">Deletes the saved connection now. Its stored history is kept, and unsaved changes to other rows stay.</p>
+                        <p className="sm-small sm-muted">Deletes the saved connection now. Emergency stop and weather delay no longer reach this instance. Its stored history is kept, and unsaved changes to other rows stay.</p>
                       </DeletePanel>
                     )}
                   </div>
