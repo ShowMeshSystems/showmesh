@@ -11,7 +11,7 @@
 # the *target* binary. Go's cross-compilation is native and CGO is disabled,
 # so this produces correct linux/amd64 and linux/arm64 output without QEMU.
 
-# golang:1.26.11-bookworm pins the latest 1.26.x patch on Debian bookworm
+# golang:1.26.12-bookworm pins the latest 1.26.x patch on Debian bookworm
 # (verified against the go.dev release list 2026-11-28); avoids the
 # "1.26-bookworm" floating tag drifting under CI.
 #
@@ -24,9 +24,11 @@
 # x/crypto/ssh and x/net/html findings. 1.26.5 still missed two of them.
 # Under 1.26.6 govulncheck reported zero; 1.26.9 and x/net 0.60.0 clear the
 # ten reachable findings published on 2026-10-08; 1.26.10 clears GO-2026-6809
-# (crypto/x509); 1.26.11 clears GO-2026-6859 (net/http). CI's `vuln` job
+# (crypto/x509); 1.26.11 clears GO-2026-6859 (net/http); 1.26.12 and x/net
+# 0.64.0 clear the net/http and mime/multipart findings published in
+# December 2026. CI's `vuln` job
 # pins this same version deliberately, so keep the two in step.
-FROM --platform=$BUILDPLATFORM golang:1.26.11-bookworm AS builder
+FROM --platform=$BUILDPLATFORM golang:1.26.12-bookworm AS builder
 
 WORKDIR /src
 
