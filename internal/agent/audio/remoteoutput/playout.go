@@ -109,9 +109,9 @@ type PlayoutOutput interface {
 	// idempotent-replay rules to [pkgaudio.RevisionState.Apply]) and, if
 	// accepted, dispatches it. The returned [pkgaudio.RevisionDecision]
 	// reports whether the requested revision became current; the
-	// returned [Observation] reports the dispatch outcome, which is
-	// [pkgaudio.OutcomeRefused] when st requires a capability this
-	// destination has not confirmed [SupportSupported].
+	// returned [Observation] reports the dispatch outcome. A state that
+	// is invalid, or that requires a capability this destination has not
+	// confirmed [SupportSupported], is not accepted and uses no revision.
 	Apply(ctx context.Context, invocation pkgaudio.InvocationID, revision pkgaudio.Revision, st State) (pkgaudio.RevisionDecision, Observation, error)
 
 	// Observe returns the destination's most recently confirmed playout
