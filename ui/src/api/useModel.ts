@@ -670,8 +670,8 @@ export function listFPPSequences(): Promise<FPPSequenceListResponse> {
   return store.listFPPSequences()
 }
 
-export function putSequenceTestConfig(showId: string, payload: ConfigSequenceTestPayload): Promise<SequenceTestConfigResponse> {
-  return store.putSequenceTestConfig(showId, payload)
+export function putSequenceTestConfig(showId: string, payload: ConfigSequenceTestPayload, ifMatchRevision: number | 'none'): Promise<SequenceTestConfigResponse> {
+  return store.putSequenceTestConfig(showId, payload, ifMatchRevision)
 }
 
 export function runSitePower(which: 'on' | 'off'): Promise<SitePowerRunResponse> {

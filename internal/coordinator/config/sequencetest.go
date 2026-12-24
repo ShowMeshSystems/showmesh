@@ -69,8 +69,11 @@ func DecodeSequenceTestPayload(raw, showID string, showExists func(string) bool,
 		if e.SequenceFilename == "" {
 			return SequenceTestPayload{}, &ValidationError{Code: ValidationCodeFieldEmpty, Field: field + ".sequenceFilename", Detail: fmt.Sprintf("Row %d has no sequence file. Enter the FPP sequence file name or remove the row.", i+1)}
 		}
-		if len(e.SequenceFilename) > sequenceTestMaxFilenameLen || strings.ContainsAny(e.SequenceFilename, "/\\") {
-			return SequenceTestPayload{}, &ValidationError{Code: ValidationCodeFieldInvalid, Field: field + ".sequenceFilename", Detail: fmt.Sprintf("Row %d has a sequence file name that is too long or contains a slash. Enter the file name only.", i+1)}
+		if len(e.SequenceFilename) > sequenceTestMaxFilenameLen {
+			return SequenceTestPayload{}, &ValidationError{Code: ValidationCodeFieldInvalid, Field: field + ".sequenceFilename", Detail: fmt.Sprintf("Row %d has a sequence file name that is too long. Give the file a shorter name on FPP.", i+1)}
+		}
+		if strings.ContainsAny(e.SequenceFilename, "/\\") {
+			return SequenceTestPayload{}, &ValidationError{Code: ValidationCodeFieldInvalid, Field: field + ".sequenceFilename", Detail: fmt.Sprintf("Row %d has a sequence file name with a slash. Move the file out of its subfolder on FPP and pick it again.", i+1)}
 		}
 		if e.Cue == "" {
 			return SequenceTestPayload{}, &ValidationError{Code: ValidationCodeFieldEmpty, Field: field + ".cue", Detail: fmt.Sprintf("Row %d has no cue. Pick one or remove the row.", i+1)}

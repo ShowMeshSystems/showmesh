@@ -168,3 +168,39 @@ func TestCueCatalogForANodeWithoutTheCapabilityIgnoresTestMappings(t *testing.T)
 		})
 	}
 }
+
+func TestRenderSequenceFilenameClaimsFollowCuesThatReachANode(t *testing.T) {
+	st := openTestStore(t)
+	ctx := context.Background()
+	putShow(t, st, "halloween-2026", "Halloween 2026")
+	declareNode(t, st, "render-01")
+	declareNode(t, st, "render-02")
+	putSurface(t, st, "roof", "halloween-2026", "render-01")
+	putSurface(t, st, "garage", "halloween-2026", "render-02")
+	render := func(id, sequence string) {
+		putCue(t, st, id, "halloween-2026", config.ShowCuePayload{
+			Name: id, Outputs: config.ShowCueOutputs{Render: &config.ShowCueRenderOutput{Sequence: sequence}},
+		})
+	}
+	render("thriller", "thriller")
+	render("draft", "draft")
+	render("mapped", "mapped")
+	putPlaylist(t, st, "main", simplePlaylist("halloween-2026", "thriller"))
+	createAsset(t, st, "halloween-2026", "thriller", store.AssetTargetKindNode, "render-02", "h1", "Thriller.fseq")
+	createAsset(t, st, "halloween-2026", "draft", store.AssetTargetKindShow, "", "h2", "Draft.fseq")
+	createAsset(t, st, "halloween-2026", "mapped", store.AssetTargetKindShow, "", "h3", "Mapped.fseq")
+
+	claims, err := RenderSequenceFilenameClaims(ctx, st, "halloween-2026", []string{"mapped"})
+	if err != nil {
+		t.Fatalf("RenderSequenceFilenameClaims: %v", err)
+	}
+	if !slices.Equal(claims["Thriller.fseq"], []string{"thriller"}) {
+		t.Fatalf("claims = %v, want the node-targeted file claimed by thriller", claims)
+	}
+	if !slices.Equal(claims["Mapped.fseq"], []string{"mapped"}) {
+		t.Fatalf("claims = %v, want the mapped Cue's render file claimed", claims)
+	}
+	if _, ok := claims["Draft.fseq"]; ok {
+		t.Fatalf("claims = %v, want a draft Cue to claim nothing", claims)
+	}
+}
