@@ -1144,7 +1144,7 @@ export interface paths {
         post?: never;
         /**
          * Delete a principal with its tokens and sessions
-         * @description Requires `principal:write` and a `{"confirm":true}` body. The principal's tokens and sessions are removed, and an open change stream using them is closed. Audit history keeps the principal's id and name. The name can be used again by a new principal with a new id. Refused with `409` for the caller's own principal and for the last administrator who can sign in, and with `400` for the built-in recovery principal.
+         * @description Requires `principal:write` and a `{"confirm":true}` body. The principal's tokens and sessions are removed, and an open change stream using them is closed. Audit history keeps the principal's id and name. When the principal is an enrolled node's account, the node's built-in broker login is removed too, or the delete is refused with `503`. An external broker's shared node login is not changed. Open FPP pairings for the principal are dropped. The name can be used again by a new principal with a new id. Refused with `409` for the caller's own principal and for the last administrator who can sign in, and with `400` for the built-in recovery principal.
          */
         delete: operations["deletePrincipal"];
         options?: never;
@@ -12001,6 +12001,15 @@ export interface operations {
             405: components["responses"]["MethodNotAllowed"];
             409: components["responses"]["Conflict"];
             500: components["responses"]["InternalError"];
+            /** @description The node's broker login could not be removed. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
         };
     };
     setPrincipalRole: {

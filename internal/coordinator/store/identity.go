@@ -66,7 +66,7 @@ const ReservedPrincipalID = "system-resolume-recovery"
 // [Store.SetPrincipalPasswordHash], and [Store.DeletePrincipal] for any attempt
 // to create, disable, re-role, re-credential, or delete [ReservedPrincipalID] through the ordinary
 // path. [Store.EnsureReservedPrincipal] is the one path that may create it.
-var ErrReservedPrincipal = errors.New("store: this is the reserved built-in Resolume recovery principal and cannot be created, disabled, re-roled, or re-credentialed through this path")
+var ErrReservedPrincipal = errors.New("store: this is the reserved built-in Resolume recovery principal and cannot be created, disabled, re-roled, re-credentialed, or deleted through this path")
 
 func insertPrincipal(ctx context.Context, s *Store, rec PrincipalRecord) (PrincipalRecord, error) {
 	now := s.now()

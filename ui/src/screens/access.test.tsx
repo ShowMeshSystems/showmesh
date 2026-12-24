@@ -510,9 +510,10 @@ describe('Access', () => {
       return Promise.resolve()
     }
     renderScreen()
-    await waitFor(() => expect(screen.getByText('old-laptop')).toBeInTheDocument())
+    await screen.findByText('old-laptop')
 
     // The signed-in user's own row cannot be deleted, and says why.
+    expect(screen.getByText('You cannot delete your own signed-in user. Sign in as another administrator to delete it.')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Delete' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Delete' })).toHaveAttribute(
       'title',
@@ -520,11 +521,12 @@ describe('Access', () => {
     )
 
     fireEvent.click(screen.getByRole('row', { name: 'View credentials for old-laptop' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
-    const button = screen.getByRole('button', { name: 'Delete user' })
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
+    const button = await screen.findByRole('button', { name: 'Delete user' })
     expect(button).toBeDisabled()
-    expect(screen.getByText(/A node, FPP plugin or companion using this account loses access/)).toBeInTheDocument()
-    fireEvent.change(screen.getByLabelText('Type old-laptop to confirm'), { target: { value: 'old-laptop' } })
+    expect(screen.getByText('This cannot be undone. Its tokens and sign-ins stop working at once.')).toBeInTheDocument()
+    expect(screen.getByText('An FPP plugin or companion using this account loses access.')).toBeInTheDocument()
+    fireEvent.change(await screen.findByLabelText('Type old-laptop to confirm'), { target: { value: 'old-laptop' } })
     fireEvent.click(button)
 
     await waitFor(() => expect(screen.queryByText('old-laptop')).not.toBeInTheDocument())
@@ -545,16 +547,32 @@ describe('Access', () => {
     stubs.listPrincipalTokens = () => Promise.resolve({ serverTime: '2026-08-30T21:07:00Z', tokens: [] })
     stubs.deletePrincipal = () => Promise.reject(new Error('This is the last administrator who can sign in.'))
     renderScreen()
-    await waitFor(() => expect(screen.getByText('old-laptop')).toBeInTheDocument())
+    await screen.findByText('old-laptop')
 
     fireEvent.click(screen.getByRole('row', { name: 'View credentials for recovery-user' }))
-    expect(screen.getByRole('button', { name: 'Delete' })).toHaveAttribute('title', 'The Resolume recovery user cannot be deleted.')
+    expect(await screen.findByText('The Resolume recovery user cannot be deleted.')).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('row', { name: 'View credentials for old-laptop' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
-    fireEvent.change(screen.getByLabelText('Type old-laptop to confirm'), { target: { value: 'old-laptop' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Delete user' }))
-    await waitFor(() => expect(screen.getByText(/last administrator who can sign in/)).toBeInTheDocument())
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
+    fireEvent.change(await screen.findByLabelText('Type old-laptop to confirm'), { target: { value: 'old-laptop' } })
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete user' }))
+    await screen.findByText(/last administrator who can sign in/)
+  })
+
+  it('warns that deleting a node account removes its broker login, and Cancel closes the panel', async () => {
+    stubs.listPrincipals = () =>
+      Promise.resolve({
+        serverTime: '2026-08-30T21:07:00Z',
+        principals: [principal(), principal({ id: 'p2', name: 'render-01 agent', kind: 'machine', role: 'node' })],
+      })
+    stubs.listPrincipalTokens = () => Promise.resolve({ serverTime: '2026-08-30T21:07:00Z', tokens: [] })
+    renderScreen()
+    fireEvent.click(await screen.findByRole('row', { name: 'View credentials for render-01 agent' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
+    expect(await screen.findByText(/its broker login is removed/)).toBeInTheDocument()
+    expect(screen.getByText(/the shared node login cannot be removed for one node/)).toBeInTheDocument()
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Delete user' })).not.toBeInTheDocument())
   })
 
   it('enables a disabled principal with a single click, sending its id', async () => {

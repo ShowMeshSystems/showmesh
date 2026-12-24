@@ -561,6 +561,8 @@ function AdministrationPanel({
       .catch((err: unknown) => setDeleteError(describeApiError(err)))
       .finally(() => setDeleting(false))
   }
+  // Enrollment names a node's account "<node id> agent".
+  const isNodeAccount = principal.role === 'node' || (principal.kind === 'machine' && principal.name.endsWith(' agent'))
   const deleteReason = !writeGate.allowed
     ? writeGate.reason
     : principal.reserved
@@ -639,29 +641,27 @@ function AdministrationPanel({
           Delete
         </Button>
       </div>
+      {deleteReason !== undefined && <p className="sm-small sm-muted">{deleteReason}</p>}
       {deleteConfirming && (
-        <>
-          <DeletePanel
-            key={principal.id}
-            confirmValue={principal.name}
-            confirmNoun="the user's name"
-            actionLabel="Delete user"
-            deleting={deleting}
-            error={deleteError}
-            allowed={deleteReason === undefined}
-            disallowedReason={deleteReason}
-            onDelete={confirmDelete}
-          >
-            <p className="sm-small sm-muted">
-              Its tokens and sign-ins stop working. A node, FPP plugin or companion using this account loses access.
-            </p>
-          </DeletePanel>
-          <ButtonRow>
-            <Button variant="quiet" onClick={() => setDeleteConfirming(false)} disabled={deleting}>
-              Cancel
-            </Button>
-          </ButtonRow>
-        </>
+        <DeletePanel
+          key={principal.id}
+          confirmValue={principal.name}
+          confirmNoun="the user's name"
+          actionLabel="Delete user"
+          deleting={deleting}
+          error={deleteError}
+          allowed={deleteReason === undefined}
+          disallowedReason={deleteReason}
+          onDelete={confirmDelete}
+          onCancel={() => setDeleteConfirming(false)}
+        >
+          <p className="sm-small sm-muted">This cannot be undone. Its tokens and sign-ins stop working at once.</p>
+          <p className="sm-small sm-muted">
+            {isNodeAccount
+              ? 'This is a node account. With the built-in broker, its broker login is removed, so the node stops receiving commands until it is enrolled again. With an external broker, the shared node login cannot be removed for one node.'
+              : 'An FPP plugin or companion using this account loses access.'}
+          </p>
+        </DeletePanel>
       )}
       {roleConfirming && (
         <div className="sm-panel">

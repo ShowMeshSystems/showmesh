@@ -23,6 +23,7 @@ type NodeEnrollmentService interface {
 	Cancel(ctx context.Context, actor identity.Authenticated, clientAddr, id string, now time.Time) (enrollment.Code, error)
 	Redeem(ctx context.Context, req enrollment.RedeemRequest, now time.Time) (enrollment.Redeemed, error)
 	PublicURL() string
+	DeletePrincipal(ctx context.Context, principalID string) error
 }
 
 var _ NodeEnrollmentService = (*enrollment.Service)(nil)

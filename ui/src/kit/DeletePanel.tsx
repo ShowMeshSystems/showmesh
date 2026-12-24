@@ -19,6 +19,8 @@ type DeletePanelProps = {
   /** Why the control is disabled when `allowed` is false. */
   disallowedReason?: string | undefined
   onDelete: () => void
+  /** Adds a Cancel button beside the delete button, for a panel the operator opened. */
+  onCancel?: (() => void) | undefined
   /** Explanatory copy shown above the confirm field. */
   children?: ReactNode
 }
@@ -27,7 +29,7 @@ type DeletePanelProps = {
  * The type-to-confirm destructive panel every config-object delete uses
  * (D-019). One shared implementation so every kind asks the same way.
  */
-export function DeletePanel({ title, confirmValue, actionLabel, deleting, error, allowed, disallowedReason, onDelete, children }: DeletePanelProps) {
+export function DeletePanel({ title, confirmValue, actionLabel, deleting, error, allowed, disallowedReason, onDelete, onCancel, children }: DeletePanelProps) {
   const [typed, setTyped] = useState('')
   const matches = typed === confirmValue
 
@@ -48,6 +50,11 @@ export function DeletePanel({ title, confirmValue, actionLabel, deleting, error,
         >
           {deleting ? 'Deleting…' : actionLabel}
         </Button>
+        {onCancel !== undefined && (
+          <Button variant="quiet" onClick={onCancel} disabled={deleting}>
+            Cancel
+          </Button>
+        )}
       </ButtonRow>
     </div>
   )

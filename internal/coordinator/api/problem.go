@@ -551,6 +551,7 @@ func assetsSettingsMigrationDeferredProblem() v1.Problem {
 // declared node in the installation reading not_seen, because whichever
 // run's RecordNodeDiscoverySeen pass lands last wins "the most recent run"
 // regardless of which one an operator actually meant to be looking at.
+
 // principalDeleteSelfProblem refuses deleting the account making the request.
 func principalDeleteSelfProblem() v1.Problem {
 	return v1.Problem{
