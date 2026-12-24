@@ -1,9 +1,11 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"time"
 
 	v1 "github.com/showmeshsystems/showmesh/internal/coordinator/api/v1"
@@ -49,22 +51,71 @@ func (h *handlers) currentNightSessionID(ctx context.Context) string {
 	return cur.ID
 }
 
-// refuseNightCommand records the refusal as an event, then answers the caller with it.
+// nightRefusalEventBudget bounds recording a refusal after its response. It stays
+// under the coordinator's shutdown wait, which covers handlers still running.
+const nightRefusalEventBudget = 5 * time.Second
+
+// refuseNightCommand answers the caller in full, then records the refusal as an
+// event. The record does not depend on the caller staying connected.
 func (h *handlers) refuseNightCommand(w http.ResponseWriter, ctx context.Context, now time.Time, cmd string, p v1.Problem) {
-	h.appendNightEvent(ctx, nightEventRecord(now, eventCategoryNightCommandRefused, "warning", p.Detail, map[string]any{
-		"command": cmd, "sessionId": h.currentNightSessionID(ctx), "reason": p.Detail,
+	held := &heldResponse{ResponseWriter: w}
+	writeProblem(held, h.logger, now, p)
+	if err := held.send(); err != nil {
+		h.logWarn("night command: failed to send a refusal before recording it", "command", cmd, "error", err)
+	}
+
+	recordCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), nightRefusalEventBudget)
+	defer cancel()
+	h.appendNightEvent(recordCtx, nightEventRecord(now, eventCategoryNightCommandRefused, "warning", p.Detail, map[string]any{
+		"command": cmd, "sessionId": h.currentNightSessionID(recordCtx), "reason": p.Detail,
 	}))
-	writeProblem(w, h.logger, now, p)
 }
 
-func (h *handlers) appendNightCommandApplied(ctx context.Context, now time.Time, cmd, sessionID, outcome string) {
+// heldResponse collects a response so send can deliver it whole while its handler
+// keeps running. Content-Length is what tells the client the body has ended.
+type heldResponse struct {
+	http.ResponseWriter
+	status int
+	body   bytes.Buffer
+}
+
+func (r *heldResponse) WriteHeader(status int)      { r.status = status }
+func (r *heldResponse) Write(b []byte) (int, error) { return r.body.Write(b) }
+
+func (r *heldResponse) send() error {
+	r.Header().Set("Content-Length", strconv.Itoa(r.body.Len()))
+	r.ResponseWriter.WriteHeader(r.status)
+	if _, err := r.ResponseWriter.Write(r.body.Bytes()); err != nil {
+		return err
+	}
+	return http.NewResponseController(r.ResponseWriter).Flush()
+}
+
+// nightAppliedEvent says whether a night command records its applied event. Every
+// caller of nightRunExempt and nightRunGated states it.
+type nightAppliedEvent bool
+
+const (
+	nightRecordApplied nightAppliedEvent = true
+	nightOmitApplied   nightAppliedEvent = false
+)
+
+func nightAppliedEventRecord(now time.Time, cmd, sessionID, outcome string) store.EventRecord {
 	summary := inWords(cmd) + " was applied."
 	if outcome != nightOutcomeApplied {
 		summary = inWords(cmd) + " needed no change."
 	}
-	h.appendNightEvent(ctx, nightEventRecord(now, eventCategoryNightCommandApplied, "informational", summary, map[string]any{
+	return nightEventRecord(now, eventCategoryNightCommandApplied, "informational", summary, map[string]any{
 		"command": cmd, "sessionId": sessionID, "outcome": outcome,
-	}))
+	})
+}
+
+// appendNightAppliedTx records the applied event in the command's own transaction.
+// A failure is logged and never fails the command.
+func (h *handlers) appendNightAppliedTx(ctx context.Context, tx *store.Tx, now time.Time, cmd string, out nightCommandOutcome) {
+	if _, err := tx.AppendEvent(ctx, nightAppliedEventRecord(now, cmd, out.result.ID, out.outcome)); err != nil {
+		h.logWarn("night events: failed to append applied event", "command", cmd, "error", err)
+	}
 }
 
 // nightReadinessEventRecord is the event for a readiness run; failed names the checks that did not pass.
