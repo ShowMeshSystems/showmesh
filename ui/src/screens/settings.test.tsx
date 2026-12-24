@@ -316,7 +316,7 @@ describe('Settings › Connections', () => {
     fireEvent.change(screen.getByDisplayValue('old-name'), { target: { value: 'new-name' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save connections' }))
 
-    await waitFor(() => expect(putFPPMQTTConfig).toHaveBeenCalledWith(expect.objectContaining({ username: 'new-name' })))
+    await waitFor(() => expect(putFPPMQTTConfig).toHaveBeenCalledWith(expect.objectContaining({ username: 'new-name' }), 1))
   })
 
   it('adding a host entry sends it in hosts', async () => {
@@ -347,7 +347,7 @@ describe('Settings › Connections', () => {
     fireEvent.change(screen.getByLabelText('Host name'), { target: { value: 'FPP-Barn' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save connections' }))
 
-    await waitFor(() => expect(putFPPMQTTConfig).toHaveBeenCalledWith(expect.objectContaining({ hosts: { 'barn-player': 'FPP-Barn' } })))
+    await waitFor(() => expect(putFPPMQTTConfig).toHaveBeenCalledWith(expect.objectContaining({ hosts: { 'barn-player': 'FPP-Barn' } }), 1))
   })
 
   it('saves a player row with a blank host name under its id', async () => {
@@ -375,14 +375,14 @@ describe('Settings › Connections', () => {
     fireEvent.change(await screen.findByLabelText('Host id'), { target: { value: 'barn-player' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save connections' }))
 
-    await waitFor(() => expect(putFPPMQTTConfig).toHaveBeenCalledWith(expect.objectContaining({ hosts: { 'barn-player': 'barn-player' } })))
+    await waitFor(() => expect(putFPPMQTTConfig).toHaveBeenCalledWith(expect.objectContaining({ hosts: { 'barn-player': 'barn-player' } }), 1))
   })
 
   it('creates the event feed with no host overrides', async () => {
     stubs.getFPPEndpointsConfig = () => notConfigured('nothing has ever been configured')
     stubs.getResolumeInstancesConfig = () => notConfigured('nothing has ever been configured')
     stubs.getFPPMQTTConfig = () => notConfigured('nothing has ever been configured')
-    const putFPPMQTTConfig = vi.fn(() => Promise.resolve({ revision: 1 }))
+    const putFPPMQTTConfig = vi.fn(() => Promise.resolve({ revision: 1, payload: { brokerURL: 'mqtt://10.20.0.5:1883', username: '', topicPrefix: '', hosts: {}, passwordSet: false } }))
     stubs.putFPPMQTTConfig = putFPPMQTTConfig
 
     renderAt('/settings/connections')
@@ -391,7 +391,7 @@ describe('Settings › Connections', () => {
     fireEvent.change(broker, { target: { value: 'mqtt://10.20.0.5:1883' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save connections' }))
 
-    await waitFor(() => expect(putFPPMQTTConfig).toHaveBeenCalledWith(expect.objectContaining({ brokerURL: 'mqtt://10.20.0.5:1883', hosts: {} })))
+    await waitFor(() => expect(putFPPMQTTConfig).toHaveBeenCalledWith(expect.objectContaining({ brokerURL: 'mqtt://10.20.0.5:1883', hosts: {} }), 'none'))
   })
 
   it('labels the player, instance and host override inputs with visible text', async () => {
@@ -419,7 +419,7 @@ describe('Settings › Connections', () => {
     stubs.getFPPMQTTConfig = () => notConfigured('nothing has ever been configured')
     stubs.getResolumeInstancesConfig = () =>
       Promise.resolve({ serverTime: '2026-10-20T06:00:00Z', kind: 'resolume.instances', revision: 1, payload: { instances: [{ id: 'arena-main', url: 'http://10.20.0.7:8080', oscPort: 7001, control: 'rest' }] }, updatedAt: '2026-10-20T06:00:00Z', createdByPrincipalId: 'p1', createdByPrincipalName: 'admin', source: 'api', restartRequired: false, restartRequiredReason: '' })
-    const putResolumeInstancesConfig = vi.fn(() => Promise.resolve({ revision: 2 }))
+    const putResolumeInstancesConfig = vi.fn(() => Promise.resolve({ revision: 2, payload: { instances: [{ id: 'arena-main', url: 'http://10.20.0.7:8080', oscPort: 7001, control: 'osc' }] } }))
     stubs.putResolumeInstancesConfig = putResolumeInstancesConfig
 
     renderAt('/settings/connections')
@@ -429,7 +429,7 @@ describe('Settings › Connections', () => {
     fireEvent.change(control, { target: { value: 'osc' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save connections' }))
 
-    await waitFor(() => expect(putResolumeInstancesConfig).toHaveBeenCalledWith({ instances: [{ id: 'arena-main', url: 'http://10.20.0.7:8080', oscPort: 7001, control: 'osc' }] }))
+    await waitFor(() => expect(putResolumeInstancesConfig).toHaveBeenCalledWith({ instances: [{ id: 'arena-main', url: 'http://10.20.0.7:8080', oscPort: 7001, control: 'osc' }] }, 1))
   })
 
   it('removing a host entry sends the map without it', async () => {
@@ -467,7 +467,7 @@ describe('Settings › Connections', () => {
     fireEvent.click(within(barnRow as HTMLElement).getByRole('button', { name: 'Remove' }))
     fireEvent.click(screen.getByRole('button', { name: 'Save connections' }))
 
-    await waitFor(() => expect(putFPPMQTTConfig).toHaveBeenCalledWith(expect.objectContaining({ hosts: { 'shed-player': 'FPP-Shed' } })))
+    await waitFor(() => expect(putFPPMQTTConfig).toHaveBeenCalledWith(expect.objectContaining({ hosts: { 'shed-player': 'FPP-Shed' } }), 1))
   })
 })
 

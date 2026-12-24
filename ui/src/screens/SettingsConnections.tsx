@@ -37,28 +37,63 @@ type Load<R> = { kind: 'loading' } | { kind: 'loaded'; response: R } | { kind: '
 
 const LOADING = { kind: 'loading' } as const
 
-function useConfigLoad<R>(fetcher: () => Promise<R>, attempt: number): Load<R> {
-  const [state, setState] = useState<{ attempt: number; load: Load<R> }>({ attempt, load: { kind: 'loading' } })
+/** `replace` takes a write's response as the loaded value, so a save is never followed by a read that could return someone else's newer one. */
+function useConfigLoad<R>(fetcher: () => Promise<R>) {
+  const [attempt, setAttempt] = useState(0)
+  const [state, setState] = useState<{ attempt: number; saves: number; load: Load<R> }>({ attempt: 0, saves: 0, load: { kind: 'loading' } })
   useEffect(() => {
     let cancelled = false
+    const settle = (load: Load<R>) => setState((current) => ({ ...current, attempt, load }))
     fetcher()
       .then((response) => {
-        if (!cancelled) setState({ attempt, load: { kind: 'loaded', response } })
+        if (!cancelled) settle({ kind: 'loaded', response })
       })
       .catch((err: unknown) => {
         if (cancelled) return
         if (err instanceof ApiError && err.status === 404) {
-          setState({ attempt, load: { kind: 'notConfigured', detail: describeApiError(err) } })
+          settle({ kind: 'notConfigured', detail: describeApiError(err) })
           return
         }
-        setState({ attempt, load: { kind: 'failed', reason: describeApiError(err) } })
+        settle({ kind: 'failed', reason: describeApiError(err) })
       })
     return () => {
       cancelled = true
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [attempt])
-  return state.attempt === attempt ? state.load : LOADING
+  return {
+    load: state.attempt === attempt ? state.load : LOADING,
+    version: attempt + state.saves,
+    reload: () => setAttempt((n) => n + 1),
+    replace: (response: R) => setState((current) => ({ ...current, saves: current.saves + 1, load: { kind: 'loaded', response } })),
+  }
+}
+
+function FailedRead({ reason, onRetry }: { reason: string; onRetry: () => void }) {
+  return (
+    <>
+      <RuledStrip absence="failed" label="Read failed" fact={reason} />
+      <ButtonRow>
+        <Button onClick={onRetry}>Try again</Button>
+      </ButtonRow>
+    </>
+  )
+}
+
+/** Someone else created this section first. */
+function TakenStrip({ fact, onReload }: { fact: string; onReload: () => void }) {
+  return (
+    <RuledStrip
+      absence="failed"
+      label="Save failed"
+      fact={fact}
+      detail={
+        <button type="button" className="sm-linkbutton" onClick={onReload}>
+          Reload and start again
+        </button>
+      }
+    />
+  )
 }
 
 /** Fills a form during the render that first sees a load, so no field is ever shown or editable before it is filled. */
@@ -88,7 +123,7 @@ function useDirty() {
   }
 }
 
-type RowOutcome = { savedAt: number } | { stale: StaleWrite } | { error: string } | null
+type RowOutcome = { savedAt: number } | { stale: StaleWrite } | { taken: string } | { error: string } | null
 
 function patchRow<T>(rows: readonly T[], index: number, patch: Partial<T>): T[] {
   return rows.map((row, i) => (i === index ? { ...row, ...patch } : row))
@@ -97,17 +132,14 @@ function patchRow<T>(rows: readonly T[], index: number, patch: Partial<T>): T[] 
 export function SettingsConnections() {
   const model = useModelContext()
   const gate = evaluateScope(model.session, model.sessionFetchFailed, 'config:write')
-  const [fppAttempt, setFppAttempt] = useState(0)
-  const [resolumeAttempt, setResolumeAttempt] = useState(0)
-  const [mqttAttempt, setMqttAttempt] = useState(0)
-  const reloadFpp = () => setFppAttempt((n) => n + 1)
-  const reloadResolume = () => setResolumeAttempt((n) => n + 1)
-  const reloadMqtt = () => setMqttAttempt((n) => n + 1)
   const [detailInstanceId, setDetailInstanceId] = useState<string | null>(null)
 
-  const fppLoad = useConfigLoad(getFPPEndpointsConfig, fppAttempt)
-  const resolumeLoad = useConfigLoad(getResolumeInstancesConfig, resolumeAttempt)
-  const mqttLoad = useConfigLoad(getFPPMQTTConfig, mqttAttempt)
+  const fppSection = useConfigLoad(getFPPEndpointsConfig)
+  const resolumeSection = useConfigLoad(getResolumeInstancesConfig)
+  const mqttSection = useConfigLoad(getFPPMQTTConfig)
+  const fppLoad = fppSection.load
+  const resolumeLoad = resolumeSection.load
+  const mqttLoad = mqttSection.load
 
   const [endpoints, setEndpoints] = useState<ConfigFPPEndpoint[]>([])
   const endpointsForm = useDirty()
@@ -156,12 +188,6 @@ export function SettingsConnections() {
   })
 
   const anyDirty = endpointsForm.dirty || instancesForm.dirty || mqttForm.dirty
-  // Saving compares against the stored version, so an edited section has to be read first.
-  const unread = [
-    [endpointsForm.dirty, fppLoad.kind],
-    [instancesForm.dirty, resolumeLoad.kind],
-    [mqttForm.dirty, mqttLoad.kind],
-  ].some(([dirty, kind]) => dirty && (kind === 'loading' || kind === 'failed'))
 
   const saveConnections = async () => {
     setSaving(true)
@@ -179,25 +205,25 @@ export function SettingsConnections() {
             const outcome = await guardedSave({
               loaded: fppLoad.response,
               read: getFPPEndpointsConfig,
-              write: () => putFPPEndpointsConfig(payload),
+              write: (revision) => putFPPEndpointsConfig(payload, revision),
             })
             if (outcome.kind === 'saved') {
               endpointsForm.settle(fppMark)
               setFppOutcome({ savedAt: Date.now() })
-              reloadFpp()
+              fppSection.replace(outcome.response)
             } else if (outcome.kind === 'stale') {
               setFppOutcome({ stale: outcome })
             } else {
               setFppOutcome({ error: outcome.reason })
             }
           } else {
-            const outcome = await guardedCreate({ read: getFPPEndpointsConfig, write: () => putFPPEndpointsConfig(payload) })
+            const outcome = await guardedCreate({ read: getFPPEndpointsConfig, write: (none) => putFPPEndpointsConfig(payload, none) })
             if (outcome.kind === 'created') {
               endpointsForm.settle(fppMark)
               setFppOutcome({ savedAt: Date.now() })
-              reloadFpp()
+              fppSection.replace(outcome.response)
             } else if (outcome.kind === 'taken') {
-              setFppOutcome({ error: 'Someone else configured FPP players while this was open. Reload and start again.' })
+              setFppOutcome({ taken: 'Someone else configured FPP players while this was open. Reload and start again.' })
             } else {
               setFppOutcome({ error: outcome.reason })
             }
@@ -214,25 +240,25 @@ export function SettingsConnections() {
             const outcome = await guardedSave({
               loaded: resolumeLoad.response,
               read: getResolumeInstancesConfig,
-              write: () => putResolumeInstancesConfig(payload),
+              write: (revision) => putResolumeInstancesConfig(payload, revision),
             })
             if (outcome.kind === 'saved') {
               instancesForm.settle(resolumeMark)
               setResolumeOutcome({ savedAt: Date.now() })
-              reloadResolume()
+              resolumeSection.replace(outcome.response)
             } else if (outcome.kind === 'stale') {
               setResolumeOutcome({ stale: outcome })
             } else {
               setResolumeOutcome({ error: outcome.reason })
             }
           } else {
-            const outcome = await guardedCreate({ read: getResolumeInstancesConfig, write: () => putResolumeInstancesConfig(payload) })
+            const outcome = await guardedCreate({ read: getResolumeInstancesConfig, write: (none) => putResolumeInstancesConfig(payload, none) })
             if (outcome.kind === 'created') {
               instancesForm.settle(resolumeMark)
               setResolumeOutcome({ savedAt: Date.now() })
-              reloadResolume()
+              resolumeSection.replace(outcome.response)
             } else if (outcome.kind === 'taken') {
-              setResolumeOutcome({ error: 'Someone else configured Resolume while this was open. Reload and start again.' })
+              setResolumeOutcome({ taken: 'Someone else configured Resolume while this was open. Reload and start again.' })
             } else {
               setResolumeOutcome({ error: outcome.reason })
             }
@@ -255,27 +281,27 @@ export function SettingsConnections() {
             const outcome = await guardedSave({
               loaded: mqttLoad.response,
               read: getFPPMQTTConfig,
-              write: () => putFPPMQTTConfig(request),
+              write: (revision) => putFPPMQTTConfig(request, revision),
             })
             if (outcome.kind === 'saved') {
               mqttForm.settle(mqttMark)
               setNewPassword((current) => (current === newPassword ? '' : current))
               setMqttOutcome({ savedAt: Date.now() })
-              reloadMqtt()
+              mqttSection.replace(outcome.response)
             } else if (outcome.kind === 'stale') {
               setMqttOutcome({ stale: outcome })
             } else {
               setMqttOutcome({ error: outcome.reason })
             }
           } else {
-            const outcome = await guardedCreate({ read: getFPPMQTTConfig, write: () => putFPPMQTTConfig(request) })
+            const outcome = await guardedCreate({ read: getFPPMQTTConfig, write: (none) => putFPPMQTTConfig(request, none) })
             if (outcome.kind === 'created') {
               mqttForm.settle(mqttMark)
               setNewPassword((current) => (current === newPassword ? '' : current))
               setMqttOutcome({ savedAt: Date.now() })
-              reloadMqtt()
+              mqttSection.replace(outcome.response)
             } else if (outcome.kind === 'taken') {
-              setMqttOutcome({ error: 'Someone else changed the event feed. Reload and start again.' })
+              setMqttOutcome({ taken: 'Someone else changed the event feed. Reload and start again.' })
             } else {
               setMqttOutcome({ error: outcome.reason })
             }
@@ -310,9 +336,9 @@ export function SettingsConnections() {
     instancesForm.reset()
     mqttForm.reset()
     // After a refused save the stored values may have moved, so read them again.
-    if (fppOutcome !== null && !('savedAt' in fppOutcome)) reloadFpp()
-    if (resolumeOutcome !== null && !('savedAt' in resolumeOutcome)) reloadResolume()
-    if (mqttOutcome !== null && !('savedAt' in mqttOutcome)) reloadMqtt()
+    if (fppOutcome !== null && !('savedAt' in fppOutcome)) fppSection.reload()
+    if (resolumeOutcome !== null && !('savedAt' in resolumeOutcome)) resolumeSection.reload()
+    if (mqttOutcome !== null && !('savedAt' in mqttOutcome)) mqttSection.reload()
     setFppOutcome(null)
     setResolumeOutcome(null)
     setMqttOutcome(null)
@@ -333,7 +359,7 @@ export function SettingsConnections() {
         {fppLoad.kind === 'loading' ? (
           <RuledStrip absence="loading" label="Reading" fact="Loading the configured FPP players." />
         ) : fppLoad.kind === 'failed' ? (
-          <RuledStrip absence="failed" label="Read failed" fact={fppLoad.reason} />
+          <FailedRead reason={fppLoad.reason} onRetry={fppSection.reload} />
         ) : (
           <>
             {fppLoad.kind === 'notConfigured' && (
@@ -416,7 +442,10 @@ export function SettingsConnections() {
           </>
         )}
         {fppOutcome !== null && 'stale' in fppOutcome && (
-          <StaleWriteStrip stale={fppOutcome.stale} onReload={() => { setFppOutcome(null); endpointsForm.reset(); reloadFpp() }} />
+          <StaleWriteStrip stale={fppOutcome.stale} onReload={() => { setFppOutcome(null); endpointsForm.reset(); fppSection.reload() }} />
+        )}
+        {fppOutcome !== null && 'taken' in fppOutcome && (
+          <TakenStrip fact={fppOutcome.taken} onReload={() => { setFppOutcome(null); endpointsForm.reset(); fppSection.reload() }} />
         )}
         {fppOutcome !== null && 'error' in fppOutcome && <RuledStrip absence="failed" label="Save failed" fact={fppOutcome.error} />}
       </Section>
@@ -425,7 +454,7 @@ export function SettingsConnections() {
         {resolumeLoad.kind === 'loading' ? (
           <RuledStrip absence="loading" label="Reading" fact="Loading the configured Resolume instances." />
         ) : resolumeLoad.kind === 'failed' ? (
-          <RuledStrip absence="failed" label="Read failed" fact={resolumeLoad.reason} />
+          <FailedRead reason={resolumeLoad.reason} onRetry={resolumeSection.reload} />
         ) : (
           <>
             {resolumeLoad.kind === 'notConfigured' && (
@@ -541,7 +570,10 @@ export function SettingsConnections() {
           </>
         )}
         {resolumeOutcome !== null && 'stale' in resolumeOutcome && (
-          <StaleWriteStrip stale={resolumeOutcome.stale} onReload={() => { setResolumeOutcome(null); instancesForm.reset(); reloadResolume() }} />
+          <StaleWriteStrip stale={resolumeOutcome.stale} onReload={() => { setResolumeOutcome(null); instancesForm.reset(); resolumeSection.reload() }} />
+        )}
+        {resolumeOutcome !== null && 'taken' in resolumeOutcome && (
+          <TakenStrip fact={resolumeOutcome.taken} onReload={() => { setResolumeOutcome(null); instancesForm.reset(); resolumeSection.reload() }} />
         )}
         {resolumeOutcome !== null && 'error' in resolumeOutcome && (
           <RuledStrip absence="failed" label="Save failed" fact={resolumeOutcome.error} />
@@ -552,7 +584,7 @@ export function SettingsConnections() {
         {mqttLoad.kind === 'loading' ? (
           <RuledStrip absence="loading" label="Reading" fact="Loading the event feed configuration." />
         ) : mqttLoad.kind === 'failed' ? (
-          <RuledStrip absence="failed" label="Read failed" fact={mqttLoad.reason} />
+          <FailedRead reason={mqttLoad.reason} onRetry={mqttSection.reload} />
         ) : (
           <>
             {mqttLoad.kind === 'notConfigured' && (
@@ -664,7 +696,10 @@ export function SettingsConnections() {
           </>
         )}
         {mqttOutcome !== null && 'stale' in mqttOutcome && (
-          <StaleWriteStrip stale={mqttOutcome.stale} onReload={() => { setMqttOutcome(null); mqttForm.reset(); reloadMqtt() }} />
+          <StaleWriteStrip stale={mqttOutcome.stale} onReload={() => { setMqttOutcome(null); mqttForm.reset(); mqttSection.reload() }} />
+        )}
+        {mqttOutcome !== null && 'taken' in mqttOutcome && (
+          <TakenStrip fact={mqttOutcome.taken} onReload={() => { setMqttOutcome(null); mqttForm.reset(); mqttSection.reload() }} />
         )}
         {mqttOutcome !== null && 'error' in mqttOutcome && <RuledStrip absence="failed" label="Save failed" fact={mqttOutcome.error} />}
       </Section>
@@ -675,7 +710,7 @@ export function SettingsConnections() {
         <Button
           variant="primary"
           onClick={saveConnections}
-          disabled={!anyDirty || unread || saving || !gate.allowed}
+          disabled={!anyDirty || saving || !gate.allowed}
           title={gate.allowed ? undefined : gate.reason}
         >
           {saving ? 'Saving…' : 'Save connections'}
@@ -685,11 +720,11 @@ export function SettingsConnections() {
         </Button>
         <div className="sm-push-end">
           <p className="sm-small sm-faint">FPP players</p>
-          <RevisionHistory id="st-fpp-rev" fetch={getFPPEndpointsConfigRevisions} reloadKey={fppAttempt} />
+          <RevisionHistory id="st-fpp-rev" fetch={getFPPEndpointsConfigRevisions} reloadKey={fppSection.version} />
           <p className="sm-small sm-faint">Resolume</p>
-          <RevisionHistory id="st-res-rev" fetch={getResolumeInstancesConfigRevisions} reloadKey={resolumeAttempt} />
+          <RevisionHistory id="st-res-rev" fetch={getResolumeInstancesConfigRevisions} reloadKey={resolumeSection.version} />
           <p className="sm-small sm-faint">Event feed</p>
-          <RevisionHistory id="st-mqtt-rev" fetch={getFPPMQTTConfigRevisions} reloadKey={mqttAttempt} />
+          <RevisionHistory id="st-mqtt-rev" fetch={getFPPMQTTConfigRevisions} reloadKey={mqttSection.version} />
         </div>
       </ButtonRow>
 
@@ -890,8 +925,8 @@ function ExcludedRangesField({ instanceId, reported, allowed, deniedReason }: { 
 function FPPConnectSettings() {
   const model = useModelContext()
   const gate = evaluateScope(model.session, model.sessionFetchFailed, 'config:write')
-  const [attempt, setAttempt] = useState(0)
-  const load = useConfigLoad(getFPPConnectSettingsConfig, attempt)
+  const section = useConfigLoad(getFPPConnectSettingsConfig)
+  const load = section.load
   const [enabled, setEnabled] = useState(true)
   const [maxFileBytes, setMaxFileBytes] = useState('')
   const [maxAssetDirBytes, setMaxAssetDirBytes] = useState('')
@@ -917,14 +952,14 @@ function FPPConnectSettings() {
     setError(null)
     const mark = form.mark()
     putFPPConnectSettingsConfig({ enabled, maxFileBytes: file, maxAssetDirBytes: total })
-      .then(() => { form.settle(mark); setAttempt((n) => n + 1) })
+      .then((response) => { form.settle(mark); section.replace(response) })
       .catch((err: unknown) => setError(describeApiError(err)))
       .finally(() => setSaving(false))
   }
 
   return (
     <Section id="st-fppconnect" title="FPP Connect">
-      {load.kind === 'loading' ? <RuledStrip absence="loading" label="Reading" fact="Loading FPP Connect settings." /> : load.kind === 'failed' ? <RuledStrip absence="failed" label="Read failed" fact={load.reason} /> : (
+      {load.kind === 'loading' ? <RuledStrip absence="loading" label="Reading" fact="Loading FPP Connect settings." /> : load.kind === 'failed' ? <FailedRead reason={load.reason} onRetry={section.reload} /> : (
         <>
           <Choice type="checkbox" checked={enabled} onChange={(e) => { setEnabled(e.target.checked); form.edit() }} label="Enable xLights uploads" />
           <div className="sm-grid sm-form-column sm-stack-3">
@@ -938,7 +973,7 @@ function FPPConnectSettings() {
           <ButtonRow>
             <Button variant="primary" disabled={!form.dirty || saving || !gate.allowed} title={gate.allowed ? undefined : gate.reason} onClick={save}>{saving ? 'Saving…' : 'Save FPP Connect settings'}</Button>
             <div className="sm-push-end">
-              <RevisionHistory id="st-fppconnect-rev" fetch={getFPPConnectSettingsConfigRevisions} reloadKey={attempt} />
+              <RevisionHistory id="st-fppconnect-rev" fetch={getFPPConnectSettingsConfigRevisions} reloadKey={section.version} />
             </div>
           </ButtonRow>
         </>

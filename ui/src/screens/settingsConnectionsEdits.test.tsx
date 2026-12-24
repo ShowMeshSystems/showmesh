@@ -56,7 +56,10 @@ function store<P>(initial: P) {
   let current = envelope(initial, 1)
   return {
     read: () => Promise.resolve(current),
-    write: (payload: P) => {
+    write: (payload: P, precondition?: number | 'none') => {
+      if (typeof precondition === 'number' && precondition !== current.revision) {
+        return Promise.reject(new ApiError('The configuration has changed.', 409))
+      }
       current = envelope(payload, current.revision + 1)
       return Promise.resolve(current)
     },
@@ -101,7 +104,7 @@ function heldWrite<P>(target: ReturnType<typeof store<P>>) {
   const gate = new Promise<void>((resolve) => {
     release = resolve
   })
-  return { put: (payload: P) => gate.then(() => target.write(payload)), release: () => release() }
+  return { put: (payload: P, precondition?: number) => gate.then(() => target.write(payload, precondition)), release: () => release() }
 }
 
 beforeEach(() => {
@@ -208,7 +211,7 @@ describe('Settings › Connections: an edit made while a save is in flight', () 
     expect(await screen.findByLabelText('Broker')).toHaveValue('mqtt://second:1883')
 
     fireEvent.click(screen.getByRole('button', { name: 'Save connections' }))
-    await waitFor(() => expect(stubs.putFPPMQTTConfig).toHaveBeenLastCalledWith(expect.objectContaining({ brokerURL: 'mqtt://second:1883' })))
+    await waitFor(() => expect(stubs.putFPPMQTTConfig).toHaveBeenLastCalledWith(expect.objectContaining({ brokerURL: 'mqtt://second:1883' }), 2))
     expect(screen.queryByRole('button', { name: /reload/i })).not.toBeInTheDocument()
   })
 
@@ -268,5 +271,108 @@ describe('Settings › Connections: an edit made while a save is in flight', () 
     await screen.findByRole('button', { name: 'Save FPP Connect settings' })
     expect(await screen.findByLabelText('Maximum file bytes')).toHaveValue(300)
     expect(screen.getByRole('button', { name: 'Save FPP Connect settings' })).toBeEnabled()
+  })
+})
+
+describe('Settings › Connections: someone else saves at the same time', () => {
+  const typeAndSave = async (value: string) => {
+    fireEvent.change(await screen.findByDisplayValue('mqtt://stored:1883'), { target: { value } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save connections' }))
+  }
+
+  it('refuses the next save when their change landed after an edit made during ours', async () => {
+    const mqtt = store(mqttPayload)
+    const held = heldWrite(mqtt)
+    stubs.getFPPMQTTConfig.mockImplementation(mqtt.read)
+    stubs.putFPPMQTTConfig.mockImplementationOnce(held.put).mockImplementation(mqtt.write)
+    renderScreen()
+    await typeAndSave('mqtt://ours:1883')
+    await waitFor(() => expect(stubs.putFPPMQTTConfig).toHaveBeenCalledTimes(1))
+    fireEvent.change(screen.getByLabelText('Broker'), { target: { value: 'mqtt://ours-again:1883' } })
+    await act(async () => held.release())
+    await screen.findByRole('button', { name: 'Save connections' })
+    mqtt.changeElsewhere({ ...mqttPayload, brokerURL: 'mqtt://theirs:1883', username: 'them' })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save connections' }))
+    expect(await screen.findByText('Stale write')).toBeInTheDocument()
+    expect(stubs.putFPPMQTTConfig).toHaveBeenCalledTimes(1)
+  })
+
+  it('sends the loaded revision, and reports a write refused for it as stale', async () => {
+    const mqtt = store(mqttPayload)
+    stubs.getFPPMQTTConfig.mockImplementation(mqtt.read)
+    stubs.putFPPMQTTConfig.mockImplementation((payload: typeof mqttPayload, precondition: number) => {
+      mqtt.changeElsewhere({ ...mqttPayload, brokerURL: 'mqtt://theirs:1883' })
+      return mqtt.write(payload, precondition)
+    })
+    renderScreen()
+    await typeAndSave('mqtt://ours:1883')
+
+    expect(await screen.findByText('Stale write')).toBeInTheDocument()
+    expect(stubs.putFPPMQTTConfig).toHaveBeenCalledWith(expect.anything(), 1)
+    expect(screen.getByLabelText('Broker')).toHaveValue('mqtt://ours:1883')
+  })
+
+  it.each(['before the write', 'during the write'])('offers Reload when they created the section %s', async (when) => {
+    const mqtt = store({ ...mqttPayload, brokerURL: 'mqtt://theirs:1883' })
+    let exists = false
+    stubs.getFPPMQTTConfig.mockImplementation(() => (exists ? mqtt.read() : notConfigured()))
+    stubs.putFPPMQTTConfig.mockImplementation(() => {
+      exists = true
+      return Promise.reject(new ApiError('It already exists.', 409))
+    })
+    renderScreen()
+    fireEvent.change(await screen.findByLabelText('Broker'), { target: { value: 'mqtt://ours:1883' } })
+    if (when === 'before the write') exists = true
+    fireEvent.click(screen.getByRole('button', { name: 'Save connections' }))
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Reload and start again' }))
+    expect(await screen.findByDisplayValue('mqtt://theirs:1883')).toBeInTheDocument()
+    if (when === 'during the write') expect(stubs.putFPPMQTTConfig).toHaveBeenCalledWith(expect.anything(), 'none')
+    else expect(stubs.putFPPMQTTConfig).not.toHaveBeenCalled()
+  })
+})
+
+describe('Settings › Connections: a section that could not be read', () => {
+  it('does not stop another section saving, and Try again reads it', async () => {
+    const mqtt = store(mqttPayload)
+    stubs.getFPPMQTTConfig.mockImplementation(mqtt.read)
+    stubs.putFPPMQTTConfig.mockImplementation(mqtt.write)
+    stubs.getFPPEndpointsConfig.mockRejectedValue(new ApiError('The coordinator could not answer.', 500))
+    renderScreen()
+    const retry = await screen.findByRole('button', { name: 'Try again' })
+    fireEvent.change(await screen.findByDisplayValue('mqtt://stored:1883'), { target: { value: 'mqtt://ours:1883' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save connections' }))
+    await waitFor(() => expect(stubs.putFPPMQTTConfig).toHaveBeenCalledTimes(1))
+
+    stubs.getFPPEndpointsConfig.mockImplementation(store({ endpoints: [{ id: 'barn', url: 'http://barn' }] }).read)
+    fireEvent.click(retry)
+    expect(await screen.findByLabelText('Player id')).toHaveValue('barn')
+    expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument()
+  })
+
+  it('offers Try again for FPP Connect', async () => {
+    stubs.getFPPConnectSettingsConfig.mockRejectedValueOnce(new ApiError('The coordinator could not answer.', 500))
+    stubs.getFPPConnectSettingsConfig.mockImplementation(store(fppConnectPayload).read)
+    renderScreen()
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }))
+    expect(await screen.findByLabelText('Maximum file bytes')).toHaveValue(100)
+  })
+
+  it('is not read again by a save, so a failing read cannot hide an edit', async () => {
+    const mqtt = store(mqttPayload)
+    stubs.getFPPMQTTConfig.mockImplementation(mqtt.read)
+    stubs.putFPPMQTTConfig.mockImplementation((payload: typeof mqttPayload, precondition: number) => {
+      stubs.getFPPMQTTConfig.mockRejectedValue(new ApiError('The coordinator could not answer.', 500))
+      return mqtt.write(payload, precondition)
+    })
+    renderScreen()
+    fireEvent.change(await screen.findByDisplayValue('mqtt://stored:1883'), { target: { value: 'mqtt://ours:1883' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save connections' }))
+    await waitFor(() => expect(stubs.putFPPMQTTConfig).toHaveBeenCalledTimes(1))
+    await screen.findByRole('button', { name: 'Save connections' })
+    await act(async () => {})
+    expect(screen.getByLabelText('Broker')).toHaveValue('mqtt://ours:1883')
+    expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument()
   })
 })
