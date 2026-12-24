@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { ApiError, deleteIntegrationBroker, listIntegrationBrokers, putIntegrationBroker, type IntegrationBroker } from '../api'
+import { ApiError, PROBLEM_TYPE, deleteIntegrationBroker, listIntegrationBrokers, putIntegrationBroker, type IntegrationBroker } from '../api'
 import { Button, ButtonRow, Choice, ConfirmDialog, DefinitionStrip, Field, FieldGrid, Input, RuledStrip, Section, StatusPair } from '../kit'
 import { useModelContext } from '../app/ModelContext'
 import { describeApiError, evaluateScope } from '../domain/session'
@@ -10,8 +10,8 @@ type LoadState =
   | ({ kind: 'loaded'; editsBlocked: string } & BrokerCards)
   | { kind: 'failed'; reason: string }
 
-/** `card` is the broker id, or null for the new broker card. */
-type CardError = { card: string | null; reason: string; conflict: boolean }
+/** `card` is the broker id, or null for the new broker card. `id` is the broker the request named. */
+type CardError = { card: string | null; id: string; reason: string; conflict: boolean }
 
 /** Settings › MQTT brokers: where an MQTT action can publish. */
 export function SettingsMQTTBrokers() {
@@ -22,6 +22,7 @@ export function SettingsMQTTBrokers() {
   const [busy, setBusy] = useState<{ id: string; saving: boolean } | null>(null)
   const [error, setError] = useState<CardError | null>(null)
   const [removing, setRemoving] = useState<IntegrationBroker | null>(null)
+  const [gone, setGone] = useState<string | null>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -49,8 +50,9 @@ export function SettingsMQTTBrokers() {
     setLoad((prev) => (prev.kind === 'loaded' ? { ...prev, ...replaceBroker(prev, id, current) } : prev))
   }
 
-  const fail = (card: string | null, err: unknown) => {
-    setError({ card, reason: describeApiError(err), conflict: err instanceof ApiError && err.status === 409 })
+  const fail = (card: string | null, id: string, err: unknown) => {
+    const conflict = err instanceof ApiError && err.problemType === PROBLEM_TYPE.configRevisionPreconditionFailed
+    setError({ card, id, reason: describeApiError(err), conflict })
   }
 
   const save = (draft: BrokerDraft) => {
@@ -58,32 +60,37 @@ export function SettingsMQTTBrokers() {
     const card = draft.loaded === null ? null : id
     setBusy({ id, saving: true })
     setError(null)
+    setGone(null)
     putIntegrationBroker(id, brokerRequest(draft), draft.loaded?.revision ?? 'none')
       .then((response) => {
         replace(id, response.broker)
         if (card === null) setAdding(null)
       })
-      .catch((err: unknown) => fail(card, err))
+      .catch((err: unknown) => fail(card, id, err))
       .finally(() => setBusy(null))
   }
 
   const loadCurrent = (card: string | null, id: string) => {
     setBusy({ id, saving: false })
+    setGone(null)
     listIntegrationBrokers()
       .then((response) => {
-        replace(id, response.brokers.find((b) => b.id === id) ?? null)
+        const current = response.brokers.find((b) => b.id === id) ?? null
+        replace(id, current)
         setError(null)
+        if (current === null) setGone(id)
       })
-      .catch((err: unknown) => setError({ card, reason: describeApiError(err), conflict: true }))
+      .catch((err: unknown) => setError({ card, id, reason: describeApiError(err), conflict: true }))
       .finally(() => setBusy(null))
   }
 
   const remove = (broker: IntegrationBroker) => {
     setBusy({ id: broker.id, saving: false })
     setError(null)
+    setGone(null)
     deleteIntegrationBroker(broker.id)
       .then(() => replace(broker.id, null))
-      .catch((err: unknown) => fail(broker.id, err))
+      .catch((err: unknown) => fail(broker.id, broker.id, err))
       .finally(() => {
         setBusy(null)
         setRemoving(null)
@@ -94,14 +101,16 @@ export function SettingsMQTTBrokers() {
     setLoad((prev) => (prev.kind === 'loaded' ? { ...prev, drafts: prev.drafts.map((d) => (d.id === id ? { ...d, ...change } : d)) } : prev))
   }
 
-  const errorStrip = (card: string | null, id: string) =>
+  const addingNow = adding !== null && busy?.saving === true && busy.id === adding.id.trim()
+
+  const errorStrip = (card: string | null) =>
     error !== null &&
     error.card === card && (
       <>
         <RuledStrip absence="failed" label="Not saved" fact={error.reason} />
         {error.conflict && (
           <ButtonRow>
-            <Button disabled={busy !== null} onClick={() => loadCurrent(card, id)}>
+            <Button disabled={busy !== null} onClick={() => loadCurrent(card, error.id)}>
               Load current version
             </Button>
             <span className="sm-small sm-muted">{card === null ? 'This new broker entry is kept.' : 'Loading it replaces your edits to this broker.'}</span>
@@ -136,6 +145,7 @@ export function SettingsMQTTBrokers() {
           ))}
 
           <Section id="st-mqtt-brokers" title="Other brokers" detail="A password is stored and never shown again.">
+            {gone !== null && <RuledStrip absence="empty" label="Removed" fact={`The ${gone} broker was removed. You can add it again.`} />}
             {drafts.length === 0 && adding === null ? (
               <RuledStrip absence="empty" label="No other brokers" fact="Only the built-in broker is set. Add another broker to publish somewhere else." />
             ) : (
@@ -146,7 +156,7 @@ export function SettingsMQTTBrokers() {
                   return (
                     <div key={draft.id} className="sm-panel sm-stack-4">
                       <h3 className="sm-subsection__title">{draft.id}</h3>
-                      <BrokerFields draft={draft} disabled={!canEdit} onChange={(change) => patch(draft.id, change)} />
+                      <BrokerFields draft={draft} disabled={!canEdit || busy?.id === draft.id} onChange={(change) => patch(draft.id, change)} />
                       <ButtonRow>
                         <Button
                           variant="primary"
@@ -162,14 +172,14 @@ export function SettingsMQTTBrokers() {
                         {dirty && <StatusPair tone="warn" label="Unsaved" />}
                         {problem !== null && dirty && <span className="sm-small sm-muted">{problem}</span>}
                       </ButtonRow>
-                      {errorStrip(draft.id, draft.id)}
+                      {errorStrip(draft.id)}
                     </div>
                   )
                 })}
                 {adding !== null && (
                   <div className="sm-panel sm-stack-4">
                     <h3 className="sm-subsection__title">New broker</h3>
-                    <BrokerFields draft={adding} disabled={!canEdit} onChange={(change) => setAdding({ ...adding, ...change })} />
+                    <BrokerFields draft={adding} disabled={!canEdit || addingNow} onChange={(change) => setAdding({ ...adding, ...change })} />
                     <ButtonRow>
                       <Button
                         variant="primary"
@@ -177,10 +187,11 @@ export function SettingsMQTTBrokers() {
                         title={editTitle ?? brokerDraftError(adding, taken) ?? undefined}
                         onClick={() => save(adding)}
                       >
-                        {busy?.saving === true && busy.id === adding.id.trim() ? 'Adding…' : 'Add broker'}
+                        {addingNow ? 'Adding…' : 'Add broker'}
                       </Button>
                       <Button
                         variant="quiet"
+                        disabled={addingNow}
                         onClick={() => {
                           setAdding(null)
                           if (error?.card === null) setError(null)
@@ -190,7 +201,7 @@ export function SettingsMQTTBrokers() {
                       </Button>
                       {adding.id !== '' && brokerDraftError(adding, taken) !== null && <span className="sm-small sm-muted">{brokerDraftError(adding, taken)}</span>}
                     </ButtonRow>
-                    {errorStrip(null, adding.id.trim())}
+                    {errorStrip(null)}
                   </div>
                 )}
               </div>
