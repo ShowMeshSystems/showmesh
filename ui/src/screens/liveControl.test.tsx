@@ -821,6 +821,88 @@ describe('Live Control', () => {
     expect(calls[1]?.[5]).toBe(true)
   })
 
+  describe('night command outcome', () => {
+    type Answer = { resolve: (value: unknown) => void; reject: (err: unknown) => void }
+
+    function renderDeferred() {
+      const answers: Answer[] = []
+      stubs.dispatchNightCommand = () =>
+        new Promise((resolve, reject) => {
+          answers.push({ resolve, reject })
+        })
+      renderScreen({ session: nightCommandSession })
+      const region = screen.getByRole('region', { name: 'Night lifecycle' })
+      const press = (name: string) => fireEvent.click(within(region).getByRole('button', { name }))
+      return { answers, region, press }
+    }
+
+    const answer = (command: string, readiness?: Record<string, unknown>) => ({
+      command: { command, outcome: 'applied' },
+      session: readiness === undefined ? {} : { readiness },
+    })
+
+    const tone = (label: string) => screen.getByText(label).closest('[class*="sm-status"]')?.outerHTML
+
+    it('shows Sent as soon as Run readiness is pressed, not an accepted or amber outcome', () => {
+      const { region, press } = renderDeferred()
+      press('Run readiness')
+      expect(within(region).getByText('Readiness is running. The result shows here when every check finishes.')).toBeInTheDocument()
+      expect(tone('Sent')).toContain('pending')
+      expect(within(region).queryByText('Accepted')).not.toBeInTheDocument()
+    })
+
+    it.each([
+      ['ready', 'Ready', 'good'],
+      ['ready_with_warnings', 'Passed with a warning', 'warn'],
+      ['not_ready', 'Not ready', 'bad'],
+    ])('replaces Sent with the %s verdict', async (outcome, outcomeLabel, expected) => {
+      const { answers, region, press } = renderDeferred()
+      press('Run readiness')
+      answers[0]?.resolve(answer('run-readiness', { state: 'recorded', reason: '', outcome, outcomeLabel }))
+      expect(await within(region).findByText(outcomeLabel)).toBeInTheDocument()
+      expect(tone(outcomeLabel)).toContain(expected)
+      expect(within(region).getByText('Readiness finished. Each check is listed under Status.')).toBeInTheDocument()
+      expect(within(region).queryByText('Sent')).not.toBeInTheDocument()
+    })
+
+    it('states the reported reason when no readiness result was recorded', async () => {
+      const { answers, region, press } = renderDeferred()
+      press('Run readiness')
+      answers[0]?.resolve(answer('run-readiness', { state: 'not_recorded', reason: 'No result was saved. Run readiness again.' }))
+      expect(await within(region).findByText('Could not be determined')).toBeInTheDocument()
+      expect(within(region).getByText('No result was saved. Run readiness again.')).toBeInTheDocument()
+      expect(within(region).queryByText('Sent')).not.toBeInTheDocument()
+    })
+
+    it('replaces Sent with the refusal', async () => {
+      const { answers, region, press } = renderDeferred()
+      press('Run readiness')
+      answers[0]?.reject(new ApiError('Prepare the site first.', 409))
+      expect(await within(region).findByText('Refused')).toBeInTheDocument()
+      expect(within(region).getByText(/run-readiness: .*Prepare the site first\./)).toBeInTheDocument()
+      expect(within(region).queryByText('Sent')).not.toBeInTheDocument()
+    })
+
+    it.each(['resolves', 'rejects'])('keeps the second outcome when the first command %s late', async (how) => {
+      const { answers, region, press } = renderDeferred()
+      press('Run readiness')
+      press('End session')
+      expect(within(region).getByText(/End session was sent/)).toBeInTheDocument()
+      expect(within(region).queryByText(/Readiness is running/)).not.toBeInTheDocument()
+      answers[1]?.resolve(answer('end-session'))
+      expect(await within(region).findByText('Accepted')).toBeInTheDocument()
+      if (how === 'resolves') {
+        answers[0]?.resolve(answer('run-readiness', { state: 'recorded', reason: '', outcome: 'ready', outcomeLabel: 'Ready' }))
+      } else {
+        answers[0]?.reject(new ApiError('Prepare the site first.', 409))
+      }
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(within(region).getByText('Accepted')).toBeInTheDocument()
+      expect(within(region).queryByText('Ready')).not.toBeInTheDocument()
+      expect(within(region).queryByText('Refused')).not.toBeInTheDocument()
+    })
+  })
+
   it('says an unconfirmed command was not confirmed', () => {
     const result = {
       outcome: 'unconfirmed',
