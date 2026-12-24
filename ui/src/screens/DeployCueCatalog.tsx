@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react'
 import { listConfigObjects, type AudioNodeSummary, type ShowCueConfigResponse, type ShowSurfaceConfigResponse } from '../api'
 import { useModelContext } from '../app/ModelContext'
-import { Button, ConfirmDialog, StatusPair } from '../kit'
+import { Button, ButtonRow, ConfirmDialog, StatusPair } from '../kit'
 import { describeApiError, evaluateScope } from '../domain/session'
 import { useShowAudioNodes } from './audioNodesField'
 import { useShowCatalogDeploy, type NodeDeployRow } from './cueCatalogDeploy'
+import { fetchShowCues, fetchShowSurfaces } from './showsData'
 import { activeShowId, installationDefaultAudioNode, showDeclaredNodes } from './showsModel'
 
 export type AudioNodesState = { kind: 'loading' } | { kind: 'loaded'; nodes: AudioNodeSummary[] } | { kind: 'failed'; reason: string }
@@ -66,10 +67,78 @@ export function useCatalogDeployControl(showId: string, contents: DeployContents
               : nodeIds.length === 0
                 ? 'This show declares no nodes. Add a surface or audio node first.'
                 : undefined
-  return { deploy, gate, reason }
+  return { showId, deploy, gate, reason }
 }
 
-type CatalogDeployControl = ReturnType<typeof useCatalogDeployControl>
+/** Reads the cues and surfaces of one show only. */
+function useDeployContents(showId: string): DeployContents {
+  const [read, setRead] = useState<{ showId: string; contents: DeployContents } | null>(null)
+
+  useEffect(() => {
+    if (showId === '') return
+    let cancelled = false
+    setRead(null)
+    Promise.all([
+      listConfigObjects('show.cue', showId).then((response) => fetchShowCues(response.objects)),
+      listConfigObjects('show.surface', showId).then((response) => fetchShowSurfaces(response.objects)),
+    ])
+      .then(([cues, surfaces]) => {
+        if (!cancelled) setRead({ showId, contents: { kind: 'loaded', cues, surfaces } })
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) setRead({ showId, contents: { kind: 'failed', reason: describeApiError(err) } })
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [showId])
+
+  return read !== null && read.showId === showId ? read.contents : { kind: 'loading' }
+}
+
+/** Why there is no active show to deploy, or undefined when there is one. */
+function noActiveShowReason(model: ReturnType<typeof useModelContext>): string | undefined {
+  if (activeShowId(model) !== null) return undefined
+  if (model.currentRuns !== null) return 'No show is active. Activate a show to deploy its cue catalog.'
+  return model.currentRunsFetchFailed ? 'The active show could not be read. Reload the page to try again.' : 'Reading the active show.'
+}
+
+/** The deploy for whichever show is active, for screens not tied to one show. */
+export function useActiveShowDeploy() {
+  const model = useModelContext()
+  const active = activeShowId(model)
+  const contents = useDeployContents(active ?? '')
+  const control = useCatalogDeployControl(active ?? '', contents)
+  // Permission first, then whether any show is active, then what the show itself is missing.
+  const reason = control.gate.allowed ? (noActiveShowReason(model) ?? control.reason) : control.reason
+  return { ...control, showId: active, reason }
+}
+
+type CatalogDeployControl = Omit<ReturnType<typeof useCatalogDeployControl>, 'showId'> & { showId: string | null }
+
+/** Names the show the button deploys, and says why it is disabled. */
+export function DeployNote({ control }: { control: CatalogDeployControl }) {
+  return (
+    <>
+      {control.showId !== null && <p className="sm-small sm-muted">Deploys the cue catalog of {control.showId} to its nodes.</p>}
+      {control.reason !== undefined && <p className="sm-small sm-muted">{control.reason}</p>}
+    </>
+  )
+}
+
+/** The whole control as one block: button, target, reason and outcome. */
+export function ActiveShowDeploy() {
+  const control = useActiveShowDeploy()
+  return (
+    <div className="sm-stack-3">
+      <ButtonRow>
+        <DeployCatalogButton control={control} />
+      </ButtonRow>
+      <DeployNote control={control} />
+      <DeployOutcome control={control} />
+    </div>
+  )
+}
 
 export function DeployCatalogButton({ control }: { control: CatalogDeployControl }) {
   const { deploy, gate, reason } = control
@@ -87,8 +156,8 @@ export function DeployCatalogButton({ control }: { control: CatalogDeployControl
   )
 }
 
-const DEPLOY_TONE = { confirmed: 'good', unconfirmed: 'warn', pending: 'pending', conflict: 'bad', refused: 'bad', failed: 'bad', skipped: 'warn' } as const
-const DEPLOY_LABEL: Record<NodeDeployRow['status'], string> = { confirmed: 'Confirmed', unconfirmed: 'Unconfirmed', pending: 'Still resolving', conflict: 'Refused', refused: 'Refused', failed: 'Failed', skipped: 'Not deployed' }
+const DEPLOY_TONE = { confirmed: 'good', unconfirmed: 'warn', pending: 'pending', conflict: 'bad', refused: 'bad', failed: 'bad', skipped: 'warn', 'other-show': 'warn' } as const
+const DEPLOY_LABEL: Record<NodeDeployRow['status'], string> = { confirmed: 'Confirmed', unconfirmed: 'Unconfirmed', pending: 'Still resolving', conflict: 'Refused', refused: 'Refused', failed: 'Failed', skipped: 'Not deployed', 'other-show': 'Sent another show' }
 
 export function DeployOutcome({ control }: { control: CatalogDeployControl }) {
   const { deploy } = control

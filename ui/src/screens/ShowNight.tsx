@@ -76,6 +76,7 @@ import { formatPosition, nightLifecycleGroups } from './liveControlModel'
 import { AudioAssetPicker } from './audioAssetPicker'
 import { audioAssetOptions, audioItemResolves, excludeNodesError, explicitListExcludeConflictError, type AudioAssetOption } from './showsModel'
 import { AudioNodesResolutionField, useShowAudioNodes } from './audioNodesField'
+import { ActiveShowDeploy } from './DeployCueCatalog'
 import { StaleWriteStrip } from './StaleWrite'
 import {
   CUES_STATE_LABEL,
@@ -544,6 +545,7 @@ export function ShowNight() {
           onConfirm={resumeShow.onConfirm}
           onCancel={resumeShow.onCancel}
         />
+        <ActiveShowDeploy />
         <LifecycleCommands
           dense
           groups={[

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ApiError, getShowActive, getShowActiveRevisions, listConfigObjects, putShowActive } from '../api'
 import { Button, ButtonRow, DefinitionStrip, Drawer, Field, FieldGrid, PageTitle, RevisionHistory, RuledStrip, Section, Select, SelectableRow, StatusPair, Table, TableWrap } from '../kit'
@@ -8,8 +8,8 @@ import { guardedSave, type SaveOutcome } from '../domain/save'
 import { formatClock } from '../domain/time'
 import type { ConfigObjectSummary, ShowActiveConfigResponse } from '../api'
 import { StaleWriteStrip } from './StaleWrite'
-import { DeployCatalogButton, DeployOutcome, useCatalogDeployControl, type DeployContents } from './DeployCueCatalog'
-import { fetchAllShowContents, fetchShowCues, fetchShowSurfaces } from './showsData'
+import { DeployCatalogButton, DeployNote, DeployOutcome, useActiveShowDeploy } from './DeployCueCatalog'
+import { fetchAllShowContents } from './showsData'
 import { activeShowId, contentsCounts, contentsSummary, EMPTY_CONTENTS, showRows, type ShowContentsCounts } from './showsModel'
 
 type ListState =
@@ -103,39 +103,6 @@ type ShowActiveLoadState =
   | { kind: 'loaded'; response: ShowActiveConfigResponse }
   | { kind: 'failed'; reason: string }
 
-/** Reads the cues and surfaces of one show only. */
-function useDeployContents(showId: string): DeployContents {
-  const [read, setRead] = useState<{ showId: string; contents: DeployContents } | null>(null)
-
-  useEffect(() => {
-    if (showId === '') return
-    let cancelled = false
-    setRead(null)
-    Promise.all([
-      listConfigObjects('show.cue', showId).then((response) => fetchShowCues(response.objects)),
-      listConfigObjects('show.surface', showId).then((response) => fetchShowSurfaces(response.objects)),
-    ])
-      .then(([cues, surfaces]) => {
-        if (!cancelled) setRead({ showId, contents: { kind: 'loaded', cues, surfaces } })
-      })
-      .catch((err: unknown) => {
-        if (!cancelled) setRead({ showId, contents: { kind: 'failed', reason: describeApiError(err) } })
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [showId])
-
-  return read !== null && read.showId === showId ? read.contents : { kind: 'loading' }
-}
-
-/** Why there is no active show to deploy, or undefined when there is one. */
-function noActiveShowReason(model: ReturnType<typeof useModelContext>): string | undefined {
-  if (activeShowId(model) !== null) return undefined
-  if (model.currentRuns !== null) return 'No show is active. Activate a show to deploy its cue catalog.'
-  return model.currentRunsFetchFailed ? 'The active show could not be read. Reload the page to try again.' : 'Reading the active show.'
-}
-
 /**
  * `/config/show.active` (ADR-027 decision 3): which show can affect the
  * running system, and the control to point it at a different one. `show` is
@@ -153,30 +120,22 @@ function ShowActivation({ objects }: { objects: ConfigObjectSummary[] }) {
   const [saveError, setSaveError] = useState<string | null>(null)
   const [stale, setStale] = useState<Extract<SaveOutcome<ShowActiveConfigResponse>, { kind: 'stale' }> | null>(null)
 
-  const liveShow = activeShowId(model)
-  const deployContents = useDeployContents(liveShow ?? '')
-  const catalogDeploy = useCatalogDeployControl(liveShow ?? '', deployContents)
-  // Permission first, then whether any show is active, then what the show itself is missing.
-  const deployReason = catalogDeploy.gate.allowed ? (noActiveShowReason(model) ?? catalogDeploy.reason) : catalogDeploy.reason
-  const deployControl = { ...catalogDeploy, reason: deployReason }
+  // Counts saves made here, so the history below reloads after one.
+  const [saves, setSaves] = useState(0)
 
-  // An activation made elsewhere must not leave this section naming the previous show beside the deploy button.
-  useEffect(() => {
-    if (liveShow === null) return
-    let cancelled = false
-    readShowActiveOrEmpty()
-      .then((active) => {
-        if (cancelled) return
-        setState({ kind: 'loaded', response: active })
-        setSelected(active.payload.show)
-      })
-      .catch((err: unknown) => {
-        if (!cancelled) setState({ kind: 'failed', reason: describeApiError(err) })
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [liveShow])
+  const liveShow = activeShowId(model)
+  const catalogDeploy = useActiveShowDeploy()
+  const loadedShow = state.kind === 'loaded' ? state.response.payload.show : null
+  // The section names the active show from one read and the button acts on another, so both must agree.
+  const disagreement =
+    !catalogDeploy.gate.allowed || liveShow === null || loadedShow === liveShow
+      ? undefined
+      : state.kind === 'loading'
+        ? 'Reading the active show.'
+        : loadedShow === null
+          ? 'The active show could not be read. Reload the page to try again.'
+          : `The active show reads as ${loadedShow === '' ? 'none' : loadedShow} and as ${liveShow}. Reload the page if this does not clear.`
+  const deployControl = disagreement === undefined ? catalogDeploy : { ...catalogDeploy, showId: null, reason: disagreement }
 
   // Closing without activating discards the choice, so a later open cannot activate in one click.
   const closeInspector = () => {
@@ -186,22 +145,32 @@ function ShowActivation({ objects }: { objects: ConfigObjectSummary[] }) {
     setOpen(false)
   }
 
+  // An open drawer keeps the operator's choice, including one that arrives before the first read.
+  const openRef = useRef(open)
+  openRef.current = open
+
   useEffect(() => {
     let cancelled = false
-    setState({ kind: 'loading' })
     readShowActiveOrEmpty()
       .then((active) => {
         if (cancelled) return
         setState({ kind: 'loaded', response: active })
-        setSelected(active.payload.show)
+        setSelected((prev) => (openRef.current && prev !== '' ? prev : active.payload.show))
       })
       .catch((err: unknown) => {
-        if (!cancelled) setState({ kind: 'failed', reason: describeApiError(err) })
+        // A failed re-read keeps what was already read.
+        if (!cancelled) setState((prev) => (prev.kind === 'loaded' ? prev : { kind: 'failed', reason: describeApiError(err) }))
       })
     return () => {
       cancelled = true
     }
   }, [attempt])
+
+  // Re-reads after an activation made elsewhere. Not while the drawer is open: its save must still see the change.
+  useEffect(() => {
+    if (open || liveShow === null || state.kind !== 'loaded' || state.response.payload.show === liveShow) return
+    setAttempt((n) => n + 1)
+  }, [liveShow, state.kind, open])
 
   const activate = (show: string) => {
     if (state.kind !== 'loaded' || show === '') return
@@ -217,6 +186,7 @@ function ShowActivation({ objects }: { objects: ConfigObjectSummary[] }) {
         if (outcome.kind === 'saved') {
           setState({ kind: 'loaded', response: outcome.response })
           setSelected(outcome.response.payload.show)
+          setSaves((n) => n + 1)
           setOpen(false)
           return
         }
@@ -241,7 +211,7 @@ function ShowActivation({ objects }: { objects: ConfigObjectSummary[] }) {
         </ButtonRow>
       }
     >
-      {deployReason !== undefined && <p className="sm-small sm-muted">{deployReason}</p>}
+      <DeployNote control={deployControl} />
       <DeployOutcome control={deployControl} />
       {state.kind === 'loading' ? (
         <RuledStrip absence="loading" label="Reading" fact="Loading the active show." />
@@ -316,6 +286,8 @@ function ShowActivation({ objects }: { objects: ConfigObjectSummary[] }) {
               stale={stale}
               onReload={() => {
                 setStale(null)
+                setState({ kind: 'loading' })
+                setSelected('')
                 setAttempt((n) => n + 1)
               }}
             />
@@ -323,7 +295,7 @@ function ShowActivation({ objects }: { objects: ConfigObjectSummary[] }) {
           {saveError !== null && <RuledStrip absence="failed" label="Save failed" fact={saveError} />}
         </div>
       </Drawer>
-      <RevisionHistory fetch={getShowActiveRevisions} reloadKey={attempt} />
+      <RevisionHistory fetch={getShowActiveRevisions} reloadKey={`${attempt}:${saves}`} />
     </Section>
   )
 }

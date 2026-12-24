@@ -2351,3 +2351,17 @@ describe('ShowNight stop hold', () => {
     await waitFor(() => expect(sent).toEqual(['resume-show']))
   })
 })
+
+describe('ShowNight cue catalog deploy', () => {
+  afterEach(() => cleanup())
+
+  it('offers the deploy under Lifecycle commands, naming the active show', async () => {
+    renderScreen({
+      nightSession: session(),
+      currentRuns: { serverTime: '2026-08-28T21:07:00Z', activeShow: { configured: true, show: 'winter-ridge-2026', generation: 1 }, runs: [] } as never,
+    })
+    const section = screen.getByRole('heading', { name: 'Lifecycle commands' }).closest('section') as HTMLElement
+    expect(within(section).getByRole('button', { name: 'Deploy cue catalog' })).toBeDisabled()
+    expect(within(section).getByText('Deploys the cue catalog of winter-ridge-2026 to its nodes.')).toBeInTheDocument()
+  })
+})

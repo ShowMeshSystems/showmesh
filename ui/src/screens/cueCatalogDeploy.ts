@@ -41,7 +41,7 @@ export function useCueCatalogDeploy(nodeId: string) {
 }
 
 
-export type NodeDeployStatus = 'pending' | 'confirmed' | 'unconfirmed' | 'refused' | 'conflict' | 'failed' | 'skipped'
+export type NodeDeployStatus = 'pending' | 'confirmed' | 'unconfirmed' | 'refused' | 'conflict' | 'failed' | 'skipped' | 'other-show'
 export type NodeDeployRow = { nodeId: string; status: NodeDeployStatus; reason: string; overridden: string[] }
 
 const OUTCOME_STATUS: Record<string, NodeDeployStatus> = { confirmed: 'confirmed', unconfirmed: 'unconfirmed', refused: 'refused', '': 'pending' }
@@ -56,6 +56,10 @@ function fallbackReason(status: NodeDeployStatus): string {
 function rowFromResult(nodeId: string, result: CueCatalogDeployResult): NodeDeployRow {
   const status = OUTCOME_STATUS[result.outcome] ?? 'failed'
   return { nodeId, status, reason: result.reason ?? fallbackReason(status), overridden: (result.overriddenConditions ?? []).map((c) => c.claim) }
+}
+
+function otherShowReason(show: string): string {
+  return `This node was sent the cue catalog of show ${show}, which is now active. Deploy again from the active show.`
 }
 
 const SKIPPED_REASON = 'The active show changed, so this node was not sent the catalog. Deploy from the active show.'
@@ -95,6 +99,7 @@ export function useShowCatalogDeploy(showId: string, activeShow: string | null, 
           // The result names the show the coordinator sent, which this screen may not have heard about yet.
           changed = result.show !== undefined && result.show !== showId
           row = rowFromResult(nodeId, result)
+          if (changed) row = { ...row, status: 'other-show', reason: otherShowReason(result.show) }
         } catch (err: unknown) {
           const conflict = err instanceof ApiError && err.problemType === PROBLEM_TYPE.cueCatalogClaimConflict
           row = { nodeId, status: conflict ? 'conflict' : 'failed', reason: conflict ? (err as ApiError).message : describeApiError(err), overridden: [] }
