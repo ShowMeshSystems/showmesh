@@ -86,7 +86,7 @@ func DispatchMQTTAction(ctx context.Context, brokers MQTTBrokerRegistry, target 
 	if _, unwired := brokers.(noMQTTBrokerRegistry); unwired {
 		return MQTTActionResult{
 			Outcome:       outcomeWordFailed,
-			OutcomeReason: fmt.Sprintf("MQTT broker %q is not configured on this coordinator.", target.Broker),
+			OutcomeReason: fmt.Sprintf("MQTT broker %s is not set up. Add it in Settings, MQTT brokers.", target.Broker),
 			ResolvedAt:    now(),
 		}
 	}
@@ -141,7 +141,7 @@ func DispatchMQTTAction(ctx context.Context, brokers MQTTBrokerRegistry, target 
 		return MQTTActionResult{
 			Outcome:       outcomeWordFailed,
 			OutcomeState:  mqttActionStateUnknownBroker,
-			OutcomeReason: fmt.Sprintf("MQTT broker %q is not registered with this coordinator.", target.Broker),
+			OutcomeReason: fmt.Sprintf("MQTT broker %s is not set up. Add it in Settings, MQTT brokers.", target.Broker),
 			ResolvedAt:    now(),
 		}
 	default:
@@ -160,7 +160,7 @@ func mqttActionPublishErrorResult(err error, brokerID string, resolvedAt time.Ti
 	return MQTTActionResult{
 		Outcome:          outcomeWordFailed,
 		OutcomeState:     mqttActionStateTransportError,
-		OutcomeReason:    fmt.Sprintf("MQTT publish or subscription failed on broker %q.", brokerID),
+		OutcomeReason:    fmt.Sprintf("MQTT broker %s did not accept the message. Check that the broker is running and reachable.", brokerID),
 		PublishAttempted: attempted,
 		ResolvedAt:       resolvedAt,
 	}

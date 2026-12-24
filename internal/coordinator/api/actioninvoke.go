@@ -377,7 +377,8 @@ func (h *handlers) handleInvokeAction(w http.ResponseWriter, r *http.Request) {
 	dispatchCtx, dispatchCancel := context.WithTimeout(bgCtx, actionInvokeHTTPWriteDeadline-actionInvokeBookkeepingBudget)
 	defer dispatchCancel()
 
-	outcome, outcomeState, outcomeReason, dispatchedAt, resolvedAt := h.dispatchActionTargetRecorded(dispatchCtx, payload, cmdID, callerIntent, rev.Revision, ac, h.clientAddr(r), auditExempt)
+	outcome, outcomeState, outcomeReason, dispatchedAt, resolvedAt, waitRecorded := h.dispatchActionTargetRecorded(dispatchCtx, payload, cmdID, callerIntent, rev.Revision, ac, h.clientAddr(r), auditExempt)
+	waitRecorded()
 
 	// evidenceState is currently unused on the wire directly but kept for
 	// parity with the outcome-audit entry below, which does carry it.
@@ -505,33 +506,31 @@ func (h *handlers) dispatchActionTarget(ctx context.Context, payload config.Show
 	return h.dispatchActionTargetNotifying(ctx, payload, cmdID, callerIntent, revision, ac, clientAddr, auditExempt, nil)
 }
 
-// dispatchActionTargetRecorded is dispatchActionTarget for a caller whose
-// cmdID names a command row: the sent time is saved on that row on its own,
-// before this returns. A failed save is logged and changes nothing else.
-func (h *handlers) dispatchActionTargetRecorded(ctx context.Context, payload config.ShowActionPayload, cmdID, callerIntent string, revision int64, ac authContext, clientAddr string, auditExempt bool) (outcome, outcomeState, outcomeReason string, dispatchedAt *time.Time, resolvedAt time.Time) {
-	record := func(at time.Time) {
-		if err := h.updateActionInvokeOutcomeBounded(context.WithoutCancel(ctx), cmdID, store.CommandOutcomeUpdate{DispatchedAt: &at}); err != nil {
-			h.logWarn("failed to record action dispatch time", "commandId", cmdID, "error", err)
-		}
-	}
-
-	// Saved beside the wait for an answer, never in front of it: a slow
-	// store must not use up the action's response deadline.
+// dispatchActionTargetRecorded is dispatchActionTarget for a caller with a
+// command row: it also saves the sent time there, on its own. The caller must
+// run waitRecorded, which returns once that save ends, before its final update.
+func (h *handlers) dispatchActionTargetRecorded(ctx context.Context, payload config.ShowActionPayload, cmdID, callerIntent string, revision int64, ac authContext, clientAddr string, auditExempt bool) (outcome, outcomeState, outcomeReason string, dispatchedAt *time.Time, resolvedAt time.Time, waitRecorded func()) {
+	// Saved beside whatever the caller does next, never in front of it: a
+	// slow store must not hold an answer's deadline or a cue's next action.
 	var recorded chan struct{}
-	outcome, outcomeState, outcomeReason, dispatchedAt, resolvedAt = h.dispatchActionTargetNotifying(ctx, payload, cmdID, callerIntent, revision, ac, clientAddr, auditExempt, func(at time.Time) {
+	record := func(at time.Time) {
 		recorded = make(chan struct{})
 		go func() {
 			defer close(recorded)
-			record(at)
+			if err := h.updateActionInvokeOutcomeBounded(context.WithoutCancel(ctx), cmdID, store.CommandOutcomeUpdate{DispatchedAt: &at}); err != nil {
+				h.logWarn("failed to record action dispatch time", "commandId", cmdID, "error", err)
+			}
 		}()
-	})
-	switch {
-	case recorded != nil:
-		<-recorded
-	case dispatchedAt != nil:
+	}
+	outcome, outcomeState, outcomeReason, dispatchedAt, resolvedAt = h.dispatchActionTargetNotifying(ctx, payload, cmdID, callerIntent, revision, ac, clientAddr, auditExempt, record)
+	if recorded == nil && dispatchedAt != nil {
 		record(*dispatchedAt)
 	}
-	return outcome, outcomeState, outcomeReason, dispatchedAt, resolvedAt
+	return outcome, outcomeState, outcomeReason, dispatchedAt, resolvedAt, func() {
+		if recorded != nil {
+			<-recorded
+		}
+	}
 }
 
 // dispatchActionTargetNotifying is dispatchActionTarget's body. onPublished,

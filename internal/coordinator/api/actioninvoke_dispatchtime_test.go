@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/showmeshsystems/showmesh/internal/coordinator/broker"
+	"github.com/showmeshsystems/showmesh/internal/coordinator/config"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/identity"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/sendsignal"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/store"
@@ -141,23 +142,58 @@ func TestCueActionMQTTRefusedBeforePublishHasNoDispatchTime(t *testing.T) {
 	}
 }
 
+// The broker connection here is a real one that never comes up.
+func TestActionInvokeMQTTWithTheBrokerConnectionDownHasNoDispatchTime(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	bm, err := broker.NewBrokerManager(ctx, config.Config{MQTTBroker: "mqtt://127.0.0.1:1", MQTTClientID: "test"}, testLogger(), nil, nil, nil)
+	if err != nil {
+		t.Fatalf("NewBrokerManager: %v", err)
+	}
+	brokers := broker.NewRegistry()
+	if err := brokers.Register("home-automation", bm); err != nil {
+		t.Fatalf("register broker: %v", err)
+	}
+	api, st, token := newMQTTInvokeAPI(t, fixedClock(testNow), brokers, nil)
+	mustPutAction(t, api, token, "relay-on", validShowActionMQTTNoneBody)
+
+	result := invokeForResult(t, api, "relay-on", "down-key", token)
+	if result["outcome"] != outcomeWordFailed || result["dispatchedAt"] != nil {
+		t.Errorf("outcome = %v, dispatchedAt = %v, want failed and null", result["outcome"], result["dispatchedAt"])
+	}
+	rec, err := st.GetCommand(context.Background(), result["id"].(string))
+	if err != nil {
+		t.Fatalf("get command: %v", err)
+	}
+	if rec.DispatchedAt != nil {
+		t.Errorf("stored dispatched_at = %v, want null", rec.DispatchedAt)
+	}
+}
+
 // failingDispatchTimeStore holds each write that carries only DispatchedAt
 // until release closes, then fails it.
 type failingDispatchTimeStore struct {
 	CommandStore
 	release  chan struct{}
 	attempts atomic.Int32
+	ended    atomic.Int32
+	// endedAtFinal is ended's value when the resolving update arrived.
+	endedAtFinal atomic.Int32
 }
 
 func (s *failingDispatchTimeStore) UpdateCommandOutcome(ctx context.Context, id string, upd store.CommandOutcomeUpdate) error {
 	if upd.DispatchedAt != nil && upd.State == nil {
 		s.attempts.Add(1)
+		defer s.ended.Add(1)
 		select {
 		case <-s.release:
 			return errors.New("injected dispatch-time failure")
 		case <-ctx.Done():
 			return ctx.Err()
 		}
+	}
+	if upd.State != nil && *upd.State == "resolved" {
+		s.endedAtFinal.Store(s.ended.Load())
 	}
 	return s.CommandStore.UpdateCommandOutcome(ctx, id, upd)
 }
@@ -297,5 +333,45 @@ func TestCueActionMQTTKeepsTheCallersSendSignal(t *testing.T) {
 	}
 	if !sentBeforeAnswer {
 		t.Error("the send signal did not reach the cue before the answer")
+	}
+}
+
+// releaseOnOutcomeAudit frees the held dispatch-time write once the action's
+// outcome audit is written.
+type releaseOnOutcomeAudit struct {
+	identity.Service
+	release chan struct{}
+}
+
+func (a *releaseOnOutcomeAudit) WriteAudit(ctx context.Context, e identity.AuditEntry) error {
+	if e.Kind == identity.AuditOutcome {
+		close(a.release)
+	}
+	return a.Service.WriteAudit(ctx, e)
+}
+
+func TestCueActionDispatchTimeWriteRunsBesideTheAuditAndEndsBeforeTheFinalUpdate(t *testing.T) {
+	setup := newAudioDispatchTestSetup(t, fixedClock(testNow))
+	_, act := cueActionFixture(t, setup, testNow, "song-one-column")
+	sentAt := testNow.Add(-time.Second)
+	h := newCueActionHandlers(setup, testNow, &fakeResolumeActionDispatcher{results: map[string]ResolumeActionResult{
+		"launchColumn": {Outcome: ResolumeOutcomeConfirmed, DispatchedAt: &sentAt},
+	}})
+	release := make(chan struct{})
+	held := &failingDispatchTimeStore{CommandStore: h.deps.Commands, release: release}
+	h.deps.Commands = held
+	h.deps.Identity = &releaseOnOutcomeAudit{Service: h.deps.Identity, release: release}
+
+	started := time.Now()
+	o, _ := h.fireOneCueAction(context.Background(), act, "activation-held", 0, "song-one-column",
+		cueActivationIssuer{PrincipalID: "system:test"}, func() bool { return false }, func() string { return "" })
+	if took := time.Since(started); took >= actionInvokeBookkeepingBudget {
+		t.Errorf("the action took %s, want the held write not to run in front of the audit", took)
+	}
+	if o.Outcome != outcomeWordConfirmed {
+		t.Errorf("outcome = %q, want confirmed", o.Outcome)
+	}
+	if attempts, ended := held.attempts.Load(), held.endedAtFinal.Load(); attempts != 1 || ended != 1 {
+		t.Errorf("dispatch-time writes = %d, ended before the final update = %d, want 1 and 1", attempts, ended)
 	}
 }
