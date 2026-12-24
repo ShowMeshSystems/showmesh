@@ -5,6 +5,8 @@ package gstengine
 import (
 	"context"
 	"fmt"
+	"math"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -88,4 +90,62 @@ func TestCloseStopsABranchLeftDetachedByADeferredTeardown(t *testing.T) {
 			t.Errorf("%s is in state %v after Close, want NULL", el.GetName(), state)
 		}
 	}
+}
+
+// TestReleasingABranchLeavesAPlayingSiblingsSamplesUnbroken proves the mix
+// of a playing 440Hz sine stays that one sine while silent siblings are
+// swapped and released: a gap, skip or burst breaks its recurrence.
+func TestReleasingABranchLeavesAPlayingSiblingsSamplesUnbroken(t *testing.T) {
+	e, capture := newLTCLagEngine(t)
+	ctx, cancel := context.WithTimeout(context.Background(), engineOpTimeout)
+	defer cancel()
+	wav := filepath.Join(t.TempDir(), "tone.wav")
+	generateWAV(t, wav, 10)
+	start := func(h agentaudio.EngineHandle, silent bool) {
+		if _, err := e.Load(ctx, h, mediaRef(wav), 10*time.Second); err != nil {
+			t.Fatalf("Load %s: %v", h, err)
+		}
+		if silent {
+			if _, err := e.SetGain(ctx, h, 0); err != nil {
+				t.Fatalf("SetGain %s: %v", h, err)
+			}
+		}
+		if _, err := e.Start(ctx, h, 0); err != nil {
+			t.Fatalf("Start %s: %v", h, err)
+		}
+	}
+
+	start("kept", false)
+	waitForPosition(t, e, "kept", 500*time.Millisecond, 5*time.Second)
+	from := capture.framesCaptured()
+	for i := range 4 {
+		h := agentaudio.EngineHandle(fmt.Sprintf("silent%d", i))
+		start(h, true)
+		if _, err := e.Seek(ctx, h, time.Second); err != nil {
+			t.Fatalf("Seek %s: %v", h, err)
+		}
+		if err := e.Release(ctx, h); err != nil {
+			t.Fatalf("Release %s: %v", h, err)
+		}
+	}
+	time.Sleep(500 * time.Millisecond)
+
+	mix, _ := capture.snapshot()
+	if len(mix) < from+ltcLagSampleRate/2 {
+		t.Fatalf("captured only %d samples across the releases", len(mix)-from)
+	}
+	// Three samples rounded to 16 bits, so a few counts of error are normal.
+	const tolerance = 8.0
+	k := 2 * math.Cos(2*math.Pi*440/ltcLagSampleRate)
+	peak := 0.0
+	for i := from + 1; i < len(mix)-1; i++ {
+		peak = math.Max(peak, math.Abs(float64(mix[i])))
+		if off := math.Abs(float64(mix[i-1]) + float64(mix[i+1]) - k*float64(mix[i])); off > tolerance {
+			t.Fatalf("the playing tone breaks at sample %d of %d by %.0f counts", i-from, len(mix)-from, off)
+		}
+	}
+	if peak < float64(silenceThreshold) {
+		t.Fatalf("the captured tone peaks at %.0f, want it audible", peak)
+	}
+	t.Logf("checked %d consecutive samples", len(mix)-from-2)
 }
