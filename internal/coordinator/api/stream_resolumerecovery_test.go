@@ -47,6 +47,10 @@ func (s *mutableResolumeRecoveryConfigStore) GetConfigObject(_ context.Context, 
 	return store.ConfigObjectRecord{Kind: kind, ID: id, CurrentRevision: 1}, nil
 }
 
+func (s *mutableResolumeRecoveryConfigStore) GetConfigObjectIncludingDeleted(ctx context.Context, kind, id string) (store.ConfigObjectRecord, error) {
+	return s.GetConfigObject(ctx, kind, id)
+}
+
 func (s *mutableResolumeRecoveryConfigStore) GetConfigRevision(_ context.Context, kind, id string, revision int64) (store.ConfigRevisionRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

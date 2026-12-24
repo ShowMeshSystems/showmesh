@@ -54,6 +54,29 @@ func (h *handlers) readActivePreviewConfig(ctx context.Context, kind, id string)
 	return previewConfigRead{rev: rev, obj: obj, ok: true}, nil
 }
 
+// refuseIfMatchWithoutObject returns the conflict for an If-Match write to an
+// object that is deleted or was never created, and nil in every other case.
+// Handlers call it before validating fields; the write itself checks again.
+func (h *handlers) refuseIfMatchWithoutObject(ctx context.Context, kind, id string, precondition revisionPrecondition) (*v1.Problem, error) {
+	if precondition.Mode != revisionPreconditionIfMatch {
+		return nil, nil
+	}
+	obj, err := h.deps.Config.GetConfigObjectIncludingDeleted(ctx, kind, id)
+	if err != nil && !errors.Is(err, store.ErrConfigObjectNotFound) {
+		return nil, err
+	}
+	deleted := obj.DeletedAt != nil
+	if !deleted && obj.CurrentRevision != 0 {
+		return nil, nil
+	}
+	var conflict *errConfigRevisionPreconditionFailed
+	if errors.As(checkRevisionPrecondition(kind, id, precondition, obj.CurrentRevision, deleted), &conflict) {
+		p := previewConflictProblem(conflict)
+		return &p, nil
+	}
+	return nil, nil
+}
+
 func (h *handlers) handlePreviewConfigRevisions(w http.ResponseWriter, r *http.Request, kind, id string) {
 	now := h.now()
 	activeRevision := int64(0)
@@ -331,6 +354,15 @@ func (h *handlers) handlePutPreviewCamera(w http.ResponseWriter, r *http.Request
 		writeProblem(w, h.logger, now, *problem)
 		return
 	}
+	problem, err := h.refuseIfMatchWithoutObject(r.Context(), config.PreviewCameraConfigKind, id, precondition)
+	if err != nil {
+		h.writeInternalError(w, now, "read preview.camera config object", err)
+		return
+	}
+	if problem != nil {
+		writeProblem(w, h.logger, now, *problem)
+		return
+	}
 	top, err := decodePreviewPutBody(io.LimitReader(r.Body, maxPreviewConfigRequestBodyBytes+1), "name", "enabled", "url")
 	if err != nil {
 		writeProblem(w, h.logger, now, invalidParameterProblem(err.Error()))
@@ -486,6 +518,15 @@ func (h *handlers) handlePutPreviewNDISource(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	precondition, problem := parseRevisionPrecondition(r)
+	if problem != nil {
+		writeProblem(w, h.logger, now, *problem)
+		return
+	}
+	problem, err := h.refuseIfMatchWithoutObject(r.Context(), config.PreviewNDIConfigKind, id, precondition)
+	if err != nil {
+		h.writeInternalError(w, now, "read preview.ndi config object", err)
+		return
+	}
 	if problem != nil {
 		writeProblem(w, h.logger, now, *problem)
 		return
@@ -662,6 +703,9 @@ func mapDashboardLayoutResponse(now time.Time, rev store.ConfigRevisionRecord, o
 
 // previewConflictProblem is the 409 for a refused If-Match or If-None-Match on a preview kind.
 func previewConflictProblem(e *errConfigRevisionPreconditionFailed) v1.Problem {
+	if e.deleted {
+		return configDeletedConflictProblem("These settings have been deleted. Create them again if you still need them.")
+	}
 	detail := "A newer version was saved first. Read the current settings again and retry."
 	if e.precondition.Mode == revisionPreconditionIfNoneMatchCreate {
 		detail = "These settings already exist. Read the current settings and save again to change them."

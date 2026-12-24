@@ -173,7 +173,7 @@ func (h *handlers) handlePutSequenceTest(w http.ResponseWriter, r *http.Request)
 		} else if !errors.Is(gerr, store.ErrConfigObjectNotFound) {
 			return identity.AuditEntry{}, gerr
 		}
-		if err := checkRevisionPrecondition(config.ShowSequenceTestConfigKind, id, precondition, currentRevision); err != nil {
+		if err := checkRevisionPrecondition(config.ShowSequenceTestConfigKind, id, precondition, currentRevision, false); err != nil {
 			return identity.AuditEntry{}, err
 		}
 		rec, cerr := tx.CreateConfigRevision(ctx, store.ConfigRevisionRecord{

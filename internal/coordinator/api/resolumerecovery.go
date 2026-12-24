@@ -312,7 +312,7 @@ func (h *handlers) handlePutResolumeRecoveryConfig(w http.ResponseWriter, r *htt
 		} else if !errors.Is(gerr, store.ErrConfigObjectNotFound) {
 			return identity.AuditEntry{}, gerr
 		}
-		if err := checkRevisionPrecondition(config.ResolumeRecoveryConfigKind, config.ResolumeRecoveryConfigObjectID, precondition, currentRevision); err != nil {
+		if err := checkRevisionPrecondition(config.ResolumeRecoveryConfigKind, config.ResolumeRecoveryConfigObjectID, precondition, currentRevision, false); err != nil {
 			return identity.AuditEntry{}, err
 		}
 

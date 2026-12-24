@@ -443,7 +443,7 @@ func (h *handlers) handlePutFPPEndpointsConfig(w http.ResponseWriter, r *http.Re
 		} else if !errors.Is(gerr, store.ErrConfigObjectNotFound) {
 			return identity.AuditEntry{}, gerr
 		}
-		if err := checkRevisionPrecondition(config.FPPEndpointsConfigKind, config.FPPEndpointsConfigObjectID, precondition, currentRevision); err != nil {
+		if err := checkRevisionPrecondition(config.FPPEndpointsConfigKind, config.FPPEndpointsConfigObjectID, precondition, currentRevision, false); err != nil {
 			return identity.AuditEntry{}, err
 		}
 

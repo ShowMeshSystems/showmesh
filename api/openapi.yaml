@@ -12470,8 +12470,9 @@ components:
         `If-None-Match: "*"`. Asserts that the revision the client last
         read is still the object's current one: if the object's current
         revision has moved since, the write is refused with `409` and
-        nothing is written. Mutually exclusive with `If-None-Match` on the
-        same request (`400` if both are sent). Absent means unconditional:
+        nothing is written. A deleted object matches no revision: a PUT is
+        refused with `409`, a DELETE answers `404`. Mutually exclusive with
+        `If-None-Match` on the same request (`400` if both are sent). Absent means unconditional:
         this coordinator accepts the write regardless of the object's
         current revision, exactly as it always has before this
         precondition existed. That absence-accepted default is

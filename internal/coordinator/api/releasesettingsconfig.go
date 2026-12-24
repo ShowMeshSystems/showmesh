@@ -178,7 +178,7 @@ func (h *handlers) handlePutReleaseSettingsConfig(w http.ResponseWriter, r *http
 		} else if !errors.Is(gerr, store.ErrConfigObjectNotFound) {
 			return identity.AuditEntry{}, gerr
 		}
-		if err := checkRevisionPrecondition(config.ReleaseSettingsConfigKind, config.ReleaseSettingsConfigObjectID, precondition, currentRevision); err != nil {
+		if err := checkRevisionPrecondition(config.ReleaseSettingsConfigKind, config.ReleaseSettingsConfigObjectID, precondition, currentRevision, false); err != nil {
 			return identity.AuditEntry{}, err
 		}
 		rec, cerr := tx.CreateConfigRevision(ctx, store.ConfigRevisionRecord{
