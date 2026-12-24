@@ -472,12 +472,18 @@ describe('Shows · Assets tab', () => {
   })
 
   function holdNextList(assets: Asset[]) {
-    const held = { release: () => {} }
+    const held = { requested: false, release: () => {} }
     stubs.listAssets = () =>
       new Promise((resolve) => {
+        held.requested = true
         held.release = () => resolve({ serverTime: '2026-08-30T21:01:00Z', assets })
       })
     return held
+  }
+
+  async function releaseList(held: ReturnType<typeof holdNextList>) {
+    await waitFor(() => expect(held.requested).toBe(true))
+    await act(async () => held.release())
   }
 
   it('the success message names the stored file and stays through the list reload', async () => {
@@ -502,7 +508,7 @@ describe('Shows · Assets tab', () => {
     }
     await screen.findByText('Uploaded')
     check()
-    await act(async () => reload.release())
+    await releaseList(reload)
     check()
     expect(screen.getByRole('row', { name: 'View rooftop-finale for Show-wide' })).toBeInTheDocument()
   })
@@ -516,15 +522,54 @@ describe('Shows · Assets tab', () => {
     fireEvent.change(screen.getByLabelText(`Type ${superseded.sequence} to confirm the rollback`), {
       target: { value: superseded.sequence },
     })
-    const restored = asset({ id: 'a-restored', contentHash: superseded.contentHash })
+    // The store restores the existing row under its own id and supersedes the current one.
+    const restored = { ...superseded, current: true, supersededAt: null }
     stubs.getAssetContent = () => Promise.resolve(new Blob(['old-bytes']))
     stubs.uploadAsset = () => Promise.resolve({ serverTime: '2026-08-30T21:00:00Z', asset: restored, rolledBack: true })
-    const reload = holdNextList([restored, { ...current, current: false }, superseded])
+    const reload = holdNextList([restored, { ...current, current: false, supersededAt: '2026-08-30T21:00:00Z' }])
     fireEvent.click(screen.getByRole('button', { name: 'Confirm rollback' }))
 
     expect(await screen.findByText('This version is current again.')).toBeInTheDocument()
-    await act(async () => reload.release())
+    await releaseList(reload)
     expect(screen.getByText('This version is current again.')).toBeInTheDocument()
+    expect(screen.getByText('Current')).toBeInTheDocument()
+  })
+
+  it('a rollback from the upload form keeps its message through the list reload', async () => {
+    const superseded = asset({
+      id: 'a-old',
+      current: false,
+      targetKind: 'show',
+      target: '',
+      contentHash: await sha256HexFor('rollback-bytes'),
+      supersededAt: '2026-08-24T09:18:00Z',
+    })
+    const current = asset({ id: 'a-current', targetKind: 'show', target: '' })
+    setup(['asset:write'], [current, superseded])
+    fireEvent.click(await screen.findByRole('button', { name: 'Upload' }))
+    fireEvent.change(await screen.findByLabelText('Logical sequence'), { target: { value: superseded.sequence } })
+    fireEvent.change(screen.getByLabelText(/Choose a file/i, { selector: 'input' }), {
+      target: { files: [new File(['rollback-bytes'], 'carol-of-the-bells.fseq')] },
+    })
+    expect(await screen.findByText('This will be a rollback')).toBeInTheDocument()
+
+    const restored = { ...superseded, current: true, supersededAt: null }
+    stubs.uploadAsset = () => Promise.resolve({ serverTime: '2026-08-30T21:00:00Z', asset: restored, rolledBack: true })
+    const reload = holdNextList([restored, { ...current, current: false, supersededAt: '2026-08-30T21:00:00Z' }])
+    fireEvent.click(screen.getByRole('button', { name: 'Roll back' }))
+
+    const check = () => {
+      const dialog = screen.getByRole('dialog')
+      expect(within(dialog).getByText('Rolled back').closest('.sm-verdict')).toHaveTextContent(
+        'carol-of-the-bells.fseq matched an older version, which is current again.',
+      )
+      expect(within(dialog).queryByText('This will be a rollback')).not.toBeInTheDocument()
+      expect(within(dialog).getByRole('button', { name: 'Upload' })).toBeDisabled()
+    }
+    await screen.findByText('Rolled back')
+    check()
+    await releaseList(reload)
+    check()
   })
 
   it('a change of show loads again and never shows the previous show assets', async () => {
@@ -542,7 +587,7 @@ describe('Shows · Assets tab', () => {
     rerender(view('hallowed-hollow-2026'))
     expect(screen.getByText('Loading show assets.')).toBeInTheDocument()
     expect(screen.queryByText('carol-of-the-bells')).not.toBeInTheDocument()
-    await act(async () => next.release())
+    await releaseList(next)
     expect(screen.getByText('No matching assets.')).toBeInTheDocument()
   })
 
@@ -562,6 +607,19 @@ describe('Shows · Assets tab', () => {
 
       await waitFor(() => expect(deleteSpy).toHaveBeenCalledWith('asset-1'))
       await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    })
+
+    it('does not list the deleted row when the following reload fails', async () => {
+      setup(['asset:write'], [asset()])
+      fireEvent.click(await screen.findByRole('row', { name: 'View carol-of-the-bells for media-front' }))
+      stubs.deleteAsset = () => Promise.resolve()
+      stubs.listAssets = () => Promise.reject(new ApiError('Coordinator unreachable.', 503, 'unavailable'))
+      fireEvent.change(await screen.findByLabelText('Type carol-of-the-bells to confirm'), { target: { value: 'carol-of-the-bells' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Delete asset' }))
+
+      expect(await screen.findByText('List not updated')).toBeInTheDocument()
+      expect(screen.queryByRole('row', { name: 'View carol-of-the-bells for media-front' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     })
 
     it('renders the coordinator’s refusal verbatim and keeps the asset listed when the delete is refused', async () => {

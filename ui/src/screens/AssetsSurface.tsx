@@ -77,7 +77,7 @@ function scopeFilter(scope: AssetScope): { show?: string } | undefined {
 }
 
 /** A reload keeps the held list, even when it fails; only a first read or a new scope shows loading. */
-function useScopedAssets(scope: AssetScope): { state: ListState; reload: () => void } {
+function useScopedAssets(scope: AssetScope): { state: ListState; reload: () => void; remove: (assetId: string) => void } {
   const [attempt, setAttempt] = useState(0)
   const scopeKey = scope.kind === 'show' ? `show:${scope.showId}` : 'all'
   const [held, setHeld] = useState<{ scopeKey: string; state: ListState }>({ scopeKey, state: { kind: 'loading' } })
@@ -106,7 +106,13 @@ function useScopedAssets(scope: AssetScope): { state: ListState; reload: () => v
   // The held list belongs to another scope until the effect above runs.
   const state: ListState = held.scopeKey === scopeKey ? held.state : { kind: 'loading' }
 
-  return { state, reload: () => setAttempt((n) => n + 1) }
+  // A deleted row must not stay selectable if the following reload fails.
+  const remove = (assetId: string) =>
+    setHeld((prev) =>
+      prev.state.kind === 'loaded' ? { ...prev, state: { ...prev.state, assets: prev.state.assets.filter((a) => a.id !== assetId) } } : prev,
+    )
+
+  return { state, reload: () => setAttempt((n) => n + 1), remove }
 }
 
 /** Every show the library's filter and upload form can offer, fetched only when the scope spans every show. */
@@ -281,7 +287,7 @@ function lastFetchLine(lastFetch: AssetLastFetch | null): string | null {
 
 export function AssetsSurface({ scope }: { scope: AssetScope }) {
   const model = useModelContext()
-  const { state, reload } = useScopedAssets(scope)
+  const { state, reload, remove } = useScopedAssets(scope)
   const manifest = useAssetManifestList()
   const showOptions = useShowOptions(scope.kind === 'all')
   const [selectedAssetId, setSelectedAssetId] = useState<string | null>(null)
@@ -481,6 +487,7 @@ export function AssetsSurface({ scope }: { scope: AssetScope }) {
                 manifest.reload()
               }}
               onDeleted={() => {
+                remove(selectedAsset.id)
                 reload()
                 manifest.reload()
                 closeInspector()
@@ -936,7 +943,15 @@ function AssetUploadForm({
         <label className="sm-dropzone" htmlFor="asset-upload-file">
           <span className="sm-body">{file === null ? 'Choose a file' : file.name}</span>
           <span className="sm-data sm-small sm-faint">FSEQ · WAV · MP3 · FLAC · OGG · MP4 · PNG</span>
-          <input id="asset-upload-file" type="file" onChange={(e) => handleFileChange(e.target.files?.[0] ?? null)} />
+          {/* Cleared on open so that picking the same path again still fires change. */}
+          <input
+            id="asset-upload-file"
+            type="file"
+            onClick={(e) => {
+              e.currentTarget.value = ''
+            }}
+            onChange={(e) => handleFileChange(e.target.files?.[0] ?? null)}
+          />
         </label>
         {file !== null && (
           <p className="sm-small sm-muted sm-stack-2">
@@ -1035,7 +1050,11 @@ function AssetUploadForm({
       )}
 
       <div className="sm-inspector__actions">
-        <span className="sm-small sm-muted">{uploading && progress !== null ? `${progress.loaded} / ${progress.total} bytes` : 'Then syncs to the target'}</span>
+        <span className="sm-small sm-muted">{uploading && progress !== null
+            ? `${progress.loaded} / ${progress.total} bytes`
+            : alreadySent
+              ? 'This file is uploaded. Choose another file or change a field.'
+              : 'Then syncs to the target'}</span>
         <div className="sm-btn-row">
           <Button variant="quiet" onClick={onCancel} disabled={uploading}>
             Cancel

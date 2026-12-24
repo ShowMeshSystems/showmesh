@@ -291,13 +291,16 @@ describe('Assets library', () => {
     const stored = asset({ id: 'a-new', sequence: 'rooftop-finale', targetKind: 'show', target: '', runtimeFilename: 'rooftop-finale.fseq' })
     const reload: { resolve: () => void; reject: (err: Error) => void } = { resolve: () => {}, reject: () => {} }
     stubs.uploadAsset = () => Promise.resolve({ serverTime: '2026-08-30T21:00:00Z', asset: stored, rolledBack: false })
+    let requested = false
     stubs.listAssets = () =>
       new Promise((resolve, reject) => {
+        requested = true
         reload.resolve = () => resolve({ serverTime: '2026-08-30T21:01:00Z', assets: [stored] })
         reload.reject = reject
       })
     fireEvent.click(screen.getAllByRole('button', { name: 'Upload' })[1] as HTMLElement)
     expect(await screen.findByText('Uploaded')).toBeInTheDocument()
+    await waitFor(() => expect(requested).toBe(true))
     return reload
   }
 
@@ -332,6 +335,24 @@ describe('Assets library', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
     await waitFor(() => expect(screen.queryByText('List not updated')).not.toBeInTheDocument())
     expectSuccessShown()
+  })
+
+  it('picking the same file name again after a success allows another upload', async () => {
+    await uploadWithHeldReload()
+    const dialog = screen.getByRole('dialog')
+    const submit = within(dialog).getByRole('button', { name: 'Upload' })
+    const reason = 'This file is uploaded. Choose another file or change a field.'
+    expect(within(dialog).getByText(reason)).toBeInTheDocument()
+
+    const input = screen.getByLabelText(/rooftop-finale/i, { selector: 'input' })
+    const setValue = vi.fn()
+    Object.defineProperty(input, 'value', { configurable: true, get: () => 'rooftop-finale.fseq', set: setValue })
+    fireEvent.click(input)
+    expect(setValue).toHaveBeenCalledWith('')
+
+    fireEvent.change(input, { target: { files: [new File(['new bytes'], 'rooftop-finale.fseq')] } })
+    expect(submit).not.toBeDisabled()
+    expect(within(dialog).queryByText(reason)).not.toBeInTheDocument()
   })
 
   it('after a success, a changed field allows another upload and a new file clears the message', async () => {
