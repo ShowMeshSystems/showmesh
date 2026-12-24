@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/url"
@@ -887,6 +888,11 @@ func parseFPPMQTTHosts(raw string) (map[string]string, error) {
 
 	entries := strings.Split(raw, ",")
 	hosts := make(map[string]string, len(entries))
+	used := make(map[string]bool, len(entries))
+	for _, entry := range entries {
+		id, _, _ := strings.Cut(entry, "=")
+		used[strings.TrimSpace(id)] = true
+	}
 	for _, entry := range entries {
 		entry = strings.TrimSpace(entry)
 		if entry == "" {
@@ -900,8 +906,8 @@ func parseFPPMQTTHosts(raw string) (map[string]string, error) {
 			return nil, fmt.Errorf("%s: entry %q must have the form id=HostName", envFPPMQTTHosts, entry)
 		}
 
-		if err := mqttproto.ValidateNodeID(id); err != nil {
-			return nil, fmt.Errorf("%s: instance id %q: %w", envFPPMQTTHosts, id, err)
+		if err := validateFPPMQTTHostID(id, hostName, used); err != nil {
+			return nil, fmt.Errorf("%s: %w", envFPPMQTTHosts, err)
 		}
 		if err := validateFPPMQTTHostName(hostName); err != nil {
 			return nil, fmt.Errorf("%s: instance %q: %w", envFPPMQTTHosts, id, err)
@@ -980,6 +986,10 @@ func (c Config) Validate() error {
 	}
 
 	if err := validateFPPEndpoints(c.FPPEndpoints); err != nil {
+		var idRefusal operatorMessage
+		if errors.As(err, &idRefusal) {
+			return fmt.Errorf("%s: %w", fppEndpointsSource, err)
+		}
 		return err
 	}
 
@@ -1070,6 +1080,58 @@ var reservedCollectorIDs = map[string]bool{
 	"fpp-mqtt": true, // internal/coordinator/collector/fppmqtt's Collector.ID
 }
 
+const maxFPPIDLength = 64
+
+var fppIDRunsToHyphen = regexp.MustCompile(`[^a-z0-9]+`)
+
+// validateFPPID refuses an id with a sentence for the operator. It never
+// suggests an id another row uses. also, if set, joins the action sentence.
+func validateFPPID(id string, used map[string]bool, also string) error {
+	if mqttproto.ValidateNodeID(id) == nil {
+		return nil
+	}
+	if mqttproto.IsCommandNameNodeID(id) {
+		return operatorMessage(fmt.Sprintf("FPP id %q is reserved by ShowMesh. %s.", id, joinActions("use a different id", also)))
+	}
+
+	rule := "can use only lowercase letters, numbers and hyphens"
+	if strings.Trim(id, "abcdefghijklmnopqrstuvwxyz0123456789-") == "" && id != "" {
+		rule = fmt.Sprintf("must start and end with a letter or number and be %d characters or fewer", maxFPPIDLength)
+	}
+
+	suggestion := strings.Trim(fppIDRunsToHyphen.ReplaceAllString(strings.ToLower(id), "-"), "-")
+	if len(suggestion) > maxFPPIDLength {
+		suggestion = strings.TrimRight(suggestion[:maxFPPIDLength], "-")
+	}
+	action := ""
+	switch {
+	case mqttproto.ValidateNodeID(suggestion) != nil || reservedCollectorIDs[suggestion]:
+	case used[suggestion]:
+		action = fmt.Sprintf("%q is already used, so choose another id", suggestion)
+	default:
+		action = fmt.Sprintf("use %q", suggestion)
+	}
+	message := fmt.Sprintf("FPP id %q %s.", id, rule)
+	if next := joinActions(action, also); next != "" {
+		message += " " + next + "."
+	}
+	return operatorMessage(message)
+}
+
+// joinActions makes one sentence, without its full stop, from the non-empty actions.
+func joinActions(first, second string) string {
+	out := first
+	if out == "" {
+		out = second
+	} else if second != "" {
+		out += " and " + second
+	}
+	if out == "" || out[0] == '"' {
+		return out
+	}
+	return strings.ToUpper(out[:1]) + out[1:]
+}
+
 // validateFPPEndpoints enforces the semantic rules a structural
 // parseFPPEndpoints pair must additionally satisfy: a valid node-ID-syntax
 // id (contract section 7), a URL with an http/https scheme and a host, no
@@ -1083,10 +1145,14 @@ var reservedCollectorIDs = map[string]bool{
 // remedy is a showmeshctl write rather than an environment edit.
 func validateFPPEndpoints(endpoints []FPPEndpoint) error {
 	seen := make(map[string]bool, len(endpoints))
+	used := make(map[string]bool, len(endpoints))
+	for _, ep := range endpoints {
+		used[ep.ID] = true
+	}
 
 	for _, ep := range endpoints {
-		if err := mqttproto.ValidateNodeID(ep.ID); err != nil {
-			return fmt.Errorf("%s: instance id %q: %w", fppEndpointsSource, ep.ID, err)
+		if err := validateFPPID(ep.ID, used, ""); err != nil {
+			return err
 		}
 		if reservedCollectorIDs[ep.ID] {
 			return fmt.Errorf("%s: instance id %q is reserved by ShowMesh; rename the endpoint",

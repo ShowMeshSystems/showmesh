@@ -130,3 +130,39 @@ func TestValidateFPPMQTTConfigKindHostIDNotInFPPEndpointsNamesTheRemedy(t *testi
 		t.Errorf("error = %q, must not name an environment variable", got)
 	}
 }
+
+func TestValidateFPPMQTTConfigKindRefusesACapitalizedID(t *testing.T) {
+	const base = `FPP id "FPP-Main" can use only lowercase letters, numbers and hyphens. Use "fpp-main" and keep any capitals in the host name.`
+	for _, hostName := range []string{"FPP-Main", "fpp-main"} {
+		err := ValidateFPPMQTTConfigKind(FPPMQTTConfig{Hosts: map[string]string{"FPP-Main": hostName}}, nil)
+		want := base
+		if err == nil || err.Error() != want {
+			t.Errorf("host name %q: error = %v, want %q", hostName, err, want)
+		}
+	}
+
+	_, err := parseFPPMQTTHosts("FPP-Main=FPP-Main")
+	want := "SHOWMESH_FPP_MQTT_HOSTS: " + base
+	if err == nil || err.Error() != want {
+		t.Errorf("environment: error = %v, want %q", err, want)
+	}
+}
+
+func TestValidateFPPMQTTHostIDKeepsTwoSentences(t *testing.T) {
+	const tail = " keep any capitals in the host name."
+	cases := []struct {
+		id   string
+		used map[string]bool
+		want string
+	}{
+		{"---", nil, `FPP id "---" must start and end with a letter or number and be 64 characters or fewer. Keep any capitals in the host name.`},
+		{"enroll", nil, `FPP id "enroll" is reserved by ShowMesh. Use a different id and` + tail},
+		{"FPP-Main", map[string]bool{"fpp-main": true}, `FPP id "FPP-Main" can use only lowercase letters, numbers and hyphens. "fpp-main" is already used, so choose another id and` + tail},
+	}
+	for _, tc := range cases {
+		err := validateFPPMQTTHostID(tc.id, "FPP-Main", tc.used)
+		if err == nil || err.Error() != tc.want {
+			t.Errorf("id %q: error = %v, want %q", tc.id, err, tc.want)
+		}
+	}
+}

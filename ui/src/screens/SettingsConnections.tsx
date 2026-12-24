@@ -305,7 +305,7 @@ export function SettingsConnections() {
                 return (
                   <div key={index} className="sm-panel">
                     <div className="sm-inline-row sm-inline-row--end">
-                      <Field label="Player id">
+                      <Field label="Player id" help="Lowercase letters, numbers and hyphens.">
                         {(props) => (
                           <Input {...props}
                             value={endpoint.id}
@@ -572,7 +572,7 @@ export function SettingsConnections() {
               <div className="sm-panel sm-stack-4">
                 {hosts.map((row, index) => (
                   <div key={index} className="sm-inline-row sm-inline-row--end">
-                    <Field label="Host id">
+                    <Field label="Host id" help="Lowercase letters, numbers and hyphens.">
                       {(props) => (
                         <Input {...props}
                           value={row.id}

@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
-
-	"github.com/showmeshsystems/showmesh/pkg/mqttproto"
 )
 
 // Track G seam G-3 (ADR-039): the "fpp.mqtt" configuration kind for the
@@ -122,6 +120,16 @@ func fppMQTTHostsEqual(a, b map[string]string) bool {
 	return true
 }
 
+// validateFPPMQTTHostID is [validateFPPID] for a host map row, where only
+// the id has to be lowercase.
+func validateFPPMQTTHostID(id, hostName string, used map[string]bool) error {
+	also := ""
+	if id != strings.ToLower(id) || hostName != strings.ToLower(hostName) {
+		also = "keep any capitals in the host name"
+	}
+	return validateFPPID(id, used, also)
+}
+
 // ValidateFPPMQTTConfigKind validates one fpp.mqtt payload: the same
 // broker URL/host shape [validateFPPMQTTConfig] already applies to the
 // environment-sourced Config, applied to the store-backed struct, plus
@@ -144,10 +152,14 @@ func ValidateFPPMQTTConfigKind(cfg FPPMQTTConfig, fppEndpoints []FPPEndpoint) er
 		}
 	}
 
+	used := make(map[string]bool, len(cfg.Hosts))
+	for id := range cfg.Hosts {
+		used[id] = true
+	}
 	seenHostNames := make(map[string]string, len(cfg.Hosts))
 	for id, hostName := range cfg.Hosts {
-		if err := mqttproto.ValidateNodeID(id); err != nil {
-			return fmt.Errorf("fpp.mqtt: instance id %q: %w", id, err)
+		if err := validateFPPMQTTHostID(id, hostName, used); err != nil {
+			return err
 		}
 		if err := validateFPPMQTTHostName(hostName); err != nil {
 			return fmt.Errorf("fpp.mqtt: instance %q: %w", id, err)

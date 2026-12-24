@@ -123,3 +123,44 @@ func TestValidateFPPEndpointsNamesTheKindNotTheEnvVar(t *testing.T) {
 		t.Errorf("error = %q, want SHOWMESH_FPP_ENDPOINTS to appear only as a trailing hedge after the fpp.endpoints kind", got)
 	}
 }
+
+func TestValidateFPPEndpointsRefusesAnIDAndSaysWhatToUse(t *testing.T) {
+	const chars = " can use only lowercase letters, numbers and hyphens."
+	const ends = " must start and end with a letter or number and be 64 characters or fewer."
+	long := strings.Repeat("a", 70)
+	cases := []struct{ id, want string }{
+		{"FPP-Main", `FPP id "FPP-Main"` + chars + ` Use "fpp-main".`},
+		{"FPP Main", `FPP id "FPP Main"` + chars + ` Use "fpp-main".`},
+		{"fpp_main", `FPP id "fpp_main"` + chars + ` Use "fpp-main".`},
+		{"-x-", `FPP id "-x-"` + ends + ` Use "x".`},
+		{"---", `FPP id "---"` + ends},
+		{"", `FPP id ""` + chars},
+		{long, `FPP id "` + long + `"` + ends + ` Use "` + long[:64] + `".`},
+		{"enroll", `FPP id "enroll" is reserved by ShowMesh. Use a different id.`},
+		{"ENROLL", `FPP id "ENROLL"` + chars},
+		{"FPP_MQTT", `FPP id "FPP_MQTT"` + chars},
+		{"fpp-main", ""},
+		{"a--b", ""},
+	}
+	for _, tc := range cases {
+		err := ValidateFPPEndpoints([]FPPEndpoint{{ID: tc.id, URL: "http://10.0.1.20"}})
+		got := ""
+		if err != nil {
+			got = err.Error()
+		}
+		if got != tc.want {
+			t.Errorf("id %q: error = %q, want %q", tc.id, got, tc.want)
+		}
+	}
+}
+
+func TestValidateFPPEndpointsDoesNotSuggestAnIDInUse(t *testing.T) {
+	err := ValidateFPPEndpoints([]FPPEndpoint{
+		{ID: "FPP-Main", URL: "http://10.0.1.20"},
+		{ID: "fpp-main", URL: "http://10.0.1.21"},
+	})
+	want := `FPP id "FPP-Main" can use only lowercase letters, numbers and hyphens. "fpp-main" is already used, so choose another id.`
+	if err == nil || err.Error() != want {
+		t.Errorf("error = %v, want %q", err, want)
+	}
+}
