@@ -4,6 +4,7 @@ package gstengine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -337,13 +338,13 @@ func (ch *ltcChannel) closeEncoder() {
 
 const ltcNoChannelReason = "this node has no configured LTC output channel"
 
-// noLTCChannelError marks only a node configured without LTC: a configured
-// channel whose pipeline never built is a fault the caller must report.
+// noLTCChannelError marks only a running engine configured without LTC. An
+// engine that never built is a fault the caller must report.
 func (e *Engine) noLTCChannelError() error {
-	if e.cfg.LTCChannel == 0 {
+	if e.availOK && e.cfg.LTCChannel == 0 {
 		return fmt.Errorf("gstengine: %w", agentaudio.ErrNoLTCOutput)
 	}
-	return fmt.Errorf("gstengine: %s", ltcNoChannelReason)
+	return errors.New("gstengine: LTC is unavailable because the audio engine is not running")
 }
 
 // StartLTC builds a fresh encoder at spec's rate and start timecode and
