@@ -11,6 +11,64 @@ not the public API version (`/api/v1` moves independently).
 
 ## Unreleased
 
+## 0.6.2 - 2026-12-24
+
+Fix release on the 0.6 line. Upgrade the coordinator, the operator UI and
+every node agent together.
+
+### Night and show control
+
+- A forced power down or emergency stop level 2 during a live show stops the
+  show's FPP, not the idle resting FPP, and resends the stop until that FPP
+  reports idle. End Session on a live show with a power down pending does the
+  same.
+- A degraded night that stopped before the coordinator started no longer
+  powers down when a deploy restarts the coordinator.
+
+### Audio
+
+- A cue catalog deploy, or saving a showmesh-audio playlist, starts background
+  audio on nodes only while the current night session is playing the
+  background bed.
+- A sequence restarted between FPP's stop and start starts its cue audio over
+  once, at the scheduled time, without reloading the song.
+- Audio nodes stay together across a playlist item boundary instead of
+  drifting apart by up to half a second.
+- A node.clock setting that changes the interface rebuilds the PipeWire audio
+  engine without an agent restart.
+- When an earlier audio output did not shut down, a rebuild that fails says so
+  and that restarting the agent clears it.
+
+### Render
+
+- A render node keeps its surfaces when it restarts after a cue catalog
+  deploy.
+- Readiness fails when a surface is failed or stopped, and a failed surface no
+  longer shows a green check.
+
+### Operator UI and messages
+
+- The media playlist editor's Repeat setting is a labeled dropdown.
+- Operator messages from the UI and from coordinator and node diagnostics are
+  reworded to state the fact and then the action.
+
+### Dependencies
+
+- modernc.org/sqlite 1.64.0, github.com/klauspost/compress 1.20.5,
+  github.com/go-gst/go-glib 0.0.5, react-router-dom 7.18.7.
+
+## 0.6.1 - 2026-12-24
+
+Fix release on the 0.6 line, cut from the build the show fleet runs. Upgrade
+the coordinator, the operator UI and every node agent together.
+
+### Audio
+
+- The "Background audio files on every node" readiness check compares node
+  inventory against the WAV a node is sent instead of the original upload, so
+  tracks whose WAV finished before the first file sync no longer fail
+  readiness.
+
 ## 0.6.0 - 2026-11-28
 
 Feature release on the 0.x line. Pre-alpha. Upgrade the coordinator, the
