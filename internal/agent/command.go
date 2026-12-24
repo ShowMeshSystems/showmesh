@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"container/list"
 	"context"
 	"encoding/json"
@@ -500,6 +501,11 @@ type CommandHandler struct {
 	// reports the fade in flight immediately instead of only on whichever
 	// resting tick happens to land inside it.
 	audioReportTrigger chan<- struct{}
+
+	// lastFPPConnectPush closes once the most recently received
+	// "fppconnect.configure" has been handled; see [CommandHandler.receive].
+	fppConnectPushMu   sync.Mutex
+	lastFPPConnectPush chan struct{}
 }
 
 // newCommandHandler builds a CommandHandler for nodeID, wiring
@@ -532,6 +538,44 @@ func newCommandHandler(nodeID, assetDir, assetAPIToken string, assetFetchTrigger
 func (h *CommandHandler) operation(action string) (OperationFunc, bool) {
 	op, ok := h.ops[action]
 	return op, ok
+}
+
+const actionFPPConnectConfigure = "fppconnect.configure"
+
+// receive handles payload in its own goroutine and never blocks. Messages
+// arrive here in wire order: "fppconnect.configure" pushes are handled in
+// that order, each after the last, and every other command starts at once.
+func (h *CommandHandler) receive(ctx context.Context, publisher Publisher, topic string, payload []byte) {
+	if !isFPPConnectPush(payload) {
+		go h.HandleMessage(ctx, publisher, topic, payload)
+		return
+	}
+	done := make(chan struct{})
+	h.fppConnectPushMu.Lock()
+	previous := h.lastFPPConnectPush
+	h.lastFPPConnectPush = done
+	h.fppConnectPushMu.Unlock()
+	go func() {
+		defer close(done)
+		if previous != nil {
+			<-previous
+		}
+		h.HandleMessage(ctx, publisher, topic, payload)
+	}()
+}
+
+// isFPPConnectPush decodes payload only when it contains the action name, so
+// every other command costs a substring scan.
+func isFPPConnectPush(payload []byte) bool {
+	if !bytes.Contains(payload, []byte(actionFPPConnectConfigure)) {
+		return false
+	}
+	envelope, err := mqttproto.DecodeEnvelope(payload)
+	if err != nil {
+		return false
+	}
+	cmd, err := mqttproto.DecodeCmdPayload(envelope)
+	return err == nil && cmd.Action == actionFPPConnectConfigure
 }
 
 // HandleMessage processes one inbound MQTT PUBLISH received on (what

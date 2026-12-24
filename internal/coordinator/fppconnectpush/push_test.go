@@ -4,8 +4,11 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/showmeshsystems/showmesh/internal/coordinator/config"
@@ -769,4 +772,101 @@ func TestEachWriteProducesExactlyOnePushPerAffectedNode(t *testing.T) {
 	if len(pub.published) != 1 {
 		t.Fatalf("published %d commands, want exactly 1", len(pub.published))
 	}
+}
+
+// slowPublisher holds its first publish until release closes or its context
+// ends, and records each publish only once it completes.
+type slowPublisher struct {
+	fakePublisher
+	mu      sync.Mutex
+	started int
+	release chan struct{}
+}
+
+func (p *slowPublisher) Publish(ctx context.Context, topic string, qos byte, retain bool, payload []byte) error {
+	p.mu.Lock()
+	p.started++
+	first := p.started == 1
+	p.mu.Unlock()
+	if first {
+		select {
+		case <-p.release:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.fakePublisher.Publish(ctx, topic, qos, retain, payload)
+}
+
+func (p *slowPublisher) ranges() []any {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var out []any
+	for _, cmd := range p.published {
+		out = append(out, cmd.Params["channelRanges"])
+	}
+	return out
+}
+
+func TestPushesToOneNodeArriveInTheOrderTheirStateWasSaved(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cs := newFakeConfigStore()
+		putShow(cs, "halloween", "Halloween")
+		putSurface(cs, "garage-door", "halloween", "node-1", 1, 150)
+		pub := &slowPublisher{release: make(chan struct{})}
+		statuses := NewStatusStore()
+
+		go BestEffort(t.Context(), cs, pub, time.Now, "node-1", nil, statuses)
+		synctest.Wait()
+		cs.put(config.ShowSurfaceConfigKind, "garage-door", 2, surfaceRaw(t, 1, 300))
+		go BestEffort(t.Context(), cs, pub, time.Now, "node-1", nil, statuses)
+		synctest.Wait()
+
+		// Another node's push never waits for this one.
+		if err := ToNode(t.Context(), cs, pub, time.Now, "node-2", nil, statuses); err != nil {
+			t.Fatalf("ToNode (node-2): %v", err)
+		}
+		if got := pub.ranges(); !reflect.DeepEqual(got, []any{""}) {
+			t.Fatalf("published while node-1's first push is held = %v, want only node-2's empty range", got)
+		}
+
+		close(pub.release)
+		synctest.Wait()
+		if got := pub.ranges(); !reflect.DeepEqual(got, []any{"", "0-149", "0-299"}) {
+			t.Fatalf("published channelRanges = %v, want node-1's older state before its newer one", got)
+		}
+	})
+}
+
+func TestAPushThatWaitedStillSendsTheLatestState(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cs := newFakeConfigStore()
+		putShow(cs, "halloween", "Halloween")
+		putSurface(cs, "garage-door", "halloween", "node-1", 1, 150)
+		pub := &slowPublisher{release: make(chan struct{})} // never released: the first push times out
+		statuses := NewStatusStore()
+
+		go BestEffort(t.Context(), cs, pub, time.Now, "node-1", nil, statuses)
+		synctest.Wait()
+		cs.put(config.ShowSurfaceConfigKind, "garage-door", 2, surfaceRaw(t, 1, 300))
+		if err := ToNode(t.Context(), cs, pub, time.Now, "node-1", nil, statuses); err != nil {
+			t.Fatalf("push after a timed-out one: %v", err)
+		}
+		if got := pub.ranges(); !reflect.DeepEqual(got, []any{"0-299"}) {
+			t.Fatalf("published channelRanges = %v, want the latest state", got)
+		}
+	})
+}
+
+func surfaceRaw(t *testing.T, start, count int) string {
+	t.Helper()
+	cs := newFakeConfigStore()
+	putSurface(cs, "garage-door", "halloween", "node-1", start, count)
+	rev, err := cs.GetConfigRevision(context.Background(), config.ShowSurfaceConfigKind, "garage-door", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rev.PayloadJSON
 }

@@ -109,6 +109,10 @@ type resolvedFPPConnectState struct {
 	revisions []string
 }
 
+// pushTimeout bounds one node's push, counted from the start of its turn so
+// a push that waited still has time to send the latest state.
+const pushTimeout = 5 * time.Second
+
 // ToNode resolves nodeID's current channel ranges, active show, show name
 // list, and fppconnect.settings, and publishes them as one
 // "fppconnect.configure" command. A node with no configured show.surface
@@ -131,7 +135,18 @@ type resolvedFPPConnectState struct {
 // Recorded regardless of whether the publish below succeeds: the
 // formatting outcome is a fact about the RESOLVED state, independent of
 // transport delivery.
+//
+// Pushes to one node that share a statusStore run one at a time, from
+// resolve to publish, so none sends an older state after a newer one.
 func ToNode(ctx context.Context, cs ConfigStore, pub Publisher, now func() time.Time, nodeID string, logger *slog.Logger, statusStore *StatusStore) error {
+	endTurn, err := statusStore.takeTurn(ctx, nodeID)
+	if err != nil {
+		return fmt.Errorf("wait for an earlier fppconnect push to %s: %w", nodeID, err)
+	}
+	defer endTurn()
+	ctx, cancel := context.WithTimeout(ctx, pushTimeout)
+	defer cancel()
+
 	resolved, rangeStatus, err := resolveForNode(ctx, cs, nodeID, logger)
 	if err != nil {
 		return fmt.Errorf("resolve fppconnect state for %s: %w", nodeID, err)
