@@ -2389,29 +2389,96 @@ describe('Show Night', () => {
     const { label } = await openNewDefinition()
 
     fireEvent.change(label, { target: { value: 'Friday night' } })
-    expect(screen.getByText('This id is already used. Enter a different id.')).toBeInTheDocument()
+    expect(screen.getByText('This id is already used. Choose another id.')).toBeInTheDocument()
     const create = screen.getByRole('button', { name: 'Create definition' })
     expect(create).toBeDisabled()
     fireEvent.click(create)
     expect(put).not.toHaveBeenCalled()
 
     fireEvent.change(label, { target: { value: 'Saturday night' } })
-    expect(screen.queryByText('This id is already used. Enter a different id.')).not.toBeInTheDocument()
+    expect(screen.queryByText('This id is already used. Choose another id.')).not.toBeInTheDocument()
     expect(create).toBeEnabled()
   })
 
-  it('does not offer Create without an id or before the existing ids are read', async () => {
-    stubs.listConfigObjects = () => new Promise(() => {})
+  it('says beside Create why it is disabled without an id', async () => {
     renderDefinitions({ session: configWriteSession })
     const { label } = await openNewDefinition()
-    const create = screen.getByRole('button', { name: 'Create definition' })
-
     fireEvent.change(label, { target: { value: '!!!' } })
-    expect(create).toHaveAttribute('title', 'No definition id is set. Enter a label or an id.')
-    expect(create).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Create definition' })).toBeDisabled()
+    expect(screen.getByText('No definition id is set. Enter a label or an id.')).toBeInTheDocument()
+  })
 
+  it('shows a failed read and keeps it on screen with Create still offered', async () => {
+    stubs.listConfigObjects = ((kind: string) =>
+      kind === 'show.action'
+        ? Promise.reject(new Error('The action list could not be read.'))
+        : Promise.resolve({ serverTime: '', kind, objects: [] })) as never
+    renderDefinitions({ session: configWriteSession })
+    expect(await screen.findByText('The action list could not be read.')).toBeInTheDocument()
+    const { label } = await openNewDefinition()
     fireEvent.change(label, { target: { value: 'Friday night' } })
-    expect(create).toBeDisabled()
+    expect(screen.getByText('The action list could not be read.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Create definition' })).toBeEnabled()
+  })
+
+  async function fillNewDefinition() {
+    stubs.listFPPPlaylistDefinitions = () =>
+      Promise.resolve({ serverTime: '', definitions: [{ instanceUuid: 'uuid-1', playlistName: 'main' }] })
+    stubs.listAssets = () =>
+      Promise.resolve({ serverTime: '', assets: [{ id: 'a1', current: true, mediaType: 'fseq', targetKind: 'node', sequence: 'resting-seq', target: 'node-1' }] })
+    renderDefinitions({ session: configWriteSession, fpp: [{ instanceId: 'fpp-1', instanceUuid: 'uuid-1' } as never] })
+    await screen.findByText('No definitions yet.')
+    const { label } = await openNewDefinition()
+    fireEvent.change(label, { target: { value: 'Friday night' } })
+    const [showFpp, restingFpp] = screen.getAllByLabelText('FPP')
+    fireEvent.change(showFpp!, { target: { value: 'fpp-1' } })
+    fireEvent.change(restingFpp!, { target: { value: 'fpp-1' } })
+    fireEvent.change(screen.getByLabelText('Show playlist'), { target: { value: 'main' } })
+    fireEvent.change(screen.getByLabelText('Resting playlist'), { target: { value: 'main' } })
+    fireEvent.change(screen.getByLabelText('Resting sequence'), { target: { value: 'resting-seq' } })
+    fireEvent.change(screen.getByLabelText('Read the length from'), { target: { value: 'node-1' } })
+  }
+
+  const notFound = () => Promise.reject(new ApiError('Not found.', 404, PROBLEM_TYPE.resourceNotFound))
+
+  it('does not write over a definition created after the screen loaded', async () => {
+    const put = vi.fn(() => Promise.resolve({}))
+    stubs.putNightSessionConfig = put
+    stubs.getNightSessionConfig = () => Promise.resolve(fullDefinitionResponse('Made elsewhere'))
+    await fillNewDefinition()
+    fireEvent.click(screen.getByRole('button', { name: 'Create definition' }))
+    expect(await screen.findAllByText('This id is already used. Choose another id.')).not.toHaveLength(0)
+    expect(screen.getByRole('button', { name: 'Create definition' })).toBeDisabled()
+    expect(put).not.toHaveBeenCalled()
+  })
+
+  it('creates the definition when the id is free on the server', async () => {
+    const put = vi.fn((..._args: unknown[]) => Promise.resolve(fullDefinitionResponse('Friday night')))
+    stubs.putNightSessionConfig = put
+    stubs.getNightSessionConfig = notFound
+    await fillNewDefinition()
+    fireEvent.click(screen.getByRole('button', { name: 'Create definition' }))
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+    expect(put.mock.calls[0]![0]).toBe('friday-night')
+  })
+
+  it('writes nothing when the id cannot be checked', async () => {
+    const put = vi.fn(() => Promise.resolve({}))
+    stubs.putNightSessionConfig = put
+    stubs.getNightSessionConfig = () => Promise.reject(new Error('no route to host'))
+    await fillNewDefinition()
+    fireEvent.click(screen.getByRole('button', { name: 'Create definition' }))
+    expect(await screen.findByText('no route to host')).toBeInTheDocument()
+    expect(put).not.toHaveBeenCalled()
+  })
+
+  it('cuts a long derived id to 64 characters without a trailing hyphen', async () => {
+    renderDefinitions({ session: configWriteSession })
+    const { label, id } = await openNewDefinition()
+    fireEvent.change(label, { target: { value: `${'a'.repeat(63)} bcdefg` } })
+    expect(id).toHaveValue('a'.repeat(63))
+    fireEvent.change(label, { target: { value: 'b'.repeat(70) } })
+    expect(id).toHaveValue('b'.repeat(64))
   })
 })
 
@@ -2453,5 +2520,4 @@ describe('ShowNight stop hold', () => {
     fireEvent.click(within(confirm).getByRole('button', { name: 'Resume' }))
     await waitFor(() => expect(sent).toEqual(['resume-show']))
   })
-
 })
