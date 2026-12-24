@@ -304,8 +304,8 @@ Commands:
   night activate <id>                 make <id> the active night session (write, full replacement)
   night deactivate                    clear the active night session back to unset (write)
   night status                        print the current night session lifecycle state (read)
-  night prepare-site                  open a new preparation epoch (write, requires night:command;
-                                       may be refused 409 by a configured "block" interlock;
+  night prepare-site                  start preparing the site for tonight (write, requires night:command;
+                                       a blocking safety rule can refuse this, see --override;
                                        --stop-fpp-playback also stops what FPP is playing)
   night readiness                     run readiness for the current preparation epoch (write,
                                        requires night:command; rejected with no open epoch)

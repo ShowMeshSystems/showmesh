@@ -433,6 +433,9 @@ func TestHelpPowerDownAndSequenceTestEntries(t *testing.T) {
 
 	for _, want := range []string{
 		"--force skips the wait but not a blocking safety rule)\n",
+		"  night prepare-site                  start preparing the site for tonight (write, requires night:command;\n" +
+			"                                       a blocking safety rule can refuse this, see --override;\n" +
+			"                                       --stop-fpp-playback also stops what FPP is playing)\n",
 		"  seqtest set --show <id>             write a show's sequence test list from a JSON payload\n" +
 			"                                       (write, full replacement, requires config:write)\n",
 		"  seqtest sequences                   list the sequence files the configured FPPs hold\n" +
