@@ -195,6 +195,7 @@ func (h *handlers) getActiveShowConfigRevision(ctx context.Context, kind, id str
 type configRevisionReader interface {
 	GetConfigObject(ctx context.Context, kind, id string) (store.ConfigObjectRecord, error)
 	GetConfigRevision(ctx context.Context, kind, id string, revision int64) (store.ConfigRevisionRecord, error)
+	ListConfigObjects(ctx context.Context, kind string) ([]store.ConfigObjectRecord, error)
 }
 
 // showChangeError carries a refused show change out of the write
@@ -263,6 +264,10 @@ func showScopedSaveProblem(err error) *v1.Problem {
 	if errors.As(err, &showChange) {
 		p := mapValidationError(showChange.verr)
 		return &p
+	}
+	var claim *playlistClaimError
+	if errors.As(err, &claim) {
+		return &claim.problem
 	}
 	var conflict *errConfigRevisionPreconditionFailed
 	if errors.As(err, &conflict) {

@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"sort"
@@ -239,5 +240,69 @@ func TestSurfaceSaveSucceedsWhenThePreviousNodeCannotBeRead(t *testing.T) {
 	putSurfaceBody(t, api, token, validSurfaceBodyNDI)
 	if !strings.Contains(logBuf.String(), "will not be pushed") || !strings.Contains(logBuf.String(), "garage") {
 		t.Errorf("log = %q, want the skipped-push warning naming garage", logBuf.String())
+	}
+}
+
+func TestPlaylistSaveRacingAnotherPlaylistsClaimIsRefused(t *testing.T) {
+	fppPlaylist := func(cue string) string {
+		return `{
+			"show": "halloween-2026", "name": "Main", "runner": "fpp",
+			"fpp": {"instanceUuid": "u-` + cue + `", "playlistName": "p", "playlistHash": "` + playlistHash64 + `"},
+			"entries": [{"id": "e1", "cue": "` + cue + `", "fpp": {"section": "main", "position": 0, "expectedSequenceFilename": "Thriller.fseq"}}]
+		}`
+	}
+	audioPlaylist := func(cue string) string {
+		return `{"show":"halloween-2026","name":"Audio","runner":"showmesh-audio","entries":[{"id":"e1","cue":"` + cue + `"}]}`
+	}
+	tests := []struct {
+		name          string
+		body          func(cue string) string
+		wantStatus    int
+		wantType      string
+		wantInMessage []string
+	}{
+		{"one sequence filename for two cues", fppPlaylist, http.StatusBadRequest, ProblemTypeSequenceFilenameClaimDuplicate, []string{"cue-a", "cue-b", "Thriller.fseq"}},
+		{"two showmesh-audio playlists in one show", audioPlaylist, http.StatusConflict, ProblemTypeConflict, []string{"first", "second"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			svc, st, _ := newTestIdentityServiceWithStore(t, fixedClock(testNow))
+			token := mustIssueToken(t, svc, mustCreatePrincipal(t, svc, "admin-1", identity.RoleAdmin).ID)
+			gap := &gapIdentity{Service: svc}
+			opts := Options{Clock: fixedClock(testNow), Logger: testLogger()}
+			competitor := New(assetManifestTestDeps(t, svc, st), opts)
+			api := New(assetManifestTestDeps(t, gap, st), opts)
+			mustPutShow(t, competitor, token, "halloween-2026", `{"name":"Halloween 2026"}`)
+			mustPutCue(t, competitor, token, "cue-a", validCueBody)
+			mustPutCue(t, competitor, token, "cue-b", validCueBody)
+
+			gap.inGap = func() { mustPutConfigForRace(t, competitor, token, "show.playlist/first", tt.body("cue-a")) }
+			status, problem := putConfigForRace(t, api, token, "show.playlist/second", tt.body("cue-b"), nil)
+			if gap.inGap != nil {
+				t.Fatal("the competing save never ran")
+			}
+			if status != tt.wantStatus || problem["type"] != tt.wantType {
+				t.Fatalf("raced save: status = %d, type = %v, want %d %s; body: %v", status, problem["type"], tt.wantStatus, tt.wantType, problem)
+			}
+			detail, _ := problem["detail"].(string)
+			if !containsAllSubstrings(detail, tt.wantInMessage...) {
+				t.Errorf("detail = %q, want it to name %v", detail, tt.wantInMessage)
+			}
+			if _, err := st.GetConfigObject(context.Background(), config.ShowPlaylistConfigKind, "second"); !errors.Is(err, store.ErrConfigObjectNotFound) {
+				t.Errorf("read refused playlist: err = %v, want not found", err)
+			}
+			if n := countConfigWriteAudits(t, st, "show.playlist/second"); n != 0 {
+				t.Errorf("audit entries for the refused save = %d, want 0", n)
+			}
+
+			// The refusal must read exactly as it does with no race.
+			_, unraced := putConfigForRace(t, competitor, token, "show.playlist/second", tt.body("cue-b"), nil)
+			for _, field := range []string{"status", "type", "title", "detail"} {
+				if problem[field] != unraced[field] {
+					t.Errorf("raced %s = %v, want %v", field, problem[field], unraced[field])
+				}
+			}
+			mustPutConfigForRace(t, competitor, token, "show.playlist/first", tt.body("cue-a"))
+		})
 	}
 }
