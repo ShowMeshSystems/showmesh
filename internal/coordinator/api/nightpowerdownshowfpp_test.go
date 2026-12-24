@@ -137,7 +137,7 @@ func TestNightEndSession_LiveShowWithPendingPowerDownSendsTheStop(t *testing.T) 
 	var degraded bool
 	issuer := identity.AuditEntry{Timestamp: now, PrincipalID: "op", PrincipalName: "op"}
 
-	if _, problem, err := f.h.nightRunExempt(ctx, now, nightCommandEndSession, issuer, &degraded, func(ctx context.Context, tx *store.Tx, current *store.NightSessionRecord) (nightCommandOutcome, *v1.Problem, error) {
+	if _, problem, err := f.h.nightRunExempt(ctx, now, nightCommandEndSession, issuer, &degraded, nightRecordApplied, func(ctx context.Context, tx *store.Tx, current *store.NightSessionRecord) (nightCommandOutcome, *v1.Problem, error) {
 		return f.h.nightEndSessionResolvePowerPhase(ctx, tx, current, f.h.nightEndSessionDecide(now, current)), nil, nil
 	}); err != nil || problem != nil {
 		t.Fatalf("end session: err = %v, problem = %+v", err, problem)
