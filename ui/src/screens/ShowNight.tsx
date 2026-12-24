@@ -74,7 +74,7 @@ import { guardedSave, type SaveOutcome } from '../domain/save'
 import { effectiveServerTimeIso, formatClock } from '../domain/time'
 import { formatPosition, nightLifecycleGroups } from './liveControlModel'
 import { AudioAssetPicker } from './audioAssetPicker'
-import { audioAssetOptions, audioItemResolves, excludeNodesError, explicitListExcludeConflictError, type AudioAssetOption } from './showsModel'
+import { audioAssetOptions, audioItemResolves, excludeNodesError, explicitListExcludeConflictError, slugify, type AudioAssetOption } from './showsModel'
 import { AudioNodesResolutionField, useShowAudioNodes } from './audioNodesField'
 import { StaleWriteStrip } from './StaleWrite'
 import {
@@ -1394,6 +1394,9 @@ export function NightSessionDefinitions({ showId }: { showId?: string }) {
   const [selected, setSelected] = useState('')
   const [draft, setDraft] = useState<DefinitionDraft>(() => blankDefinition(showId))
   const [loaded, setLoaded] = useState<NightSessionConfigResponse | null>(null)
+  const [idTouched, setIdTouched] = useState(false)
+  // Ids are shared by every show, so this holds all of them; null until read.
+  const [usedIds, setUsedIds] = useState<string[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [backgroundAudioTargetsError, setBackgroundAudioTargetsError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
@@ -1414,6 +1417,7 @@ export function NightSessionDefinitions({ showId }: { showId?: string }) {
     ])
       .then(async ([response, actionObjects, definitions, assetResponse, mediaPlaylistObjects]) => {
         if (cancelled) return
+        setUsedIds(response.objects.map((object) => object.id))
         const summaries = showId === undefined ? response.objects : response.objects.filter((object) => object.show === showId)
         const [full, fullActions] = await Promise.all([Promise.all(summaries.map((object) => getNightSessionConfig(object.id))), Promise.all(actionObjects.objects.map((object) => getShowAction(object.id)))])
         if (cancelled) return
@@ -1429,7 +1433,7 @@ export function NightSessionDefinitions({ showId }: { showId?: string }) {
   }, [reloadKey, showId])
 
   const selectDefinition = (id: string) => {
-    setSelected(id); setError(null); setBackgroundAudioTargetsError(null); setDeleteError(null)
+    setSelected(id); setIdTouched(false); setError(null); setBackgroundAudioTargetsError(null); setDeleteError(null)
     if (id === '') { setLoaded(null); setDraft(blankDefinition(showId)); return }
     getNightSessionConfig(id)
       .then((response) => { setLoaded(response); setDraft(draftFromDefinition(response)) })
@@ -1439,11 +1443,19 @@ export function NightSessionDefinitions({ showId }: { showId?: string }) {
     if (loaded === null) return
     setDeleting(true); setDeleteError(null)
     deleteNightSessionConfig(loaded.id)
-      .then(() => { setObjects((current) => current?.filter((o) => o.id !== loaded.id) ?? current); closeInspector() })
+      .then(() => { setObjects((current) => current?.filter((o) => o.id !== loaded.id) ?? current); setUsedIds((current) => current?.filter((id) => id !== loaded.id) ?? current); closeInspector() })
       .catch((err: unknown) => setDeleteError(describeApiError(err)))
       .finally(() => setDeleting(false))
   }
   const updateCues = (which: 'enterShow' | 'enterResting' | 'enterEndOfNight', index: number, patch: Partial<CueDraft>) => setDraft((current) => ({ ...current, [which]: current[which].map((item, itemIndex) => itemIndex === index ? { ...item, ...patch } : item) }))
+  const idTaken = loaded === null && (usedIds?.includes(draft.id.trim()) ?? false)
+  const createBlocked = loaded !== null
+    ? undefined
+    : draft.id.trim() === ''
+      ? 'No definition id is set. Enter a label or an id.'
+      : usedIds === null
+        ? 'The existing definitions have not been read. Wait, or reload the page.'
+        : idTaken ? 'This id is already used. Enter a different id.' : undefined
   const save = () => {
     const showAudioNodes = showAudioNodesState.kind === 'loaded' ? showAudioNodesState.audioNodes : []
     const payload = definitionPayload(draft, audioAssets, showAudioNodes)
@@ -1499,11 +1511,11 @@ export function NightSessionDefinitions({ showId }: { showId?: string }) {
   ])).sort()
   const fppIds = (retained: string) => Array.from(new Set([...(retained === '' ? [] : [retained]), ...fppInstances.map((instance) => instance.instanceId)])).sort()
 
-  const closeInspector = () => { setSelected(''); setLoaded(null); setDraft(blankDefinition(showId)); setError(null); setBackgroundAudioTargetsError(null); setDeleteError(null) }
+  const closeInspector = () => { setSelected(''); setIdTouched(false); setLoaded(null); setDraft(blankDefinition(showId)); setError(null); setBackgroundAudioTargetsError(null); setDeleteError(null) }
   return <div id="sn-definitions" className="sm-night-session-workspace">
     <div className="sm-night-session-heading">
       <div><h2 className="sm-section__title">Night session definitions</h2><p className="sm-small sm-muted">How the night enters the show and returns to resting.</p></div>
-      <Button variant="primary" onClick={() => { setSelected('__new__'); setLoaded(null); setDraft(blankDefinition(showId)); setError(null); setBackgroundAudioTargetsError(null); setDeleteError(null) }}>New definition</Button>
+      <Button variant="primary" onClick={() => { setSelected('__new__'); setIdTouched(false); setLoaded(null); setDraft(blankDefinition(showId)); setError(null); setBackgroundAudioTargetsError(null); setDeleteError(null) }}>New definition</Button>
     </div>
     <Panes
       inspectorOpen={selected !== ''}
@@ -1520,7 +1532,7 @@ export function NightSessionDefinitions({ showId }: { showId?: string }) {
         {selected === '' ? <div className="sm-inspector sm-night-session-empty"><p className="sm-eyebrow">Definition inspector</p><h3 className="sm-inspector__title">Select a definition</h3><p className="sm-small sm-muted">Choose a row to edit it, or create a new definition.</p></div> : <div className="sm-inspector sm-night-session-inspector">
           <p className="sm-eyebrow sm-eyebrow--accent">{loaded === null ? 'Draft · new definition' : `Editing · version ${loaded.revision}`}</p>
           <h3 className="sm-inspector__title" id="sn-definition-inspector-heading">{loaded === null ? 'New night session' : draft.label}</h3>
-          <div className="sm-inspector__group"><Field label="Label">{(p) => <Input {...p} value={draft.label} onChange={(e) => setDraft((d) => ({ ...d, label: e.target.value }))} />}</Field><Field label="Definition id" help={loaded === null ? 'Stable after creation.' : 'Definition ids do not change.'}>{(p) => <Input {...p} className="sm-data" disabled={loaded !== null} value={draft.id} onChange={(e) => setDraft((d) => ({ ...d, id: e.target.value }))} />}</Field></div>
+          <div className="sm-inspector__group"><Field label="Label">{(p) => <Input {...p} value={draft.label} onChange={(e) => { const label = e.target.value; setDraft((d) => ({ ...d, label, id: loaded === null && !idTouched ? slugify(label) : d.id })) }} />}</Field><Field label="Definition id" help={loaded === null ? 'Made from the label. It cannot be changed after creation.' : 'This id cannot be changed.'} error={idTaken ? 'This id is already used. Enter a different id.' : undefined}>{(p) => <Input {...p} className="sm-data" disabled={loaded !== null} value={draft.id} onChange={(e) => { setIdTouched(true); setDraft((d) => ({ ...d, id: e.target.value })) }} />}</Field></div>
           <div className="sm-inspector__group"><h4 className="sm-subsection__title">Show playback</h4><Field label="FPP">{(p) => <Select {...p} value={draft.showFpp} onChange={(e) => setDraft((d) => ({ ...d, showFpp: e.target.value, showPlaylist: '' }))}><option value="">Select an instance…</option>{fppIds(draft.showFpp).map((id) => <option key={id}>{id}</option>)}</Select>}</Field><Field label="Show playlist">{(p) => <Select {...p} value={draft.showPlaylist} onChange={(e) => setDraft((d) => ({ ...d, showPlaylist: e.target.value }))}><option value="">Select a playlist…</option>{playlistNames(draft.showFpp, draft.showPlaylist).map((name) => <option key={name}>{name}</option>)}</Select>}</Field></div>
           <div className="sm-inspector__group"><h4 className="sm-subsection__title">Resting playback</h4><Field label="FPP">{(p) => <Select {...p} value={draft.restingFpp} onChange={(e) => setDraft((d) => ({ ...d, restingFpp: e.target.value, restingPlaylist: '', endOfNightPlaylist: '' }))}><option value="">Select an instance…</option>{fppIds(draft.restingFpp).map((id) => <option key={id}>{id}</option>)}</Select>}</Field><Field label="Resting playlist">{(p) => <Select {...p} value={draft.restingPlaylist} onChange={(e) => setDraft((d) => ({ ...d, restingPlaylist: e.target.value }))}><option value="">Select a playlist…</option>{playlistNames(draft.restingFpp, draft.restingPlaylist).map((name) => <option key={name}>{name}</option>)}</Select>}</Field><Field label="End-of-night playlist">{(p) => <Select {...p} value={draft.endOfNightPlaylist} onChange={(e) => setDraft((d) => ({ ...d, endOfNightPlaylist: e.target.value }))}><option value="">Same as resting playlist</option>{playlistNames(draft.restingFpp, draft.endOfNightPlaylist).map((name) => <option key={name}>{name}</option>)}</Select>}</Field><Choice type="checkbox" checked={draft.endOfNightRepeat} onChange={(e) => setDraft((d) => ({ ...d, endOfNightRepeat: e.target.checked }))} label="Repeat the end-of-night playlist" /><Field label="Resting sequence" help="The sequence duration sets the resting period, and render nodes with this sequence display it while resting.">{(p) => <Select {...p} value={draft.timelineSequence} onChange={(e) => setDraft((d) => ({ ...d, timelineSequence: e.target.value, timelineTarget: '' }))}><option value="">Select a sequence…</option>{timelineSequences.map((v) => <option key={v}>{v}</option>)}</Select>}</Field><Field label="Read the length from" help="The node whose copy of the resting sequence is measured, usually the FPP player.">{(p) => <Select {...p} value={draft.timelineTarget} onChange={(e) => setDraft((d) => ({ ...d, timelineTarget: e.target.value }))}><option value="">Select a node…</option>{timelineTargets.map((v) => <option key={v}>{v}</option>)}</Select>}</Field></div>
           <div className="sm-inspector__group"><h4 className="sm-subsection__title">Transition timing</h4><Field label="Blackout hold (ms)">{(p) => <Input {...p} type="number" min="0" step="1" value={draft.blackoutHoldMs} onChange={(e) => setDraft((d) => ({ ...d, blackoutHoldMs: e.target.value }))} />}</Field><Field label="Blackout after show (ms)">{(p) => <Input {...p} type="number" min="0" step="1" value={draft.blackoutAfterShowMs} onChange={(e) => setDraft((d) => ({ ...d, blackoutAfterShowMs: e.target.value }))} />}</Field><Field label="Lights fade-out (ms)" help="Ends with the resting sequence before a show; leave blank for no fade.">{(p) => <Input {...p} type="number" min="1000" step="1" value={draft.lightsFadeOutMs} onChange={(e) => setDraft((d) => ({ ...d, lightsFadeOutMs: e.target.value }))} />}</Field><Field label="Lights fade-in (ms)" help="Starts with resting playback after a show; leave blank for no fade.">{(p) => <Input {...p} type="number" min="1000" step="1" value={draft.lightsFadeInMs} onChange={(e) => setDraft((d) => ({ ...d, lightsFadeInMs: e.target.value }))} />}</Field><Field label="Projection fade-out (ms)" help="Leave empty to use the lights fade-out time.">{(p) => <Input {...p} type="number" min="1000" step="1" value={draft.renderFadeOutMs} onChange={(e) => setDraft((d) => ({ ...d, renderFadeOutMs: e.target.value }))} />}</Field><Field label="Projection fade-in (ms)" help="Leave empty to use the lights fade-in time.">{(p) => <Input {...p} type="number" min="1000" step="1" value={draft.renderFadeInMs} onChange={(e) => setDraft((d) => ({ ...d, renderFadeInMs: e.target.value }))} />}</Field><Field label="Fade Out Night (ms)" help="Fades lights before stopping FPP; leave blank to use the lights fade-out duration.">{(p) => <Input {...p} type="number" min="1000" step="1" value={draft.fadeOutNightMs} onChange={(e) => setDraft((d) => ({ ...d, fadeOutNightMs: e.target.value }))} />}</Field><Field label="Default announcement policy">{(p) => <Select {...p} value={draft.announcementDefaultPolicy} onChange={(e) => setDraft((d) => ({ ...d, announcementDefaultPolicy: e.target.value as DefinitionDraft['announcementDefaultPolicy'] }))}>{ANNOUNCEMENT_POLICIES.map((v) => <option key={v} value={v}>{optionLabel(v)}</option>)}</Select>}</Field></div>
@@ -1686,7 +1698,7 @@ export function NightSessionDefinitions({ showId }: { showId?: string }) {
           </div>
           {error !== null && <RuledStrip absence="failed" label="Definition failed" fact={error} />}
           {loaded !== null && <RevisionHistory mode="list" id="sn-definition-revisions" fetch={() => getNightSessionConfigRevisions(loaded.id)} reloadKey={reloadKey} fetchRevision={(n) => getNightSessionConfigRevision(loaded.id, n)} />}
-          <div className="sm-inspector__actions"><span className="sm-small sm-muted">{loaded === null ? 'Creates version 1' : `Creates version ${loaded.revision + 1}`}</span><div className="sm-btn-row"><Button variant="quiet" onClick={closeInspector}>Cancel</Button><Button variant="primary" disabled={!gate.allowed || saving} title={gate.allowed ? undefined : gate.reason} onClick={save}>{saving ? 'Saving…' : loaded === null ? 'Create definition' : 'Save definition'}</Button></div></div>
+          <div className="sm-inspector__actions"><span className="sm-small sm-muted">{loaded === null ? 'Creates version 1' : `Creates version ${loaded.revision + 1}`}</span><div className="sm-btn-row"><Button variant="quiet" onClick={closeInspector}>Cancel</Button><Button variant="primary" disabled={!gate.allowed || saving || createBlocked !== undefined} title={gate.allowed ? createBlocked : gate.reason} onClick={save}>{saving ? 'Saving…' : loaded === null ? 'Create definition' : 'Save definition'}</Button></div></div>
           {loaded !== null && (
             <DeletePanel
               key={loaded.id}
