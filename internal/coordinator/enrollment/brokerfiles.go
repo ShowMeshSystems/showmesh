@@ -197,17 +197,33 @@ func (b *BrokerFiles) Remove(username string) (undo func() error, err error) {
 		}
 		return errors.Join(errPasswd, errACL)
 	}
+	fail := func(cause error) error {
+		return b.failedRemove(username, oldPasswd, cause, restore())
+	}
 	if err := writeFileAtomic(b.dir, passwdFileName, newPasswd, passwdFileMode); err != nil {
-		return nil, errors.Join(err, restore())
+		return nil, fail(err)
 	}
 	if err := writeFileAtomic(b.dir, aclGeneratedFileName, newACL, aclGeneratedFileMode); err != nil {
-		return nil, errors.Join(err, restore())
+		return nil, fail(err)
 	}
 	return func() error {
 		b.mu.Lock()
 		defer b.mu.Unlock()
 		return restore()
 	}, nil
+}
+
+// failedRemove reports a failed removal, marking it
+// [ErrBrokerLoginNotRestored] when username's login is gone and stayed gone.
+func (b *BrokerFiles) failedRemove(username string, oldPasswd []byte, cause, restoreErr error) error {
+	if restoreErr == nil {
+		return cause
+	}
+	now, err := os.ReadFile(b.path(passwdFileName))
+	if passwdHasUser(oldPasswd, username) && (err != nil || !passwdHasUser(now, username)) {
+		return errors.Join(ErrBrokerLoginNotRestored, cause, restoreErr)
+	}
+	return errors.Join(cause, restoreErr)
 }
 
 // randomBrokerPassword matches the scripts' random_password: 24 random

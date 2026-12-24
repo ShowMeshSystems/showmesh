@@ -229,6 +229,9 @@ func (h *handlers) handleDeletePrincipal(w http.ResponseWriter, r *http.Request)
 		}
 	}
 
+	// A delete that has started finishes and records its outcome even if the
+	// caller goes away: a cancelled context can report a completed write as failed.
+	r = r.WithContext(context.WithoutCancel(r.Context()))
 	deleteAccount := h.deps.Identity.DeletePrincipal
 	if h.deps.NodeEnrollment != nil {
 		deleteAccount = h.deps.NodeEnrollment.DeletePrincipal
@@ -246,7 +249,7 @@ func (h *handlers) handleDeletePrincipal(w http.ResponseWriter, r *http.Request)
 	}
 	if errors.Is(mutateErr, enrollment.ErrBrokerFilesUnavailable) {
 		h.writeBrokerLoginProblem(w, now, mutateErr,
-			"Not deleted: the broker login could not be removed. Make the broker configuration folder writable, then try again.")
+			"The account was not deleted because its broker login could not be removed. See the coordinator log for the cause.")
 		return
 	}
 	if errors.Is(mutateErr, store.ErrPrincipalNotFound) {

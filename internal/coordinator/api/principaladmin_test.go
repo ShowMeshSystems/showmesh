@@ -187,7 +187,7 @@ func TestDeletingANodeAccountIsRefusedWhenBrokerFilesCannotBeWritten(t *testing.
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
 
 	status, body := deletePrincipalRequest(t, h.api.Handler, id, `{"confirm":true}`, h.admin)
-	if status != http.StatusServiceUnavailable || !strings.Contains(body, "Not deleted") || strings.Contains(body, dir) {
+	if status != http.StatusServiceUnavailable || !strings.Contains(body, "was not deleted") || strings.Contains(body, dir) {
 		t.Fatalf("delete: %d %s; want 503 with no path", status, body)
 	}
 	if _, err := h.ids.GetPrincipal(context.Background(), id); err != nil {
@@ -273,4 +273,47 @@ func TestDeletingAPairedAccountStopsItReadingPaired(t *testing.T) {
 	if got := pairingState(t, api, token); got != fppPairingStateNone {
 		t.Fatalf("state = %q, want %q", got, fppPairingStateNone)
 	}
+}
+
+// cancellingEnrollment cancels the caller's request just before the delete runs.
+type cancellingEnrollment struct {
+	NodeEnrollmentService
+	cancel context.CancelFunc
+}
+
+func (c cancellingEnrollment) DeletePrincipal(ctx context.Context, id string) error {
+	c.cancel()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return c.NodeEnrollmentService.DeletePrincipal(ctx, id)
+}
+
+func TestDeleteFinishesAndRecordsItsOutcomeWhenTheRequestIsCancelled(t *testing.T) {
+	dir := newBrokerConfigDir(t, "")
+	h := newEnrollHarness(t, enrollment.Config{}, dir)
+	id := enrollNode(t, h)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	deps := h.deps
+	deps.NodeEnrollment = cancellingEnrollment{deps.NodeEnrollment, cancel}
+	api := New(deps, Options{Clock: h.clock.now, Logger: testLogger()})
+
+	req := newJSONRequest(t, http.MethodDelete, "/api/v1/principals/"+id, `{"confirm":true}`, h.admin).WithContext(ctx)
+	if resp, body := doRawRequest(t, api.Handler, req); resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("delete: %d %s", resp.StatusCode, body)
+	}
+	if passwd, _ := brokerFilesText(t, dir); strings.Contains(passwd, "render-01:") {
+		t.Error("broker login is live for a deleted account")
+	}
+	entries, err := h.ids.ListAudit(context.Background(), 0, 100)
+	if err != nil {
+		t.Fatalf("list audit: %v", err)
+	}
+	for _, e := range entries {
+		if e.Action == "principal.delete" && e.Kind == identity.AuditOutcome && e.Outcome == "succeeded" {
+			return
+		}
+	}
+	t.Fatal("no succeeded outcome entry for the delete")
 }
