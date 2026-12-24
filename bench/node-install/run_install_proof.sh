@@ -475,6 +475,7 @@ echo "half of the shell clause's acceptance branch. Placed here, at the end, so"
 echo "it needs no cleanup and does not disturb the fresh-host state check 2 and"
 echo "check 5 depend on."
 usermod --shell /usr/bin/false showmesh
+rm -f /etc/systemd/system/showmesh-agent.service
 set +e
 OUT="$(./install.sh "$REPO/bin/showmesh-agent-native" 2>&1)"
 RC=$?
@@ -484,7 +485,7 @@ if [ "$RC" -ne 0 ]; then
   echo "$OUT" >&2
   exit 1
 fi
-if ! echo "$OUT" | grep -q 'already exists (system account, matches the shape this installer creates)'; then
+if ! echo "$OUT" | grep -q 'matches the shape this installer creates'; then
   echo "FAIL: install.sh accepted a showmesh account with a */false shell but not by way of the expected acceptance line" >&2
   echo "$OUT" >&2
   exit 1

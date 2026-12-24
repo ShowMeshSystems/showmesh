@@ -183,7 +183,7 @@ else
     pids="${PHC2SYS_TARGETS[$target]}"
     count=$(echo "$pids" | wc -w)
     if [ "$count" -gt 1 ]; then
-      bad "$count phc2sys processes target $target at once (pids:$pids) -- kill all but one, it does not matter which"
+      bad "$count phc2sys processes target $target at once (pids:$pids). Stop all but one of them; it does not matter which."
       PHC2SYS_DUP=1
     fi
   done
@@ -207,7 +207,7 @@ else
     pids="${PTP4L_IFACES[$iface]}"
     count=$(echo "$pids" | wc -w)
     if [ "$count" -gt 1 ]; then
-      bad "$count ptp4l processes run on interface $iface at once (pids:$pids) -- kill all but one, it does not matter which"
+      bad "$count ptp4l processes run on interface $iface at once (pids:$pids). Stop all but one of them; it does not matter which."
       PTP4L_DUP=1
     fi
   done
@@ -275,7 +275,9 @@ else
     JOURNAL_OUTPUT="$(journalctl -u "$SERVO_UNIT" -n 500 --no-pager -o cat 2>&1)"
     JOURNALCTL_RC=$?
     if [ "$JOURNALCTL_RC" -ne 0 ]; then
-      err "journalctl could not read $SERVO_UNIT's recent log, exit $JOURNALCTL_RC. Run this script again as root."
+      JOURNAL_ACTION="Check the journalctl output below."
+      [ "$(id -u)" -eq 0 ] || JOURNAL_ACTION="Run this script again as root."
+      err "journalctl could not read $SERVO_UNIT's recent log, exit $JOURNALCTL_RC. $JOURNAL_ACTION"
       printf '%s\n' "$JOURNAL_OUTPUT" | sed 's/^/  /' >&2
     else
       READING="$(printf '%s' "$JOURNAL_OUTPUT" | python3 "$SERVO_HEALTH_PY" 2>&1)"
@@ -290,7 +292,9 @@ else
           # outside systemd-journal/adm gets an empty, zero-exit journalctl
           # read, which is this check's own instrument failing to run, not a
           # confirmed negative -- see the header's exit-2 contract.
-          err "no parseable servo sample lines in $SERVO_UNIT's recent log for $SERVO_LABEL. The unit may have just restarted or this account cannot read its journal, so run this script again as root."
+          SAMPLE_ACTION="The unit may have just restarted, so run this script again in a minute."
+          [ "$(id -u)" -eq 0 ] || SAMPLE_ACTION="The unit may have just restarted or this account cannot read its journal, so run this script again as root."
+          err "no parseable servo sample lines in $SERVO_UNIT's recent log for $SERVO_LABEL. $SAMPLE_ACTION"
         else
           SAMPLES="$(echo "$READING" | awk -F= '/^SAMPLE=/{print $2}' | tail -n "$SAMPLE_WINDOW")"
           STATES=""
@@ -321,15 +325,15 @@ else
 
           SERVO_BAD=0
           if [ "$MAX_ABS_OFFSET" -ge "$OFFSET_BOUND_NS" ]; then
-            bad "$SERVO_LABEL offset reached ${MAX_ABS_OFFSET}ns over the last $ACTUAL_SAMPLES sample(s), past the ${OFFSET_BOUND_NS}ns bound of 1ms. Check for a second clock writer and run this script again."
+            bad "$SERVO_LABEL offset reached ${MAX_ABS_OFFSET}ns over the last $ACTUAL_SAMPLES sample(s), past the ${OFFSET_BOUND_NS}ns bound of 1ms. If this node has just started, run this script again in a minute. If it repeats, check the clock writer section above."
             SERVO_BAD=1
           fi
           if [ "$MAX_ABS_FREQ" -ge "$SATURATED_FREQ_PPB" ]; then
-            bad "$SERVO_LABEL frequency adjustment reached ${MAX_ABS_FREQ}ppb over the last $ACTUAL_SAMPLES sample(s), at or near linuxptp's 900000000ppb clamp. Check for a second clock writer."
+            bad "$SERVO_LABEL frequency adjustment reached ${MAX_ABS_FREQ}ppb over the last $ACTUAL_SAMPLES sample(s), at or near linuxptp's 900000000ppb clamp. If this node has just started, run this script again in a minute. If it repeats, check the clock writer section above."
             SERVO_BAD=1
           fi
           if [ "$DISTINCT_COUNT" -gt 1 ]; then
-            bad "$SERVO_LABEL servo state is flapping, $DISTINCT_STATES over the last $ACTUAL_SAMPLES sample(s). Check for a second clock writer."
+            bad "$SERVO_LABEL servo state is flapping, $DISTINCT_STATES over the last $ACTUAL_SAMPLES sample(s). If this node has just started, run this script again in a minute. If it repeats, check the clock writer section above."
             SERVO_BAD=1
           fi
           if [ -n "$MIN_DELAY" ] && [ "$MIN_DELAY" -lt 0 ]; then
@@ -390,9 +394,9 @@ print("CONNECT_OK")'
   if [ "$CONNECT_RC" -eq 2 ] && [ -z "$CONNECT_OUT" ]; then
     err "this script is running as $CURRENT_USER and cannot switch to $AGENT_USER. Run it again as root or as $AGENT_USER."
   elif [ "$CONNECT_RC" -eq 0 ] && echo "$CONNECT_OUT" | grep -q '^CONNECT_OK$'; then
-    ok "user $AGENT_USER can connect() to $PIPEWIRE_SOCKET -- the same socket the agent's own pw-dump/pipewiresink calls open"
+    ok "user $AGENT_USER can connect() to $PIPEWIRE_SOCKET, the same socket the agent's own pw-dump and pipewiresink calls open."
   else
-    bad "user $AGENT_USER cannot connect() to $PIPEWIRE_SOCKET. Check the socket's mode and this user's groups. The attempt printed:"
+    bad "user $AGENT_USER cannot connect() to $PIPEWIRE_SOCKET, so check the socket's mode and this user's groups. The attempt printed:"
     printf '%s\n' "$CONNECT_OUT" | sed 's/^/  /' >&2
   fi
 fi
@@ -472,7 +476,7 @@ else
           fi
         done < <(echo "$READING" | awk -F= '/^ALSA_NODE=/{print $2}')
         if [ "$FOUND_FOLLOWER" -eq 1 ]; then
-          ok "at least one ALSA node's node.driver-id points at showmesh-ptp-driver's own id ($DRIVER_ID) -- this node's driver election actually landed on showmesh-ptp-driver, not just coexists with it"
+          ok "at least one ALSA node's node.driver-id is $DRIVER_ID, so showmesh-ptp-driver is driving it."
         else
           bad "no ALSA node's node.driver-id points at showmesh-ptp-driver's id $DRIVER_ID, so something else drives the card. Compare the node.group above with the node.name match and node.group in 51-showmesh-alsa-rate.conf."
         fi

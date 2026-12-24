@@ -86,7 +86,12 @@ if command -v ldd >/dev/null 2>&1; then
   LDD_OUT="$(ldd -r "$BIN_SRC" 2>&1 || true)"
   if echo "$LDD_OUT" | grep -qE 'not found|undefined symbol'; then
     echo "install.sh: Refusing to install, because this host cannot satisfy the shared libraries of $BIN_SRC. Install the runtime packages named in deploy/node/README.md and run install.sh again." >&2
-    echo "$LDD_OUT" | grep -E 'not found|undefined symbol' >&2
+    LDD_BAD="$(echo "$LDD_OUT" | grep -E 'not found|undefined symbol')"
+    printf '%s\n' "$LDD_BAD" | sed -n '1,10p' >&2
+    LDD_BAD_COUNT="$(printf '%s\n' "$LDD_BAD" | grep -c '')"
+    if [ "$LDD_BAD_COUNT" -gt 10 ]; then
+      echo "Lines not shown: $((LDD_BAD_COUNT - 10)). Run 'ldd -r $BIN_SRC' to see them all." >&2
+    fi
     exit 1
   fi
   echo "install.sh: OK: every shared library $BIN_SRC links resolves on this host, symbols included"
@@ -183,12 +188,12 @@ else
     if [ "$installer_own_shape" -eq 1 ]; then
       echo "install.sh: user $SERVICE_USER already exists (system account, matches the shape this installer creates: uid=$existing_uid, shell=$existing_shell, home=$existing_home); adopting it"
     elif [ "$home_hazard" -eq 1 ]; then
-      echo "install.sh: Did not adopt the existing account '$SERVICE_USER', because installing would change the owner and mode of $STATE_DIR inside its home $existing_home. Change SERVICE_USER in $SCRIPT_DIR/install.sh to another name and run it again." >&2
+      echo "install.sh: Did not adopt the existing account '$SERVICE_USER', because installing would change the owner and mode of $STATE_DIR, which is its home directory $existing_home or inside it. Change SERVICE_USER in $SCRIPT_DIR/install.sh to another name and run it again." >&2
       exit 1
     elif [ "${SHOWMESH_ADOPT_EXISTING_ACCOUNT:-}" = "1" ]; then
       echo "install.sh: SHOWMESH_ADOPT_EXISTING_ACCOUNT=1 set; adopting existing account '$SERVICE_USER' (uid=$existing_uid, shell=$existing_shell, home=$existing_home) as the agent's service account"
     else
-      echo "install.sh: Did not adopt the existing account '$SERVICE_USER' with uid=$existing_uid, shell=$existing_shell, home=$existing_home, because no unit on this host names it. To use it, run again with SHOWMESH_ADOPT_EXISTING_ACCOUNT=1; otherwise change SERVICE_USER in $SCRIPT_DIR/install.sh." >&2
+      echo "install.sh: Did not adopt the existing account '$SERVICE_USER' with uid=$existing_uid, shell=$existing_shell, home=$existing_home, because the agent is not installed under it and it may belong to something else. To use it, run again with SHOWMESH_ADOPT_EXISTING_ACCOUNT=1; otherwise change SERVICE_USER in $SCRIPT_DIR/install.sh." >&2
       exit 1
     fi
   fi
@@ -273,7 +278,7 @@ if [ "$SYSTEMD_AVAILABLE" -eq 1 ]; then
     # audio correctly, and this install must not turn that gap into a
     # stopped agent.
     if ! grep -q '^SHOWMESH_AGENT_API_TOKEN=.\+' "$ENV_FILE" 2>/dev/null; then
-      echo "install.sh: WARNING: $ENV_FILE has no SHOWMESH_AGENT_API_TOKEN, so uploads to this node will be accepted and then never registered. Run 'showmeshctl principal create' and 'showmeshctl token issue <id>' on the coordinator for an admin token, set SHOWMESH_AGENT_API_TOKEN in $ENV_FILE, then run: systemctl restart $UNIT_NAME" >&2
+      echo "install.sh: WARNING: $ENV_FILE has no SHOWMESH_AGENT_API_TOKEN, so uploads to this node will be accepted and then never registered. On the coordinator, run 'showmeshctl principal create -name <node-id> -kind machine -role node' and then 'showmeshctl token issue <id>', set SHOWMESH_AGENT_API_TOKEN in $ENV_FILE, then run: systemctl restart $UNIT_NAME" >&2
     fi
     systemctl "$ACTIVATE_VERB" "$UNIT_NAME"
   else

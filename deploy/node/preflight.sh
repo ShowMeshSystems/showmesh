@@ -86,7 +86,7 @@ if [ "$RUNTIME_ONLY" -eq 0 ]; then
     if pkg-config --atleast-version=2.80 glib-2.0 2>/dev/null; then
       ok "GLib $(pkg-config --modversion glib-2.0 2>/dev/null) (>= 2.80)"
     else
-      fail "GLib development package (need >= 2.80; go-gst/go-glib call symbols added through 2.80)" \
+      fail "GLib development package (need >= 2.80)" \
         "apt-get install -y libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev"
     fi
 
@@ -204,7 +204,7 @@ elif ! grep -q '^SHOWMESH_NODE_ID=.\+' "$ENV_FILE" 2>/dev/null; then
 elif grep -q '^SHOWMESH_AGENT_API_TOKEN=.\+' "$ENV_FILE" 2>/dev/null; then
   ok "FPP Connect registration credential: SHOWMESH_AGENT_API_TOKEN is set in $ENV_FILE"
 else
-  warn "FPP Connect registration credential: $ENV_FILE has no SHOWMESH_AGENT_API_TOKEN, so uploads to this node will be accepted and then never registered. Run 'showmeshctl principal create' and 'showmeshctl token issue <id>' on the coordinator for an admin token, set SHOWMESH_AGENT_API_TOKEN in $ENV_FILE, then run: systemctl restart showmesh-agent"
+  warn "FPP Connect registration credential: $ENV_FILE has no SHOWMESH_AGENT_API_TOKEN, so uploads to this node will be accepted and then never registered. On the coordinator, run 'showmeshctl principal create -name <node-id> -kind machine -role node' and then 'showmeshctl token issue <id>', set SHOWMESH_AGENT_API_TOKEN in $ENV_FILE, then run: systemctl restart showmesh-agent"
 fi
 
 echo
