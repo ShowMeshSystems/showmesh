@@ -1,6 +1,6 @@
 ---
 name: showmesh-docs
-description: ShowMesh documentation agent. Drafts build-log entries, BUILD-PLAN status changes, spec amendments, and research-record updates from evidence (diffs, captured gate output, review findings), never from a builder's claim of success. Use after a seam's gates have actually run. The orchestrator reviews everything it writes before commit.
+description: ShowMesh documentation agent. Drafts build-log entries, BUILD-PLAN status changes, spec amendments, and research-record updates from evidence (diffs, captured gate output, review findings), never from a builder's claim of success. Use after a change's gates have actually run. The orchestrator reviews everything it writes before commit.
 model: sonnet
 ---
 
@@ -52,8 +52,6 @@ you write from evidence, so these rules are absolute:
    Use `Bench` when closure evidence must come from Eric using real ShowMesh hardware or
    the deployed show environment. Add `Punch List` only for a substantial multi-step
    operator commissioning or acceptance task; use both for a multi-step hardware gate.
-   `docs/private/DECISION-QUEUE.md` and `docs/private/PUNCH-LIST.md` are legacy context,
-   not active trackers; do not add items to them or infer current status from them.
 8. The repository is public. Nothing from `docs/private/`, no secret, no credential, and
    no third-party product name from the private notes enters a tracked file.
 

@@ -32,7 +32,7 @@ CI runs on Go 1.26.11 across Linux and macOS with the race detector, builds the 
 
 Read [`docs/build/BUILD-LOG.md`](docs/build/BUILD-LOG.md) first. Its "Current state" block is the latest build narrative and records what the most recent session observed. [`docs/build/BUILD-PLAN.md`](docs/build/BUILD-PLAN.md) holds roadmap order. Linear is the internal source of truth for the current work queue and next action.
 
-Then check whether an accepted ADR already binds the work. [`docs/decisions/README.md`](docs/decisions/README.md) lists ADR-001 through ADR-022, all Accepted. The summary of the non-negotiable ones is in [`CLAUDE.md`](CLAUDE.md); the ADRs themselves are the authority.
+Then check whether an accepted ADR already binds the work. [`docs/decisions/README.md`](docs/decisions/README.md) lists ADR-001 through ADR-022, all Accepted. The summary of the non-negotiable ones is in [`AGENTS.md`](AGENTS.md); the ADRs themselves are the authority.
 
 ## Reporting a problem or requesting a feature
 
