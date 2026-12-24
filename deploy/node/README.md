@@ -148,13 +148,14 @@ see `agent.env.example`'s own comment on `SHOWMESH_AGENT_API_TOKEN`), also
 provision that token now, from the coordinator:
 
 ```sh
-showmeshctl principal create --label "<node-id> agent" ...
+showmeshctl principal create -name "<node-id> agent" -kind machine -role node
 showmeshctl token issue <principalId>
 ```
 
-Only the admin role carries `asset:write` this season, so the printed
-token is a full administrative credential; paste it as
-`SHOWMESH_AGENT_API_TOKEN` in `/etc/showmesh/agent.env`. Skipping this is
+A node-role token is enough: that role carries `asset:write` and
+`node:read`. Never copy an administrator token onto a node. Paste the
+printed token as `SHOWMESH_AGENT_API_TOKEN` in `/etc/showmesh/agent.env`.
+Skipping this is
 not fatal — `install.sh` and `preflight.sh` both warn rather than refuse —
 but every FPP Connect upload this node ever receives will otherwise
 accept, assemble, and bind correctly, then fail to register, permanently
