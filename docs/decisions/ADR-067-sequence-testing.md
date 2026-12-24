@@ -56,7 +56,8 @@ that only Cues a show playlist references reach a node's catalog, and
    references, that declares an announcement, or that the list itself maps,
    because nodes start the Cue that renders the file while the coordinator
    would activate the mapped one. A draft Cue reaches no node and does not
-   count. The same Cue named twice is accepted.
+   count. The same Cue named twice is accepted. The list is checked at save time
+   only, and a readiness warning for later conflicts is separate work.
 
 The gate reads the night session, which the operator starts explicitly. It is
 not a playback-derived "is a show running" flag, which

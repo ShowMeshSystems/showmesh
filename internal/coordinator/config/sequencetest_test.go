@@ -64,7 +64,7 @@ func TestSequenceTestSlashAndLengthHaveSeparateMessages(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, verr := decodeSequenceTest(`{"entries":[{"sequenceFilename":"`+tc.filename+`","cue":"intro"}]}`, nil)
-			if verr == nil || !strings.Contains(verr.Detail, tc.want) || strings.Contains(verr.Detail, tc.not) {
+			if verr == nil || !strings.Contains(verr.Detail, tc.want) || !strings.Contains(verr.Detail, strings.ReplaceAll(tc.filename, `\\`, `\`)) || strings.Contains(verr.Detail, tc.not) {
 				t.Fatalf("verr = %+v, want %q and not %q", verr, tc.want, tc.not)
 			}
 		})

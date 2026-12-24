@@ -135,8 +135,34 @@ describe('ShowsSequenceTesting', () => {
     expect(stubs.putSequenceTestConfig).toHaveBeenCalledWith('halloween', { show: 'halloween', entries: [{ sequenceFilename: 'NewSong.fseq', cue: 'thriller' }] }, 3)
     expect(file.value).toBe('NewSong.fseq')
     fireEvent.click(screen.getByRole('button', { name: 'Reload and start again' }))
-    expect((screen.getByLabelText('Sequence file, row 1') as HTMLSelectElement).value).toBe('Intro.fseq')
+    await waitFor(() => expect((screen.getByLabelText('Sequence file, row 1') as HTMLSelectElement).value).toBe('Intro.fseq'))
     expect(screen.getByText('Version 4.')).toBeTruthy()
+
+    stubs.putSequenceTestConfig.mockResolvedValue(response([{ sequenceFilename: 'Thriller.fseq', cue: 'thriller' }], 5, true))
+    fireEvent.change(screen.getByLabelText('Sequence file, row 1'), { target: { value: 'Thriller.fseq' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByText('Version 5.')).toBeTruthy()
+    expect(stubs.putSequenceTestConfig).toHaveBeenLastCalledWith('halloween', { show: 'halloween', entries: [{ sequenceFilename: 'Thriller.fseq', cue: 'thriller' }] }, 4)
+  })
+
+  it('sends none on the first save and the new revision on the next', async () => {
+    const saved = (cue: string, revision: number) => response([{ sequenceFilename: 'Thriller.fseq', cue }], revision, true)
+    stubs.getSequenceTestConfig.mockResolvedValue(response([], 0, true))
+    stubs.listConfigObjects.mockResolvedValue({ objects: ['thriller', 'intro'].map((id) => ({ id, label: id, show: 'halloween', currentRevision: 1, updatedAt: '' })) })
+    stubs.listFPPSequences.mockResolvedValue(fppList(['Thriller.fseq']))
+    stubs.putSequenceTestConfig.mockResolvedValueOnce(saved('thriller', 1)).mockResolvedValueOnce(saved('intro', 2))
+    renderTab(['config:write'])
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Add test sequence' }))
+    await waitFor(() => expect(screen.getByRole('option', { name: 'Thriller.fseq' })).toBeTruthy())
+    fireEvent.change(screen.getByLabelText('Sequence file, row 1'), { target: { value: 'Thriller.fseq' } })
+    fireEvent.change(screen.getByLabelText('Cue, row 1'), { target: { value: 'thriller' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByText('Version 1.')).toBeTruthy()
+    fireEvent.change(screen.getByLabelText('Cue, row 1'), { target: { value: 'intro' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByText('Version 2.')).toBeTruthy()
+    expect(stubs.putSequenceTestConfig.mock.calls.map((c) => c[2])).toEqual(['none', 1])
   })
 
   it('leaves subfolder files out of the picker and says so', async () => {

@@ -185,6 +185,16 @@ func TestRenderSequenceFilenameClaimsFollowCuesThatReachANode(t *testing.T) {
 	render("thriller", "thriller")
 	render("draft", "draft")
 	render("mapped", "mapped")
+	duck := -12.0
+	putCue(t, st, "announce", "halloween-2026", config.ShowCuePayload{
+		Name: "announce",
+		Outputs: config.ShowCueOutputs{
+			Render:       &config.ShowCueRenderOutput{Sequence: "announce"},
+			Audio:        &config.ShowCueAudioOutput{Asset: "announce-audio"},
+			Announcement: &config.ShowCueAnnouncementOutput{Policy: "duck", DuckGainDb: &duck},
+		},
+	})
+	createAsset(t, st, "halloween-2026", "announce", store.AssetTargetKindShow, "", "h4", "Announce.fseq")
 	putPlaylist(t, st, "main", simplePlaylist("halloween-2026", "thriller"))
 	createAsset(t, st, "halloween-2026", "thriller", store.AssetTargetKindNode, "render-02", "h1", "Thriller.fseq")
 	createAsset(t, st, "halloween-2026", "draft", store.AssetTargetKindShow, "", "h2", "Draft.fseq")
@@ -199,6 +209,9 @@ func TestRenderSequenceFilenameClaimsFollowCuesThatReachANode(t *testing.T) {
 	}
 	if !slices.Equal(claims["Mapped.fseq"], []string{"mapped"}) {
 		t.Fatalf("claims = %v, want the mapped Cue's render file claimed", claims)
+	}
+	if !slices.Equal(claims["Announce.fseq"], []string{"announce"}) {
+		t.Fatalf("claims = %v, want the unreferenced announcement Cue's render file claimed", claims)
 	}
 	if _, ok := claims["Draft.fseq"]; ok {
 		t.Fatalf("claims = %v, want a draft Cue to claim nothing", claims)
