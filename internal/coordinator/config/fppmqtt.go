@@ -120,14 +120,10 @@ func fppMQTTHostsEqual(a, b map[string]string) bool {
 	return true
 }
 
-// validateFPPMQTTHostID is [validateFPPID] for a host map row, where only
-// the id has to be lowercase.
-func validateFPPMQTTHostID(id, hostName string, used map[string]bool) error {
-	also := ""
-	if id != strings.ToLower(id) || hostName != strings.ToLower(hostName) {
-		also = "keep any capitals in the host name"
-	}
-	return validateFPPID(id, used, also)
+// validateFPPMQTTHostID is [validateFPPID] for a host map row. players is nil
+// where the players list is not checked.
+func validateFPPMQTTHostID(id, hostName string, used, players map[string]bool) error {
+	return validateFPPID(id, used, &fppIDRow{hostName: hostName, players: players})
 }
 
 // ValidateFPPMQTTConfigKind validates one fpp.mqtt payload: the same
@@ -156,9 +152,13 @@ func ValidateFPPMQTTConfigKind(cfg FPPMQTTConfig, fppEndpoints []FPPEndpoint) er
 	for id := range cfg.Hosts {
 		used[id] = true
 	}
+	players := make(map[string]bool, len(fppEndpoints))
+	for _, ep := range fppEndpoints {
+		players[ep.ID] = true
+	}
 	seenHostNames := make(map[string]string, len(cfg.Hosts))
 	for id, hostName := range cfg.Hosts {
-		if err := validateFPPMQTTHostID(id, hostName, used); err != nil {
+		if err := validateFPPMQTTHostID(id, hostName, used, players); err != nil {
 			return err
 		}
 		if err := validateFPPMQTTHostName(hostName); err != nil {

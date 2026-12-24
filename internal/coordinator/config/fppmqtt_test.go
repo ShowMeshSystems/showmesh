@@ -131,38 +131,52 @@ func TestValidateFPPMQTTConfigKindHostIDNotInFPPEndpointsNamesTheRemedy(t *testi
 	}
 }
 
-func TestValidateFPPMQTTConfigKindRefusesACapitalizedID(t *testing.T) {
-	const base = `FPP id "FPP-Main" can use only lowercase letters, numbers and hyphens. Use "fpp-main" and keep any capitals in the host name.`
-	for _, hostName := range []string{"FPP-Main", "fpp-main"} {
-		err := ValidateFPPMQTTConfigKind(FPPMQTTConfig{Hosts: map[string]string{"FPP-Main": hostName}}, nil)
-		want := base
-		if err == nil || err.Error() != want {
-			t.Errorf("host name %q: error = %v, want %q", hostName, err, want)
-		}
-	}
-
-	_, err := parseFPPMQTTHosts("FPP-Main=FPP-Main")
-	want := "SHOWMESH_FPP_MQTT_HOSTS: " + base
-	if err == nil || err.Error() != want {
-		t.Errorf("environment: error = %v, want %q", err, want)
-	}
-}
-
-func TestValidateFPPMQTTHostIDKeepsTwoSentences(t *testing.T) {
-	const tail = " keep any capitals in the host name."
+func TestValidateFPPMQTTConfigKindRefusedIDAdvice(t *testing.T) {
+	const chars = " can use only lowercase letters, numbers and hyphens. "
+	const ends = " must start and end with a letter or number and be 64 characters or fewer. "
+	long := strings.Repeat("A", 70)
 	cases := []struct {
-		id   string
-		used map[string]bool
-		want string
+		id, hostName string
+		players      []string
+		want         string
 	}{
-		{"---", nil, `FPP id "---" must start and end with a letter or number and be 64 characters or fewer. Keep any capitals in the host name.`},
-		{"enroll", nil, `FPP id "enroll" is reserved by ShowMesh. Use a different id and` + tail},
-		{"FPP-Main", map[string]bool{"fpp-main": true}, `FPP id "FPP-Main" can use only lowercase letters, numbers and hyphens. "fpp-main" is already used, so choose another id and` + tail},
+		// A blank Host name field arrives as the id, so the message names it.
+		{"FPP-Main", "FPP-Main", []string{"fpp-main"}, `FPP id "FPP-Main"` + chars + `Use "fpp-main" as the id and "FPP-Main" as the host name.`},
+		{"fpp_main", "fpp_main", []string{"fpp-main"}, `FPP id "fpp_main"` + chars + `Use "fpp-main" as the id and "fpp_main" as the host name.`},
+		{"FPP Main", "FPP Main", []string{"fpp-main"}, `FPP id "FPP Main"` + chars + `Use "fpp-main".`},
+		{"FPP-Main", "FPP-Main", []string{"barn"}, `FPP id "FPP-Main"` + chars + `Use the player's id from the FPP players list and "FPP-Main" as the host name.`},
+		{"FPP Main", "FPP Main", nil, `FPP id "FPP Main"` + chars + `Use the player's id from the FPP players list.`},
+		{"---", "Barn", []string{"barn"}, `FPP id "---"` + ends + `Choose another id and keep "Barn" as the host name.`},
+		{"ENROLL", "a b", nil, `FPP id "ENROLL"` + chars + `Choose another id.`},
+		{"FPP-MQTT", "Barn", nil, `FPP id "FPP-MQTT"` + chars + `Choose another id and keep "Barn" as the host name.`},
+		{"enroll", "Barn", nil, `FPP id "enroll" is reserved by ShowMesh. Use a different id and keep "Barn" as the host name.`},
+		{"", "Barn", nil, `An FPP id is empty. Enter an id such as "fpp-main".`},
+		{long, "Barn", []string{strings.ToLower(long[:64])}, `FPP id "` + long + `" can use only lowercase letters, numbers and hyphens, up to 64 characters. Use "` + strings.ToLower(long[:64]) + `" as the id and "Barn" as the host name.`},
 	}
 	for _, tc := range cases {
-		err := validateFPPMQTTHostID(tc.id, "FPP-Main", tc.used)
+		var endpoints []FPPEndpoint
+		for _, id := range tc.players {
+			endpoints = append(endpoints, FPPEndpoint{ID: id, URL: "http://10.0.1.20"})
+		}
+		err := ValidateFPPMQTTConfigKind(FPPMQTTConfig{Hosts: map[string]string{tc.id: tc.hostName}}, endpoints)
 		if err == nil || err.Error() != tc.want {
 			t.Errorf("id %q: error = %v, want %q", tc.id, err, tc.want)
 		}
+	}
+}
+
+func TestValidateFPPMQTTHostIDDoesNotSuggestAnIDInUse(t *testing.T) {
+	err := validateFPPMQTTHostID("FPP-Main", "FPP-Main", map[string]bool{"fpp-main": true}, map[string]bool{"fpp-main": true})
+	want := `FPP id "FPP-Main" can use only lowercase letters, numbers and hyphens. "fpp-main" is already used, so choose another id and keep "FPP-Main" as the host name.`
+	if err == nil || err.Error() != want {
+		t.Errorf("error = %v, want %q", err, want)
+	}
+}
+
+func TestParseFPPMQTTHostsSuggestsWithoutAPlayersList(t *testing.T) {
+	_, err := parseFPPMQTTHosts("FPP-Main=FPP-Main")
+	want := `SHOWMESH_FPP_MQTT_HOSTS: FPP id "FPP-Main" can use only lowercase letters, numbers and hyphens. Use "fpp-main" as the id and "FPP-Main" as the host name.`
+	if err == nil || err.Error() != want {
+		t.Errorf("error = %v, want %q", err, want)
 	}
 }

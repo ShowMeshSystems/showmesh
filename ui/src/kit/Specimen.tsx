@@ -336,6 +336,14 @@ export function Specimen() {
             <span className="sm-data">.sm-inline-row--end</span>: labelled fields with buttons in one row. The buttons
             sit level with the inputs, not the labels.
           </p>
+          <div className="sm-inline-row sm-inline-row--end">
+            <Field label="Host id" help="Lowercase letters, numbers and hyphens.">{(props) => <Input {...props} defaultValue="barn-player" className="sm-input--id" />}</Field>
+            <Field label="Host name">{(props) => <Input {...props} defaultValue="Barn-Player" className="sm-input--id" />}</Field>
+            <Button variant="quiet">Remove</Button>
+          </div>
+          <p className="sm-small sm-muted">
+            The same row with help under one field: the inputs and buttons stay level.
+          </p>
           <RadioCardList
             label="Program channels"
             help="Channel pairs this output reports."

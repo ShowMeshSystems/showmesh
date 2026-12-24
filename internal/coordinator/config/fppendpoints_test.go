@@ -97,13 +97,8 @@ func TestValidateFPPEndpointsExportedMatchesInternalValidation(t *testing.T) {
 	}
 }
 
-// TestValidateFPPEndpointsNamesTheKindNotTheEnvVar pins ADR-039's fix
-// (decision 1): [ValidateFPPEndpoints] backs both LoadConfig's env parse
-// and the store-backed config:write surface (`showmeshctl config set
-// --file`, PUT /api/v1/config/fpp.endpoints), so its messages must lead
-// with the "fpp.endpoints" kind rather than SHOWMESH_FPP_ENDPOINTS.
-// SHOWMESH_FPP_ENDPOINTS is still named, but only after the kind, for a
-// coordinator that has not migrated off it.
+// [ValidateFPPEndpoints] backs the API write path, so its messages must not
+// send the operator to SHOWMESH_FPP_ENDPOINTS.
 func TestValidateFPPEndpointsNamesTheKindNotTheEnvVar(t *testing.T) {
 	invalid := []FPPEndpoint{{ID: "fpp1", URL: ""}}
 	err := ValidateFPPEndpoints(invalid)
@@ -111,16 +106,11 @@ func TestValidateFPPEndpointsNamesTheKindNotTheEnvVar(t *testing.T) {
 		t.Fatalf("ValidateFPPEndpoints(%+v) error = nil, want an error for an empty URL", invalid)
 	}
 	got := err.Error()
-	if !strings.HasPrefix(got, "fpp.endpoints") {
-		t.Fatalf(`ValidateFPPEndpoints(%+v) error = %q, want it to lead with the "fpp.endpoints" kind`, invalid, got)
-	}
-	if !containsAll(got, "fpp1", "must use http or https") {
+	if !containsAll(got, `FPP "fpp1"`, "must start with http:// or https://") {
 		t.Errorf("ValidateFPPEndpoints(%+v) error = %q, want it to name the instance id and the defect", invalid, got)
 	}
-	kindIdx := strings.Index(got, "fpp.endpoints")
-	envIdx := strings.Index(got, "SHOWMESH_FPP_ENDPOINTS")
-	if envIdx < 0 || envIdx < kindIdx {
-		t.Errorf("error = %q, want SHOWMESH_FPP_ENDPOINTS to appear only as a trailing hedge after the fpp.endpoints kind", got)
+	if strings.Contains(got, "SHOWMESH_FPP_ENDPOINTS") {
+		t.Errorf("error = %q, want the API message not to name the environment variable", got)
 	}
 }
 
@@ -133,12 +123,13 @@ func TestValidateFPPEndpointsRefusesAnIDAndSaysWhatToUse(t *testing.T) {
 		{"FPP Main", `FPP id "FPP Main"` + chars + ` Use "fpp-main".`},
 		{"fpp_main", `FPP id "fpp_main"` + chars + ` Use "fpp-main".`},
 		{"-x-", `FPP id "-x-"` + ends + ` Use "x".`},
-		{"---", `FPP id "---"` + ends},
-		{"", `FPP id ""` + chars},
+		{"---", `FPP id "---"` + ends + ` Choose another id.`},
+		{"", `An FPP id is empty. Enter an id such as "fpp-main".`},
 		{long, `FPP id "` + long + `"` + ends + ` Use "` + long[:64] + `".`},
 		{"enroll", `FPP id "enroll" is reserved by ShowMesh. Use a different id.`},
-		{"ENROLL", `FPP id "ENROLL"` + chars},
-		{"FPP_MQTT", `FPP id "FPP_MQTT"` + chars},
+		{"ENROLL", `FPP id "ENROLL"` + chars + ` Choose another id.`},
+		{"FPP_MQTT", `FPP id "FPP_MQTT"` + chars + ` Choose another id.`},
+		{strings.Repeat("A", 70), `FPP id "` + strings.Repeat("A", 70) + `" can use only lowercase letters, numbers and hyphens, up to 64 characters. Use "` + long[:64] + `".`},
 		{"fpp-main", ""},
 		{"a--b", ""},
 	}
@@ -162,5 +153,42 @@ func TestValidateFPPEndpointsDoesNotSuggestAnIDInUse(t *testing.T) {
 	want := `FPP id "FPP-Main" can use only lowercase letters, numbers and hyphens. "fpp-main" is already used, so choose another id.`
 	if err == nil || err.Error() != want {
 		t.Errorf("error = %v, want %q", err, want)
+	}
+}
+
+func TestValidateFPPEndpointsMessages(t *testing.T) {
+	ep := func(id, url string) FPPEndpoint { return FPPEndpoint{ID: id, URL: url} }
+	cases := []struct {
+		endpoints []FPPEndpoint
+		want      string
+	}{
+		{[]FPPEndpoint{ep("fpp-mqtt", "http://10.0.1.20")}, `FPP id "fpp-mqtt" is reserved by ShowMesh. Use a different id.`},
+		{[]FPPEndpoint{ep("a", "http://10.0.1.20"), ep("a", "http://10.0.1.21")}, `FPP id "a" is used by more than one player. Give each player its own id.`},
+		{[]FPPEndpoint{ep("a", "http://user:hunter2@10.0.1.20/%zz")}, `The URL for FPP "a" is not valid. Enter one like http://10.0.1.20.`},
+		{[]FPPEndpoint{ep("a", "ftp://user:hunter2@10.0.1.20")}, `The URL for FPP "a" must start with http:// or https://. Enter one like http://10.0.1.20.`},
+		{[]FPPEndpoint{ep("a", "http://")}, `The URL for FPP "a" has no address. Enter one like http://10.0.1.20.`},
+		{[]FPPEndpoint{ep("a", "http://user:hunter2@10.0.1.20")}, `The URL for FPP "a" contains a login. Remove the user name and password.`},
+	}
+	for _, tc := range cases {
+		err := ValidateFPPEndpoints(tc.endpoints)
+		if err == nil || err.Error() != tc.want {
+			t.Errorf("%v: error = %v, want %q", tc.endpoints, err, tc.want)
+		}
+	}
+}
+
+func TestValidateFPPEndpointsNeverRepeatsAURLPassword(t *testing.T) {
+	for _, raw := range []string{
+		"http://user:hunter2@10.0.1.20/%zz",
+		"http://user:hunter2@[::1",
+		"user:hunter2@10.0.1.20",
+		"ftp://user:hunter2@10.0.1.20",
+		"http://user:hunter2@",
+		"http://user:hunter2@10.0.1.20",
+	} {
+		err := ValidateFPPEndpoints([]FPPEndpoint{{ID: "a", URL: raw}})
+		if err == nil || strings.Contains(err.Error(), "hunter2") {
+			t.Errorf("url %q: error = %v, want a refusal without the password", raw, err)
+		}
 	}
 }

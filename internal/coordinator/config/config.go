@@ -1,7 +1,6 @@
 package config
 
 import (
-	"errors"
 	"fmt"
 	"log/slog"
 	"net/url"
@@ -906,7 +905,7 @@ func parseFPPMQTTHosts(raw string) (map[string]string, error) {
 			return nil, fmt.Errorf("%s: entry %q must have the form id=HostName", envFPPMQTTHosts, entry)
 		}
 
-		if err := validateFPPMQTTHostID(id, hostName, used); err != nil {
+		if err := validateFPPMQTTHostID(id, hostName, used, nil); err != nil {
 			return nil, fmt.Errorf("%s: %w", envFPPMQTTHosts, err)
 		}
 		if err := validateFPPMQTTHostName(hostName); err != nil {
@@ -986,11 +985,7 @@ func (c Config) Validate() error {
 	}
 
 	if err := validateFPPEndpoints(c.FPPEndpoints); err != nil {
-		var idRefusal operatorMessage
-		if errors.As(err, &idRefusal) {
-			return fmt.Errorf("%s: %w", fppEndpointsSource, err)
-		}
-		return err
+		return fmt.Errorf("%s: %w", fppEndpointsSource, err)
 	}
 
 	if err := validateFPPMQTTConfig(c); err != nil {
@@ -1084,52 +1079,64 @@ const maxFPPIDLength = 64
 
 var fppIDRunsToHyphen = regexp.MustCompile(`[^a-z0-9]+`)
 
+// fppIDRow is what a host map row adds to a refusal. hostName is named back
+// so it survives the id changing; players, when non-nil, limits suggestions.
+type fppIDRow struct {
+	hostName string
+	players  map[string]bool
+}
+
 // validateFPPID refuses an id with a sentence for the operator. It never
-// suggests an id another row uses. also, if set, joins the action sentence.
-func validateFPPID(id string, used map[string]bool, also string) error {
+// suggests an id another row uses. row is nil outside the host map.
+func validateFPPID(id string, used map[string]bool, row *fppIDRow) error {
 	if mqttproto.ValidateNodeID(id) == nil {
 		return nil
 	}
+	if id == "" {
+		return operatorMessage(`An FPP id is empty. Enter an id such as "fpp-main".`)
+	}
+	hostName := ""
+	if row != nil && row.hostName != "" && validateFPPMQTTHostName(row.hostName) == nil {
+		hostName = row.hostName
+	}
+	// keep finishes an action sentence that does not say what the id is.
+	keep := func(action, join string) string {
+		if hostName == "" {
+			return action + "."
+		}
+		return fmt.Sprintf("%s %s %q as the host name.", action, join, hostName)
+	}
 	if mqttproto.IsCommandNameNodeID(id) {
-		return operatorMessage(fmt.Sprintf("FPP id %q is reserved by ShowMesh. %s.", id, joinActions("use a different id", also)))
+		return operatorMessage(fmt.Sprintf("FPP id %q is reserved by ShowMesh. %s", id, keep("Use a different id", "and keep")))
 	}
 
 	rule := "can use only lowercase letters, numbers and hyphens"
-	if strings.Trim(id, "abcdefghijklmnopqrstuvwxyz0123456789-") == "" && id != "" {
+	onlyAllowed := strings.Trim(id, "abcdefghijklmnopqrstuvwxyz0123456789-") == ""
+	switch {
+	case onlyAllowed:
 		rule = fmt.Sprintf("must start and end with a letter or number and be %d characters or fewer", maxFPPIDLength)
+	case len(id) > maxFPPIDLength:
+		rule += fmt.Sprintf(", up to %d characters", maxFPPIDLength)
 	}
 
 	suggestion := strings.Trim(fppIDRunsToHyphen.ReplaceAllString(strings.ToLower(id), "-"), "-")
 	if len(suggestion) > maxFPPIDLength {
 		suggestion = strings.TrimRight(suggestion[:maxFPPIDLength], "-")
 	}
-	action := ""
+	var action string
 	switch {
 	case mqttproto.ValidateNodeID(suggestion) != nil || reservedCollectorIDs[suggestion]:
+		action = keep("Choose another id", "and keep")
+	case row != nil && row.players != nil && !row.players[suggestion]:
+		action = keep("Use the player's id from the FPP players list", "and")
 	case used[suggestion]:
-		action = fmt.Sprintf("%q is already used, so choose another id", suggestion)
+		action = fmt.Sprintf("%q is already used, so %s", suggestion, keep("choose another id", "and keep"))
+	case hostName != "":
+		action = fmt.Sprintf("Use %q as the id and %q as the host name.", suggestion, hostName)
 	default:
-		action = fmt.Sprintf("use %q", suggestion)
+		action = fmt.Sprintf("Use %q.", suggestion)
 	}
-	message := fmt.Sprintf("FPP id %q %s.", id, rule)
-	if next := joinActions(action, also); next != "" {
-		message += " " + next + "."
-	}
-	return operatorMessage(message)
-}
-
-// joinActions makes one sentence, without its full stop, from the non-empty actions.
-func joinActions(first, second string) string {
-	out := first
-	if out == "" {
-		out = second
-	} else if second != "" {
-		out += " and " + second
-	}
-	if out == "" || out[0] == '"' {
-		return out
-	}
-	return strings.ToUpper(out[:1]) + out[1:]
+	return operatorMessage(fmt.Sprintf("FPP id %q %s. %s", id, rule, action))
 }
 
 // validateFPPEndpoints enforces the semantic rules a structural
@@ -1140,9 +1147,8 @@ func joinActions(first, second string) string {
 // value, not a silently skipped endpoint — every error here names the
 // specific id or URL that failed.
 //
-// Messages lead with the "fpp.endpoints" kind, not envFPPEndpoints: this
-// function also backs the store-backed config:write surface, where the
-// remedy is a showmeshctl write rather than an environment edit.
+// Messages name no kind or variable, since this also backs the API write
+// path. [Config.Validate] adds the source for the startup path.
 func validateFPPEndpoints(endpoints []FPPEndpoint) error {
 	seen := make(map[string]bool, len(endpoints))
 	used := make(map[string]bool, len(endpoints))
@@ -1151,38 +1157,42 @@ func validateFPPEndpoints(endpoints []FPPEndpoint) error {
 	}
 
 	for _, ep := range endpoints {
-		if err := validateFPPID(ep.ID, used, ""); err != nil {
+		if err := validateFPPID(ep.ID, used, nil); err != nil {
 			return err
 		}
 		if reservedCollectorIDs[ep.ID] {
-			return fmt.Errorf("%s: instance id %q is reserved by ShowMesh; rename the endpoint",
-				fppEndpointsSource, ep.ID)
+			return operatorMessage(fmt.Sprintf("FPP id %q is reserved by ShowMesh. Use a different id.", ep.ID))
 		}
 		if seen[ep.ID] {
-			return fmt.Errorf("%s: duplicate instance id %q", fppEndpointsSource, ep.ID)
+			return operatorMessage(fmt.Sprintf("FPP id %q is used by more than one player. Give each player its own id.", ep.ID))
 		}
 		seen[ep.ID] = true
 
+		// No message below repeats the URL: it can hold a password.
 		u, err := url.Parse(ep.URL)
 		if err != nil {
-			return fmt.Errorf("%s: instance %q: url %q is not valid: %w", fppEndpointsSource, ep.ID, ep.URL, err)
+			return fppURLRefusal(ep.ID, "is not valid. Enter one like http://10.0.1.20.")
 		}
 		if u.Scheme != "http" && u.Scheme != "https" {
-			return fmt.Errorf("%s: instance %q: url %q must use http or https", fppEndpointsSource, ep.ID, ep.URL)
+			return fppURLRefusal(ep.ID, "must start with http:// or https://. Enter one like http://10.0.1.20.")
 		}
 		if u.Host == "" {
-			return fmt.Errorf("%s: instance %q: url %q must include a host", fppEndpointsSource, ep.ID, ep.URL)
+			return fppURLRefusal(ep.ID, "has no address. Enter one like http://10.0.1.20.")
 		}
 		if u.User != nil {
 			// See FPPEndpoint.URL's doc comment: rejected here, at the
 			// only entry point, rather than relying on every downstream
 			// consumer (log lines, API rendering, error reasons) to
 			// remember to strip it.
-			return fmt.Errorf("%s: instance %q: url must not contain a login", fppEndpointsSource, ep.ID)
+			return fppURLRefusal(ep.ID, "contains a login. Remove the user name and password.")
 		}
 	}
 
 	return nil
+}
+
+func fppURLRefusal(id, rest string) error {
+	return operatorMessage(fmt.Sprintf("The URL for FPP %q %s", id, rest))
 }
 
 // validateFPPMQTTConfig enforces the Step 5 contract section 4.4 rule
