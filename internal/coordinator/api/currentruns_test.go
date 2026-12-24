@@ -330,7 +330,7 @@ func TestCurrentRunsFPPRunReportsOperatorInstructionForMismatch(t *testing.T) {
 	if run.Reconciliation.State != "stale-import" {
 		t.Fatalf("reconciliation.state = %q, want stale-import", run.Reconciliation.State)
 	}
-	const wantInstruction = "Restart FPP, or re-import the playlist so the coordinator's binding and FPP agree."
+	const wantInstruction = "Press Update from FPP on this playlist in ShowMesh."
 	if run.Reconciliation.OperatorInstruction != wantInstruction {
 		t.Fatalf("reconciliation.operatorInstruction = %q, want %q", run.Reconciliation.OperatorInstruction, wantInstruction)
 	}

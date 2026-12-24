@@ -329,7 +329,7 @@ func PlaylistReadiness(ctx context.Context, st *store.Store, logger *slog.Logger
 	if errors.Is(err, store.ErrFPPPlaylistDefinitionNotFound) {
 		report.Ready = false
 		report.FailingCondition = ReadinessDefinitionMissing
-		report.Reason = "The coordinator has no copy of this FPP playlist. Import it again."
+		report.Reason = "The coordinator has no copy of this FPP playlist. Press Update from FPP."
 		return report, nil
 	}
 	if err != nil {
@@ -417,7 +417,7 @@ func PlaylistReadiness(ctx context.Context, st *store.Store, logger *slog.Logger
 		if !ok {
 			report.Ready = false
 			report.FailingCondition = ReadinessEntryNotInDefinition
-			report.Reason = fmt.Sprintf("The FPP playlist no longer has item %d. Import it again.", entry.FPP.Position+1)
+			report.Reason = entryMissingReason(entry.FPP.Position)
 			return report, nil
 		}
 		if entry.FPP.ExpectedSequenceFilename != "" && entry.FPP.ExpectedSequenceFilename != def.SequenceName {
@@ -449,7 +449,8 @@ func PlaylistReadiness(ctx context.Context, st *store.Store, logger *slog.Logger
 	}
 
 	// Condition 6: the latest accepted observation, when one exists,
-	// carries the same playlistHash. A warning, not a failure, when no
+	// carries the same playlistHash. A warning, not a failure, when it names
+	// another playlist, when it was received before the bound copy, or when no
 	// observation has been received at all — "the normal afternoon
 	// state, not a fault": there is nothing yet for this check to have
 	// evaluated. An observation that exists but could not establish
@@ -477,7 +478,12 @@ func PlaylistReadiness(ctx context.Context, st *store.Store, logger *slog.Logger
 		report.FailingCondition = ReadinessEvidenceUnavailable
 		report.Reason = "FPP's latest report did not name a playlist, so this one cannot be compared. Check again once FPP reports."
 		return report, nil
-	case obs.PlaylistHash != p.FPP.PlaylistHash:
+	case obs.PlaylistHash == p.FPP.PlaylistHash:
+	case obs.PlaylistName != "" && obs.PlaylistName != defRec.PlaylistName:
+		report.Warnings = append(report.Warnings, otherPlaylistWarning(obs.PlaylistName, defRec.PlaylistName))
+	case obs.ReceivedAt.Before(defRec.ReceivedAt):
+		report.Warnings = append(report.Warnings, notPlayedSinceUpdateReason)
+	default:
 		report.Ready = false
 		report.FailingCondition = ReadinessObservationHashMismatch
 		report.Reason = playlistChangedReason
@@ -636,14 +642,26 @@ func PlaylistReadiness(ctx context.Context, st *store.Store, logger *slog.Logger
 }
 
 // playlistChangedReason is the one wording for an FPP playlist edited after import.
-const playlistChangedReason = "The FPP playlist changed since import. Import it again."
+const playlistChangedReason = "The FPP playlist changed since import. Press Update from FPP."
 
-// filenameMismatchReason names the file an item was imported with and the one FPP has now.
+const notPlayedSinceUpdateReason = "FPP has not played the updated playlist yet."
+
+func otherPlaylistWarning(played, bound string) string {
+	return fmt.Sprintf("FPP last played %s, not %s. This playlist is checked again when FPP plays it.", played, bound)
+}
+
+// An entry that disagrees with its own bound copy is not fixed by Update from
+// FPP, so these two name the edit that does fix it.
+func entryMissingReason(position int) string {
+	return fmt.Sprintf("Item %d has a cue but is not in this FPP playlist. Change any cue and save the playlist to remove it.", position+1)
+}
+
+// filenameMismatchReason names the file an item was saved with and the one FPP's playlist has.
 func filenameMismatchReason(position int, kind, want, got string) string {
 	if got == "" {
-		return fmt.Sprintf("Item %d was imported with %s file %s, but FPP now has none there. Import it again.", position+1, kind, want)
+		got = "none"
 	}
-	return fmt.Sprintf("Item %d was imported with %s file %s, but FPP now has %s. Import it again.", position+1, kind, want, got)
+	return fmt.Sprintf("Item %d was saved with %s file %s, but FPP has %s there. Unbind it, save, then bind it again.", position+1, kind, want, got)
 }
 
 // versionMismatchReadiness returns [ReadinessVersionMismatch]'s warnings, one

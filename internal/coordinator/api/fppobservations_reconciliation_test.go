@@ -104,7 +104,7 @@ func TestFPPObservationPostRendersMismatchReconciliation(t *testing.T) {
 	if reconciliation, _ := m["reconciliation"].(string); reconciliation != wantOutcome {
 		t.Fatalf("reconciliation = %q, want %q; body: %v", reconciliation, wantOutcome, m)
 	}
-	const wantInstruction = "Restart FPP, or re-import the playlist so the coordinator's binding and FPP agree."
+	const wantInstruction = "Press Update from FPP on this playlist in ShowMesh."
 	instruction, present := m["operatorInstruction"]
 	if !present {
 		t.Fatalf("operatorInstruction absent for a mismatched (stale-import) reconciliation; body: %v", m)

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -332,7 +333,7 @@ func TestPlaylistReadinessObservationHashMismatchIsFailureWhenObservationExists(
 	putDefinitionWithEntries(t, st, "inst-1", hash, "", "")
 
 	obs := baseObservation("inst-1")
-	obs.PlaylistName, obs.PlaylistHash, obs.Section, obs.Position = "Main", hash64("different"), "mainPlaylist", 0
+	obs.PlaylistName, obs.PlaylistHash, obs.Section, obs.Position = "def", hash64("different"), "mainPlaylist", 0
 	obs.EntryKey = entryKeyFor(t, p, "entry-1")
 	putObservation(t, st, obs)
 
@@ -1126,6 +1127,51 @@ func TestPlaylistReadinessNodeRenderFailedOrStoppedFails(t *testing.T) {
 			if !strings.Contains(report.Reason, "wall-1 as "+state) {
 				t.Fatalf("Reason = %q, want it to name the surface and state", report.Reason)
 			}
+		})
+	}
+}
+
+func TestPlaylistReadinessObservationAgainstTheBoundCopy(t *testing.T) {
+	// putDefinitionWithEntries names the copy "def" and receives it at 1000.
+	for _, tc := range []struct {
+		name       string
+		played     string
+		receivedAt int64
+		ready      bool
+		warning    string
+	}{
+		{"another playlist", "Resting", 2000, true, "FPP last played Resting, not def. This playlist is checked again when FPP plays it."},
+		{"same name before the bound copy", "def", 999, true, notPlayedSinceUpdateReason},
+		{"same name with the bound copy", "def", 1000, false, ""},
+		{"same name after the bound copy", "def", 2000, false, ""},
+		{"no name", "", 999, true, notPlayedSinceUpdateReason},
+		{"no name after the bound copy", "", 2000, false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := openTestStore(t)
+			putShow(t, st, "show-1", "Show One")
+			hash := hash64("h1")
+			p := singleEntryPlaylist(t, st, "show-1", "inst-1", "def", hash, "cue-1", "mainPlaylist", 0, "", "")
+			putDefinitionWithEntries(t, st, "inst-1", hash, "", "")
+			obs := baseObservation("inst-1")
+			obs.PlaylistName, obs.PlaylistHash = tc.played, hash64("different")
+			obs.ReceivedAt = time.Unix(tc.receivedAt, 0).UTC()
+			putObservation(t, st, obs)
+
+			report := mustReadiness(t, st, p)
+			if report.Ready != tc.ready {
+				t.Fatalf("Ready = %v, want %v (%q: %s)", report.Ready, tc.ready, report.FailingCondition, report.Reason)
+			}
+			if !tc.ready {
+				if report.FailingCondition != ReadinessObservationHashMismatch || report.Reason != playlistChangedReason {
+					t.Fatalf("got %q: %q, want the changed-playlist failure", report.FailingCondition, report.Reason)
+				}
+				return
+			}
+			if !slices.Contains(report.Warnings, tc.warning) {
+				t.Fatalf("Warnings = %q, want %q", report.Warnings, tc.warning)
+			}
+			assertOneMessage(t, tc.warning)
 		})
 	}
 }

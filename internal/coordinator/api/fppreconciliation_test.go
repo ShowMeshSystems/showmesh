@@ -395,7 +395,7 @@ func TestGetFPPPlaylistEntryReconciliationRendersOperatorInstructionForMismatch(
 	if outcome, _ := body["outcome"].(string); outcome != "stale-import" {
 		t.Fatalf("outcome = %q, want %q; body: %v", outcome, "stale-import", body)
 	}
-	const wantInstruction = "Restart FPP, or re-import the playlist so the coordinator's binding and FPP agree."
+	const wantInstruction = "Press Update from FPP on this playlist in ShowMesh."
 	instruction, present := body["operatorInstruction"]
 	if !present {
 		t.Fatalf("operatorInstruction absent for a mismatched (stale-import) outcome; body: %v", body)
