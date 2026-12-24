@@ -1,8 +1,12 @@
 package audio
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -354,6 +358,55 @@ func TestLTCClaimStateClearsOnStartFailure(t *testing.T) {
 
 	if snap := snapshotFor(t, m, "show"); snap.LTCClaimState != LTCClaimNone {
 		t.Fatalf("LTCClaimState after a StartLTC failure = %q, want %q", snap.LTCClaimState, LTCClaimNone)
+	}
+}
+
+// A node with no LTC output stays quiet on every start and realignment;
+// any other StartLTC failure still warns once.
+func TestLTCStartFailureWarnsOnlyWhenAnOutputIsConfigured(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		err          error
+		wantWarnings int
+	}{
+		{"no LTC output", fmt.Errorf("engine: %w", ErrNoLTCOutput), 0},
+		{"other failure", errors.New("simulated LTC generator failure"), 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newClock(time.Now())
+			m := newTestManager(t, c)
+			configureLTC(m, pkgaudio.LTCFrameRate30, "00:00:00:00")
+			var logBuf bytes.Buffer
+			m.logger = slog.New(slog.NewTextHandler(&logBuf, nil))
+			ctx := context.Background()
+
+			check := func(op string) {
+				t.Helper()
+				if got := strings.Count(logBuf.String(), "level=WARN"); got != tc.wantWarnings {
+					t.Fatalf("%s: warnings = %d, want %d; log:\n%s", op, got, tc.wantWarnings, logBuf.String())
+				}
+				snap := snapshotFor(t, m, "show")
+				if snap.LTCClaimState != LTCClaimNone {
+					t.Fatalf("%s: LTCClaimState = %q, want %q", op, snap.LTCClaimState, LTCClaimNone)
+				}
+				s, _ := m.get("show")
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				if s.state != pkgaudio.StatePlaying {
+					t.Fatalf("%s: session state = %q, want playing", op, s.state)
+				}
+				logBuf.Reset()
+			}
+
+			fakeOf(t, m).InjectLTCFailure(tc.err)
+			ref := writeTestAsset(t, m.assetDir, "show.wav", "asset-show", []byte("show"))
+			startPlaying(t, m, ctx, "show", ref, pkgaudio.SourceRoleShow, pkgaudio.MixPolicyMix)
+			check("start")
+
+			fakeOf(t, m).InjectLTCFailure(tc.err)
+			m.Seek(ctx, "show", "seek", 3, time.Second)
+			check("seek")
+		})
 	}
 }
 
