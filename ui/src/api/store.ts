@@ -675,11 +675,14 @@ export class ApiStore {
     }
   }
 
-  /** `PUT /api/v1/config/integration.broker/{id}`. A field left out keeps the stored value; a null password clears it. */
-  async putIntegrationBroker(id: string, request: SchemaIntegrationBrokerPutRequest): Promise<SchemaIntegrationBrokerResponse> {
+  /**
+   * `PUT /api/v1/config/integration.broker/{id}`. A field left out keeps the stored value; a null password clears it.
+   * A revision is sent as If-Match; 'none' sends If-None-Match to add a broker.
+   */
+  async putIntegrationBroker(id: string, request: SchemaIntegrationBrokerPutRequest, ifMatchRevision: number | 'none'): Promise<SchemaIntegrationBrokerResponse> {
     const controller = this.beginSideCall()
     try {
-      return await this.client.putJson<SchemaIntegrationBrokerResponse>(`/config/integration.broker/${encodeURIComponent(id)}`, request, controller.signal)
+      return await this.client.putJson<SchemaIntegrationBrokerResponse>(`/config/integration.broker/${encodeURIComponent(id)}`, request, controller.signal, ifMatchRevision)
     } finally {
       this.endSideCall(controller)
     }

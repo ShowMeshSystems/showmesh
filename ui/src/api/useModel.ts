@@ -1309,8 +1309,8 @@ export function listIntegrationBrokers(): Promise<IntegrationBrokersListResponse
   return store.listIntegrationBrokers()
 }
 
-export function putIntegrationBroker(id: string, request: IntegrationBrokerPutRequest): Promise<IntegrationBrokerResponse> {
-  return store.putIntegrationBroker(id, request)
+export function putIntegrationBroker(id: string, request: IntegrationBrokerPutRequest, ifMatchRevision: number | 'none'): Promise<IntegrationBrokerResponse> {
+  return store.putIntegrationBroker(id, request, ifMatchRevision)
 }
 
 export function deleteIntegrationBroker(id: string): Promise<void> {
