@@ -227,25 +227,40 @@ func checkCapabilities(caps Capabilities, st State) pkgaudio.OutcomeResult {
 	return pkgaudio.OutcomeResult{Outcome: pkgaudio.OutcomeStarted}
 }
 
-// Apply implements [PlayoutOutput]. It never provisions anything.
+// Apply implements [PlayoutOutput]. It never provisions anything. A stale
+// or replayed request is answered from its revision alone, and st is
+// neither validated nor stored.
 func (f *FakeDestination) Apply(ctx context.Context, invocation pkgaudio.InvocationID, revision pkgaudio.Revision, st State) (pkgaudio.RevisionDecision, Observation, error) {
-	decision := f.revState.Apply(invocation, revision)
-
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.record("apply")
 
+	// revState changes only under f.mu, so this answer holds until the store.
+	_, seen := f.revState.Decisions()[invocation]
+	current := f.revState.Current()
+	fresh := invocation != "" && !seen && revision > current
+
+	if fresh {
+		refused := pkgaudio.RevisionDecision{Requested: revision, Revision: current}
+		if err := st.Validate(); err != nil {
+			refused.Result = &pkgaudio.OutcomeResult{Outcome: pkgaudio.OutcomeRefused, Reason: err.Error()}
+			return refused, Observation{}, err
+		}
+		if result := checkCapabilities(f.caps, st); result.Outcome == pkgaudio.OutcomeRefused {
+			refused.Result = &result
+			return refused, Observation{State: f.lastApplied, ObservedAt: f.now(), Result: result}, nil
+		}
+	}
+
+	decision := f.revState.Apply(invocation, revision)
 	if !decision.Accepted {
 		return decision, Observation{State: f.lastApplied, ObservedAt: f.now(), Result: *decision.Result}, nil
 	}
-
-	if err := st.Validate(); err != nil {
-		return decision, Observation{}, err
+	if fresh {
+		f.lastApplied = st
 	}
-
-	result := checkCapabilities(f.caps, st)
-	f.lastApplied = st
-	return decision, Observation{State: st, ObservedAt: f.now(), Result: result}, nil
+	// Only a started state is ever accepted, so a replay's result is the same.
+	return decision, Observation{State: f.lastApplied, ObservedAt: f.now(), Result: pkgaudio.OutcomeResult{Outcome: pkgaudio.OutcomeStarted}}, nil
 }
 
 // Observe implements [PlayoutOutput]. When [Capabilities.PositionReporting]
