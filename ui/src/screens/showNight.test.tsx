@@ -2453,13 +2453,15 @@ describe('Show Night', () => {
   })
 
   it('creates the definition when the id is free on the server', async () => {
-    const put = vi.fn((..._args: unknown[]) => Promise.resolve(fullDefinitionResponse('Friday night')))
-    stubs.putNightSessionConfig = put
+    const sent: unknown[] = []
+    stubs.putNightSessionConfig = (...args: unknown[]) => {
+      sent.push(args[0])
+      return Promise.resolve(fullDefinitionResponse('Friday night'))
+    }
     stubs.getNightSessionConfig = notFound
     await fillNewDefinition()
     fireEvent.click(screen.getByRole('button', { name: 'Create definition' }))
-    await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
-    expect(put.mock.calls[0]![0]).toBe('friday-night')
+    await waitFor(() => expect(sent).toEqual(['friday-night']))
   })
 
   it('writes nothing when the id cannot be checked', async () => {
