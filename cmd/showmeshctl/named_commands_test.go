@@ -18,7 +18,9 @@ import (
 
 // Exact prose that reads like a command. An entry matching no source fails the test.
 var namedCommandExemptions = []string{
+	// Says which word "showmeshctl node" reserves; "uses" is a verb.
 	"showmeshctl node uses it as a command name",
+	// Says the CLI as a whole cannot reach a path; "at" is a preposition.
 	"showmeshctl at any scope",
 }
 
@@ -126,18 +128,34 @@ func parseCommand(rest string) (path, flags []string) {
 	return path, flags
 }
 
-func commandHelp(path []string) (string, bool) {
+func runHelp(path []string) (string, bool) {
 	var out bytes.Buffer
 	code := run(append(slices.Clone(path), "--help"), &out, &out, time.Now)
-	if code != exitOK {
-		return out.String(), false
+	return out.String(), code == exitOK
+}
+
+// Some groups exit non-zero on --help and print their own usage (mqtt-broker)
+// or the parent's usage listing their subcommands (preview layout).
+func isGroupUsage(path []string, help string) bool {
+	if strings.HasPrefix(help, "usage: showmeshctl "+strings.Join(path, " ")+" <") {
+		return true
 	}
+	parent, last := strings.Join(path[:len(path)-1], " "), path[len(path)-1]
+	listed := regexp.MustCompile(`(?m)^  ` + regexp.QuoteMeta(last) + ` [a-z]`)
+	return parent != "" && strings.HasPrefix(help, "usage: showmeshctl "+parent+" <") && listed.MatchString(help)
+}
+
+func commandHelp(path []string) (string, bool) {
+	help, ok := runHelp(path)
 	if len(path) == 0 {
-		return out.String(), true
+		return help, ok
 	}
-	// Some commands ignore extra words, so the help must name this exact path.
-	name := regexp.MustCompile(regexp.QuoteMeta("showmeshctl "+strings.Join(path, " ")) + `([^a-z0-9-]|$)`)
-	return out.String(), name.MatchString(out.String())
+	if !ok {
+		return help, isGroupUsage(path, help)
+	}
+	// A command that also accepts a made-up last word is ignoring that word.
+	_, lenient := runHelp(append(slices.Clone(path[:len(path)-1]), "no-such-command"))
+	return help, !lenient
 }
 
 func checkNamedCommands(texts []sourceText, exemptions []string) []string {
@@ -213,6 +231,27 @@ func TestNamedCommandsExist(t *testing.T) {
 	}
 	for _, p := range checkNamedCommands(texts, namedCommandExemptions) {
 		t.Error(p)
+	}
+}
+
+func TestCommandHelp(t *testing.T) {
+	t.Setenv("SHOWMESH_SERVER", "http://127.0.0.1:1")
+
+	for command, want := range map[string]bool{
+		"sitepower get": true, "sitepower set": true, "sitepower revisions": true,
+		"sitepower on": true, "sitepower off": true,
+		"seqtest get": true, "seqtest set": true, "seqtest sequences": true,
+		"show mode get": true, "mqtt-broker": true, "mqtt-broker get": true,
+		"emergency-stop config set": true, "node enrollments cancel": true,
+		"preview camera": true, "preview gateway": true, "preview layout": true, "preview ndi": true,
+		"preview layout move": true, "preview layout hide": true, "preview layout show": true,
+		"preview bogus": false, "preview layout bogus": false, "preview snapshot bogus": false,
+		"version bogus": false, "config set show": false, "node enroll bogus": false,
+		"mqtt-broker bogus": false, "show mode bogus": false, "bogus": false,
+	} {
+		if _, got := commandHelp(strings.Fields(command)); got != want {
+			t.Errorf("commandHelp(%q) = %v, want %v", command, got, want)
+		}
 	}
 }
 
