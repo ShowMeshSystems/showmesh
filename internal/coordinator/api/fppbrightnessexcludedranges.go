@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -67,7 +68,7 @@ func writeFPPBrightnessExcludedRanges(ctx context.Context, baseURL string, range
 // readBackFPPBrightnessExcludedRanges polls the plugin's brightness route
 // until it reports the same channels as want or the ceiling write's
 // budget runs out. Nil means the new list was not seen; notFound means the
-// last read answered 404.
+// last read answered 404 or 410.
 func readBackFPPBrightnessExcludedRanges(ctx context.Context, baseURL string, want []v1.FPPChannelRange) (got *[]v1.FPPChannelRange, notFound bool) {
 	deadline := time.Now().Add(fppBrightnessReadBackBudget)
 	readCtx, cancel := context.WithDeadline(ctx, deadline)
@@ -81,7 +82,7 @@ func readBackFPPBrightnessExcludedRanges(ctx context.Context, baseURL string, wa
 		}
 		// A read cut off by the budget says nothing, so it keeps the last answer.
 		if status != 0 {
-			notFound = status == http.StatusNotFound
+			notFound = status == http.StatusNotFound || status == http.StatusGone
 		}
 		if !time.Now().Add(250 * time.Millisecond).Before(deadline) {
 			return nil, notFound
@@ -289,7 +290,7 @@ func (h *handlers) handleFPPBrightnessExcludedRanges(w http.ResponseWriter, r *h
 // Only the plugin reporting the same channels back confirms anything.
 func fppBrightnessExcludedRangesOutcome(want []v1.FPPChannelRange, written fppcommand.ExcludedRangesOutcome, readBack *[]v1.FPPChannelRange, writeErr error) (outcome, outcomeState, outcomeReason string) {
 	switch {
-	case writeErr != nil && written.StatusCode == http.StatusNotFound:
+	case errors.Is(writeErr, fppcommand.ErrPluginRouteMissing):
 		return outcomeWordFailed, string(observation.StateUnsupported),
 			fppplugin.Missing("This FPP cannot exclude channels", "it")
 	case writeErr != nil && written.Refusal != "":

@@ -6,13 +6,16 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	v1 "github.com/showmeshsystems/showmesh/internal/coordinator/api/v1"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/config"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/displayceiling"
+	"github.com/showmeshsystems/showmesh/internal/coordinator/fppcommand"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/identity"
+	"github.com/showmeshsystems/showmesh/pkg/observation"
 )
 
 // Each plugin call is driven against a player answering 404, answering 500
@@ -31,12 +34,14 @@ func pluginPlayer(t *testing.T, status int) string {
 	return srv.URL
 }
 
-// assertThreePluginTexts requires three different texts, with only the 404
-// one naming the plugin as not loaded.
+// assertThreePluginTexts requires three different texts, with only the 404 and
+// 410 ones naming the plugin as not loaded.
 func assertThreePluginTexts(t *testing.T, got map[int]string) {
 	t.Helper()
-	if !strings.Contains(got[404], "ShowMesh plugin on ") || !strings.Contains(got[404], pluginMissingText) {
-		t.Errorf("404 text = %q, want the plugin not loaded sentence", got[404])
+	for _, status := range []int{404, 410} {
+		if !strings.Contains(got[status], "ShowMesh plugin on ") || !strings.Contains(got[status], pluginMissingText) {
+			t.Errorf("status %d text = %q, want the plugin not loaded sentence", status, got[status])
+		}
 	}
 	for _, status := range []int{500, 0} {
 		if got[status] == "" || strings.Contains(got[status], "is not loaded") {
@@ -50,7 +55,7 @@ func assertThreePluginTexts(t *testing.T, got map[int]string) {
 
 func TestPluginRouteTextsForTransitionGain(t *testing.T) {
 	got := map[int]string{}
-	for _, status := range []int{404, 500, 0} {
+	for _, status := range []int{404, 410, 500, 0} {
 		api, _, token := transitionGainAPI(t, pluginPlayer(t, status))
 		_, body := doRawRequest(t, api.Handler, transitionGainRequest(t, `{"targetPercent":75,"fadeSeconds":30}`, token))
 		got[status] = decodeTransitionGain(t, body)[0].Reason
@@ -60,7 +65,7 @@ func TestPluginRouteTextsForTransitionGain(t *testing.T) {
 
 func TestPluginRouteTextsForDefinitionRepublish(t *testing.T) {
 	got := map[int]string{}
-	for _, status := range []int{404, 500, 0} {
+	for _, status := range []int{404, 410, 500, 0} {
 		api, _, token := definitionRepublishAPI(t, pluginPlayer(t, status))
 		resp, body := doRawRequest(t, api.Handler, definitionRepublishRequest(t, "bench-fpp", "", token))
 		if resp.StatusCode != http.StatusBadGateway {
@@ -78,7 +83,7 @@ func TestPluginRouteTextsForDefinitionRepublish(t *testing.T) {
 
 func TestPluginRouteTextsForExcludedRanges(t *testing.T) {
 	got := map[int]string{}
-	for _, status := range []int{404, 500, 0} {
+	for _, status := range []int{404, 410, 500, 0} {
 		api, _, token := ceilingAPI(t, pluginPlayer(t, status))
 		_, body := doRawRequest(t, api.Handler, excludedRangesRequest(t, "bench-fpp", `{"ranges":[]}`, token))
 		var problem struct{ Detail string }
@@ -111,7 +116,7 @@ func TestExcludedRangesReadBack404SaysThePluginIsNotThere(t *testing.T) {
 // A start against a player answering 404 still refuses the gate, as before.
 func TestPluginRouteTextsForWeatherDelayStart(t *testing.T) {
 	outcomes, reasons := map[int]string{}, map[int]string{}
-	for _, status := range []int{404, 500, 0} {
+	for _, status := range []int{404, 410, 500, 0} {
 		now := time.Now()
 		svc, st, _ := newTestIdentityServiceWithStore(t, fixedClock(now))
 		admin := mustCreatePrincipal(t, svc, "admin-1", identity.RoleAdmin)
@@ -142,7 +147,7 @@ func TestPluginRouteTextsForWeatherDelayStart(t *testing.T) {
 			}
 		}
 	}
-	if outcomes[404] != "refused" || outcomes[500] != "failed" || outcomes[0] != "failed" {
+	if outcomes[404] != "refused" || outcomes[410] != "failed" || outcomes[500] != "failed" || outcomes[0] != "failed" {
 		t.Errorf("gate outcomes = %v, want 404 refused and the others failed", outcomes)
 	}
 	assertThreePluginTexts(t, reasons)
@@ -150,7 +155,7 @@ func TestPluginRouteTextsForWeatherDelayStart(t *testing.T) {
 
 func TestPluginRouteTextsForNightLightsFade(t *testing.T) {
 	got := map[int]string{}
-	for _, status := range []int{404, 500, 0} {
+	for _, status := range []int{404, 410, 500, 0} {
 		rig := newNightGainRig(t, nil)
 		rig.h.nightGainWriter = nil
 		rig.h.deps.FPP.(*fakeFPPLister).views = []FPPInstanceView{{InstanceID: "bench-fpp", Endpoint: pluginPlayer(t, status)}}
@@ -178,5 +183,53 @@ func TestPluginRouteTextInTheBrightnessDocument(t *testing.T) {
 	_, body := doRawRequest(t, api.Handler, brightnessRequest(t, http.MethodGet, "/api/v1/fpp/brightness", "", mustIssueToken(t, setup.svc, operator.ID)))
 	if !strings.Contains(string(body), "FPP bench-fpp cannot follow display brightness because the ShowMesh plugin on it is not loaded") {
 		t.Fatalf("body = %s, want the plugin not loaded sentence", body)
+	}
+}
+
+func TestPasswordRefusalIsItsOwnText(t *testing.T) {
+	for _, status := range []int{401, 403} {
+		api, _, token := transitionGainAPI(t, pluginPlayer(t, status))
+		_, body := doRawRequest(t, api.Handler, transitionGainRequest(t, `{"targetPercent":75,"fadeSeconds":30}`, token))
+		if got := decodeTransitionGain(t, body)[0].Reason; !strings.Contains(got, "check the password settings") {
+			t.Errorf("status %d reason = %q, want the password action", status, got)
+		}
+	}
+}
+
+func TestNightGainFailureNoteIsOneSentenceThenOneAction(t *testing.T) {
+	got := nightGainFailureNote("The lights on a, b, c, d could not be faded to 0%", []string{"a"}, []string{"b"}, []string{"c"}, []string{"d"})
+	want := "The lights on a, b, c, d could not be faded to 0%: the ShowMesh plugin on a is not loaded or is too old; " +
+		"b did not answer; c refused the request; d answered with an error. " +
+		"Install or reinstall the ShowMesh plugin where it is not loaded, and check FPP on the others."
+	if got != want {
+		t.Errorf("note = %q, want %q", got, want)
+	}
+}
+
+// A 410 words the gate differently and changes nothing: the enforcement loop
+// still tries to close.
+func TestWeatherDelayEnforceStillClosesAGateAnswering410(t *testing.T) {
+	var posts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == fppcommand.WeatherGatePath {
+			if r.Method == http.MethodPost {
+				posts.Add(1)
+			}
+			w.WriteHeader(http.StatusGone)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	h := newEnforceHarness(t, []FPPInstanceView{{InstanceID: "player-01", Endpoint: srv.URL}})
+	h.setState(true, 5)
+	h.obs.set([]observation.Observation{statusObservation("player-01", fppStatusValueIdle, h.now)})
+
+	h.enforcer().tick(context.Background(), h.now)
+
+	if posts.Load() != 1 {
+		t.Fatalf("gate close attempts = %d, want 1", posts.Load())
+	}
+	dark, reason := h.handlers().weatherDelayFPPMemberDark(context.Background(), h.now, "player-01")
+	if dark || !strings.Contains(reason, pluginMissingText) {
+		t.Fatalf("dark = %v reason = %q, want not dark and the plugin sentence", dark, reason)
 	}
 }

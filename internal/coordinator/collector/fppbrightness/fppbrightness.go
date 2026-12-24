@@ -112,7 +112,7 @@ type Options struct {
 }
 
 // Reading is one poll's outcome for the display ceiling reconciler. Err is
-// set when the poll failed; NotFound when the host answered 404.
+// set when the poll failed; NotFound when the host answered 404 or 410.
 type Reading struct {
 	InstanceID string
 	ReceivedAt time.Time
@@ -258,7 +258,7 @@ func (c *Collector) Poll(ctx context.Context) ([]observation.Observation, bool) 
 	reading := Reading{InstanceID: c.instanceID, ReceivedAt: c.now()}
 	if err != nil {
 		var statusErr *httpStatusError
-		if errors.As(err, &statusErr) && statusErr.StatusCode == http.StatusNotFound {
+		if errors.As(err, &statusErr) && (statusErr.StatusCode == http.StatusNotFound || statusErr.StatusCode == http.StatusGone) {
 			reading.NotFound = true
 			c.report(reading)
 			return c.absentAll(observation.StateUnsupported, absentOn404Reason, now), true
@@ -411,8 +411,8 @@ func (c *Collector) absence(sig observation.SignalID, state observation.State, r
 	return o
 }
 
-// httpStatusError carries a non-2xx status so Poll can tell a 404, which
-// means the plugin is not installed, from every other failure.
+// httpStatusError carries a non-2xx status so Poll can tell a 404 or 410,
+// which mean the plugin is not there, from every other failure.
 type httpStatusError struct{ StatusCode int }
 
 func (e *httpStatusError) Error() string {

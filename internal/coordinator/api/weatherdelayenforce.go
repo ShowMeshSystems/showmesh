@@ -220,7 +220,9 @@ func (e *WeatherDelayEnforcer) tickInstance(ctx context.Context, now time.Time, 
 	} else if unsupported {
 		h.deps.WeatherDelayGateCache.setGate(ep.ID, weatherDelayGateStatus{supported: false, observedAt: now, freshFor: freshFor})
 	} else {
-		h.deps.WeatherDelayGateCache.setGate(ep.ID, weatherDelayGateStatus{supported: true, unreadable: true, observedAt: now, freshFor: freshFor})
+		h.deps.WeatherDelayGateCache.setGate(ep.ID, weatherDelayGateStatus{supported: true, unreadable: true, observedAt: now, freshFor: freshFor,
+			pluginMissing: errors.Is(gateErr, fppcommand.ErrPluginRouteMissing),
+		})
 	}
 
 	if rec.Active && !unsupported {
@@ -382,6 +384,9 @@ func (h *handlers) weatherDelayFPPMemberDark(ctx context.Context, now time.Time,
 	}
 	if !gate.supported {
 		return false, fppplugin.Missing(fmt.Sprintf("Player %s cannot be held dark", instanceID), "it")
+	}
+	if gate.unreadable && gate.pluginMissing {
+		return false, fppplugin.Missing(fmt.Sprintf("Player %s's gate could not be read", instanceID), "it")
 	}
 	if gate.unreadable {
 		return false, fmt.Sprintf("Player %s's gate could not be read.", instanceID)
@@ -597,7 +602,10 @@ func (h *handlers) weatherDelaySetOneGate(ctx context.Context, now time.Time, ep
 		}
 		h.logWarn("weather delay: gate write failed", "instance", ep.ID, "error", err)
 		failedReason := weatherGateFailedReason
-		if outcome.StatusCode == 0 {
+		switch {
+		case errors.Is(err, fppcommand.ErrPluginRouteMissing):
+			failedReason = fppplugin.Missing("This FPP did not accept the weather gate", "it")
+		case outcome.StatusCode == 0:
 			failedReason = weatherGateNoAnswerReason
 		}
 		return v1.WeatherDelayTargetOutcome{InstanceID: ep.ID, TargetKind: v1.WeatherDelayTargetKindGate, Outcome: "failed", OutcomeReason: failedReason, DispatchedAt: &dispatchedAt}

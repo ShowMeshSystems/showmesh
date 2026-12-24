@@ -733,9 +733,11 @@ why the loop exists rather than a one-time close on start: persistence on
 the FPP host is not guaranteed, and the loop is what makes that gap survive
 a corrupted or missing record without an operator noticing a lit player.
 
-An FPP host whose plugin predates this section answers `404` to both routes.
-The coordinator reports that instance as unable to be held dark by ShowMesh;
-it is never counted as either open or closed.
+An FPP host whose plugin predates this section, or is not loaded, answers `404`
+to both routes. The coordinator reports that instance as unable to be held dark
+by ShowMesh; it is never counted as either open or closed. A `410`, from a
+plugin unloaded while fppd runs, is worded the same way, but the coordinator
+treats it as a failed read and keeps trying to close.
 
 Related: [ADR-053](../decisions/ADR-053-weather-delay.md).
 
@@ -778,7 +780,8 @@ Coordinator behavior:
 - A `200` fills `fpp.brightness.ceiling`, `fpp.brightness.transition_gain` and
   `fpp.brightness.effective_output` with the integers (unit percent) and
   `fpp.brightness.fade_active` with the boolean.
-- A `404` means the plugin predates this route or is not loaded. Each of the
+- A `404` means the plugin predates this route or is not loaded, and a `410`
+  means FPP withdrew the route when the plugin was unloaded. Each of the
   four signals then reads unsupported, with the reason "This player does not
   report brightness because the ShowMesh plugin on it is not loaded or is too
   old. Install or reinstall it in FPP's Plugin Manager."
@@ -824,8 +827,8 @@ The coordinator writes it from `PUT /api/v1/fpp/{instanceId}/brightness/excluded
 refusing a range that starts below channel 1, has no channels, ends past
 channel 8388608 or overlaps another. It then reads section 2.6's route for up
 to three seconds and reports confirmed only when the plugin holds the same
-channels. A `404` from the write is reported as a plugin too old to exclude
-channels.
+channels. A `404` or `410` from the write is reported as a plugin that is not loaded or
+is too old.
 
 
 ### 2.8 One ceiling for every FPP

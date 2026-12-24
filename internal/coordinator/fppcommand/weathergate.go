@@ -101,6 +101,10 @@ func (c *Client) doWeatherGate(ctx context.Context, method string, body io.Reade
 	if resp.StatusCode == http.StatusNotFound {
 		return outcome, ErrWeatherGateUnsupported
 	}
+	// 410 is deliberately not unsupported: the enforcement loop keeps trying to close.
+	if resp.StatusCode == http.StatusGone {
+		return outcome, fmt.Errorf("fppcommand: dispatching weather gate %s: %w", method, ErrPluginRouteMissing)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return outcome, fmt.Errorf("fppcommand: dispatching weather gate %s: %w", method, &httpStatusError{StatusCode: resp.StatusCode})
 	}

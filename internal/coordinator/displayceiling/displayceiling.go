@@ -55,7 +55,7 @@ type Store interface {
 const DefaultPollInterval = 5 * time.Second
 
 // Reading is one brightness poll of one FPP (contract section 2.6). Err is set
-// when the poll failed and NotFound when the host answered 404. The ceiling
+// when the poll failed and NotFound when the host answered 404 or 410. The ceiling
 // fields are absent from a plugin older than section 2.8.
 type Reading struct {
 	InstanceID string

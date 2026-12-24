@@ -73,8 +73,10 @@ func (c *WeatherDelayGateCache) notifyError() string {
 // state. Supported is false when the plugin has no weather gate route
 // (404): a caller must report this instance rather than treat it as dark.
 type weatherDelayGateStatus struct {
-	closed                 bool
-	supported              bool
+	closed    bool
+	supported bool
+	// pluginMissing only words an unreadable gate; no decision reads it.
+	pluginMissing          bool
 	unreadable             bool
 	effectiveOutputPercent int
 	observedAt             time.Time

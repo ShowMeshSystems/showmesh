@@ -219,7 +219,7 @@ The transfer itself had already succeeded. A 131,586,970 byte sequence was recei
 
 **Consequence for this listener.** The path is answered with the success shape the client expects and nothing is done: a ShowMesh render node has no `fppd`, and an uploaded sequence needs no restart to be usable. Restarting anything in response to this call would interrupt a render for a client-side bookkeeping step. What the response body has to contain for the client to accept it is a source-reading question that this observation does not answer; it establishes only that a 404 is read as failure.
 
-**2026-12-24.** The listener now also accepts `POST` on this path, in both forms, and answers it like `GET`. This is ahead of need: FPP 11 is expected to require `POST` for its restart route, and no xLights has been seen sending it to this listener.
+**2026-12-24.** The listener now also accepts `POST` on this path, in both forms, and answers it like `GET`. This is ahead of need. Read in upstream source, not exercised: FPP's `docs/DEPRECATED.md` says FPP 11 will answer `GET` with `405` on state-changing routes, and FPP 10.3 already accepts both methods. xLights master sends `POST /api/system/fppd/restart?quick=1` only to targets reporting 10.3 or later, and ShowMesh nodes advertise 9.5.0, so they still receive `GET`.
 
 ### 9.8 What this research could not determine
 

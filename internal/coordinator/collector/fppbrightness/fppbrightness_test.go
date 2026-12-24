@@ -81,28 +81,30 @@ func TestPollReportsEveryBrightnessSignal(t *testing.T) {
 // TestA404RecordsEverySignalAbsentWithThePluginReason is the case an
 // operator meets most: the host is up and the plugin is not installed.
 func TestA404RecordsEverySignalAbsentWithThePluginReason(t *testing.T) {
-	c := newCollector(t, func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusNotFound)
-	})
+	for _, status := range []int{http.StatusNotFound, http.StatusGone} {
+		c := newCollector(t, func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(status)
+		})
 
-	obs, complete := c.Poll(context.Background())
-	if !complete {
-		t.Fatal("complete = false, want true: a 404 is a real answer for this cycle")
-	}
-	got := bySignal(obs)
-	if len(got) != len(AllSignals) {
-		t.Fatalf("got %d signals, want %d", len(got), len(AllSignals))
-	}
-	for _, sig := range AllSignals {
-		o := got[sig]
-		if o.Absence != observation.StateUnsupported {
-			t.Errorf("%s state = %q, want unsupported", sig, o.Absence)
+		obs, complete := c.Poll(context.Background())
+		if !complete {
+			t.Fatal("complete = false, want true: a 404 is a real answer for this cycle")
 		}
-		if o.Reason != absentOn404Reason {
-			t.Errorf("%s reason = %q, want %q", sig, o.Reason, absentOn404Reason)
+		got := bySignal(obs)
+		if len(got) != len(AllSignals) {
+			t.Fatalf("got %d signals, want %d", len(got), len(AllSignals))
 		}
-		if o.Value != nil {
-			t.Errorf("%s carried a value on a 404: %v", sig, o.Value)
+		for _, sig := range AllSignals {
+			o := got[sig]
+			if o.Absence != observation.StateUnsupported {
+				t.Errorf("%s state = %q, want unsupported", sig, o.Absence)
+			}
+			if o.Reason != absentOn404Reason {
+				t.Errorf("%s reason = %q, want %q", sig, o.Reason, absentOn404Reason)
+			}
+			if o.Value != nil {
+				t.Errorf("%s carried a value on a 404: %v", sig, o.Value)
+			}
 		}
 	}
 }

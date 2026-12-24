@@ -4,12 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 
 	"github.com/showmeshsystems/showmesh/internal/coordinator/config"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/fppcommand"
-	"github.com/showmeshsystems/showmesh/internal/coordinator/fppplugin"
 )
 
 // The write that makes a night lighting cue's fade actually happen, and
@@ -126,7 +126,7 @@ func (h *handlers) nightApplyLightingFade(ctx context.Context, cueName string, t
 	wg.Wait()
 
 	var res nightGainResult
-	var failedOn, noPlugin, noAnswer, refused []string
+	var failedOn, noPlugin, noAnswer, denied, errored []string
 	for i, ep := range endpoints {
 		if errs[i] != nil {
 			h.logWarn("night loop: lighting fade could not be written", "cue", cueName, "instanceId", ep.ID, "targetPercent", fade.TargetPercent, "error", errs[i])
@@ -136,8 +136,10 @@ func (h *handlers) nightApplyLightingFade(ctx context.Context, cueName string, t
 				noPlugin = append(noPlugin, ep.ID)
 			case outcomes[i].StatusCode == 0:
 				noAnswer = append(noAnswer, ep.ID)
+			case outcomes[i].StatusCode == http.StatusUnauthorized || outcomes[i].StatusCode == http.StatusForbidden:
+				denied = append(denied, ep.ID)
 			default:
-				refused = append(refused, ep.ID)
+				errored = append(errored, ep.ID)
 			}
 			continue
 		}
@@ -149,36 +151,40 @@ func (h *handlers) nightApplyLightingFade(ctx context.Context, cueName string, t
 	}
 	if len(failedOn) > 0 {
 		res.failed = true
-		var notes []string
-		for _, f := range []struct {
-			players []string
-			note    func(consequence, players string) string
-		}{
-			{noPlugin, fppplugin.Missing},
-			{noAnswer, func(consequence, players string) string {
-				return consequence + " because " + players + " did not answer. Check that each is on and reachable."
-			}},
-			{refused, func(consequence, players string) string {
-				return consequence + " because " + players + " answered with an error. Check the brightness there."
-			}},
-		} {
-			if len(f.players) == 0 {
-				continue
-			}
-			names := strings.Join(f.players, ", ")
-			consequence := fmt.Sprintf("The lights on %s could not be faded to %d%%", names, fade.TargetPercent)
-			if len(res.accepted) > 0 && len(notes) == 0 {
-				consequence = fmt.Sprintf("The lights on %s could not be faded to %d%% although %s took the fade",
-					names, fade.TargetPercent, strings.Join(res.accepted, ", "))
-			}
-			notes = append(notes, f.note(consequence, names))
+		consequence := fmt.Sprintf("The lights on %s could not be faded to %d%%", strings.Join(failedOn, ", "), fade.TargetPercent)
+		if len(res.accepted) > 0 {
+			consequence += fmt.Sprintf(" although %s took the fade", strings.Join(res.accepted, ", "))
 		}
-		res.note = strings.Join(notes, " ")
+		res.note = nightGainFailureNote(consequence, noPlugin, noAnswer, denied, errored)
 		return res
 	}
 	// Recorded on a repeat too, so a resumed transition shows it acted.
 	res.note = fmt.Sprintf("The lights are fading to %d%% over %d seconds.", fade.TargetPercent, fade.FadeSeconds)
 	return res
+}
+
+// nightGainFailureNote is one sentence naming each failed player's cause,
+// then one action.
+func nightGainFailureNote(consequence string, noPlugin, noAnswer, denied, errored []string) string {
+	var causes, actions []string
+	add := func(players []string, cause, action string) {
+		if len(players) > 0 {
+			causes = append(causes, fmt.Sprintf(cause, strings.Join(players, ", ")))
+			actions = append(actions, action)
+		}
+	}
+	add(noPlugin, "the ShowMesh plugin on %s is not loaded or is too old", "Install or reinstall it in FPP's Plugin Manager.")
+	add(noAnswer, "%s did not answer", "Check that FPP is on and reachable there.")
+	add(denied, "%s refused the request", "ShowMesh sends no password, so check the password settings there.")
+	add(errored, "%s answered with an error", "Check that FPP is running there.")
+	if len(causes) == 1 {
+		return consequence + " because " + causes[0] + ". " + actions[0]
+	}
+	action := "Check FPP on those players."
+	if len(noPlugin) > 0 {
+		action = "Install or reinstall the ShowMesh plugin where it is not loaded, and check FPP on the others."
+	}
+	return consequence + ": " + strings.Join(causes, "; ") + ". " + action
 }
 
 // nightCueReasonWith appends a gain note to a dispatch's own reason,

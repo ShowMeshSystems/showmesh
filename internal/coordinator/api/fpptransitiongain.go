@@ -178,8 +178,10 @@ func fppTransitionGainResult(instanceID, requestID string, outcome fppcommand.Tr
 		switch {
 		case errors.Is(err, fppcommand.ErrPluginRouteMissing):
 			res.Reason = fppplugin.Missing(notSet, "it")
+		case outcome.StatusCode == http.StatusUnauthorized || outcome.StatusCode == http.StatusForbidden:
+			res.Reason = notSet + " because it refused the request. ShowMesh sends no password, so check the password settings on that player."
 		case outcome.StatusCode != 0:
-			res.Reason = notSet + " because it answered with an error. Check its ShowMesh plugin."
+			res.Reason = notSet + " because it answered with an error. Check that FPP is running on it."
 		default:
 			res.Reason = notSet + " because it did not answer. Check that it is on and reachable."
 		}
