@@ -26,6 +26,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"log/slog"
 	"os"
@@ -234,7 +235,7 @@ func TestIssueTokenPrintsRawTokenExactlyOnceAndListTokensNeverRepeatsIt(t *testi
 }
 
 func TestIssueTokenFailsWhenItsOutputCannotBeWritten(t *testing.T) {
-	deps, _, _, logbuf, _ := newTestDeps(t)
+	deps, _, stderr, logbuf, _ := newTestDeps(t)
 	principal := setupPrincipal(t, deps, "fpp-scheduler", identity.KindMachine, identity.RoleScheduler, "")
 	deps.stdout = failingWriter{err: errors.New("broken pipe")}
 
@@ -243,6 +244,55 @@ func TestIssueTokenFailsWhenItsOutputCannotBeWritten(t *testing.T) {
 	}
 	if !strings.Contains(logbuf.String(), "failed to write coordinator subcommand output") {
 		t.Errorf("output failure was not logged: %q", logbuf.String())
+	}
+	withServiceAfter(t, deps, func(ctx context.Context, svc identity.Service) {
+		tokens, err := svc.ListTokens(ctx, principal.ID)
+		if err != nil || len(tokens) != 1 {
+			t.Fatalf("ListTokens = %v, %v; want the one issued token", tokens, err)
+		}
+		want := "A token was issued but could not be shown. Run revoke-token with -principal " + principal.ID +
+			" and -id " + tokens[0].ID + ", then issue another.\nbroken pipe\n"
+		if stderr.String() != want {
+			t.Errorf("stderr = %q, want %q", stderr.String(), want)
+		}
+	})
+}
+
+// failAfter accepts n writes, keeping what it was given, then fails.
+type failAfter struct {
+	n    int
+	seen strings.Builder
+}
+
+func (w *failAfter) Write(p []byte) (int, error) {
+	w.seen.Write(p)
+	if w.n == 0 {
+		return 0, errors.New("broken pipe")
+	}
+	w.n--
+	return len(p), nil
+}
+
+func TestIssueTokenNamesAnUnshownTokenWithoutItsValue(t *testing.T) {
+	for n := range 3 {
+		deps, _, stderr, _, _ := newTestDeps(t)
+		setupPrincipal(t, deps, "ctl", identity.KindMachine, identity.RoleOperator, "")
+		out := &failAfter{n: n}
+		deps.stdout = out
+
+		if code := runIssueTokenSubcommandWithDeps(deps, []string{"-principal=ctl"}); code != 1 {
+			t.Fatalf("write %d failing: exit = %d, want 1", n+1, code)
+		}
+		if !strings.HasPrefix(stderr.String(), "A token was issued but could not be shown.") {
+			t.Errorf("write %d failing: stderr = %q", n+1, stderr.String())
+		}
+		if n == 2 {
+			lines := strings.Fields(out.seen.String())
+			token := lines[len(lines)-1]
+			if !strings.HasPrefix(token, identity.TokenPrefix) || strings.Contains(stderr.String(), token) {
+				t.Errorf("stderr must not carry the token: %q", stderr.String())
+			}
+		}
 	}
 }
 
@@ -1209,6 +1259,9 @@ func TestResetPasswordRefusesTheReservedRecoveryPrincipal(t *testing.T) {
 	if !strings.Contains(stderr.String(), "built-in") {
 		t.Errorf("stderr = %q, want it to name the reserved/built-in principal", stderr.String())
 	}
+	if !strings.Contains(stderr.String(), "will not help") {
+		t.Errorf("stderr = %q, want it to say a retry cannot work", stderr.String())
+	}
 }
 
 // TestIssueTokenRefusesTheReservedRecoveryPrincipal proves the guard added
@@ -1303,15 +1356,15 @@ func assertFailure(t *testing.T, c commandCase, deps *cliDeps, stderr *bytes.Buf
 
 func TestEveryCommandReportsAnUnusableDataDirectory(t *testing.T) {
 	cases := []commandCase{
-		{"issue-token", runIssueTokenSubcommandWithDeps, []string{"-principal=a"}, "No token was issued because the data directory"},
-		{"list-tokens", runListTokensSubcommandWithDeps, []string{"-principal=a"}, "No tokens were listed because the data directory"},
-		{"revoke-token", runRevokeTokenSubcommandWithDeps, []string{"-principal=a", "-id=b"}, "No token was revoked because the data directory"},
-		{"bootstrap", runBootstrapSubcommandWithDeps, []string{"-name=a", "-code=b"}, "No administrator was created because the data directory"},
-		{"create-admin", runCreateAdminSubcommandWithDeps, []string{"-name=a"}, "No administrator was created because the data directory"},
-		{"create-principal", runCreatePrincipalSubcommandWithDeps, []string{"-name=a", "-role=viewer", "-kind=human"}, "No principal was created because the data directory"},
-		{"invalidate-all-sessions", runInvalidateAllSessionsSubcommandWithDeps, []string{"-yes"}, "Nobody was signed out because the data directory"},
-		{"reset-password", runResetPasswordSubcommandWithDeps, []string{"-name=a"}, "The password was not changed because the data directory"},
-		{"list-principals", runListPrincipalsSubcommandWithDeps, nil, "No principals were listed because the data directory"},
+		{"issue-token", runIssueTokenSubcommandWithDeps, []string{"-principal=a"}, "No token was issued because the coordinator's data"},
+		{"list-tokens", runListTokensSubcommandWithDeps, []string{"-principal=a"}, "No tokens were listed because the coordinator's data"},
+		{"revoke-token", runRevokeTokenSubcommandWithDeps, []string{"-principal=a", "-id=b"}, "No token was revoked because the coordinator's data"},
+		{"bootstrap", runBootstrapSubcommandWithDeps, []string{"-name=a", "-code=b"}, "No administrator was created because the coordinator's data"},
+		{"create-admin", runCreateAdminSubcommandWithDeps, []string{"-name=a"}, "No administrator was created because the coordinator's data"},
+		{"create-principal", runCreatePrincipalSubcommandWithDeps, []string{"-name=a", "-role=viewer", "-kind=human"}, "No principal was created because the coordinator's data"},
+		{"invalidate-all-sessions", runInvalidateAllSessionsSubcommandWithDeps, []string{"-yes"}, "Nobody was signed out because the coordinator's data"},
+		{"reset-password", runResetPasswordSubcommandWithDeps, []string{"-name=a"}, "The password was not changed because the coordinator's data"},
+		{"list-principals", runListPrincipalsSubcommandWithDeps, nil, "No principals were listed because the coordinator's data"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -1370,4 +1423,36 @@ func TestCommandsWithoutAnIDReportAFailedChange(t *testing.T) {
 		assertFailure(t, commandCase{run: runBootstrapSubcommandWithDeps, args: []string{"-name=a", "-code=wrong"},
 			sentence: "No administrator was created."}, withStdin(deps, "a-password"), stderr, "invalid credential")
 	})
+}
+
+func TestCommandReportsDataFromANewerVersion(t *testing.T) {
+	deps, _, stderr, _, _ := newTestDeps(t)
+	setupPrincipal(t, deps, "ctl", identity.KindMachine, identity.RoleOperator, "")
+	db, err := sql.Open("sqlite", filepath.Join(deps.dataDir, "showmesh.db"))
+	if err != nil {
+		t.Fatalf("open database: %v", err)
+	}
+	if _, err := db.Exec("PRAGMA user_version = 9999"); err != nil {
+		t.Fatalf("set user_version: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close database: %v", err)
+	}
+	assertFailure(t, commandCase{run: runListPrincipalsSubcommandWithDeps,
+		sentence: "No principals were listed because the data was written by a newer ShowMesh."},
+		deps, stderr, "schema version 9999")
+}
+
+func TestUnusableExpiryIsReported(t *testing.T) {
+	for _, expires := range []string{"0s", "-1h"} {
+		deps, _, stderr, _, _ := newTestDeps(t)
+		setupPrincipal(t, deps, "ctl", identity.KindMachine, identity.RoleOperator, "")
+		if exit := runIssueTokenSubcommandWithDeps(deps, []string{"-principal=ctl", "-expires=" + expires}); exit != 2 {
+			t.Errorf("%s: exit = %d, want 2", expires, exit)
+		}
+		if !strings.HasPrefix(stderr.String(), "No token was issued because -expires is not a usable time.") ||
+			!strings.Contains(stderr.String(), "duration must be positive") {
+			t.Errorf("%s: stderr = %q", expires, stderr.String())
+		}
+	}
 }

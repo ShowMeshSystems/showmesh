@@ -30,6 +30,9 @@ var bannedPattern = func() *regexp.Regexp {
 	return regexp.MustCompile(`(?i)\b(` + strings.Join(words, "|") + `)\b`)
 }()
 
+// The old message style, "issue-token: ...". main.go's healthcheck lines keep it.
+var commandPrefixPattern = regexp.MustCompile(`^[a-z-]+: `)
+
 // badCopy returns the offending fragment of each string literal in src.
 // Import paths are not text anyone reads, so they are skipped.
 func badCopy(t *testing.T, filename string, src any) []string {
@@ -52,7 +55,11 @@ func badCopy(t *testing.T, filename string, src any) []string {
 		if err != nil {
 			t.Fatalf("unquoting %s: %v", lit.Value, err)
 		}
-		for _, p := range []*regexp.Regexp{citationPattern, bannedPattern} {
+		patterns := []*regexp.Regexp{citationPattern, bannedPattern}
+		if filename == "subcommands.go" {
+			patterns = append(patterns, commandPrefixPattern)
+		}
+		for _, p := range patterns {
 			if m := p.FindString(value); m != "" {
 				found = append(found, fset.Position(lit.Pos()).String()+": "+strconv.Quote(m)+" in "+lit.Value)
 			}
@@ -89,5 +96,15 @@ func TestCopyGuardRejects(t *testing.T) {
 	}
 	if got := badCopy(t, "x.go", "package x\nvar s = \"principal revision\""); len(got) != 0 {
 		t.Errorf("exempt words were rejected: %v", got)
+	}
+}
+
+func TestCopyGuardRejectsACommandPrefixInSubcommandsOnly(t *testing.T) {
+	src := "package x\nvar s = \"issue-token: %v\""
+	if got := badCopy(t, "subcommands.go", src); len(got) == 0 {
+		t.Error("a command-name prefix passed the guard")
+	}
+	if got := badCopy(t, "main.go", src); len(got) != 0 {
+		t.Errorf("main.go was checked for prefixes: %v", got)
 	}
 }

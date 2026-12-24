@@ -167,8 +167,12 @@ func failCommand(deps *cliDeps, sentence string, err error) {
 func openForCommand(ctx context.Context, deps *cliDeps, notDone string) (*store.Store, identity.Service, bool) {
 	st, svc, err := openIdentityService(ctx, deps)
 	if err != nil {
-		failCommand(deps, notDone+" because the data directory could not be opened. "+
-			"Check that "+config.EnvDataDir+" names the coordinator's data directory and that you can write to it, then run the command again.", err)
+		sentence := notDone + " because the coordinator's data could not be opened. Fix the cause below, and check that " +
+			config.EnvDataDir + " names the right directory, then run the command again."
+		if errors.Is(err, store.ErrSchemaTooNew) {
+			sentence = notDone + " because the data was written by a newer ShowMesh. Run the matching version of ShowMesh, then try again."
+		}
+		failCommand(deps, sentence, err)
 		return nil, nil, false
 	}
 	return st, svc, true
@@ -399,7 +403,7 @@ func runIssueTokenSubcommandWithDeps(deps *cliDeps, args []string) int {
 	if trimmedExpires := strings.TrimSpace(*expires); trimmedExpires != "" {
 		t, err := parseExpiry(trimmedExpires, deps.now())
 		if err != nil {
-			failCommand(deps, "No token was issued because -expires could not be read. Pass a time such as 2027-01-15T00:00:00Z or a duration such as 4380h.", err)
+			failCommand(deps, "No token was issued because -expires is not a usable time. Pass a future time such as 2027-01-15T00:00:00Z or a positive duration such as 4380h.", err)
 			return 2
 		}
 		expiresAt = &t
@@ -412,20 +416,26 @@ func runIssueTokenSubcommandWithDeps(deps *cliDeps, args []string) int {
 	}
 	auditCLIAction(ctx, deps, svc, "token.issue", principal)
 
-	if err := writeCLIOutput(deps, "Issued a token for %q (id %s, kind %s, role %s).\n", principal.Name, principal.ID, principal.Kind, principal.Role); err != nil {
+	// The token already exists, so an unshown one has to be named for revoking.
+	unshown := func(err error) int {
+		failCommand(deps, fmt.Sprintf("A token was issued but could not be shown. Run revoke-token with -principal %s and -id %s, then issue another.", principal.ID, tok.ID), err)
 		return 1
+	}
+
+	if err := writeCLIOutput(deps, "Issued a token for %q (id %s, kind %s, role %s).\n", principal.Name, principal.ID, principal.Kind, principal.Role); err != nil {
+		return unshown(err)
 	}
 	if expiresAt != nil {
 		if err := writeCLIOutput(deps, "Expires: %s\n", expiresAt.Format(time.RFC3339)); err != nil {
-			return 1
+			return unshown(err)
 		}
 	} else {
 		if err := writeCLIOutput(deps, "Expires: never. Pass -expires to set one, or use revoke-token to invalidate it early.\n"); err != nil {
-			return 1
+			return unshown(err)
 		}
 	}
 	if err := writeCLIOutput(deps, "\nThis token is displayed exactly once and cannot be retrieved again. Store it now:\n%s\n", tok.Value); err != nil {
-		return 1
+		return unshown(err)
 	}
 	return 0
 }
@@ -591,7 +601,7 @@ func runBootstrapSubcommandWithDeps(deps *cliDeps, args []string) int {
 		var err error
 		trimmedCode, err = readBootstrapCodeFromFile(deps.dataDir)
 		if err != nil {
-			failCommand(deps, "No administrator was created because the bootstrap code could not be read. Pass it with -code and check "+config.EnvDataDir+", or use create-admin if an administrator already exists.", err)
+			failCommand(deps, "No administrator was created because the bootstrap code could not be read. Check "+config.EnvDataDir+" or pass the code with -code. If an administrator already exists, use create-admin.", err)
 			return 1
 		}
 	}
@@ -724,8 +734,8 @@ func runCreatePrincipalSubcommandWithDeps(deps *cliDeps, args []string) int {
 	fs := flag.NewFlagSet("create-principal", flag.ExitOnError)
 	setBreakGlassUsage(fs, "Break-glass path: creates a principal with no network credential, for a coordinator with no\nreachable administrator. For ordinary use, run \"showmeshctl principal create\" instead.")
 	name := fs.String("name", "", "display name for the new principal (required)")
-	roleFlag := fs.String("role", "", "role: viewer, operator, admin, or scheduler (required)")
-	kindFlag := fs.String("kind", "", "kind: human or machine (required)")
+	roleFlag := fs.String("role", "", "role, one of viewer, operator, admin, or scheduler (required)")
+	kindFlag := fs.String("kind", "", "kind, either human or machine (required)")
 	_ = fs.Parse(args)
 
 	trimmedName := strings.TrimSpace(*name)
@@ -815,7 +825,7 @@ func runInvalidateAllSessionsSubcommand(args []string) int {
 func runInvalidateAllSessionsSubcommandWithDeps(deps *cliDeps, args []string) int {
 	fs := flag.NewFlagSet("invalidate-all-sessions", flag.ExitOnError)
 	setBreakGlassUsage(fs, "Break-glass path, and the ONLY path: run this once, host-side, immediately\nafter restoring a backup and before trusting the restored coordinator with any traffic. Not\nreachable over the API or showmeshctl at any scope, by design.")
-	confirm := fs.Bool("yes", false, "required: confirms this operator intends to sign out every principal on this coordinator")
+	confirm := fs.Bool("yes", false, "confirms this operator intends to sign out every principal on this coordinator (required)")
 	_ = fs.Parse(args)
 
 	if !*confirm {
@@ -909,7 +919,11 @@ func runResetPasswordSubcommandWithDeps(deps *cliDeps, args []string) int {
 	}
 
 	if _, err := svc.SetPassword(ctx, principal.ID, password); err != nil {
-		failCommand(deps, "The password change did not finish. Fix the cause below, then run the command again.", err)
+		sentence := "The password may not have changed. Fix the cause below, then run the command again to be sure."
+		if errors.Is(err, identity.ErrReservedPrincipal) {
+			sentence = "The password was not changed. The built-in recovery account cannot have one, so running this again will not help."
+		}
+		failCommand(deps, sentence, err)
 		return 1
 	}
 	auditCLIAction(ctx, deps, svc, "principal.reset_password", principal)
