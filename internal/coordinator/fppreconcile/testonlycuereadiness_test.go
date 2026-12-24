@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/showmeshsystems/showmesh/internal/coordinator/assetsync"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/collector/fpp"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/config"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/store"
@@ -124,5 +125,66 @@ func TestNodeCatalogReadinessIgnoresANodeWithOnlyTestCues(t *testing.T) {
 	condition, _, err = nodeCatalogReadiness(ctx, st, p)
 	if err != nil || condition != ReadinessNodeCatalogStale {
 		t.Fatalf("mixed node: condition = %q, err = %v, want %q", condition, err, ReadinessNodeCatalogStale)
+	}
+}
+
+func TestNodeCatalogReadinessIgnoresATestOnlyCueCoveringTheRestingSequence(t *testing.T) {
+	st := openTestStore(t)
+	ctx := context.Background()
+	putShow(t, st, "show-1", "Show One")
+	putActiveShow(t, st, "show-1")
+	declareNode(t, st, "media-01")
+	advertiseTestTriggers(t, st, "media-01")
+
+	surface, err := config.EncodeShowSurfacePayload(config.ShowSurfacePayload{
+		Show: "show-1", Name: "wall-1", Node: "media-01",
+		ChannelRange: config.ShowSurfaceChannelRange{StartChannel: 1, ChannelCount: 12},
+		Geometry:     config.ShowSurfaceGeometry{Width: 2, Height: 2, PixelFormat: config.ShowSurfacePixelFormatRGB},
+		FrameRate:    40,
+		Output:       config.ShowSurfaceOutput{Transport: config.ShowSurfaceTransportNDI, NDI: &config.ShowSurfaceNDIOutput{SourceName: "test"}},
+	})
+	if err != nil {
+		t.Fatalf("encode show.surface payload: %v", err)
+	}
+	night, err := config.EncodeNightSessionPayload(config.NightSessionPayload{
+		Show: "show-1", Label: "night",
+		ShowPlaylist: config.NightSessionFPPPlaylist{FPPInstanceID: "fpp-main", Playlist: "show"},
+		Resting: config.NightSessionResting{
+			FPPInstanceID: "fpp-main", Playlist: "resting",
+			TimelineAsset: config.NightSessionAssetRef{Show: "show-1", Sequence: "resting-loop", Target: "fpp-main"},
+		},
+		AnnouncementDefaultPolicy: config.NightSessionAnnouncementPolicyDefault,
+	})
+	if err != nil {
+		t.Fatalf("encode night.session payload: %v", err)
+	}
+	pointer, err := config.EncodeNightSessionActivePayload(config.NightSessionActivePayload{Session: "night"})
+	if err != nil {
+		t.Fatalf("encode night.session.active payload: %v", err)
+	}
+	mapping, err := config.EncodeSequenceTestPayload(config.SequenceTestPayload{
+		Show: "show-1", Entries: []config.SequenceTestEntry{{SequenceFilename: "Test.fseq", Cue: "cue-test"}},
+	})
+	if err != nil {
+		t.Fatalf("encode sequence test payload: %v", err)
+	}
+	putConfig(t, st, config.ShowSurfaceConfigKind, "wall-1", surface)
+	putConfig(t, st, config.NightSessionConfigKind, "night", night)
+	putConfig(t, st, config.NightSessionActiveConfigKind, config.NightSessionActiveObjectID, pointer)
+	putConfig(t, st, config.ShowSequenceTestConfigKind, "show-1", mapping)
+	putCueWithOutputs(t, st, "cue-test", "show-1", config.ShowCueOutputs{Render: &config.ShowCueRenderOutput{Sequence: "resting-loop"}})
+
+	active, err := assetsync.ResolveActiveShow(ctx, st)
+	if err != nil {
+		t.Fatalf("ResolveActiveShow: %v", err)
+	}
+	catalog, err := assetsync.ResolveCueCatalog(ctx, st, active, "media-01")
+	if err != nil || catalog.RestingCoveredByCue != "cue-test" {
+		t.Fatalf("RestingCoveredByCue = %q, err = %v, want cue-test", catalog.RestingCoveredByCue, err)
+	}
+
+	condition, reason, err := nodeCatalogReadiness(ctx, st, config.ShowPlaylistPayload{Show: "show-1"})
+	if err != nil || condition != "" {
+		t.Fatalf("condition = %q (%s), err = %v, want none", condition, reason, err)
 	}
 }

@@ -1081,16 +1081,8 @@ func undecodableCueID(err error) (cueID string, ok bool) {
 // [nodeRenderAssignmentReadiness] takes for a surface payload that no
 // longer decodes.
 //
-// A node "participates" for this purpose when [assetsync.ResolveCueCatalog]
-// resolves it at least one non-empty output anywhere in the active show's
-// catalog (render, audio, LTC, or announcement) — the same test
-// [participatingNodesForShow] in internal/coordinator/cueactivate/decide.go
-// applies for its own, unrelated purpose (the blackAndSilence effect's
-// target set), reimplemented narrowly here because that function is
-// unexported and internal/coordinator/cueactivate is out of this seam's
-// bounds to modify. A node with no resolved output has no catalog
-// obligation at all and is silently skipped, matching
-// [NodeCatalogAckStatus]'s own currentRevision == "" rule.
+// A node participates when a cue that is not test-only has an output on it.
+// Other nodes are skipped, as [NodeCatalogAckStatus] skips an empty revision.
 func nodeCatalogReadiness(ctx context.Context, st *store.Store, p config.ShowPlaylistPayload) (ReadinessCondition, string, error) {
 	active, err := assetsync.ResolveActiveShow(ctx, st)
 	if err != nil {

@@ -46,8 +46,8 @@ const nightCatalogCurrentCheckPrefix = "catalog:" + string(fppreconcile.Readines
 
 // nightCheckCatalogCurrent is this file's own entry point, called from
 // nightComputeReadinessChecks. It resolves show's participating nodes,
-// every node with a resting entry or an output that counts for readiness
-// ([assetsync.Catalog.HasReadinessOutput]), and returns one check per
+// every node that draws the resting sequence or has an output that counts for
+// readiness ([assetsync.Catalog.HasReadinessOutput]), and returns one check per
 // participating node. A node with no resolved output has no catalog
 // obligation at all and produces no check, matching
 // [fppreconcile.NodeCatalogAckStatus]'s own currentRevision == "" rule.
@@ -108,7 +108,7 @@ func (h *handlers) nightCheckNodeCatalogCurrent(ctx context.Context, now time.Ti
 	if err != nil {
 		return unreadable(err), true
 	}
-	if !catalog.HasReadinessOutput() && catalog.Resting == nil {
+	if !catalog.HasReadinessOutput() && catalog.Resting == nil && catalog.RestingCoveredByCue == "" {
 		return nightReadinessCheck{}, false
 	}
 	if cues := nightCatalogLTCWithoutAudio(catalog.ReadinessEntries()); len(cues) > 0 {

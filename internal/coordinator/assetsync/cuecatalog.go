@@ -270,10 +270,10 @@ func (c Catalog) ReadinessEntries() []cuecatalog.Entry {
 	return entries
 }
 
-// HasReadinessOutput reports whether a ReadinessEntries cue has an output,
-// or any cue renders the resting sequence. It does not count Resting.
+// HasReadinessOutput reports whether a ReadinessEntries cue has an output.
+// It does not count the resting sequence.
 func (c Catalog) HasReadinessOutput() bool {
-	return c.RestingCoveredByCue != "" || slices.ContainsFunc(c.ReadinessEntries(), hasOutput)
+	return slices.ContainsFunc(c.ReadinessEntries(), hasOutput)
 }
 
 func hasOutput(e cuecatalog.Entry) bool {
