@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, type Asset, type Model, type NodeAssetManifest, type SessionResponse } from '../api'
@@ -33,6 +33,7 @@ vi.mock('../api', async () => {
 
 const { ShowsWorkspace, ShowsTabPlaceholder } = await import('./ShowsWorkspace')
 const { ShowsAssets } = await import('./ShowsAssets')
+const { AssetsSurface } = await import('./AssetsSurface')
 
 function showHead() {
   return Promise.resolve({
@@ -468,6 +469,81 @@ describe('Shows · Assets tab', () => {
     // The node this asset row was itself uploaded for still shows, Unknown, since this fixture gave it no manifest entry of its own.
     expect(screen.getAllByText('showmesh-node-01').length).toBeGreaterThan(0)
     expect(screen.getByText('Uploaded for this node.')).toBeInTheDocument()
+  })
+
+  function holdNextList(assets: Asset[]) {
+    const held = { release: () => {} }
+    stubs.listAssets = () =>
+      new Promise((resolve) => {
+        held.release = () => resolve({ serverTime: '2026-08-30T21:01:00Z', assets })
+      })
+    return held
+  }
+
+  it('the success message names the stored file and stays through the list reload', async () => {
+    setup(['asset:write'], [])
+    fireEvent.click(await screen.findByRole('button', { name: 'Upload' }))
+    fireEvent.change(await screen.findByLabelText('Logical sequence'), { target: { value: 'rooftop-finale' } })
+    fireEvent.change(screen.getByLabelText(/Choose a file/i, { selector: 'input' }), {
+      target: { files: [new File(['bytes'], 'rooftop-finale.fseq')] },
+    })
+    const stored = asset({ sequence: 'rooftop-finale', targetKind: 'show', target: '', runtimeFilename: 'rooftop-finale.fseq' })
+    stubs.uploadAsset = () => Promise.resolve({ serverTime: '2026-08-30T21:00:00Z', asset: stored, rolledBack: false })
+    const reload = holdNextList([stored])
+    fireEvent.click(screen.getAllByRole('button', { name: 'Upload' })[1] as HTMLElement)
+
+    const check = () => {
+      const dialog = screen.getByRole('dialog')
+      const verdict = within(dialog).getByText('Uploaded').closest('.sm-verdict')
+      expect(verdict).toHaveTextContent('rooftop-finale.fseq is stored.')
+      expect(verdict).not.toHaveTextContent('winter-ridge-2026')
+      expect(within(dialog).queryByText('Choose a show.')).not.toBeInTheDocument()
+      expect(screen.queryByText('Loading show assets.')).not.toBeInTheDocument()
+    }
+    await screen.findByText('Uploaded')
+    check()
+    await act(async () => reload.release())
+    check()
+    expect(screen.getByRole('row', { name: 'View rooftop-finale for Show-wide' })).toBeInTheDocument()
+  })
+
+  it('the rollback message stays through the list reload', async () => {
+    const current = asset({ id: 'a-current', contentHash: 'sha256:' + '55'.repeat(32) })
+    const superseded = asset({ id: 'a-old', contentHash: 'sha256:' + 'aa'.repeat(32), current: false, supersededAt: '2026-08-26T14:02:00Z' })
+    setup(['asset:write'], [current, superseded])
+    fireEvent.click(await screen.findByRole('row', { name: 'View carol-of-the-bells for media-front' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Make current' }))
+    fireEvent.change(screen.getByLabelText(`Type ${superseded.sequence} to confirm the rollback`), {
+      target: { value: superseded.sequence },
+    })
+    const restored = asset({ id: 'a-restored', contentHash: superseded.contentHash })
+    stubs.getAssetContent = () => Promise.resolve(new Blob(['old-bytes']))
+    stubs.uploadAsset = () => Promise.resolve({ serverTime: '2026-08-30T21:00:00Z', asset: restored, rolledBack: true })
+    const reload = holdNextList([restored, { ...current, current: false }, superseded])
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm rollback' }))
+
+    expect(await screen.findByText('This version is current again.')).toBeInTheDocument()
+    await act(async () => reload.release())
+    expect(screen.getByText('This version is current again.')).toBeInTheDocument()
+  })
+
+  it('a change of show loads again and never shows the previous show assets', async () => {
+    setup(['asset:write'], [asset()])
+    cleanup()
+    const view = (showId: string) => (
+      <ModelContext.Provider value={{ ...initialModel(), session: signedIn(['asset:write']) }}>
+        <AssetsSurface scope={{ kind: 'show', showId }} />
+      </ModelContext.Provider>
+    )
+    const { rerender } = render(view('winter-ridge-2026'))
+    await screen.findByRole('row', { name: 'View carol-of-the-bells for media-front' })
+
+    const next = holdNextList([])
+    rerender(view('hallowed-hollow-2026'))
+    expect(screen.getByText('Loading show assets.')).toBeInTheDocument()
+    expect(screen.queryByText('carol-of-the-bells')).not.toBeInTheDocument()
+    await act(async () => next.release())
+    expect(screen.getByText('No matching assets.')).toBeInTheDocument()
   })
 
   describe('deleting an asset', () => {

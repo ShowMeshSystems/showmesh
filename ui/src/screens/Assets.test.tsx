@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { type Asset, type Model, type NodeAssetManifest, type SessionResponse } from '../api'
@@ -277,5 +277,74 @@ describe('Assets library', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Delete asset' }))
 
     await waitFor(() => expect(deleteSpy).toHaveBeenCalledWith('asset-1'))
+  })
+
+  async function uploadWithHeldReload() {
+    setup(['asset:write'], [], [{ id: 'winter-ridge-2026', label: 'Winter Ridge 2026' }])
+    fireEvent.click(await screen.findByRole('button', { name: 'Upload' }))
+    fireEvent.change(await screen.findByLabelText('Show'), { target: { value: 'winter-ridge-2026' } })
+    fireEvent.change(screen.getByLabelText('Logical sequence'), { target: { value: 'rooftop-finale' } })
+    fireEvent.change(screen.getByLabelText(/Choose a file/i, { selector: 'input' }), {
+      target: { files: [new File(['bytes'], 'rooftop-finale.fseq')] },
+    })
+
+    const stored = asset({ id: 'a-new', sequence: 'rooftop-finale', targetKind: 'show', target: '', runtimeFilename: 'rooftop-finale.fseq' })
+    const reload: { resolve: () => void; reject: (err: Error) => void } = { resolve: () => {}, reject: () => {} }
+    stubs.uploadAsset = () => Promise.resolve({ serverTime: '2026-08-30T21:00:00Z', asset: stored, rolledBack: false })
+    stubs.listAssets = () =>
+      new Promise((resolve, reject) => {
+        reload.resolve = () => resolve({ serverTime: '2026-08-30T21:01:00Z', assets: [stored] })
+        reload.reject = reject
+      })
+    fireEvent.click(screen.getAllByRole('button', { name: 'Upload' })[1] as HTMLElement)
+    expect(await screen.findByText('Uploaded')).toBeInTheDocument()
+    return reload
+  }
+
+  function expectSuccessShown() {
+    const dialog = screen.getByRole('dialog')
+    expect(within(dialog).getByText('Uploaded').closest('.sm-verdict')).toHaveTextContent(
+      'rooftop-finale.fseq in show winter-ridge-2026 is stored.',
+    )
+    expect(within(dialog).queryByText('Choose a show.')).not.toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Upload' })).toBeDisabled()
+  }
+
+  it('the success message names the stored file and stays while and after the list reloads', async () => {
+    const reload = await uploadWithHeldReload()
+    expectSuccessShown()
+    expect(screen.queryByText('Loading assets across all shows.')).not.toBeInTheDocument()
+
+    await act(async () => reload.resolve())
+    expectSuccessShown()
+    expect(screen.getByRole('row', { name: 'View rooftop-finale for Show-wide' })).toBeInTheDocument()
+  })
+
+  it('a failed reload keeps the success message and the list, and says so separately', async () => {
+    const reload = await uploadWithHeldReload()
+    await act(async () => reload.reject(new Error('Coordinator unreachable.')))
+
+    expectSuccessShown()
+    expect(screen.getByText('List not updated')).toBeInTheDocument()
+    expect(screen.getByText('No matching assets.')).toBeInTheDocument()
+
+    stubs.listAssets = () => assetsResponse([asset()])
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(screen.queryByText('List not updated')).not.toBeInTheDocument())
+    expectSuccessShown()
+  })
+
+  it('after a success, a changed field allows another upload and a new file clears the message', async () => {
+    await uploadWithHeldReload()
+    const submit = within(screen.getByRole('dialog')).getByRole('button', { name: 'Upload' })
+    fireEvent.change(screen.getByLabelText('Logical sequence'), { target: { value: 'encore' } })
+    expect(submit).not.toBeDisabled()
+    expect(screen.getByText('Uploaded')).toBeInTheDocument()
+
+    fireEvent.change(screen.getByLabelText(/rooftop-finale/i, { selector: 'input' }), {
+      target: { files: [new File(['other'], 'encore.fseq')] },
+    })
+    expect(screen.queryByText('Uploaded')).not.toBeInTheDocument()
+    expect(submit).not.toBeDisabled()
   })
 })

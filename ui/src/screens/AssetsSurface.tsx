@@ -69,33 +69,42 @@ function inferMediaType(filename: string): 'fseq' | 'audio' | 'media' | null {
 
 type ListState =
   | { kind: 'loading' }
-  | { kind: 'loaded'; assets: Asset[] }
+  | { kind: 'loaded'; assets: Asset[]; readAt: string; reloadError: string | null }
   | { kind: 'failed'; reason: string }
 
 function scopeFilter(scope: AssetScope): { show?: string } | undefined {
   return scope.kind === 'show' ? { show: scope.showId } : undefined
 }
 
+/** A reload keeps the held list, even when it fails; only a first read or a new scope shows loading. */
 function useScopedAssets(scope: AssetScope): { state: ListState; reload: () => void } {
   const [attempt, setAttempt] = useState(0)
-  const [state, setState] = useState<ListState>({ kind: 'loading' })
-  const scopeKey = scope.kind === 'show' ? scope.showId : ''
+  const scopeKey = scope.kind === 'show' ? `show:${scope.showId}` : 'all'
+  const [held, setHeld] = useState<{ scopeKey: string; state: ListState }>({ scopeKey, state: { kind: 'loading' } })
 
   useEffect(() => {
     let cancelled = false
-    setState({ kind: 'loading' })
+    setHeld((prev) => (prev.scopeKey === scopeKey && prev.state.kind === 'loaded' ? prev : { scopeKey, state: { kind: 'loading' } }))
     listAssets(scopeFilter(scope))
       .then((response) => {
-        if (!cancelled) setState({ kind: 'loaded', assets: response.assets })
+        if (!cancelled) setHeld({ scopeKey, state: { kind: 'loaded', assets: response.assets, readAt: response.serverTime, reloadError: null } })
       })
       .catch((err: unknown) => {
-        if (!cancelled) setState({ kind: 'failed', reason: describeApiError(err) })
+        if (cancelled) return
+        const reason = describeApiError(err)
+        setHeld((prev) => ({
+          scopeKey,
+          state: prev.state.kind === 'loaded' ? { ...prev.state, reloadError: reason } : { kind: 'failed', reason },
+        }))
       })
     return () => {
       cancelled = true
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scope.kind, scopeKey, attempt])
+  }, [scopeKey, attempt])
+
+  // The held list belongs to another scope until the effect above runs.
+  const state: ListState = held.scopeKey === scopeKey ? held.state : { kind: 'loading' }
 
   return { state, reload: () => setAttempt((n) => n + 1) }
 }
@@ -362,6 +371,21 @@ export function AssetsSurface({ scope }: { scope: AssetScope }) {
               </Button>
             }
           >
+            {state.reloadError !== null && (
+              <RuledStrip
+                absence="stale"
+                label="List not updated"
+                fact={state.reloadError}
+                detail={
+                  <>
+                    Showing the list read at {formatDateClock(state.readAt) ?? 'an unrecorded time'}.{' '}
+                    <button type="button" className="sm-linkbutton" onClick={reload}>
+                      Try again
+                    </button>
+                  </>
+                }
+              />
+            )}
             {manifest.state.kind === 'failed' && (
               <RuledStrip absence="stale" label="Readiness unread" fact={manifest.state.reason} detail="Readiness remains unknown until the manifest loads." />
             )}
@@ -821,6 +845,7 @@ function AssetUploadForm({
   const [uploading, setUploading] = useState(false)
   const [result, setResult] = useState<{ rolledBack: boolean; asset: Asset } | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [sent, setSent] = useState<{ file: File; fields: string } | null>(null)
 
   const writeGate = evaluateScope(model.session, model.sessionFetchFailed, 'asset:write')
 
@@ -839,6 +864,9 @@ function AssetUploadForm({
       cancelled = true
     }
   }, [file])
+
+  const fields = JSON.stringify([effectiveShowId, sequence.trim(), mediaType, targetKind, target])
+  const alreadySent = sent !== null && sent.file === file && sent.fields === fields
 
   // A superseded entry sharing this exact identity and hash: uploading would perform ADR-028 decision 10's rollback.
   const matchedRollback =
@@ -868,6 +896,8 @@ function AssetUploadForm({
       setFileError(`"${selected.name}" is not an accepted file type. Choose an ${ACCEPTED_EXTENSIONS_LABEL} file.`)
       return
     }
+    setResult(null)
+    setError(null)
     setFile(selected)
     setMediaType(inferred)
     setFileError(null)
@@ -878,6 +908,7 @@ function AssetUploadForm({
   else if (sequence.trim() === '') blockReason = 'Name the logical sequence this file belongs to.'
   else if (scope.kind === 'all' && showId === '') blockReason = 'Choose a show.'
   else if (targetKind === 'node' && target === '') blockReason = 'Choose a target node.'
+  else if (alreadySent) blockReason = 'This file is uploaded. Choose another file or change a field.'
 
   const submit = () => {
     if (blockReason !== null || file === null || mediaType === null) return
@@ -887,6 +918,7 @@ function AssetUploadForm({
     uploadAsset(file, { show: effectiveShowId, sequence: sequence.trim(), mediaType, targetKind, ...(targetKind === 'node' ? { target } : {}) }, setProgress)
       .then((response) => {
         setResult({ rolledBack: response.rolledBack, asset: response.asset })
+        setSent({ file, fields })
         onUploaded()
       })
       .catch((err: unknown) => setError(describeApiError(err)))
@@ -993,7 +1025,7 @@ function AssetUploadForm({
         )}
       </div>
 
-      {matchedRollback !== null && (
+      {matchedRollback !== null && !alreadySent && (
         <Notice
           tone="warn"
           headline="This will be a rollback"
@@ -1014,7 +1046,7 @@ function AssetUploadForm({
             disabled={uploading || !writeGate.allowed || blockReason !== null}
             title={!writeGate.allowed ? writeGate.reason : (blockReason ?? undefined)}
           >
-            {uploading ? (matchedRollback !== null ? 'Rolling back…' : 'Uploading…') : matchedRollback !== null ? 'Roll back' : 'Upload'}
+            {uploading ? (matchedRollback !== null ? 'Rolling back…' : 'Uploading…') : matchedRollback !== null && !alreadySent ? 'Roll back' : 'Upload'}
           </Button>
         </div>
       </div>
@@ -1023,9 +1055,15 @@ function AssetUploadForm({
         <p className="sm-verdict">
           <StatusPair tone={result.rolledBack ? 'warn' : 'good'} label={result.rolledBack ? 'Rolled back' : 'Uploaded'} />
           <span className="sm-verdict__detail">
+            <span className="sm-data">{result.asset.runtimeFilename}</span>
+            {scope.kind === 'all' && (
+              <>
+                {' '}in show <span className="sm-data">{result.asset.show}</span>
+              </>
+            )}
             {result.rolledBack
-              ? 'This file matched an older version, which is current again.'
-              : 'Upload complete. Check node copies in Monitor › Manifest.'}
+              ? ' matched an older version, which is current again.'
+              : ' is stored. Check node copies in Monitor › Manifest.'}
           </span>
         </p>
       )}
