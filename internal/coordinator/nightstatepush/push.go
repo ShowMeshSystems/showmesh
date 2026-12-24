@@ -28,16 +28,20 @@ const pushIssuer = "showmesh-coordinator-night-state"
 
 const publishTimeout = 5 * time.Second
 
+// keyBucket is how long resends of one state reuse an idempotency key.
+const keyBucket = 10 * time.Minute
+
 // Publisher is *broker.BrokerManager's publish method.
 type Publisher interface {
 	Publish(ctx context.Context, topic string, qos byte, retain bool, payload []byte) error
 }
 
-// idempotencyKeyFor is stable across resends, and differs after every
-// reopening so the node never answers a new state from its cache.
-func idempotencyKeyFor(nodeID string, open bool, sessionID string) string {
+// The node answers a known key from its cache without applying it, so pushes
+// that land out of order leave it wrong. The time bucket in the key bounds that:
+// the first resend in a new bucket is applied.
+func idempotencyKeyFor(nodeID string, open bool, sessionID string, at time.Time) string {
 	h := sha256.New()
-	_, _ = fmt.Fprintf(h, "%s\x00%t\x00%s", nodeID, open, sessionID)
+	_, _ = fmt.Fprintf(h, "%s\x00%t\x00%s\x00%d", nodeID, open, sessionID, at.Truncate(keyBucket).Unix())
 	return fmt.Sprintf("%s/%s/%s", Action, nodeID, hex.EncodeToString(h.Sum(nil))[:16])
 }
 
@@ -58,7 +62,7 @@ func Push(ctx context.Context, pub Publisher, now func() time.Time, nodeID strin
 		return err
 	}
 	cmd := mqttproto.CmdPayload{
-		CommandID: uuid.NewString(), IdempotencyKey: idempotencyKeyFor(nodeID, open, sessionID), Action: Action,
+		CommandID: uuid.NewString(), IdempotencyKey: idempotencyKeyFor(nodeID, open, sessionID, now()), Action: Action,
 		Target: mqttproto.CmdTarget{Kind: "node", ID: nodeID}, Params: map[string]any{"open": open},
 		Issuer:             mqttproto.CmdIssuer{PrincipalID: pushIssuer, PrincipalName: pushIssuer},
 		ConfirmationMethod: "evidence",

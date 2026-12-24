@@ -2,12 +2,14 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/showmeshsystems/showmesh/internal/agent/heldcatalog"
+	"github.com/showmeshsystems/showmesh/internal/coordinator/nightstatepush"
 	"github.com/showmeshsystems/showmesh/pkg/cuecatalog"
 	"github.com/showmeshsystems/showmesh/pkg/mqttproto"
 )
@@ -154,5 +156,99 @@ func TestNightStateFailedWriteKeepsTheFlagAndAResendRetries(t *testing.T) {
 	}
 	if night.Open() || NewNightStateHolder(dir, discardLogger()).Open() {
 		t.Fatal("the resent state was not applied and saved")
+	}
+}
+
+type nightPushCapture struct{ topic, payload []byte }
+
+func (c *nightPushCapture) Publish(_ context.Context, topic string, _ byte, _ bool, payload []byte) error {
+	c.topic, c.payload = []byte(topic), payload
+	return nil
+}
+
+func TestNightStateReorderedPushesHealOnceTheKeyBucketRolls(t *testing.T) {
+	night := NewNightStateHolder(t.TempDir(), discardLogger())
+	clock := &fakeClock{t: time.Unix(1200, 0).UTC()}
+	h := newTestHandler(map[string]OperationFunc{"night.state.set": night.set}, clock)
+	deliver := func(open bool, sessionID string) {
+		t.Helper()
+		var sent nightPushCapture
+		if err := nightstatepush.Push(context.Background(), &sent, clock.now, testNodeID, open, sessionID); err != nil {
+			t.Fatal(err)
+		}
+		h.HandleMessage(context.Background(), newFakePublisher(), string(sent.topic), sent.payload)
+	}
+
+	deliver(true, "s2")
+	deliver(false, "s1") // a stale push landing late
+	deliver(true, "s2")
+	if night.Open() {
+		t.Fatal("test setup: the resend inside the bucket should be answered from the cache")
+	}
+	clock.advance(10 * time.Minute)
+	deliver(true, "s2")
+	if !night.Open() {
+		t.Fatal("the node kept the stale state after the key bucket rolled over")
+	}
+}
+
+func TestNightStateUnwritableDirectory(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	for name, tc := range map[string]struct{ from, to, wantOpen bool }{
+		"opening applies anyway":    {from: false, to: true, wantOpen: true},
+		"closing keeps the old one": {from: true, to: false, wantOpen: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			night := NewNightStateHolder(dir, discardLogger())
+			setNightOpen(t, night, tc.from)
+			stateDir := filepath.Dir(night.path())
+			if err := os.Chmod(stateDir, 0o500); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(stateDir, 0o755) })
+
+			_, err := night.set(context.Background(), map[string]any{"open": tc.to}, time.Now)
+			var uncached *doNotCacheError
+			if !errors.As(err, &uncached) {
+				t.Fatalf("set with an unwritable directory returned %v, want an uncached failure", err)
+			}
+			if night.Open() != tc.wantOpen {
+				t.Fatalf("Open() = %v, want %v", night.Open(), tc.wantOpen)
+			}
+
+			if err := os.Chmod(stateDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			setNightOpen(t, night, tc.to)
+			if got := NewNightStateHolder(dir, discardLogger()).Open(); got != tc.to {
+				t.Fatalf("saved state after the disk recovered = %v, want %v", got, tc.to)
+			}
+		})
+	}
+}
+
+func TestNightStateFileWithoutAValueIsTreatedAsOpenAndRewritten(t *testing.T) {
+	for _, content := range []string{"{}", "null", `{"open":null}`} {
+		t.Run(content, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, nightStateSubdir, nightStateFile)
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			night := NewNightStateHolder(dir, discardLogger())
+			if !night.Open() {
+				t.Fatal("a file without a value loaded as closed")
+			}
+			setNightOpen(t, night, true)
+			if data, err := os.ReadFile(path); err != nil || string(data) != `{"open":true}` {
+				t.Fatalf("state file = %q, %v; want it rewritten", data, err)
+			}
+		})
 	}
 }

@@ -21,7 +21,7 @@ const nightStateFile = "state.json"
 var nightStateSetKnownKeys = map[string]bool{"open": true}
 
 type nightStateRecord struct {
-	Open bool `json:"open"`
+	Open *bool `json:"open"` // nil means the file records no state
 }
 
 // NightStateHolder holds the node's night flag. A node that never received
@@ -54,7 +54,13 @@ func NewNightStateHolder(assetDir string, logger *slog.Logger) *NightStateHolder
 		}
 		return h
 	}
-	h.open, h.saved = rec.Open, true
+	if rec.Open == nil {
+		if logger != nil {
+			logger.Warn("the persisted night state records no value; treating the night as open")
+		}
+		return h
+	}
+	h.open, h.saved = *rec.Open, true
 	return h
 }
 
@@ -85,18 +91,22 @@ func (h *NightStateHolder) set(_ context.Context, params map[string]any, now fun
 	changed := h.open != open
 	var err error
 	if changed || !h.saved {
-		if err = h.saveLocked(open); err == nil {
-			h.open, h.saved = open, true
+		err = h.saveLocked(open)
+		// Open applies even unsaved, so a bad disk cannot leave test
+		// triggers on during a night. Closed applies only once saved.
+		if err == nil || open {
+			h.open, h.saved = open, err == nil
 		}
 	}
+	applied := h.open == open
 	h.mu.Unlock()
+	if changed && applied && h.logger != nil {
+		h.logger.Info("night state changed", "open", open)
+	}
 	executedAt := now()
 	if err != nil {
 		// Resends reuse the key, so a cached failure would never be retried.
 		return OperationResult{}, markDoNotCacheFailure(fmt.Errorf("%s: persisting night state: %w", action, err))
-	}
-	if changed && h.logger != nil {
-		h.logger.Info("night state changed", "open", open)
 	}
 	return OperationResult{Confirmed: h.Open() == open, Signal: "node.night.open", Value: open, ExecutedAt: executedAt, ObservedAt: now()}, nil
 }
@@ -107,7 +117,7 @@ func (h *NightStateHolder) saveLocked(open bool) error {
 	if err := os.MkdirAll(h.dir, 0o755); err != nil {
 		return err
 	}
-	data, err := json.Marshal(nightStateRecord{Open: open})
+	data, err := json.Marshal(nightStateRecord{Open: &open})
 	if err != nil {
 		return err
 	}

@@ -107,18 +107,18 @@ func TestKeyIsStableOnResendAndNewForEachChangeAndNode(t *testing.T) {
 			t.Fatalf("hello %s: %v", id, err)
 		}
 	}
-	clock := time.Unix(1000, 0).UTC()
+	clock := time.Unix(1200, 0).UTC()
 	now := func() time.Time { return clock }
 	pub := &fakePublisher{}
-	loop := &Loop{Store: st, Pub: pub, Now: now, Poll: time.Second, Resend: time.Minute}
+	loop := &Loop{Store: st, Pub: pub, Now: now, Poll: time.Second, Resend: time.Second}
 
 	seen := map[any]bool{}
 	step := func(label string) {
 		t.Helper()
-		clock = clock.Add(time.Minute)
+		clock = clock.Add(time.Second)
 		loop.Pass(ctx)
 		first := pub.take()
-		clock = clock.Add(time.Minute)
+		clock = clock.Add(time.Second)
 		loop.Pass(ctx)
 		BestEffort(ctx, st, pub, now, "node-a", nil)
 		again := pub.take()
@@ -148,10 +148,18 @@ func TestKeyIsStableOnResendAndNewForEachChangeAndNode(t *testing.T) {
 		t.Fatal(err)
 	}
 	step("closed")
-	if err := st.CreateNightSession(ctx, night("night-2", "preshow"), clock.Add(time.Minute)); err != nil {
+	if err := st.CreateNightSession(ctx, night("night-2", "preshow"), clock.Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	step("open again")
+
+	BestEffort(ctx, st, pub, now, "node-a", nil)
+	before := pub.take()
+	clock = clock.Add(keyBucket)
+	BestEffort(ctx, st, pub, now, "node-a", nil)
+	if after := pub.take(); after[0]["key"] == before[0]["key"] {
+		t.Fatalf("key %v survived into the next time bucket", after[0]["key"])
+	}
 }
 
 func TestNodeWithoutTestTriggersGetsNoPush(t *testing.T) {
