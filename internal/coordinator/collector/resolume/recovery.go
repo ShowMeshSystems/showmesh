@@ -98,6 +98,9 @@ type RecoveryLayerRecord struct {
 // throw away good evidence; marking layers dark would manufacture
 // absence. Doing nothing is honest — the entries are simply older, which
 // their own EstablishedAt already states.
+//
+// launchGroupColumn and clearGroup are absent here: they know exactly which
+// layers they confirmed and record them through [Collector.recoverySetSlots].
 func (c *Collector) applyConfirmedActionToRecoveryRecord(name ActionName, params ActionParams, at time.Time) {
 	switch name {
 	case ActionLaunchClip:
@@ -147,6 +150,40 @@ func (c *Collector) recoverySetDark(layerID ObjectID, source RecoverySource, at 
 		c.recoveryRecord = make(map[ObjectID]recoveryEntry)
 	}
 	c.recoveryRecord[layerID] = recoveryEntry{state: RecoveryLayerDark, establishedAt: at, source: source}
+}
+
+// recoverySetSlots records what a confirmed layer group action left on each
+// layer it reached: the launched clip, or dark where it cleared the layer.
+func (c *Collector) recoverySetSlots(slots []groupSlot, at time.Time) {
+	for _, s := range slots {
+		if s.clipID != nil {
+			c.recoverySetClip(s.layerID, *s.clipID, RecoverySourceAction, at)
+		} else {
+			c.recoverySetDark(s.layerID, RecoverySourceAction, at)
+		}
+	}
+}
+
+// recoveryForgetSlots marks each layer a group action is about to change as
+// unknown, so a result that is never confirmed cannot bring an old clip back.
+// keepMatching keeps an entry that already names what the action asks for.
+func (c *Collector) recoveryForgetSlots(slots []groupSlot, keepMatching bool, at time.Time) {
+	c.recoveryMu.Lock()
+	defer c.recoveryMu.Unlock()
+	if c.recoveryRecord == nil {
+		c.recoveryRecord = make(map[ObjectID]recoveryEntry, len(slots))
+	}
+	for _, s := range slots {
+		if e, ok := c.recoveryRecord[s.layerID]; keepMatching && ok {
+			if s.clipID == nil && e.state == RecoveryLayerDark || s.clipID != nil && e.state == RecoveryLayerClip && e.clipID == *s.clipID {
+				continue
+			}
+		}
+		c.recoveryRecord[s.layerID] = recoveryEntry{
+			state: RecoveryLayerUnknown, source: RecoverySourceAction, establishedAt: at,
+			reason: "A layer group action was sent to this layer and its result was not confirmed.",
+		}
+	}
 }
 
 // recoverySetAllDark implements blackout's own recovery-record effect:

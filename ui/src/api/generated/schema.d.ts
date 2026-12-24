@@ -6253,7 +6253,7 @@ export interface components {
                 master: number;
             };
         };
-        /** @description `action: "launchGroupColumn"`: selects the column's deck, then launches that column inside one layer group only, over Arena's OSC input (ADR-066). Refused when the instance is not set to OSC control. OSC sends no reply, so a sent launch is `unconfirmable`. */
+        /** @description `action: "launchGroupColumn"`: launches a column inside one layer group only. On a REST instance it connects the column's clip on each layer of the group and clears each layer whose slot is empty, one request per layer, then confirms from reads of those clips and layers. A layer or slot set to ignore column triggers is left alone. It is refused, with nothing sent, when the column's deck is not selected, or when the group or the column differs in Arena from the uploaded composition. The group's own setting to ignore column triggers has no effect on this action. It is `failed` when Arena rejects any request, naming the layer. On an instance set to OSC control (ADR-066) it selects the column's deck, then launches the column, and is `unconfirmable` because OSC sends no reply. */
         ResolumeLaunchGroupColumnActionRequest: {
             /**
              * @description discriminator enum property added by openapi-typescript
@@ -6270,7 +6270,7 @@ export interface components {
                 deck: string;
             };
         };
-        /** @description `action: "clearGroup"`: disconnects every layer in one layer group, over Arena's OSC input (ADR-066). Refused when the instance is not set to OSC control. OSC sends no reply, so a sent clear is `unconfirmable`. */
+        /** @description `action: "clearGroup"`: disconnects every layer in one layer group. On a REST instance it sends one clear for the group, then confirms from reads of the layers Arena reports in it. If Arena does not have that route, it clears each of those layers with its own request. When the layers cannot be read first the clear is still sent and the result is `unconfirmable`. It is `failed` when Arena rejects the clear. On an instance set to OSC control (ADR-066) it is `unconfirmable` because OSC sends no reply. */
         ResolumeClearGroupActionRequest: {
             /**
              * @description discriminator enum property added by openapi-typescript
@@ -6337,7 +6337,7 @@ export interface components {
             resolvedAt: string | null;
             /** @description The Resolume object id this action's own name reference resolved to, kept visible for debugging (ADR-037 removes the id from what an operator types, not from the record). Absent for `blackout`, which addresses nothing, and for a refusal reached before any name was resolved. */
             resolvedId?: string;
-            /** @description Whether the selected deck changed between this action's decision and its confirmation. Meaningful only for a confirmed `launchClip` (the only action that can race a deck - layers are deck-independent). ALWAYS present; null, never false, both when the deck could not be read at confirmation time and for every action other than a confirmed launchClip. Evidence, never a refusal. */
+            /** @description Whether the selected deck changed between this action's decision and its confirmation. Meaningful only for a confirmed `launchClip`. `launchGroupColumn` can also race a deck selection but does not report it here. ALWAYS present; null, never false, both when the deck could not be read at confirmation time and for every action other than a confirmed launchClip. Evidence, never a refusal. */
             selectedDeckChanged: boolean | null;
         };
         /** @description One layer's row in the crash-recovery record (Track D seam D-3a). Every object reference is a name (ADR-037), never an id. clip, clipNameGenerated, and deck are absent when state is not "clip". establishedAt and source are absent only when no record has ever been established for this layer at all (state "unknown", reason "never observed"). reason is always present when state is "unknown". */

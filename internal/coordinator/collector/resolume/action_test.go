@@ -18,7 +18,7 @@ import (
 
 func TestActionRegistryHasExactlyTenEntries(t *testing.T) {
 	if got, want := len(actionRegistry), 10; got != want {
-		t.Fatalf("len(actionRegistry) = %d, want %d: TRACK-D-D3-SPEC.md §2's seven actions, fadeLayer, and the two OSC layer group actions", got, want)
+		t.Fatalf("len(actionRegistry) = %d, want %d: TRACK-D-D3-SPEC.md §2's seven actions, fadeLayer, and the two layer group actions", got, want)
 	}
 }
 

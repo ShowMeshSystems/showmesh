@@ -94,6 +94,20 @@ func ResolveLayer(tc *TrackedComposition, reference string) (ObjectID, error) {
 	}
 }
 
+// --- Layer group: by Arena's number -----------------------------------------
+
+// ResolveLayerGroup resolves Arena's 1-based group number, since a group has no
+// name in the composition file. index is its 0-based
+// position. refusal is non-empty when there is no such group.
+func ResolveLayerGroup(tc *TrackedComposition, number float64) (index int, id ObjectID, refusal string) {
+	groups := tc.LayerGroups()
+	if number != float64(int(number)) || int(number) < 1 || int(number) > len(groups) {
+		return 0, 0, fmt.Sprintf("Layer group %g is not in the uploaded composition, which has %d, so nothing was sent. Enter a group number from Arena.", number, len(groups))
+	}
+	index = int(number) - 1
+	return index, groups[index].ID, ""
+}
+
 // --- Column: scoped to a resolved deck --------------------------------------
 
 // ResolveColumn resolves deckReference against [ResolveDeck] first — a

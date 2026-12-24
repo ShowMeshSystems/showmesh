@@ -256,10 +256,6 @@ func (a *resolumeActionDispatcherAdapter) Dispatch(ctx context.Context, action s
 	if name == resolume.ActionFadeLayer {
 		return a.dispatchFadeLayer(ctx, params, tc), nil
 	}
-	if name == resolume.ActionLaunchGroupColumn || name == resolume.ActionClearGroup {
-		return api.ResolumeActionResult{Outcome: api.ResolumeOutcomeRefused,
-			Reason: "Layer group actions are sent over OSC only, so nothing was sent. Set this Resolume instance to OSC control."}, nil
-	}
 
 	actionParams, refusalReason, err := buildResolumeActionParams(name, params, tc)
 	if err != nil {
@@ -301,8 +297,10 @@ func resolvedObjectID(name resolume.ActionName, actionParams resolume.ActionPara
 		return actionParams.ClipID, true
 	case resolume.ActionClearLayer, resolume.ActionSetLayerBypass, resolume.ActionSetLayerMaster, resolume.ActionFadeLayer:
 		return actionParams.LayerID, true
-	case resolume.ActionLaunchColumn:
+	case resolume.ActionLaunchColumn, resolume.ActionLaunchGroupColumn:
 		return actionParams.ColumnID, true
+	case resolume.ActionClearGroup:
+		return actionParams.GroupID, true
 	case resolume.ActionSelectDeck:
 		return actionParams.DeckID, true
 	default:
@@ -483,7 +481,30 @@ func buildResolumeActionParams(name resolume.ActionName, params map[string]any, 
 	case resolume.ActionBlackout:
 		return resolume.ActionParams{}, "", nil
 
-	case resolume.ActionLaunchColumn:
+	case resolume.ActionClearGroup:
+		number, ok := params["group"].(float64)
+		if !ok {
+			return resolume.ActionParams{}, "", fmt.Errorf(`clearGroup dispatched without a numeric "group" param (got %#v)`, params["group"])
+		}
+		_, id, refusal := resolume.ResolveLayerGroup(tc, number)
+		if refusal != "" {
+			return resolume.ActionParams{}, refusal, nil
+		}
+		return resolume.ActionParams{GroupID: id}, "", nil
+
+	case resolume.ActionLaunchColumn, resolume.ActionLaunchGroupColumn:
+		var groupID resolume.ObjectID
+		if name == resolume.ActionLaunchGroupColumn {
+			number, ok := params["group"].(float64)
+			if !ok {
+				return resolume.ActionParams{}, "", fmt.Errorf(`launchGroupColumn dispatched without a numeric "group" param (got %#v)`, params["group"])
+			}
+			_, id, refusal := resolume.ResolveLayerGroup(tc, number)
+			if refusal != "" {
+				return resolume.ActionParams{}, refusal, nil
+			}
+			groupID = id
+		}
 		column, err := requiredStringParam(params, "column")
 		if err != nil {
 			return resolume.ActionParams{}, "", err
@@ -496,7 +517,7 @@ func buildResolumeActionParams(name resolume.ActionName, params map[string]any, 
 		if rerr != nil {
 			return resolume.ActionParams{}, rerr.Error(), nil
 		}
-		return resolume.ActionParams{ColumnID: id}, "", nil
+		return resolume.ActionParams{ColumnID: id, GroupID: groupID}, "", nil
 
 	case resolume.ActionSelectDeck:
 		deck, err := requiredStringParam(params, "deck")
