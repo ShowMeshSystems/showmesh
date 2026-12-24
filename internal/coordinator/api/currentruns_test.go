@@ -395,7 +395,7 @@ func TestCurrentRunsFPPRunOmitsOperatorInstructionWhenResolved(t *testing.T) {
 // (audioSessionReconciliation) independently reports State = "stale-import"
 // for its own, unrelated playlist-revision check, sharing only the string
 // with fppreconcile.OutcomeStaleImport. That run must never carry
-// operatorInstruction: "restart FPP" would be fabricated advice for a
+// operatorInstruction: advice about FPP would be fabricated for a
 // showmesh-audio session.
 func TestCurrentRunsAudioRunOmitsOperatorInstructionWhenItsOwnStaleImportIsUnrelatedToFPP(t *testing.T) {
 	at := testNow.Add(-2 * time.Second)

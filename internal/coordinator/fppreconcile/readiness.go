@@ -653,7 +653,7 @@ func otherPlaylistWarning(played, bound string) string {
 // An entry that disagrees with its own bound copy is not fixed by Update from
 // FPP, so these two name the edit that does fix it.
 func entryMissingReason(position int) string {
-	return fmt.Sprintf("Item %d has a cue but is not in this FPP playlist. Change any cue and save the playlist to remove it.", position+1)
+	return fmt.Sprintf("Item %d has a cue but is not in this FPP playlist. Change any cue, change it back, then save to remove it.", position+1)
 }
 
 // filenameMismatchReason names the file an item was saved with and the one FPP's playlist has.

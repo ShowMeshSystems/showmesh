@@ -15493,8 +15493,8 @@ components:
             other run. `state` alone does not decide this: a
             showmesh-audio run's own, unrelated playlist-revision check can
             independently report `state` = `stale-import`, and that run
-            never carries this field, since "restart FPP" would be
-            fabricated advice for it. A one-sentence, operator-facing
+            never carries this field, since advice about FPP would be
+            fabricated for it. A one-sentence, operator-facing
             notice saying what to do about this outcome when present.
             Reported additively, the collapsed form of
             FPPPlaylistEntryReconciliationResponse's own

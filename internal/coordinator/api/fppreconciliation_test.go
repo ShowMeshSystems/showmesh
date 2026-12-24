@@ -340,8 +340,8 @@ func TestGetFPPPlaylistEntryReconciliationRendersResolved(t *testing.T) {
 // TestGetFPPPlaylistEntryReconciliationRendersOperatorInstructionForMismatch
 // is the coordinator half of the mismatch-notice ruling: a stale-import
 // outcome (one of the four contradicting outcomes H0.2 collapses into an
-// operator-visible mismatch) must carry operatorInstruction, naming both
-// remedies, on the wire. This is a notice only -- it asserts nothing about
+// operator-visible mismatch) must carry operatorInstruction, saying what
+// to do, on the wire. This is a notice only -- it asserts nothing about
 // dispatch, which cueactivate.Decide's own mismatch-policy tests already
 // cover unchanged.
 func TestGetFPPPlaylistEntryReconciliationRendersOperatorInstructionForMismatch(t *testing.T) {

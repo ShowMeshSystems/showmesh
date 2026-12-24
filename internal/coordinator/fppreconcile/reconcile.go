@@ -25,6 +25,7 @@ import (
 	"github.com/showmeshsystems/showmesh/internal/coordinator/assetsync"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/config"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/store"
+	"github.com/showmeshsystems/showmesh/pkg/fppidentity"
 )
 
 // Outcome is the closed vocabulary TRACK-H-H2-SPEC.md section 5 fixes for
@@ -158,6 +159,9 @@ type Result struct {
 
 	observedPlaylistName string
 	notPlayedSinceUpdate bool
+	// entryDisagreesWithCopy gates the unbind advice: unbinding drops the
+	// saved filename, so it is offered only when that filename is wrong.
+	entryDisagreesWithCopy bool
 }
 
 // OperatorInstruction is the one-sentence notice saying what to do about a
@@ -171,9 +175,12 @@ func (r Result) OperatorInstruction() string {
 		}
 		return fmt.Sprintf("Play %s on FPP when the show needs it.", r.BindingPlaylistName)
 	case OutcomeUnknownEntry:
-		return "Bind a cue to this item in the ShowMesh playlist."
+		return "Bind a cue to this item in the ShowMesh playlist if it should run one."
 	case OutcomeEvidenceMismatch:
-		return "In ShowMesh, unbind this item, save the playlist, then bind it again."
+		if r.entryDisagreesWithCopy {
+			return "In ShowMesh, unbind this item, save the playlist, then bind it again."
+		}
+		return "Start this playlist again on FPP when the show allows."
 	case OutcomeCrossShow:
 		return "Activate this playlist's show, or play a playlist from the active show."
 	default:
@@ -282,10 +289,8 @@ func Reconcile(ctx context.Context, st *store.Store, obs store.FPPPlaylistEntryO
 			result.Reason = fmt.Sprintf("FPP is playing %s, not %s.", obs.PlaylistName, binding.payload.FPP.PlaylistName)
 			return result, nil
 		}
+		// This read only picks wording, so a failure never costs the outcome.
 		bound, err := st.GetFPPPlaylistDefinition(ctx, obs.InstanceUUID, binding.payload.FPP.PlaylistHash)
-		if err != nil && !errors.Is(err, store.ErrFPPPlaylistDefinitionNotFound) {
-			return Result{}, fmt.Errorf("fppreconcile: get bound playlist definition: %w", err)
-		}
 		result.notPlayedSinceUpdate = err == nil && obs.ReceivedAt.Before(bound.ReceivedAt)
 		if result.notPlayedSinceUpdate {
 			result.Reason = notPlayedSinceUpdateReason
@@ -313,6 +318,7 @@ func Reconcile(ctx context.Context, st *store.Store, obs store.FPPPlaylistEntryO
 	if mismatch := evidenceMismatchReason(matched, obs); mismatch != "" {
 		result.Outcome = OutcomeEvidenceMismatch
 		result.Reason = mismatch
+		result.entryDisagreesWithCopy = entryDisagreesWithCopy(ctx, st, obs.InstanceUUID, obs.PlaylistHash, matched)
 		var defErr error
 		result.DefinitionAvailable, defErr = definitionAvailable(ctx, st, obs.InstanceUUID, obs.PlaylistHash)
 		if defErr != nil {
@@ -480,6 +486,27 @@ func evidenceMismatchReason(entry config.ShowPlaylistEntry, obs store.FPPPlaylis
 		return fmt.Sprintf("FPP is playing media %s, not %s.", obs.MediaFilename, entry.FPP.ExpectedMediaFilename)
 	}
 	return ""
+}
+
+// entryDisagreesWithCopy reports whether entry's saved filenames differ from
+// the bound copy at its slot. A copy or slot that cannot be read is false.
+func entryDisagreesWithCopy(ctx context.Context, st *store.Store, instanceUUID, playlistHash string, entry config.ShowPlaylistEntry) bool {
+	rec, err := st.GetFPPPlaylistDefinition(ctx, instanceUUID, playlistHash)
+	if err != nil || entry.FPP == nil {
+		return false
+	}
+	slots, err := fppidentity.ParseDefinitionEntries(rec.DefinitionJSON)
+	if err != nil {
+		return false
+	}
+	for _, slot := range slots {
+		if slot.Section != entry.FPP.Section || slot.Position != entry.FPP.Position {
+			continue
+		}
+		return (entry.FPP.ExpectedSequenceFilename != "" && entry.FPP.ExpectedSequenceFilename != slot.SequenceName) ||
+			(entry.FPP.ExpectedMediaFilename != "" && entry.FPP.ExpectedMediaFilename != slot.MediaName)
+	}
+	return false
 }
 
 // definitionAvailable reports whether a definition is stored for

@@ -1636,7 +1636,7 @@ strings are registered here.
 
 | Warning message | Status | Owner |
 |---|---|---|
-| the coordinator's operator mismatch instruction (`fppreconcile.OperatorMismatchInstruction`, one constant shared by the raise and the clear) | reserved | pre-release notice: the bound playlist's on-disk content changed after it started; raised under id `0`, plugin name constant, C++ constant `ShowMesh_PlaylistMismatch` names the id in the plugin source |
+| the coordinator's operator mismatch instruction (`fppreconcile.Result.OperatorInstruction()`, one text per outcome, some naming the playlist; the plugin clears with the exact text it last raised) | reserved | pre-release notice: what FPP is playing does not match the ShowMesh playlist; raised under id `0`, plugin name constant, C++ constant `ShowMesh_PlaylistMismatch` names the id in the plugin source |
 | `ShowMesh_ReportsRefused`: the coordinator's refusal reason followed by the sentence "Clear the playlist observation on the coordinator's Monitor screen, or run showmeshctl fpp reset-observation-sequence" | reserved | pre-release notice: the coordinator refused the plugin's last playlist entry report; raised under id `0`, cleared by the next accepted report |
 
 ## Change stream event kinds
