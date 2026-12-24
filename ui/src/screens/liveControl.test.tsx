@@ -824,20 +824,20 @@ describe('Live Control', () => {
   describe('night command outcome', () => {
     type Answer = { resolve: (value: unknown) => void; reject: (err: unknown) => void }
 
-    function renderDeferred() {
+    function renderDeferred(model: Partial<Model> = {}) {
       const answers: Answer[] = []
       stubs.dispatchNightCommand = () =>
         new Promise((resolve, reject) => {
           answers.push({ resolve, reject })
         })
-      renderScreen({ session: nightCommandSession })
+      renderScreen({ session: nightCommandSession, ...model })
       const region = screen.getByRole('region', { name: 'Night lifecycle' })
       const press = (name: string) => fireEvent.click(within(region).getByRole('button', { name }))
       return { answers, region, press }
     }
 
-    const answer = (command: string, readiness?: Record<string, unknown>) => ({
-      command: { command, outcome: 'applied' },
+    const answer = (command: string, readiness?: Record<string, unknown>, outcome = 'applied') => ({
+      command: { command, outcome },
       session: readiness === undefined ? {} : { readiness },
     })
 
@@ -847,21 +847,43 @@ describe('Live Control', () => {
       const { region, press } = renderDeferred()
       press('Run readiness')
       expect(within(region).getByText('Readiness is running. The result shows here when every check finishes.')).toBeInTheDocument()
-      expect(tone('Sent')).toContain('pending')
+      expect(tone('Sent')).toContain('sm-status--pending')
       expect(within(region).queryByText('Accepted')).not.toBeInTheDocument()
     })
 
+    const finished = 'Readiness finished. Open Show Night to see each check under Status.'
+
     it.each([
-      ['ready', 'Ready', 'good'],
+      ['ready', 'Passed', 'good'],
       ['ready_with_warnings', 'Passed with a warning', 'warn'],
-      ['not_ready', 'Not ready', 'bad'],
+      ['not_ready', 'Did not pass', 'bad'],
+      ['unknown', 'Could not be determined', 'unknown'],
     ])('replaces Sent with the %s verdict', async (outcome, outcomeLabel, expected) => {
       const { answers, region, press } = renderDeferred()
       press('Run readiness')
       answers[0]?.resolve(answer('run-readiness', { state: 'recorded', reason: '', outcome, outcomeLabel }))
       expect(await within(region).findByText(outcomeLabel)).toBeInTheDocument()
-      expect(tone(outcomeLabel)).toContain(expected)
-      expect(within(region).getByText('Readiness finished. Each check is listed under Status.')).toBeInTheDocument()
+      expect(tone(outcomeLabel)).toContain('sm-status--' + expected)
+      expect(within(region).getByText(finished)).toBeInTheDocument()
+      expect(within(region).queryByText('Sent')).not.toBeInTheDocument()
+    })
+
+    it('takes the verdict from this command, not from the readiness already on the session', async () => {
+      const { answers, region, press } = renderDeferred({
+        nightSession: { state: 'preparing', readiness: { state: 'recorded', reason: '', outcome: 'ready', outcomeLabel: 'Passed' } } as never,
+      })
+      press('Run readiness')
+      answers[0]?.resolve(answer('run-readiness', { state: 'recorded', reason: '', outcome: 'not_ready', outcomeLabel: 'Did not pass' }))
+      expect(await within(region).findByText('Did not pass')).toBeInTheDocument()
+      expect(tone('Did not pass')).toContain('sm-status--bad')
+      expect(within(region).queryByText('Passed')).not.toBeInTheDocument()
+    })
+
+    it('keeps the Accepted text when run-readiness was not applied', async () => {
+      const { answers, region, press } = renderDeferred()
+      press('Run readiness')
+      answers[0]?.resolve(answer('run-readiness', undefined, 'idempotent_no_op'))
+      expect(await within(region).findByText('Accepted')).toBeInTheDocument()
       expect(within(region).queryByText('Sent')).not.toBeInTheDocument()
     })
 
@@ -870,6 +892,7 @@ describe('Live Control', () => {
       press('Run readiness')
       answers[0]?.resolve(answer('run-readiness', { state: 'not_recorded', reason: 'No result was saved. Run readiness again.' }))
       expect(await within(region).findByText('Could not be determined')).toBeInTheDocument()
+      expect(tone('Could not be determined')).toContain('sm-status--unknown')
       expect(within(region).getByText('No result was saved. Run readiness again.')).toBeInTheDocument()
       expect(within(region).queryByText('Sent')).not.toBeInTheDocument()
     })
@@ -892,13 +915,13 @@ describe('Live Control', () => {
       answers[1]?.resolve(answer('end-session'))
       expect(await within(region).findByText('Accepted')).toBeInTheDocument()
       if (how === 'resolves') {
-        answers[0]?.resolve(answer('run-readiness', { state: 'recorded', reason: '', outcome: 'ready', outcomeLabel: 'Ready' }))
+        answers[0]?.resolve(answer('run-readiness', { state: 'recorded', reason: '', outcome: 'ready', outcomeLabel: 'Passed' }))
       } else {
         answers[0]?.reject(new ApiError('Prepare the site first.', 409))
       }
       await new Promise((resolve) => setTimeout(resolve, 0))
       expect(within(region).getByText('Accepted')).toBeInTheDocument()
-      expect(within(region).queryByText('Ready')).not.toBeInTheDocument()
+      expect(within(region).queryByText('Passed')).not.toBeInTheDocument()
       expect(within(region).queryByText('Refused')).not.toBeInTheDocument()
     })
   })

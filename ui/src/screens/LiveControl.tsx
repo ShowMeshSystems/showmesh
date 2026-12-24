@@ -434,7 +434,7 @@ export function LiveControl() {
           if (command === 'prepare-site') setPrepareSiteKey(randomUUIDv4())
           if (request !== nightRequest.current) return
           if (command === 'run-readiness' && response.command.outcome === 'applied') {
-            setNightOutcome(readinessOutcome(response.session.readiness))
+            setNightOutcome(readinessOutcome(response.session.readiness, 'Open Show Night to see each check under Status.'))
             return
           }
           const reason = response.command.reason
