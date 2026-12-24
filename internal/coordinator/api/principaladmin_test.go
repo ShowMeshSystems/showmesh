@@ -3,6 +3,8 @@ package api
 import (
 	"context"
 	"database/sql"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -105,7 +107,8 @@ func TestDeleteRacingAnotherAdministratorWriteKeepsOneAdministrator(t *testing.T
 
 			refused := 0
 			for _, status := range statuses {
-				if status == http.StatusConflict {
+				// 401 when the delete already removed this request's caller.
+				if status == http.StatusConflict || status == http.StatusUnauthorized {
 					refused++
 				}
 			}
@@ -115,7 +118,7 @@ func TestDeleteRacingAnotherAdministratorWriteKeepsOneAdministrator(t *testing.T
 				t.Fatalf("lockout check: %v", err)
 			}
 			if locked || refused != 1 {
-				t.Fatalf("statuses = %v, locked out = %v; want one 409 and an administrator left", statuses, locked)
+				t.Fatalf("statuses = %v, locked out = %v; want one refusal and an administrator left", statuses, locked)
 			}
 		})
 	}
@@ -309,6 +312,9 @@ func TestDeletingAnAccountCancelsItsPendingEnrollmentCodes(t *testing.T) {
 		if states := h.listStates(t); states[tc.id] != enrollment.StateCancelled || states[unrelated.ID] != enrollment.StatePending {
 			t.Fatalf("states = %v, want %s cancelled and %s pending", states, tc.id, unrelated.ID)
 		}
+		if got := deleteOutcomeCancelled(t, h.ids, tc.account); !strings.Contains(got, tc.id) || strings.Contains(got, unrelated.ID) {
+			t.Fatalf("audited cancelledIds = %s, want %s only", got, tc.id)
+		}
 		if resp, raw := h.redeem(t, tc.code); resp.StatusCode != http.StatusGone {
 			t.Fatalf("redeem after delete: %d %s, want 410", resp.StatusCode, raw)
 		}
@@ -358,10 +364,10 @@ type cancellingEnrollment struct {
 	cancel context.CancelFunc
 }
 
-func (c cancellingEnrollment) DeletePrincipal(ctx context.Context, id string, now time.Time) error {
+func (c cancellingEnrollment) DeletePrincipal(ctx context.Context, id string, now time.Time) ([]string, error) {
 	c.cancel()
 	if err := ctx.Err(); err != nil {
-		return err
+		return nil, err
 	}
 	return c.NodeEnrollmentService.DeletePrincipal(ctx, id, now)
 }
@@ -393,4 +399,214 @@ func TestDeleteFinishesAndRecordsItsOutcomeWhenTheRequestIsCancelled(t *testing.
 		}
 	}
 	t.Fatal("no succeeded outcome entry for the delete")
+}
+
+// heldBody blocks on its first read, after the request has been authenticated.
+type heldBody struct {
+	reading, release chan struct{}
+	once             sync.Once
+	data             io.Reader
+}
+
+func (b *heldBody) Read(p []byte) (int, error) {
+	b.once.Do(func() {
+		close(b.reading)
+		<-b.release
+	})
+	return b.data.Read(p)
+}
+
+// deleteCallerMidRequest sends req, runs del while its body is held, then
+// releases the body and returns the response.
+func deleteCallerMidRequest(t *testing.T, api *API, req *http.Request, body string, del func()) *httptest.ResponseRecorder {
+	t.Helper()
+	held := &heldBody{reading: make(chan struct{}), release: make(chan struct{}), data: strings.NewReader(body)}
+	req.Body = io.NopCloser(held)
+	req.ContentLength = int64(len(body))
+	rec := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		api.Handler.ServeHTTP(rec, req)
+	}()
+	select {
+	case <-held.reading:
+	case <-done:
+		t.Fatalf("answered without reading the body: %d %s", rec.Code, rec.Body)
+	}
+	del()
+	close(held.release)
+	<-done
+	return rec
+}
+
+func TestARequestInFlightWhenItsCallerIsDeletedIsRefused(t *testing.T) {
+	code := pairingCodeFor(t, pairingSecret(5))
+	for _, tc := range []struct{ name, path, body string }{
+		{"mint enrollment code", "/api/v1/node-enrollments", `{"nodeId":"render-09"}`},
+		{"start pairing", "/api/v1/fpp/bench-fpp/pairing", `{"code":"` + code + `"}`},
+		{"create account", "/api/v1/principals", `{"name":"late-admin","kind":"human","role":"admin","password":"long-enough-password"}`},
+		{"issue token", "/api/v1/principals/{admin}/tokens", `{"label":"late"}`},
+		{"reset password", "/api/v1/principals/{admin}/password", `{"password":"long-enough-password"}`},
+		{"promote", "/api/v1/principals/{admin}/role", `{"role":"admin"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _, _ := pairingAPIWithSigningKey(t)
+			admin, err := h.ids.ListPrincipals(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			keeper := ""
+			for _, p := range admin {
+				if p.Name == "admin-1" {
+					keeper = p.ID
+				}
+			}
+			late := mustCreatePrincipal(t, h.ids, "admin-2", identity.RoleAdmin)
+			path := strings.ReplaceAll(tc.path, "{admin}", keeper)
+			method := http.MethodPost
+			if tc.name == "promote" {
+				method = http.MethodPut
+			}
+			req := newJSONRequest(t, method, path, "", bearer(mustIssueToken(t, h.ids, late.ID)))
+			tokensBefore, err := h.ids.ListTokens(context.Background(), keeper)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			rec := deleteCallerMidRequest(t, h.api, req, tc.body, func() {
+				if status, body := deletePrincipalRequest(t, h.api.Handler, late.ID, `{"confirm":true}`, h.admin); status != http.StatusNoContent {
+					t.Fatalf("delete: %d %s", status, body)
+				}
+			})
+
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("status = %d, want 401; body: %s", rec.Code, rec.Body)
+			}
+			if states := h.listStates(t); len(states) != 0 {
+				t.Errorf("enrollment codes = %v, want none", states)
+			}
+			after, err := h.ids.ListPrincipals(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, p := range after {
+				if p.Name != "admin-1" && p.ID != identity.ReservedResolumeRecoveryPrincipalID {
+					t.Errorf("account %q exists, want none created", p.Name)
+				}
+			}
+			tokensAfter, err := h.ids.ListTokens(context.Background(), keeper)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(tokensAfter) != len(tokensBefore) {
+				t.Errorf("tokens = %d, want %d", len(tokensAfter), len(tokensBefore))
+			}
+		})
+	}
+}
+
+// slowDelete holds a delete, and so the account lock, until release is closed.
+type slowDelete struct {
+	identity.Service
+	started, release chan struct{}
+}
+
+func (s slowDelete) DeletePrincipal(ctx context.Context, id string) error {
+	close(s.started)
+	<-s.release
+	return s.Service.DeletePrincipal(ctx, id)
+}
+
+func TestAClaimWaitingForTheAccountLockLeavesThePairingOpen(t *testing.T) {
+	setup := newFPPCommandTestSetup(t, fixedClock(testNow))
+	setup.fppLister.views = []FPPInstanceView{{InstanceID: "bench-fpp", Endpoint: "http://fpp.invalid"}}
+	admin := mustCreatePrincipal(t, setup.svc, "admin-1", identity.RoleAdmin)
+	token := mustIssueToken(t, setup.svc, admin.ID)
+	other := mustCreatePrincipal(t, setup.svc, "unrelated", identity.RoleViewer)
+	slow := slowDelete{setup.svc, make(chan struct{}), make(chan struct{})}
+	deps := setup.deps()
+	deps.Identity = slow
+	api := New(deps, Options{Clock: fixedClock(testNow), Logger: testLogger()})
+	secret := pairingSecret(6)
+	resp, body := doRawRequest(t, api.Handler, startPairingRequest(t, "bench-fpp", `{"code":"`+pairingCodeFor(t, secret)+`"}`, token))
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("start: %d %s", resp.StatusCode, body)
+	}
+
+	var wg sync.WaitGroup
+	serve := func(req *http.Request) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			api.Handler.ServeHTTP(rec, req)
+		}()
+		return rec
+	}
+	serve(newJSONRequest(t, http.MethodDelete, "/api/v1/principals/"+other.ID, `{"confirm":true}`, bearer(token)))
+	<-slow.started
+	claimed := serve(claimRequest(t, `{"secret":"`+secret+`"}`))
+	for deadline := time.Now().Add(300 * time.Millisecond); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if got := pairingState(t, api, token); got != fppPairingStateWaiting {
+			t.Errorf("state = %q while the claim waits, want %q", got, fppPairingStateWaiting)
+			break
+		}
+	}
+	close(slow.release)
+	wg.Wait()
+	if claimed.Code != http.StatusOK {
+		t.Fatalf("claim: %d %s", claimed.Code, claimed.Body)
+	}
+}
+
+func TestRedeemNeverDemotesTheLastAdministrator(t *testing.T) {
+	h := newEnrollHarness(t, enrollment.Config{}, newBrokerConfigDir(t, ""))
+	nodeAccount := enrollNode(t, h)
+	ctx := context.Background()
+	if _, err := h.ids.SetRole(ctx, nodeAccount, identity.RoleAdmin); err != nil {
+		t.Fatal(err)
+	}
+	asNode := &enrollHarness{api: h.api, admin: bearer(mustIssueToken(t, h.ids, nodeAccount))}
+	minted, _ := asNode.mint(t, `{"nodeId":"render-01","reenroll":true}`, http.StatusCreated)
+	principals, err := h.ids.ListPrincipals(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var first string
+	for _, p := range principals {
+		if p.Name == "admin-1" {
+			first = p.ID
+		}
+	}
+	if status, body := deletePrincipalRequest(t, h.api.Handler, first, `{"confirm":true}`, asNode.admin); status != http.StatusNoContent {
+		t.Fatalf("delete: %d %s", status, body)
+	}
+
+	resp, raw := h.redeem(t, minted.Code)
+	if resp.StatusCode != http.StatusConflict || !strings.Contains(problemDetail(t, raw), "Make another account an administrator") {
+		t.Fatalf("redeem: %d %s, want 409", resp.StatusCode, raw)
+	}
+	if p, err := h.ids.GetPrincipal(ctx, nodeAccount); err != nil || p.Role != identity.RoleAdmin {
+		t.Fatalf("account = %+v, %v; want still admin", p, err)
+	}
+
+	mustIssueToken(t, h.ids, mustCreatePrincipal(t, h.ids, "admin-3", identity.RoleAdmin).ID)
+	if resp, raw := h.redeem(t, minted.Code); resp.StatusCode != http.StatusOK {
+		t.Fatalf("redeem with another administrator: %d %s", resp.StatusCode, raw)
+	}
+}
+
+func deleteOutcomeCancelled(t *testing.T, ids identity.Service, account string) string {
+	t.Helper()
+	entries, err := ids.ListAudit(context.Background(), 0, 200)
+	if err != nil {
+		t.Fatalf("list audit: %v", err)
+	}
+	for _, e := range entries {
+		if e.Action == "principal.delete" && e.Kind == identity.AuditOutcome && e.Target == account {
+			return fmt.Sprint(e.Params["cancelledIds"])
+		}
+	}
+	return ""
 }

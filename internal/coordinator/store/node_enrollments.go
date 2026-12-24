@@ -206,16 +206,31 @@ func (t *Tx) CancelNodeEnrollmentCode(ctx context.Context, id string, now time.T
 }
 
 // CancelNodeEnrollmentCodesOfPrincipal cancels every pending code that
-// principalID created, or that is for a node which enrolled as principalID.
-func (t *Tx) CancelNodeEnrollmentCodesOfPrincipal(ctx context.Context, principalID string, now time.Time) error {
-	if _, err := t.tx.ExecContext(ctx, `UPDATE node_enrollment_codes SET cancelled_at = ?
+// principalID created, or that is for a node which enrolled as principalID,
+// and returns their ids.
+func (t *Tx) CancelNodeEnrollmentCodesOfPrincipal(ctx context.Context, principalID string, now time.Time) ([]string, error) {
+	rows, err := t.tx.QueryContext(ctx, `UPDATE node_enrollment_codes SET cancelled_at = ?
 		WHERE redeemed_at IS NULL AND cancelled_at IS NULL AND expires_at > ?
 		AND (created_by = ? OR node_id IN (SELECT node_id FROM node_enrollment_codes
-			WHERE redeemed_at IS NOT NULL AND principal_id = ?))`,
-		timeToDB(now), timeToDB(now), principalID, principalID); err != nil {
-		return fmt.Errorf("store: cancel enrollment codes of %q: %w", principalID, err)
+			WHERE redeemed_at IS NOT NULL AND principal_id = ?))
+		RETURNING id`,
+		timeToDB(now), timeToDB(now), principalID, principalID)
+	if err != nil {
+		return nil, fmt.Errorf("store: cancel enrollment codes of %q: %w", principalID, err)
 	}
-	return nil
+	defer func() { _ = rows.Close() }()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("store: cancel enrollment codes of %q: %w", principalID, err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: cancel enrollment codes of %q: %w", principalID, err)
+	}
+	return ids, nil
 }
 
 // MarkNodeEnrollmentCodeRedeemed records code id as redeemed by

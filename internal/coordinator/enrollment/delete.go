@@ -14,8 +14,9 @@ var ErrBrokerLoginNotRestored = errors.New("enrollment: broker login not restore
 
 // DeletePrincipal deletes an account and cancels its pending codes. When it is
 // the account of a node's latest enrollment, that node's built-in broker login
-// is removed too. All of it happens or none of it does.
-func (s *Service) DeletePrincipal(ctx context.Context, principalID string, now time.Time) error {
+// is removed too. All of it happens or none of it does. It returns the ids of
+// the codes it cancelled.
+func (s *Service) DeletePrincipal(ctx context.Context, principalID string, now time.Time) ([]string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -31,26 +32,28 @@ func (s *Service) DeletePrincipal(ctx context.Context, principalID string, now t
 	if s.cfg.BrokerMode == BrokerModeBuiltin {
 		nodeIDs, err := s.nodesEnrolledAs(ctx, principalID)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		for _, nodeID := range nodeIDs {
 			restore, err := s.broker.Remove(nodeID)
 			if err != nil {
-				return undo(err)
+				return nil, undo(err)
 			}
 			undos = append(undos, restore)
 		}
 	}
+	var cancelled []string
 	err := s.st.InTx(ctx, func(ctx context.Context, tx *store.Tx) error {
-		if err := tx.CancelNodeEnrollmentCodesOfPrincipal(ctx, principalID, now); err != nil {
+		var err error
+		if cancelled, err = tx.CancelNodeEnrollmentCodesOfPrincipal(ctx, principalID, now); err != nil {
 			return err
 		}
 		return tx.DeletePrincipal(ctx, principalID)
 	})
 	if err != nil {
-		return undo(err)
+		return nil, undo(err)
 	}
-	return nil
+	return cancelled, nil
 }
 
 // nodesEnrolledAs lists the nodes whose latest redeemed enrollment uses
