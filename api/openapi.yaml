@@ -3485,7 +3485,8 @@ paths:
         When the principal is an enrolled node's account, the node's built-in
         broker login is removed too, or the delete is refused with `503`. An
         external broker's shared node login is not changed. Open FPP pairings
-        for the principal are dropped.
+        for the principal, or opened by it, are dropped. Unused node enrollment
+        codes it created, or for the node enrolled as it, are cancelled.
         The name can be used again by a new principal with a new id. Refused
         with `409` for the caller's own principal and for the last
         administrator who can sign in, and with `400` for the built-in

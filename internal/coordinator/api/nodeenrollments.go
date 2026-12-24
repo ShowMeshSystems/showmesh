@@ -23,7 +23,7 @@ type NodeEnrollmentService interface {
 	Cancel(ctx context.Context, actor identity.Authenticated, clientAddr, id string, now time.Time) (enrollment.Code, error)
 	Redeem(ctx context.Context, req enrollment.RedeemRequest, now time.Time) (enrollment.Redeemed, error)
 	PublicURL() string
-	DeletePrincipal(ctx context.Context, principalID string) error
+	DeletePrincipal(ctx context.Context, principalID string, now time.Time) error
 }
 
 var _ NodeEnrollmentService = (*enrollment.Service)(nil)
@@ -205,6 +205,11 @@ func (h *handlers) handleCreateNodeEnrollment(w http.ResponseWriter, r *http.Req
 			return
 		}
 	}
+	unlock, ok := h.lockCallerAccount(w, r, now)
+	if !ok {
+		return
+	}
+	defer unlock()
 	ac := authFromContext(r.Context())
 	minted, err := h.deps.NodeEnrollment.Mint(r.Context(), ac.result, h.clientAddr(r), req.NodeID, req.Reenroll, expiresIn, now)
 	if err != nil {

@@ -231,7 +231,9 @@ func (h *handlers) handleDeletePrincipal(w http.ResponseWriter, r *http.Request)
 
 	deleteAccount := h.deps.Identity.DeletePrincipal
 	if h.deps.NodeEnrollment != nil {
-		deleteAccount = h.deps.NodeEnrollment.DeletePrincipal
+		deleteAccount = func(ctx context.Context, id string) error {
+			return h.deps.NodeEnrollment.DeletePrincipal(ctx, id, now)
+		}
 	}
 	mutateErr, dispatchOK := h.auditPrincipalWrite(w, r, now, "principal.delete", id,
 		map[string]any{"name": target.Name, "kind": string(target.Kind), "role": string(target.Role)},
@@ -570,6 +572,24 @@ func (h *handlers) writePrincipalMutationError(w http.ResponseWriter, now time.T
 	default:
 		h.writeInternalError(w, now, "update principal", err)
 	}
+}
+
+// lockCallerAccount holds principalAdminMu and confirms the caller's account
+// still exists, so a request in flight during its delete leaves nothing behind.
+// When ok is false the response has been written and no lock is held.
+func (h *handlers) lockCallerAccount(w http.ResponseWriter, r *http.Request, now time.Time) (unlock func(), ok bool) {
+	h.principalAdminMu.Lock()
+	_, err := h.deps.Identity.GetPrincipal(r.Context(), authFromContext(r.Context()).result.Principal.ID)
+	if err == nil {
+		return h.principalAdminMu.Unlock, true
+	}
+	h.principalAdminMu.Unlock()
+	if errors.Is(err, store.ErrPrincipalNotFound) {
+		writeProblem(w, h.logger, now, unauthorizedProblem("Sign in to continue."))
+	} else {
+		h.writeInternalError(w, now, "read the calling account", err)
+	}
+	return nil, false
 }
 
 // auditPrincipalWrite runs ADR-024 decision 11's fail-closed dispatch/

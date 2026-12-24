@@ -2,8 +2,9 @@ package api
 
 import (
 	"context"
-	"errors"
+	"database/sql"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -198,10 +199,18 @@ func TestDeletingANodeAccountIsRefusedWhenBrokerFilesCannotBeWritten(t *testing.
 	}
 }
 
-type failingDelete struct{ identity.Service }
-
-func (failingDelete) DeletePrincipal(context.Context, string) error {
-	return errors.New("simulated database failure")
+// failPrincipalDelete makes the database refuse to delete any account.
+func failPrincipalDelete(t *testing.T, storeDir string) {
+	t.Helper()
+	raw, err := sql.Open("sqlite", "file:"+filepath.Join(storeDir, "showmesh.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = raw.Close() }()
+	if _, err := raw.ExecContext(context.Background(), `CREATE TRIGGER fail_delete BEFORE DELETE ON principals
+		BEGIN SELECT RAISE(ABORT, 'injected delete failure'); END;`); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestFailedAccountDeleteRestoresTheBrokerLogin(t *testing.T) {
@@ -210,9 +219,14 @@ func TestFailedAccountDeleteRestoresTheBrokerLogin(t *testing.T) {
 	id := enrollNode(t, h)
 	passwdBefore, aclBefore := brokerFilesText(t, dir)
 
-	svc := enrollment.NewService(h.st, failingDelete{h.ids}, enrollment.NewBrokerFiles(dir), enrollment.Config{})
-	if err := svc.DeletePrincipal(context.Background(), id); err == nil {
-		t.Fatal("delete succeeded, want the database failure")
+	pending, _ := h.mint(t, `{"nodeId":"render-01","reenroll":true}`, http.StatusCreated)
+	failPrincipalDelete(t, h.storeDir)
+
+	if status, body := deletePrincipalRequest(t, h.api.Handler, id, `{"confirm":true}`, h.admin); status != http.StatusInternalServerError {
+		t.Fatalf("delete: %d %s, want 500", status, body)
+	}
+	if states := h.listStates(t); states[pending.ID] != enrollment.StatePending {
+		t.Errorf("code state = %q, want still pending", states[pending.ID])
 	}
 	if passwd, acl := brokerFilesText(t, dir); passwd != passwdBefore || acl != aclBefore {
 		t.Fatal("broker files were not restored")
@@ -272,5 +286,68 @@ func TestDeletingAPairedAccountStopsItReadingPaired(t *testing.T) {
 	}
 	if got := pairingState(t, api, token); got != fppPairingStateNone {
 		t.Fatalf("state = %q, want %q", got, fppPairingStateNone)
+	}
+}
+
+func TestDeletingAnAccountCancelsItsPendingEnrollmentCodes(t *testing.T) {
+	h := newEnrollHarness(t, enrollment.Config{}, newBrokerConfigDir(t, ""))
+	nodeAccount := enrollNode(t, h)
+	other := mustCreatePrincipal(t, h.ids, "admin-2", identity.RoleAdmin)
+	asOther := &enrollHarness{api: h.api, admin: bearer(mustIssueToken(t, h.ids, other.ID))}
+
+	byOther, _ := asOther.mint(t, `{"nodeId":"render-02"}`, http.StatusCreated)
+	forNode, _ := h.mint(t, `{"nodeId":"render-01","reenroll":true}`, http.StatusCreated)
+	unrelated, _ := h.mint(t, `{"nodeId":"render-03"}`, http.StatusCreated)
+
+	for _, tc := range []struct{ account, code, id string }{
+		{other.ID, byOther.Code, byOther.ID},
+		{nodeAccount, forNode.Code, forNode.ID},
+	} {
+		if status, body := deletePrincipalRequest(t, h.api.Handler, tc.account, `{"confirm":true}`, h.admin); status != http.StatusNoContent {
+			t.Fatalf("delete: %d %s", status, body)
+		}
+		if states := h.listStates(t); states[tc.id] != enrollment.StateCancelled || states[unrelated.ID] != enrollment.StatePending {
+			t.Fatalf("states = %v, want %s cancelled and %s pending", states, tc.id, unrelated.ID)
+		}
+		if resp, raw := h.redeem(t, tc.code); resp.StatusCode != http.StatusGone {
+			t.Fatalf("redeem after delete: %d %s, want 410", resp.StatusCode, raw)
+		}
+	}
+}
+
+func TestDeletingAnAdministratorDropsThePairingsItOpened(t *testing.T) {
+	api, setup, token := pairingAPI(t, fixedClock(testNow))
+	other := mustCreatePrincipal(t, setup.svc, "admin-2", identity.RoleAdmin)
+	secret := pairingSecret(9)
+	resp, body := doRawRequest(t, api.Handler, startPairingRequest(t, "bench-fpp",
+		`{"code":"`+pairingCodeFor(t, secret)+`"}`, mustIssueToken(t, setup.svc, other.ID)))
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("start: %d %s", resp.StatusCode, body)
+	}
+
+	if status, body := deletePrincipalRequest(t, api.Handler, other.ID, `{"confirm":true}`, bearer(token)); status != http.StatusNoContent {
+		t.Fatalf("delete: %d %s", status, body)
+	}
+	if got := pairingState(t, api, token); got != fppPairingStateNone {
+		t.Errorf("state = %q, want %q", got, fppPairingStateNone)
+	}
+	if resp, body := doRawRequest(t, api.Handler, claimRequest(t, `{"secret":"`+secret+`"}`)); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("claim: %d %s, want 404", resp.StatusCode, body)
+	}
+}
+
+// A request authenticated before its account was deleted must leave nothing behind.
+func TestStartingAsADeletedAccountOpensNothing(t *testing.T) {
+	svc := newTestIdentityService(t, fixedClock(testNow))
+	h := &handlers{deps: authTestDeps(svc), clock: fixedClock(testNow), logger: testLogger()}
+	req := newJSONRequest(t, http.MethodPost, "/", "", nil)
+	req = req.WithContext(withAuthContext(req.Context(), authContext{ok: true,
+		result: identity.Authenticated{Principal: identity.Principal{ID: "gone"}}}))
+	rec := httptest.NewRecorder()
+	if _, ok := h.lockCallerAccount(rec, req, testNow); ok || rec.Code != http.StatusUnauthorized {
+		t.Fatalf("ok = %v, status = %d; want refused with 401", ok, rec.Code)
+	}
+	if !h.principalAdminMu.TryLock() {
+		t.Fatal("the lock was left held")
 	}
 }
