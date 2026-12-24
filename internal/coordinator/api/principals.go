@@ -150,16 +150,16 @@ func (h *handlers) handleCreatePrincipal(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	// A password is optional here exactly like the create-principal
-	// subcommand: an empty password is CreatePrincipal's own documented
-	// tolerance for a machine principal that will only ever use an issued
-	// token (identity.Service.CreatePrincipal's doc comment). Never placed
-	// in the audit entry's Params below.
 	unlock, ok := h.lockCallerAccount(w, r, now)
 	if !ok {
 		return
 	}
 	defer unlock()
+	// A password is optional here exactly like the create-principal
+	// subcommand: an empty password is CreatePrincipal's own documented
+	// tolerance for a machine principal that will only ever use an issued
+	// token (identity.Service.CreatePrincipal's doc comment). Never placed
+	// in the audit entry's Params below.
 	var created identity.Principal
 	mutateErr, dispatchOK := h.auditPrincipalWrite(w, r, now, "principal.create", name,
 		map[string]any{"kind": string(kind), "role": string(role)},
@@ -609,18 +609,20 @@ func (h *handlers) writePrincipalMutationError(w http.ResponseWriter, now time.T
 	}
 }
 
-// lockCallerAccount holds principalAdminMu and confirms the caller's account
-// still exists, so a request in flight during its delete leaves nothing behind.
+// lockCallerAccount holds principalAdminMu and confirms the caller was not
+// deleted, disabled, demoted or given a new password since it authenticated.
 // When ok is false the response has been written and no lock is held.
 func (h *handlers) lockCallerAccount(w http.ResponseWriter, r *http.Request, now time.Time) (unlock func(), ok bool) {
 	h.principalAdminMu.Lock()
-	_, err := h.deps.Identity.GetPrincipal(r.Context(), authFromContext(r.Context()).result.Principal.ID)
-	if err == nil {
+	caller := authFromContext(r.Context()).result.Principal
+	current, err := h.deps.Identity.GetPrincipal(r.Context(), caller.ID)
+	if err == nil && !current.Disabled && current.Generation == caller.Generation {
 		return h.principalAdminMu.Unlock, true
 	}
 	h.principalAdminMu.Unlock()
-	if errors.Is(err, store.ErrPrincipalNotFound) {
-		writeProblem(w, h.logger, now, unauthorizedProblem("Sign in to continue."))
+	if err == nil || errors.Is(err, store.ErrPrincipalNotFound) {
+		writeProblem(w, h.logger, now, unauthorizedProblem(
+			"Your account no longer has access, and nothing was changed. Sign in again or ask an administrator."))
 	} else {
 		h.writeInternalError(w, now, "read the calling account", err)
 	}

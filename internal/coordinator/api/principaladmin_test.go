@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -416,9 +417,9 @@ func (b *heldBody) Read(p []byte) (int, error) {
 	return b.data.Read(p)
 }
 
-// deleteCallerMidRequest sends req, runs del while its body is held, then
+// holdBodyMidRequest sends req, runs meanwhile while its body is held, then
 // releases the body and returns the response.
-func deleteCallerMidRequest(t *testing.T, api *API, req *http.Request, body string, del func()) *httptest.ResponseRecorder {
+func holdBodyMidRequest(t *testing.T, api *API, req *http.Request, body string, meanwhile func()) *httptest.ResponseRecorder {
 	t.Helper()
 	held := &heldBody{reading: make(chan struct{}), release: make(chan struct{}), data: strings.NewReader(body)}
 	req.Body = io.NopCloser(held)
@@ -434,76 +435,217 @@ func deleteCallerMidRequest(t *testing.T, api *API, req *http.Request, body stri
 	case <-done:
 		t.Fatalf("answered without reading the body: %d %s", rec.Code, rec.Body)
 	}
-	del()
+	meanwhile()
 	close(held.release)
 	<-done
 	return rec
 }
 
-func TestARequestInFlightWhenItsCallerIsDeletedIsRefused(t *testing.T) {
-	code := pairingCodeFor(t, pairingSecret(5))
-	for _, tc := range []struct{ name, path, body string }{
-		{"mint enrollment code", "/api/v1/node-enrollments", `{"nodeId":"render-09"}`},
-		{"start pairing", "/api/v1/fpp/bench-fpp/pairing", `{"code":"` + code + `"}`},
-		{"create account", "/api/v1/principals", `{"name":"late-admin","kind":"human","role":"admin","password":"long-enough-password"}`},
-		{"issue token", "/api/v1/principals/{admin}/tokens", `{"label":"late"}`},
-		{"reset password", "/api/v1/principals/{admin}/password", `{"password":"long-enough-password"}`},
-		{"promote", "/api/v1/principals/{admin}/role", `{"role":"admin"}`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h, _, _ := pairingAPIWithSigningKey(t)
-			admin, err := h.ids.ListPrincipals(context.Background())
-			if err != nil {
-				t.Fatal(err)
-			}
-			keeper := ""
-			for _, p := range admin {
-				if p.Name == "admin-1" {
-					keeper = p.ID
-				}
-			}
-			late := mustCreatePrincipal(t, h.ids, "admin-2", identity.RoleAdmin)
-			path := strings.ReplaceAll(tc.path, "{admin}", keeper)
-			method := http.MethodPost
-			if tc.name == "promote" {
-				method = http.MethodPut
-			}
-			req := newJSONRequest(t, method, path, "", bearer(mustIssueToken(t, h.ids, late.ID)))
-			tokensBefore, err := h.ids.ListTokens(context.Background(), keeper)
-			if err != nil {
-				t.Fatal(err)
-			}
+// afterAuthentication runs do once token has authenticated, for requests whose
+// handler reads no body to hold.
+type afterAuthentication struct {
+	identity.Service
+	token string
+	do    *func()
+}
 
-			rec := deleteCallerMidRequest(t, h.api, req, tc.body, func() {
-				if status, body := deletePrincipalRequest(t, h.api.Handler, late.ID, `{"confirm":true}`, h.admin); status != http.StatusNoContent {
-					t.Fatalf("delete: %d %s", status, body)
+func (s afterAuthentication) AuthenticateToken(ctx context.Context, token string) (identity.Authenticated, error) {
+	res, err := s.Service.AuthenticateToken(ctx, token)
+	if token == s.token && *s.do != nil {
+		do := *s.do
+		*s.do = nil
+		do()
+	}
+	return res, err
+}
+
+type callerLoses struct {
+	name string
+	do   func(ctx context.Context, ids identity.Service, caller string) error
+}
+
+var callerIsDeleted = callerLoses{"deleted", func(ctx context.Context, ids identity.Service, id string) error {
+	return ids.DeletePrincipal(ctx, id)
+}}
+
+func TestARequestInFlightWhenItsCallerIsDeletedIsRefused(t *testing.T) {
+	testCallerLosingAccessMidRequest(t, callerIsDeleted)
+}
+
+func TestARequestInFlightWhenItsCallerLosesAccessIsRefused(t *testing.T) {
+	testCallerLosingAccessMidRequest(t,
+		callerLoses{"disabled", func(ctx context.Context, ids identity.Service, id string) error {
+			_, err := ids.SetDisabled(ctx, id, true)
+			return err
+		}},
+		callerLoses{"demoted", func(ctx context.Context, ids identity.Service, id string) error {
+			_, err := ids.SetRole(ctx, id, identity.RoleViewer)
+			return err
+		}},
+		callerLoses{"password reset", func(ctx context.Context, ids identity.Service, id string) error {
+			_, err := ids.SetPassword(ctx, id, "a-different-password")
+			return err
+		}},
+	)
+}
+
+func testCallerLosingAccessMidRequest(t *testing.T, losses ...callerLoses) {
+	t.Helper()
+	code := pairingCodeFor(t, pairingSecret(5))
+	const password = `{"password":"long-enough-password"}`
+	// An empty body marks a handler that reads none.
+	rows := []struct{ name, method, path, body string }{
+		{"mint enrollment code", http.MethodPost, "/api/v1/node-enrollments", `{"nodeId":"render-09"}`},
+		{"start pairing", http.MethodPost, "/api/v1/fpp/bench-fpp/pairing", `{"code":"` + code + `"}`},
+		{"create account", http.MethodPost, "/api/v1/principals", `{"name":"late-admin","kind":"human","role":"admin","password":"long-enough-password"}`},
+		{"issue token", http.MethodPost, "/api/v1/principals/{keeper}/tokens", `{"label":"late"}`},
+		{"reset password", http.MethodPost, "/api/v1/principals/{keeper}/password", password},
+		{"promote", http.MethodPut, "/api/v1/principals/{viewer}/role", `{"role":"admin"}`},
+		{"set own role", http.MethodPut, "/api/v1/principals/{caller}/role", `{"role":"admin"}`},
+		{"delete", http.MethodDelete, "/api/v1/principals/{viewer}", `{"confirm":true}`},
+		{"enable", http.MethodPost, "/api/v1/principals/{off}/enable", ""},
+		{"disable", http.MethodPost, "/api/v1/principals/{viewer}/disable", ""},
+		{"revoke token", http.MethodDelete, "/api/v1/principals/{keeper}/tokens/{token}", ""},
+	}
+	for _, loss := range losses {
+		for _, tc := range rows {
+			t.Run(loss.name+"/"+tc.name, func(t *testing.T) {
+				ctx := context.Background()
+				h := newEnrollHarness(t, enrollment.Config{}, newBrokerConfigDir(t, ""))
+				keeper, err := h.ids.AuthenticateToken(ctx, strings.TrimPrefix(h.admin["Authorization"], "Bearer "))
+				if err != nil {
+					t.Fatal(err)
+				}
+				caller := mustCreatePrincipal(t, h.ids, "admin-2", identity.RoleAdmin)
+				callerToken := mustIssueToken(t, h.ids, caller.ID)
+				viewer := mustCreatePrincipal(t, h.ids, "viewer-1", identity.RoleViewer)
+				off := mustCreatePrincipal(t, h.ids, "off-1", identity.RoleViewer)
+				if _, err := h.ids.SetDisabled(ctx, off.ID, true); err != nil {
+					t.Fatal(err)
+				}
+
+				var hook func()
+				deps := h.deps
+				deps.FPP = &fakeFPPLister{views: []FPPInstanceView{{InstanceID: "bench-fpp", Endpoint: "http://fpp.invalid"}}}
+				deps.Identity = afterAuthentication{h.ids, callerToken, &hook}
+				api := New(deps, Options{Clock: h.clock.now, Logger: testLogger()})
+
+				snapshot := func() string {
+					principals, err := h.ids.ListPrincipals(ctx)
+					if err != nil {
+						t.Fatal(err)
+					}
+					tokens, err := h.ids.ListTokens(ctx, keeper.Principal.ID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					out := fmt.Sprint(h.listStates(t), pairingState(t, api, strings.TrimPrefix(h.admin["Authorization"], "Bearer ")))
+					for _, p := range principals {
+						out += fmt.Sprintf(" %s/%s/%v/%d", p.Name, p.Role, p.Disabled, p.Generation)
+					}
+					for _, tok := range tokens {
+						out += fmt.Sprintf(" %+v", tok)
+					}
+					return out
+				}
+				tokens, err := h.ids.ListTokens(ctx, keeper.Principal.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				path := strings.NewReplacer("{keeper}", keeper.Principal.ID, "{caller}", caller.ID,
+					"{viewer}", viewer.ID, "{off}", off.ID, "{token}", tokens[0].ID).Replace(tc.path)
+				req := newJSONRequest(t, tc.method, path, "", bearer(callerToken))
+
+				var before string
+				lose := func() {
+					if err := loss.do(ctx, h.ids, caller.ID); err != nil {
+						t.Errorf("%s: %v", loss.name, err)
+					}
+					before = snapshot()
+				}
+				var rec *httptest.ResponseRecorder
+				if tc.body == "" {
+					hook = lose
+					rec = httptest.NewRecorder()
+					api.Handler.ServeHTTP(rec, req)
+				} else {
+					rec = holdBodyMidRequest(t, api, req, tc.body, lose)
+				}
+
+				if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Body.String(), "no longer has access, and nothing was changed") {
+					t.Fatalf("status = %d, want the lost-access 401; body: %s", rec.Code, rec.Body)
+				}
+				if after := snapshot(); after != before {
+					t.Errorf("state changed:\nbefore %s\nafter  %s", before, after)
 				}
 			})
-
-			if rec.Code != http.StatusUnauthorized {
-				t.Fatalf("status = %d, want 401; body: %s", rec.Code, rec.Body)
-			}
-			if states := h.listStates(t); len(states) != 0 {
-				t.Errorf("enrollment codes = %v, want none", states)
-			}
-			after, err := h.ids.ListPrincipals(context.Background())
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, p := range after {
-				if p.Name != "admin-1" && p.ID != identity.ReservedResolumeRecoveryPrincipalID {
-					t.Errorf("account %q exists, want none created", p.Name)
-				}
-			}
-			tokensAfter, err := h.ids.ListTokens(context.Background(), keeper)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(tokensAfter) != len(tokensBefore) {
-				t.Errorf("tokens = %d, want %d", len(tokensAfter), len(tokensBefore))
-			}
-		})
+		}
 	}
+}
+
+func TestARedeemThatOutlivesItsCodeCannotRestoreADeletedNode(t *testing.T) {
+	dir := newBrokerConfigDir(t, "")
+	h := newEnrollHarness(t, enrollment.Config{}, dir)
+	id := enrollNode(t, h)
+	minted, _ := h.mint(t, `{"nodeId":"render-01","reenroll":true,"expiresInSeconds":60}`, http.StatusCreated)
+
+	h.clock.t = testNow.Add(55 * time.Second)
+	req := newJSONRequest(t, http.MethodPost, "/api/v1/node-enrollments/redeem", "", nil)
+	rec := holdBodyMidRequest(t, h.api, req, `{"code":"`+minted.Code+`"}`, func() {
+		h.clock.t = testNow.Add(61 * time.Second)
+		if status, body := deletePrincipalRequest(t, h.api.Handler, id, `{"confirm":true}`, h.admin); status != http.StatusNoContent {
+			t.Fatalf("delete: %d %s", status, body)
+		}
+	})
+
+	if rec.Code != http.StatusGone {
+		t.Fatalf("redeem: %d %s, want 410", rec.Code, rec.Body)
+	}
+	if passwd, _ := brokerFilesText(t, dir); strings.Contains(passwd, "render-01:") {
+		t.Error("the broker login is back")
+	}
+	principals, err := h.ids.ListPrincipals(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range principals {
+		if p.Name == "render-01 agent" {
+			t.Error("the node account is back")
+		}
+	}
+}
+
+func TestAClaimThatOutlivesItsPairingIsRefused(t *testing.T) {
+	clock := &movableClock{t: testNow}
+	api, _, token := pairingAPI(t, clock.now)
+	secret := pairingSecret(7)
+	resp, body := doRawRequest(t, api.Handler, startPairingRequest(t, "bench-fpp", `{"code":"`+pairingCodeFor(t, secret)+`"}`, token))
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("start: %d %s", resp.StatusCode, body)
+	}
+
+	rec := holdBodyMidRequest(t, api, claimRequest(t, ""), `{"secret":"`+secret+`"}`, func() {
+		clock.t = testNow.Add(24 * time.Hour)
+	})
+
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("claim: %d %s, want 404", rec.Code, rec.Body)
+	}
+}
+
+// waitUntilWaitingForALock returns once a goroutine inside fn is parked on a
+// mutex.
+func waitUntilWaitingForALock(t *testing.T, fn string) {
+	t.Helper()
+	buf := make([]byte, 1<<22)
+	for giveUp := time.Now().Add(10 * time.Second); time.Now().Before(giveUp); runtime.Gosched() {
+		for _, g := range strings.Split(string(buf[:runtime.Stack(buf, true)]), "\n\n") {
+			if strings.Contains(g, "[sync.Mutex.Lock") && strings.Contains(g, fn) {
+				return
+			}
+		}
+	}
+	t.Fatalf("%s never waited for a lock", fn)
 }
 
 // slowDelete holds a delete, and so the account lock, until release is closed.
@@ -547,11 +689,9 @@ func TestAClaimWaitingForTheAccountLockLeavesThePairingOpen(t *testing.T) {
 	serve(newJSONRequest(t, http.MethodDelete, "/api/v1/principals/"+other.ID, `{"confirm":true}`, bearer(token)))
 	<-slow.started
 	claimed := serve(claimRequest(t, `{"secret":"`+secret+`"}`))
-	for deadline := time.Now().Add(300 * time.Millisecond); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-		if got := pairingState(t, api, token); got != fppPairingStateWaiting {
-			t.Errorf("state = %q while the claim waits, want %q", got, fppPairingStateWaiting)
-			break
-		}
+	waitUntilWaitingForALock(t, "handleClaimFPPPairing")
+	if got := pairingState(t, api, token); got != fppPairingStateWaiting {
+		t.Errorf("state = %q while the claim waits, want %q", got, fppPairingStateWaiting)
 	}
 	close(slow.release)
 	wg.Wait()

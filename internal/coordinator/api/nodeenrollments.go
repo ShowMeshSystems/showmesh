@@ -285,6 +285,8 @@ func (h *handlers) handleRedeemNodeEnrollment(w http.ResponseWriter, r *http.Req
 	// account lock first, in the same order as every other account write.
 	h.principalAdminMu.Lock()
 	defer h.principalAdminMu.Unlock()
+	// Read again: a code can expire while the body arrives or the lock is held.
+	now = h.now()
 	res, err := h.deps.NodeEnrollment.Redeem(r.Context(), enrollment.RedeemRequest{
 		LastAdministrator: func(ctx context.Context, id string) (bool, error) {
 			return h.wouldLockOutAdministration(ctx, now, id, "")

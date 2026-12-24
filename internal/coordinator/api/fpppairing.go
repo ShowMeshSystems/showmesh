@@ -527,6 +527,8 @@ func (h *handlers) handleClaimFPPPairing(w http.ResponseWriter, r *http.Request)
 	// Held from before the entry is consumed, so no delete lands mid-claim.
 	h.principalAdminMu.Lock()
 	defer h.principalAdminMu.Unlock()
+	// Read again: a pairing can expire while the body arrives or the lock is held.
+	now = h.now()
 	pending, ok := h.fppPairings.claim(code, now)
 	if !ok {
 		writeProblem(w, h.logger, now, fppPairingNotWaitingProblem())
