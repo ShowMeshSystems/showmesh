@@ -97,6 +97,9 @@ const (
 // distinguishing that from a genuine store/internal error.
 var errNightCommandRefused = errors.New("api: night command refused")
 
+// errNightEventUnsaved rolls a gated command back so it can run again without its events.
+var errNightEventUnsaved = errors.New("api: night event not saved")
+
 // nightShutdownOrdinary and nightShutdownForced are
 // [applyNightShutdownEffect]'s and [handlers.nightPowerDownPresentationApply]'s
 // own force argument, named at every call site rather than passed as a bare
@@ -162,6 +165,11 @@ type nightCommandOutcome struct {
 	// reason, when non-empty, is reported to the caller as
 	// NightCommandResult.Reason.
 	reason string
+
+	// auditUnsaved and eventUnsaved are set by the runners, never by decide:
+	// the command applied, but its audit entry or its event was not saved.
+	auditUnsaved bool
+	eventUnsaved bool
 }
 
 // nightCloseCycleOutcome is [nightCommandOutcome.closeCycleOutcome]'s
@@ -416,13 +424,11 @@ func (h *handlers) handleNightCommand(w http.ResponseWriter, r *http.Request) {
 		h.refuseNightCommand(w, ctx, now, cmd, *problem)
 		return
 	}
-	// nightRunGated (unlike nightRunExempt) has no *attributionDegraded
-	// pointer parameter to set directly, so its own degraded outcome
-	// arrives here on out.result.AttributionDegraded instead - fold it
-	// into the same local flag every response field below reads, rather
-	// than adding a second, parallel way to report the identical fact.
-	if out.result.AttributionDegraded {
-		attributionDegraded = true
+	// The session's own flag stays set once any command loses its audit
+	// entry; the command's flag is about this command alone.
+	attributionDegraded = attributionDegraded || out.auditUnsaved
+	if out.eventUnsaved {
+		out.reason = strings.TrimSpace(out.reason + " " + nightEventUnsavedReason)
 	}
 	// Pre-show's first steps start now rather than at the loop's next tick.
 	if cmd == nightCommandStartPreshow && out.outcome == nightOutcomeApplied {
@@ -430,7 +436,6 @@ func (h *handlers) handleNightCommand(w http.ResponseWriter, r *http.Request) {
 	}
 
 	state := mapNightSessionState(ctx, h.deps, out.result, now, h.nightReadinessMaxAge, true)
-	state.AttributionDegraded = attributionDegraded
 
 	// 202: the command is accepted, never confirmed by anything downstream
 	// at this layer (invariant 7). jsonWrite always answers 200, so this
@@ -538,14 +543,16 @@ func (h *handlers) nightRunExempt(ctx context.Context, now time.Time, cmd string
 				h.logWarn("night command: failed to close night cycle outcome record", "sessionId", c.sessionID, "cycle", c.cycle, "error", err)
 			}
 		}
-		if applied {
+		if applied == nightRecordApplied {
 			eventFailed = !h.appendNightAppliedTx(ctx, tx, now, cmd, out)
 		}
 		return nil
 	})
 	if eventFailed && errors.Is(txErr, store.ErrCommitFailed) {
 		// The failed event took the command's own writes with it. Run once more without it.
-		return h.nightRunExempt(ctx, now, cmd, issuer, attributionDegraded, nightOmitApplied, decide)
+		out, problem, err := h.nightRunExempt(ctx, now, cmd, issuer, attributionDegraded, nightOmitEvents, decide)
+		out.eventUnsaved = err == nil && problem == nil
+		return out, problem, err
 	}
 	if txErr != nil {
 		return nightCommandOutcome{}, nil, txErr
@@ -553,6 +560,7 @@ func (h *handlers) nightRunExempt(ctx context.Context, now time.Time, cmd string
 	if problem != nil {
 		return nightCommandOutcome{}, problem, nil
 	}
+	out.eventUnsaved = eventFailed
 
 	issuer.Timestamp = now
 	issuer.Action = "night." + cmd
@@ -574,7 +582,8 @@ func (h *handlers) nightRunExempt(ctx context.Context, now time.Time, cmd string
 	if h.writeBestEffortAuditBounded(ctx, now, degradedAttributionReasonPostDispatch, issuer) {
 		*attributionDegraded = true
 		out.result.AttributionDegraded = true
-		if uerr := h.deps.NightSessions.UpdateNightSession(ctx, out.result, now); uerr != nil {
+		// Only the flag: another request may have changed the session since the commit above.
+		if uerr := h.deps.NightSessions.MarkNightSessionAttributionDegraded(ctx, out.result.ID); uerr != nil {
 			h.logWarn("failed to persist attributionDegraded on night session", "sessionId", out.result.ID, "error", uerr)
 		}
 	}
@@ -583,25 +592,19 @@ func (h *handlers) nightRunExempt(ctx context.Context, now time.Time, cmd string
 
 // nightRunGated wraps decide and the resulting write in one atomic
 // transaction with the command's own audit entry (identity.Service.
-// AuditedWrite). ADR-024 decision 11, amended 2026-08-26 (owner ruling):
-// an unwritable audit store no longer refuses the command. decide's own
-// decision (out, problem) was already computed from a consistent read
-// inside the now-rolled-back transaction (this store's own single
-// connection and _txlock=immediate mean nothing else could have written
-// underneath it), so on an audit failure this redoes ONLY the persist
-// step, through the plain non-transactional store methods, and proceeds
-// with degraded attribution, mirroring dispatchFPPCommand/
-// handleDispatchResolumeAction's identical fallback, never re-running
-// decide itself.
+// AuditedWrite). An unwritable audit store never refuses the command
+// (ADR-024 decision 11): the whole command, decide included, runs again
+// against a fresh read in a transaction without the audit entry. A failed
+// event write also runs the command again, without its events.
 func (h *handlers) nightRunGated(ctx context.Context, now time.Time, cmd string, issuer identity.AuditEntry, applied nightAppliedEvent,
 	decide func(ctx context.Context, tx *store.Tx, current *store.NightSessionRecord) (nightCommandOutcome, *v1.Problem, error),
 ) (nightCommandOutcome, *v1.Problem, error) {
 	var out nightCommandOutcome
 	var problem *v1.Problem
-	auditErr := h.deps.Identity.AuditedWrite(ctx, func(ctx context.Context, tx *store.Tx) (identity.AuditEntry, error) {
+	apply := func(ctx context.Context, tx *store.Tx) error {
 		current, hasCurrent, err := tx.GetCurrentNightSession(ctx)
 		if err != nil {
-			return identity.AuditEntry{}, err
+			return err
 		}
 		var curPtr *store.NightSessionRecord
 		if hasCurrent {
@@ -609,17 +612,20 @@ func (h *handlers) nightRunGated(ctx context.Context, now time.Time, cmd string,
 		}
 		out, problem, err = decide(ctx, tx, curPtr)
 		if err != nil {
-			return identity.AuditEntry{}, err
+			return err
 		}
 		if problem != nil {
-			return identity.AuditEntry{}, errNightCommandRefused
+			return errNightCommandRefused
 		}
 		if out.readiness != nil {
 			if err := tx.CreateNightReadiness(ctx, *out.readiness); err != nil {
-				return identity.AuditEntry{}, err
+				return err
 			}
-			if _, err := tx.AppendEvent(ctx, nightReadinessEventRecord(now, out.readiness.SessionID, out.readiness.Outcome, out.readinessFailed)); err != nil {
-				h.logWarn("night events: failed to append readiness event", "error", err)
+			if applied != nightOmitEvents {
+				if _, err := tx.AppendEvent(ctx, nightReadinessEventRecord(now, out.readiness.SessionID, out.readiness.Outcome, out.readinessFailed)); err != nil {
+					h.logWarn("night events: failed to append readiness event", "error", err)
+					return errNightEventUnsaved
+				}
 			}
 		}
 		if out.closeCycleOutcome != nil {
@@ -627,76 +633,76 @@ func (h *handlers) nightRunGated(ctx context.Context, now time.Time, cmd string,
 			// stops a live show (nightPowerDownPresentationApply,
 			// nightEndSessionDecide) is exempt and routes through
 			// nightRunExempt instead, which does know how to persist it.
-			return identity.AuditEntry{}, fmt.Errorf("api: night command %q's decide function set nightCommandOutcome.closeCycleOutcome, which nightRunGated does not know how to persist", cmd)
+			return fmt.Errorf("api: night command %q's decide function set nightCommandOutcome.closeCycleOutcome, which nightRunGated does not know how to persist", cmd)
 		}
 		switch out.persist {
 		case "create":
 			out.result.Issuer = nightIssuerFromAudit(issuer, cmd, now)
 			if err := tx.CreateNightSession(ctx, out.result, now); err != nil {
-				return identity.AuditEntry{}, err
+				return err
 			}
 		case "update":
 			out.result.Issuer = nightIssuerFromAudit(issuer, cmd, now)
 			if err := tx.UpdateNightSession(ctx, out.result, now); err != nil {
+				return err
+			}
+		}
+		if applied == nightRecordApplied && !h.appendNightAppliedTx(ctx, tx, now, cmd, out) {
+			return errNightEventUnsaved
+		}
+		return nil
+	}
+	var entry identity.AuditEntry
+	audited := func() error {
+		return h.deps.Identity.AuditedWrite(ctx, func(ctx context.Context, tx *store.Tx) (identity.AuditEntry, error) {
+			if err := apply(ctx, tx); err != nil {
 				return identity.AuditEntry{}, err
 			}
+			entry = issuer
+			entry.Timestamp = now
+			entry.Action = nightCommandAuditAction(cmd)
+			entry.Target = out.result.ID
+			entry.Kind = identity.AuditOutcome
+			entry.OutcomeState = string(observation.StateCurrent)
+			entry.OutcomeReason = out.outcome
+			if out.auditParams != nil {
+				entry.Params = out.auditParams
+			}
+			return entry, nil
+		})
+	}
+	unaudited := func() error { return h.deps.NightSessions.InTx(ctx, apply) }
+
+	eventUnsaved := false
+	// An event failure can undo the transaction's earlier writes while later ones
+	// still land, so nothing may be written after it in the same transaction.
+	withoutFailedEvents := func(run func() error) error {
+		err := run()
+		if errors.Is(err, errNightEventUnsaved) {
+			eventUnsaved, applied = true, nightOmitEvents
+			err = run()
 		}
-		if applied {
-			h.appendNightAppliedTx(ctx, tx, now, cmd, out)
-		}
-		issuer.Timestamp = now
-		issuer.Action = nightCommandAuditAction(cmd)
-		issuer.Target = out.result.ID
-		issuer.Kind = identity.AuditOutcome
-		issuer.OutcomeState = string(observation.StateCurrent)
-		issuer.OutcomeReason = out.outcome
-		if out.auditParams != nil {
-			issuer.Params = out.auditParams
-		}
-		return issuer, nil
-	})
+		return err
+	}
+
+	err := withoutFailedEvents(audited)
+	var auditErr error
+	if errors.Is(err, identity.ErrAuditWrite) {
+		auditErr = err
+		err = withoutFailedEvents(unaudited)
+	}
+	if errors.Is(err, errNightCommandRefused) {
+		return nightCommandOutcome{}, problem, nil
+	}
+	if err != nil {
+		return nightCommandOutcome{}, nil, err
+	}
+	out.eventUnsaved = eventUnsaved
 	if auditErr != nil {
-		if errors.Is(auditErr, errNightCommandRefused) {
-			return nightCommandOutcome{}, problem, nil
-		}
-		if errors.Is(auditErr, identity.ErrAuditWrite) {
-			// ADR-024 decision 11, amended 2026-08-26 (owner ruling): redo
-			// every write the rolled-back transaction made non-
-			// transactionally (decide's own decision above is still valid;
-			// only the audit append failed), and proceed with degraded
-			// attribution. readiness is redone before persist: persist's
-			// own out.result can reference its ID (out.readiness's own doc
-			// comment on nightCommandOutcome explains why this can no
-			// longer be decide's own problem to remember).
-			if out.readiness != nil {
-				if err := h.deps.NightSessions.CreateNightReadiness(ctx, *out.readiness); err != nil {
-					return nightCommandOutcome{}, nil, err
-				}
-				h.appendNightEvent(ctx, nightReadinessEventRecord(now, out.readiness.SessionID, out.readiness.Outcome, out.readinessFailed))
-			}
-			switch out.persist {
-			case "create":
-				if err := h.deps.NightSessions.CreateNightSession(ctx, out.result, now); err != nil {
-					return nightCommandOutcome{}, nil, err
-				}
-			case "update":
-				if err := h.deps.NightSessions.UpdateNightSession(ctx, out.result, now); err != nil {
-					return nightCommandOutcome{}, nil, err
-				}
-			}
-			if applied {
-				h.appendNightEvent(ctx, nightAppliedEventRecord(now, cmd, out.result.ID, out.outcome))
-			}
-			// nightRunGated is never called for a command in
-			// nightExemptFromDegradedGate (those route through
-			// nightRunExempt instead), so every command reaching here was
-			// previously fail-closed outright, never safety-class exempt:
-			// the only applicable reason is the general one.
-			h.reportDegradedAttribution(now, issuer, auditErr, degradedAttributionReasonAuditNeverBlocks)
-			out.result.AttributionDegraded = true
-			return out, nil, nil
-		}
-		return nightCommandOutcome{}, nil, auditErr
+		entry.Target = out.result.ID
+		h.reportDegradedAttribution(now, entry, auditErr, degradedAttributionReasonAuditNeverBlocks)
+		out.auditUnsaved = true
+		out.result.AttributionDegraded = true
 	}
 	return out, nil, nil
 }

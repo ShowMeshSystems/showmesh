@@ -505,6 +505,7 @@ type NightSessionStore interface {
 	GetCurrentNightSession(ctx context.Context) (store.NightSessionRecord, bool, error)
 	GetNightSessionByIdempotencyKey(ctx context.Context, key string) (store.NightSessionRecord, error)
 	UpdateNightSession(ctx context.Context, rec store.NightSessionRecord, now time.Time) error
+	MarkNightSessionAttributionDegraded(ctx context.Context, id string) error
 
 	CreateNightReadiness(ctx context.Context, rec store.NightReadinessRecord) error
 	GetLatestNightReadiness(ctx context.Context, sessionID string) (store.NightReadinessRecord, error)
