@@ -3943,12 +3943,12 @@ paths:
         `SHOWMESH_FPP_ENDPOINTS` refusal above is checked unconditionally,
         before the precondition and before the body are read, exactly as
         it always has been; the revision precondition is only evaluated
-        once that check has already let the request through. `detail`
-        always names which of the two caused a given `409`.
+        once that check has already let the request through.
 
-        A list that drops or renames an FPP id still in use, or does so
-        while a weather delay is active, is refused with `409` as
-        `DELETE /config/fpp.endpoints/{id}` is.
+        The third cause is a list that drops or renames an FPP id still in
+        use, or does so while a weather delay is active, as for
+        `DELETE /config/fpp.endpoints/{id}`. `detail` always names which of
+        the three caused a given `409`.
 
         On success, appends a new immutable revision and activates it in
         the SAME transaction as its audit log entry (ADR-024 decision 11's
@@ -4067,17 +4067,17 @@ paths:
         case.
 
         This operation's `409` has a SECOND, unrelated cause, mirroring
-        `PUT /config/fpp.endpoints`'s identical two causes: the optional
+        `PUT /config/fpp.endpoints`: the optional
         `If-Match`/`If-None-Match` revision precondition every config PUT
         supports (opt-in; see those parameters). The `SHOWMESH_RESOLUME_URL`
         refusal above is checked unconditionally, before the precondition
         and before the body are read; the revision precondition is only
         evaluated once that check has already let the request through.
-        `detail` always names which of the two caused a given `409`.
 
-        A list that drops or renames an instance id still in use is refused
-        with `409` as `DELETE /config/resolume.instances/{id}` is. A
-        Resolume action counts only when the new list is empty.
+        The third cause is a list that drops or renames an instance id still
+        in use, as for `DELETE /config/resolume.instances/{id}`. A Resolume
+        action counts only when the new list is empty. `detail` always names
+        which of the three caused a given `409`.
 
         On success, appends a new immutable revision and activates it in
         the SAME transaction as its audit log entry (ADR-024 decision 11).

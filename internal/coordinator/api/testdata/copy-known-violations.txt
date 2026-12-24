@@ -22,8 +22,10 @@ capital	problem conflict in handlePostFPPPlaylistEntryObservation
 full-stop	problem conflict in handlePostFPPPlaylistEntryObservation
 joined	problem conflict in handlePostFPPPlaylistEntryObservation
 joined	problem conflict in handlePutAssetsSettingsConfig
+length	problem conflict in handlePutFPPEndpointsConfig
 joined	problem conflict in handlePutFPPMQTTConfig
 joined	problem conflict in handlePutResolumeInstancesConfig
+length	problem conflict in handlePutResolumeInstancesConfig
 quoted-name	problem conflict in handlePutShowPlaylist
 quoted-name	problem conflict in writeEnrollmentError
 capital	problem definition-hash-mismatch in handlePostFPPPlaylistDefinition

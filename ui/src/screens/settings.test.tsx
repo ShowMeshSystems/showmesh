@@ -515,7 +515,7 @@ describe('Settings › Connections: deleting a connection', () => {
   }
 
   it("shows the coordinator's refusal and keeps an unsaved edit on another row", async () => {
-    const refusal = 'Not deleted: FPP barn is still used by show Halloween. Change or remove each of those, then try again.'
+    const refusal = 'Not deleted: FPP barn is still used by show Halloween. Change or remove that, then try again.'
     stubs.deleteFPPEndpoint = () => Promise.reject(new ApiError(refusal, 409, 'https://showmesh.dev/problems/conflict'))
     await open()
     fireEvent.change(screen.getByDisplayValue('10.20.0.15'), { target: { value: '10.20.0.99' } })
@@ -571,6 +571,7 @@ describe('Settings › Connections: deleting a connection', () => {
     stubs.deleteResolumeInstance = remove
     await open()
     confirmDelete('arena', 'Delete instance')
+    expect(screen.getByText(/Emergency stop and weather delay no longer reach this instance/)).toBeInTheDocument()
     await waitFor(() => expect(screen.queryByDisplayValue('arena')).not.toBeInTheDocument())
     expect(remove).toHaveBeenCalledWith('arena', 5)
   })

@@ -13,6 +13,7 @@ import (
 	"github.com/showmeshsystems/showmesh/internal/coordinator/config"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/identity"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/store"
+	"github.com/showmeshsystems/showmesh/pkg/weatherdelay"
 )
 
 // connectionKind is one of the two kinds that store every connection as one
@@ -27,6 +28,8 @@ type connectionKind struct {
 	users func(ctx context.Context, tx *store.Tx, id string, left int) ([]connectionUser, error)
 }
 
+const resolumeNoun = "Resolume"
+
 func (h *handlers) fppConnectionKind() connectionKind {
 	return connectionKind{
 		kind: config.FPPEndpointsConfigKind, objectID: config.FPPEndpointsConfigObjectID, listKey: "endpoints",
@@ -37,22 +40,22 @@ func (h *handlers) fppConnectionKind() connectionKind {
 func resolumeConnectionKind() connectionKind {
 	return connectionKind{
 		kind: config.ResolumeInstancesConfigKind, objectID: config.ResolumeInstancesConfigObjectID, listKey: "instances",
-		source: config.ResolumeInstancesSourceAPI, noun: "Resolume", users: resolumeInstanceUsers,
+		source: config.ResolumeInstancesSourceAPI, noun: resolumeNoun, users: resolumeInstanceUsers,
 	}
 }
 
 // userGroup is a set of users that a refusal lists together, because the
 // operator changes them the same way.
-type userGroup struct{ one, many string }
+type userGroup struct{ one, many, afterOne string }
 
 var (
-	showUsers         = userGroup{"show", "shows"}
-	actionUsers       = userGroup{"action", "actions"}
-	orphanActionUsers = userGroup{"action left from a deleted show,", "actions left from deleted shows"}
-	powerGroupUsers   = userGroup{"weather delay power group", "weather delay power groups"}
-	nightUsers        = userGroup{"night session", "night sessions"}
-	openNightUsers    = userGroup{"the open night", "open nights"}
-	feedHostUsers     = userGroup{"event feed host", "event feed hosts"}
+	showUsers         = userGroup{one: "show", many: "shows"}
+	actionUsers       = userGroup{one: "action", many: "actions"}
+	orphanActionUsers = userGroup{one: "action", many: "actions left from deleted shows", afterOne: " from a deleted show"}
+	powerGroupUsers   = userGroup{one: "weather delay power group", many: "weather delay power groups"}
+	nightUsers        = userGroup{one: "night session", many: "night sessions"}
+	openNightUsers    = userGroup{one: "the open night", many: "open nights"}
+	feedHostUsers     = userGroup{one: "event feed host", many: "event feed hosts"}
 )
 
 // connectionUser is one stored object that uses a connection.
@@ -68,14 +71,16 @@ const maxUsersShown = 3
 type errConnectionInUse struct {
 	noun, id string
 	users    []connectionUser
+	// renamed is true when a list save drops id and adds another.
+	renamed bool
 	// unreadable names a stored object that could not be checked.
 	unreadable string
-	// delayActive is true when the reason is an active weather delay.
-	delayActive bool
+	// delayKind is the kind of the active weather delay, when that is the reason.
+	delayKind string
 }
 
 func (e *errConnectionInUse) Error() string {
-	return fmt.Sprintf("%s %s cannot be removed: %d users, unreadable %q, weather delay active %t", e.noun, e.id, len(e.users), e.unreadable, e.delayActive)
+	return fmt.Sprintf("%s %s cannot be removed: %d users, unreadable %q, weather delay %q", e.noun, e.id, len(e.users), e.unreadable, e.delayKind)
 }
 
 // errStoredObjectUnreadable is a stored payload that cannot be decoded.
@@ -89,27 +94,27 @@ func (e *errStoredObjectUnreadable) Unwrap() error { return e.err }
 
 // problem is the refusal of a delete, or of a list save that drops the entry.
 func (e *errConnectionInUse) problem(deleting bool) v1.Problem {
-	title, verdict := "Save refused: a removed connection is still in use", "Not saved: the list leaves out "
-	if deleting {
-		title, verdict = "Delete refused: this connection is still in use", "Not deleted: "
-	}
 	name := e.noun + " " + e.id
-	subject := name + ", which"
+	title, subject := "Save refused: a removed connection is still in use", "Not saved: the list leaves out "+name+", which"
 	if deleting {
-		subject = name
+		title, subject = "Delete refused: this connection is still in use", "Not deleted: "+name
+	} else if e.renamed {
+		subject = "Not saved: " + name
 	}
 	var detail string
 	switch {
-	case e.delayActive:
-		detail = verdict + subject + " could stay dark after the active weather delay. Press Resume first, then try again."
+	case e.delayKind == weatherdelay.KindCancelNight:
+		detail = subject + " could stay dark after the night cancellation is cleared. Press Clear cancellation first, then try again."
+	case e.delayKind != "":
+		detail = subject + " could stay dark after the active weather delay. Press Resume first, then try again."
 	case e.unreadable != "":
 		remedy := "Save that again or delete it"
 		if e.unreadable == openNightUsers.one {
 			remedy = "End the open night"
 		}
-		detail = verdict + subject + " may still be used by " + e.unreadable + ", which cannot be read. " + remedy + ", then try again."
+		detail = subject + " may still be used by " + e.unreadable + ", which cannot be read. " + remedy + ", then try again."
 	default:
-		detail = verdict + subject + " is still used by " + describeUsers(e.users) + ". " + userRemedy(e.users)
+		detail = subject + " is still used by " + describeUsers(e.users) + ". " + e.remedy()
 	}
 	return v1.Problem{Type: ProblemTypeConflict, Title: title, Status: http.StatusConflict, Detail: detail}
 }
@@ -136,7 +141,7 @@ func describeUsers(users []connectionUser) string {
 	for _, group := range order {
 		all := names[group]
 		if len(all) == 1 {
-			parts = append(parts, group.one+" "+all[0])
+			parts = append(parts, group.one+" "+all[0]+group.afterOne)
 			continue
 		}
 		shown := all
@@ -148,50 +153,68 @@ func describeUsers(users []connectionUser) string {
 	return joinWithAnd(parts)
 }
 
-// userRemedy is the sentence that says what to do about users.
-func userRemedy(users []connectionUser) string {
+// remedy is the sentence that says what to do about the users. A rename needs
+// both ids saved for a while, which Resolume's limit of one entry rules out.
+func (e *errConnectionInUse) remedy() string {
 	var orphans []string
-	openNight, others := false, false
-	for _, u := range users {
+	openNight, others := false, 0
+	for _, u := range e.users {
 		switch u.group {
 		case orphanActionUsers:
 			orphans = append(orphans, u.id)
 		case openNightUsers:
 			openNight = true
 		default:
-			others = true
+			others++
 		}
+	}
+	those := "each of those"
+	if others == 1 {
+		those = "that"
+	}
+	if e.renamed && others > 0 {
+		if e.noun == resolumeNoun {
+			return "To rename it, take the old id out of " + those + ", save the new id, then add the new id there."
+		}
+		ending := "."
+		if openNight {
+			ending = " once the open night has ended."
+		}
+		return "To rename it, add the new id first, move " + strings.TrimPrefix(those, "each of ") + " over, then remove the old one" + ending
 	}
 	var steps []string
 	if openNight {
 		steps = append(steps, "end the open night")
-	}
-	if others && (openNight || len(orphans) > 0) {
-		steps = append(steps, "change or remove the others")
-	} else if others {
-		steps = append(steps, "change or remove each of those")
 	}
 	if len(orphans) == 1 {
 		steps = append(steps, "run showmeshctl action delete --confirm "+orphans[0])
 	} else if len(orphans) > 1 {
 		steps = append(steps, "run showmeshctl action delete --confirm with the id of each action left from a deleted show")
 	}
+	if others > 0 && (openNight || len(orphans) > 0) {
+		steps = append(steps, "change or remove the rest")
+	} else if others > 0 {
+		steps = append(steps, "change or remove "+those)
+	}
 	text := joinWithAnd(steps)
 	return strings.ToUpper(text[:1]) + text[1:] + ", then try again."
 }
 
 // checkConnectionUnused returns an [errConnectionInUse] while anything still
-// needs id. left is how many entries the list keeps without it. delayActive is
+// needs id. left is how many entries the list keeps without it. delay is
 // read before the transaction and covers a delay that could not be stored.
-func checkConnectionUnused(ctx context.Context, tx *store.Tx, ck connectionKind, id string, left int, delayActive bool) error {
+func checkConnectionUnused(ctx context.Context, tx *store.Tx, ck connectionKind, id string, left int, delay store.WeatherDelayStateRecord) error {
 	refusal := &errConnectionInUse{noun: ck.noun, id: id}
 	if ck.heldDark {
-		rec, err := tx.GetWeatherDelayState(ctx)
+		stored, err := tx.GetWeatherDelayState(ctx)
 		if err != nil {
 			return err
 		}
-		if rec.Active || delayActive {
-			refusal.delayActive = true
+		if !delay.Active {
+			delay = stored
+		}
+		if delay.Active {
+			refusal.delayKind = nameOr(delay.Kind, weatherdelay.KindDelay)
 			return refusal
 		}
 	}
@@ -214,7 +237,7 @@ func checkConnectionUnused(ctx context.Context, tx *store.Tx, ck connectionKind,
 // checkDroppedConnections runs [checkConnectionUnused] for every id in the
 // stored list that kept leaves out. A renamed entry counts as dropped. A
 // stored list that cannot be read is not checked, so a save can repair it.
-func checkDroppedConnections(ctx context.Context, tx *store.Tx, ck connectionKind, currentRevision int64, kept []string, delayActive bool) error {
+func checkDroppedConnections(ctx context.Context, tx *store.Tx, ck connectionKind, currentRevision int64, kept []string, delay store.WeatherDelayStateRecord) error {
 	if currentRevision == 0 {
 		return nil
 	}
@@ -228,11 +251,24 @@ func checkDroppedConnections(ctx context.Context, tx *store.Tx, ck connectionKin
 	if json.Unmarshal([]byte(stored.PayloadJSON), &list) != nil {
 		return nil
 	}
+	added := slices.ContainsFunc(kept, func(id string) bool {
+		for _, entry := range list[ck.listKey] {
+			if entry.ID == id {
+				return false
+			}
+		}
+		return true
+	})
 	for _, entry := range list[ck.listKey] {
 		if slices.Contains(kept, entry.ID) {
 			continue
 		}
-		if err := checkConnectionUnused(ctx, tx, ck, entry.ID, len(kept), delayActive); err != nil {
+		err := checkConnectionUnused(ctx, tx, ck, entry.ID, len(kept), delay)
+		var inUse *errConnectionInUse
+		if errors.As(err, &inUse) {
+			inUse.renamed = added
+		}
+		if err != nil {
 			return err
 		}
 	}
@@ -301,7 +337,7 @@ func (h *handlers) deleteConnection(w http.ResponseWriter, r *http.Request, ck c
 		return rev, obj, false
 	}
 
-	delayActive, _ := h.weatherDelayActive(r.Context())
+	delay, _ := h.deps.WeatherDelay.GetWeatherDelayState(r.Context())
 	err := h.deps.Identity.AuditedWrite(r.Context(), func(ctx context.Context, tx *store.Tx) (identity.AuditEntry, error) {
 		current, err := tx.GetConfigObject(ctx, ck.kind, ck.objectID)
 		if err != nil {
@@ -324,7 +360,7 @@ func (h *handlers) deleteConnection(w http.ResponseWriter, r *http.Request, ck c
 		if err := checkRevisionPrecondition(ck.kind, ck.objectID, precondition, current.CurrentRevision, false); err != nil {
 			return identity.AuditEntry{}, err
 		}
-		if err := checkConnectionUnused(ctx, tx, ck, id, left, delayActive); err != nil {
+		if err := checkConnectionUnused(ctx, tx, ck, id, left, delay); err != nil {
 			return identity.AuditEntry{}, err
 		}
 

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	"github.com/showmeshsystems/showmesh/internal/coordinator/config"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/identity"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/store"
+	"github.com/showmeshsystems/showmesh/pkg/weatherdelay"
 )
 
 // The url carries a query and the entry an unknown field, so a rewrite that
@@ -156,7 +158,7 @@ func TestDeleteFPPEndpointsAndResolumeInstancesRefusedWhileInUse(t *testing.T) {
 			if status != http.StatusConflict {
 				t.Fatalf("status = %d, want 409; body: %s", status, body)
 			}
-			if !strings.Contains(string(body), ref.want) || !strings.Contains(string(body), "Change or remove each of those") {
+			if !strings.Contains(string(body), ref.want) || !strings.Contains(string(body), "Change or remove that") {
 				t.Errorf("body = %s, want it to name %s and say what to do", body, ref.want)
 			}
 			if rev := activeRevision(t, st, listKindForPath(ref.path)); rev.Revision != 1 {
@@ -310,7 +312,7 @@ func TestDeleteFPPEndpointsNamesAnActionWhoseShowIsGone(t *testing.T) {
 	api, st, token := newConnectionDeleteTest(t, nil)
 	putStoredRevision(t, st, config.ShowActionConfigKind, "old-stop", 1, `{"show":"gone","label":"Stop","target":{"integration":"fpp","instanceId":"barn"}}`)
 	status, body := deleteConnectionRequest(t, api, token, deleteBarnPath, `{"confirm":true}`, nil)
-	want := "Not deleted: FPP barn is still used by action left from a deleted show, Stop with id old-stop. Run showmeshctl action delete --confirm old-stop, then try again."
+	want := "Not deleted: FPP barn is still used by action Stop with id old-stop from a deleted show. Run showmeshctl action delete --confirm old-stop, then try again."
 	if got := refusalDetail(t, status, body); got != want {
 		t.Errorf("detail = %s\nwant     %s", got, want)
 	}
@@ -332,20 +334,40 @@ func TestDeleteFPPEndpointsGroupsAndCapsALongList(t *testing.T) {
 }
 
 func TestFPPEndpointsRemovalRefusedDuringAWeatherDelay(t *testing.T) {
-	api, st, token := newConnectionDeleteTest(t, nil)
-	if err := st.SetWeatherDelayState(context.Background(), store.WeatherDelayStateRecord{Active: true, Kind: "delay", StartedAt: testNow, Revision: 1}); err != nil {
-		t.Fatal(err)
-	}
-	status, body := deleteConnectionRequest(t, api, token, deleteBarnPath, `{"confirm":true}`, nil)
-	if got := refusalDetail(t, status, body); !strings.Contains(got, "Press Resume first") {
-		t.Errorf("detail = %s, want it to say to resume first", got)
-	}
-	status, body = putConnectionList(t, api, token, config.FPPEndpointsConfigKind, `{"endpoints":[{"id":"shed","url":"http://10.0.1.21"}]}`)
-	if got := refusalDetail(t, status, body); !strings.Contains(got, "Press Resume first") {
-		t.Errorf("detail = %s, want it to say to resume first", got)
-	}
-	if status, body = deleteConnectionRequest(t, api, token, deleteArenaPath, `{"confirm":true}`, nil); status != http.StatusOK {
-		t.Errorf("Resolume delete status = %d, want 200; body: %s", status, body)
+	for _, tc := range []struct{ kind, button string }{
+		{weatherdelay.KindDelay, "Press Resume first"},
+		{weatherdelay.KindCancelNight, "Press Clear cancellation first"},
+	} {
+		for _, saved := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s saved=%t", tc.kind, saved), func(t *testing.T) {
+				var keeper *WeatherDelayStateKeeper
+				var failing *failingWeatherDelayStore
+				api, st, token := newConnectionDeleteTest(t, func(d *Dependencies) {
+					failing = &failingWeatherDelayStore{fail: !saved}
+					keeper = NewWeatherDelayStateKeeper(failing)
+					d.WeatherDelay = keeper
+				})
+				failing.Store = st
+				rec := store.WeatherDelayStateRecord{Active: true, Kind: tc.kind, StartedAt: testNow, Revision: 1}
+				if err := keeper.SetWeatherDelayState(context.Background(), rec); (err == nil) != saved {
+					t.Fatalf("SetWeatherDelayState error = %v, want saved %t", err, saved)
+				}
+				if stored, err := st.GetWeatherDelayState(context.Background()); err != nil || stored.Active != saved {
+					t.Fatalf("stored delay active = %t, error %v, want active %t", stored.Active, err, saved)
+				}
+				status, body := deleteConnectionRequest(t, api, token, deleteBarnPath, `{"confirm":true}`, nil)
+				if got := refusalDetail(t, status, body); !strings.Contains(got, tc.button) {
+					t.Errorf("delete detail = %s, want %q", got, tc.button)
+				}
+				status, body = putConnectionList(t, api, token, config.FPPEndpointsConfigKind, `{"endpoints":[{"id":"shed","url":"http://10.0.1.21"}]}`)
+				if got := refusalDetail(t, status, body); !strings.Contains(got, tc.button) {
+					t.Errorf("save detail = %s, want %q", got, tc.button)
+				}
+				if status, body = deleteConnectionRequest(t, api, token, deleteArenaPath, `{"confirm":true}`, nil); status != http.StatusOK {
+					t.Errorf("Resolume delete status = %d, want 200; body: %s", status, body)
+				}
+			})
+		}
 	}
 }
 
@@ -360,23 +382,28 @@ func TestDeleteFPPEndpointsNamesAStoredObjectItCannotRead(t *testing.T) {
 }
 
 func TestPutFPPEndpointsRefusesToDropOrRenameAnFPPInUse(t *testing.T) {
-	for name, list := range map[string]string{
-		"dropped": `{"endpoints":[{"id":"shed","url":"http://10.0.1.21"}]}`,
-		"renamed": `{"endpoints":[{"id":"barn-2","url":"http://10.0.1.20"},{"id":"shed","url":"http://10.0.1.21"}]}`,
+	for _, tc := range []struct{ name, list, want string }{
+		{
+			"dropped", `{"endpoints":[{"id":"shed","url":"http://10.0.1.21"}]}`,
+			"Not saved: the list leaves out FPP barn, which is still used by show Halloween. Change or remove that, then try again.",
+		},
+		{
+			"renamed", `{"endpoints":[{"id":"barn-2","url":"http://10.0.1.20"},{"id":"shed","url":"http://10.0.1.21"}]}`,
+			"Not saved: FPP barn is still used by show Halloween. To rename it, add the new id first, move that over, then remove the old one.",
+		},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			api, st, token := newConnectionDeleteTest(t, nil)
 			putStoredRevision(t, st, config.ShowConfigKind, "a", 1, `{"name":"Halloween","fppInstances":["barn"]}`)
-			status, body := putConnectionList(t, api, token, config.FPPEndpointsConfigKind, list)
-			want := "Not saved: the list leaves out FPP barn, which is still used by show Halloween. Change or remove each of those, then try again."
-			if got := refusalDetail(t, status, body); got != want {
-				t.Errorf("detail = %s\nwant     %s", got, want)
+			status, body := putConnectionList(t, api, token, config.FPPEndpointsConfigKind, tc.list)
+			if got := refusalDetail(t, status, body); got != tc.want {
+				t.Errorf("detail = %s\nwant     %s", got, tc.want)
 			}
 			if rev := activeRevision(t, st, config.FPPEndpointsConfigKind); rev.Revision != 1 {
 				t.Errorf("active revision = %d after a refusal, want 1", rev.Revision)
 			}
 			putStoredRevision(t, st, config.ShowConfigKind, "a", 2, `{"name":"Halloween"}`)
-			if status, body := putConnectionList(t, api, token, config.FPPEndpointsConfigKind, list); status != http.StatusOK {
+			if status, body := putConnectionList(t, api, token, config.FPPEndpointsConfigKind, tc.list); status != http.StatusOK {
 				t.Errorf("status = %d once unused, want 200; body: %s", status, body)
 			}
 		})
@@ -389,8 +416,9 @@ func TestPutResolumeInstancesRenameIgnoresActionsButNotShows(t *testing.T) {
 	putStoredRevision(t, st, config.ShowConfigKind, "a", 1, `{"name":"Halloween","resolumeInstances":["arena"]}`)
 	putStoredRevision(t, st, config.ShowActionConfigKind, "clip", 1, `{"show":"a","label":"Clip","target":{"integration":"resolume"}}`)
 	status, body := putConnectionList(t, api, token, config.ResolumeInstancesConfigKind, renamed)
-	if got := refusalDetail(t, status, body); !strings.Contains(got, "show Halloween") || strings.Contains(got, "Clip") {
-		t.Errorf("detail = %s, want it to name the show and not the action", got)
+	want := "Not saved: Resolume arena is still used by show Halloween. To rename it, take the old id out of that, save the new id, then add the new id there."
+	if got := refusalDetail(t, status, body); got != want {
+		t.Errorf("detail = %s\nwant     %s", got, want)
 	}
 	putStoredRevision(t, st, config.ShowConfigKind, "a", 2, `{"name":"Halloween"}`)
 	status, body = putConnectionList(t, api, token, config.ResolumeInstancesConfigKind, `{"instances":[]}`)
@@ -399,5 +427,51 @@ func TestPutResolumeInstancesRenameIgnoresActionsButNotShows(t *testing.T) {
 	}
 	if status, body = putConnectionList(t, api, token, config.ResolumeInstancesConfigKind, renamed); status != http.StatusOK {
 		t.Errorf("rename status = %d, want 200; body: %s", status, body)
+	}
+}
+
+// The way the rename refusal describes has to work from start to finish.
+func TestPutFPPEndpointsRenameByAddingTheNewIDFirst(t *testing.T) {
+	api, st, token := newConnectionDeleteTest(t, nil)
+	putStoredRevision(t, st, config.ShowConfigKind, "a", 1, `{"name":"Halloween","fppInstances":["barn"]}`)
+	both := `{"endpoints":[{"id":"barn","url":"http://10.0.1.20"},{"id":"barn-2","url":"http://10.0.1.20"},{"id":"shed","url":"http://10.0.1.21"}]}`
+	if status, body := putConnectionList(t, api, token, config.FPPEndpointsConfigKind, both); status != http.StatusOK {
+		t.Fatalf("adding barn-2: status = %d, want 200; body: %s", status, body)
+	}
+	putStoredRevision(t, st, config.ShowConfigKind, "a", 2, `{"name":"Halloween","fppInstances":["barn-2"]}`)
+	if status, body := deleteConnectionRequest(t, api, token, deleteBarnPath, `{"confirm":true}`, nil); status != http.StatusOK {
+		t.Errorf("deleting barn: status = %d, want 200; body: %s", status, body)
+	}
+}
+
+func TestPutFPPEndpointsAndResolumeInstancesCapALongList(t *testing.T) {
+	api, st, token := newConnectionDeleteTest(t, nil)
+	groups := make([]string, 0, 4)
+	for _, id := range []string{"a", "b", "c", "d"} {
+		putStoredRevision(t, st, config.ShowConfigKind, id, 1, `{"name":"Show `+id+`","fppInstances":["barn"],"resolumeInstances":["arena"]}`)
+		for _, show := range []string{id, "gone"} {
+			putStoredRevision(t, st, config.ShowActionConfigKind, "stop-"+show+id, 1, `{"show":"`+show+`","label":"Stop","target":{"integration":"fpp","instanceId":"barn"}}`)
+			putStoredRevision(t, st, config.ShowActionConfigKind, "clip-"+show+id, 1, `{"show":"`+show+`","label":"Clip","target":{"integration":"resolume"}}`)
+		}
+		putStoredRevision(t, st, config.NightSessionConfigKind, id, 1, `{"label":"Night `+id+`","showPlaylist":{"fppInstanceId":"barn"}}`)
+		groups = append(groups, `{"id":"`+id+`","label":"Power `+id+`","fppInstanceIds":["barn"],"resolumeInstanceIds":["arena"]}`)
+	}
+	putStoredRevision(t, st, config.ShowWeatherDelayConfigKind, "default", 1, `{"powerGroups":[`+strings.Join(groups, ",")+`]}`)
+	for _, tc := range []struct {
+		kind, list string
+		want       []string
+	}{
+		{config.FPPEndpointsConfigKind, `{"endpoints":[]}`, []string{"4 shows (", "4 actions (", "4 actions left from deleted shows (", "4 night sessions (", "4 weather delay power groups ("}},
+		{config.FPPEndpointsConfigKind, `{"endpoints":[{"id":"barn-2","url":"http://10.0.1.20"}]}`, []string{"4 shows (", "To rename it, add the new id first, move those over"}},
+		{config.ResolumeInstancesConfigKind, `{"instances":[]}`, []string{"4 shows (", "4 actions (", "4 actions left from deleted shows (", "4 weather delay power groups ("}},
+		{config.ResolumeInstancesConfigKind, `{"instances":[{"id":"arena-2","url":"http://10.0.1.30:8080"}]}`, []string{"4 shows (", "take the old id out of each of those"}},
+	} {
+		status, body := putConnectionList(t, api, token, tc.kind, tc.list)
+		got := refusalDetail(t, status, body)
+		for _, want := range append(tc.want, "and 1 more)") {
+			if !strings.Contains(got, want) {
+				t.Errorf("%s detail = %s\nwant it to contain %q", tc.kind, got, want)
+			}
+		}
 	}
 }

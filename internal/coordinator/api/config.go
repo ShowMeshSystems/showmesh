@@ -430,7 +430,7 @@ func (h *handlers) handlePutFPPEndpointsConfig(w http.ResponseWriter, r *http.Re
 	for _, entry := range endpoints {
 		keptIDs = append(keptIDs, entry.ID)
 	}
-	delayActive, _ := h.weatherDelayActive(r.Context())
+	delay, _ := h.deps.WeatherDelay.GetWeatherDelayState(r.Context())
 	writeErr := h.deps.Identity.AuditedWrite(r.Context(), func(ctx context.Context, tx *store.Tx) (identity.AuditEntry, error) {
 		// Computed INSIDE the transaction, not before AuditedWrite was
 		// called: the single-connection pool (store/tx.go's InTx doc
@@ -451,7 +451,7 @@ func (h *handlers) handlePutFPPEndpointsConfig(w http.ResponseWriter, r *http.Re
 		if err := checkRevisionPrecondition(config.FPPEndpointsConfigKind, config.FPPEndpointsConfigObjectID, precondition, currentRevision, false); err != nil {
 			return identity.AuditEntry{}, err
 		}
-		if err := checkDroppedConnections(ctx, tx, h.fppConnectionKind(), currentRevision, keptIDs, delayActive); err != nil {
+		if err := checkDroppedConnections(ctx, tx, h.fppConnectionKind(), currentRevision, keptIDs, delay); err != nil {
 			return identity.AuditEntry{}, err
 		}
 

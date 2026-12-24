@@ -245,7 +245,7 @@ func (h *handlers) handlePutResolumeInstancesConfig(w http.ResponseWriter, r *ht
 	for _, entry := range instances {
 		keptIDs = append(keptIDs, entry.ID)
 	}
-	delayActive, _ := h.weatherDelayActive(r.Context())
+	delay, _ := h.deps.WeatherDelay.GetWeatherDelayState(r.Context())
 	writeErr := h.deps.Identity.AuditedWrite(ctx, func(ctx context.Context, tx *store.Tx) (identity.AuditEntry, error) {
 		currentRevision := int64(0)
 		nextRevisionNo = 1
@@ -258,7 +258,7 @@ func (h *handlers) handlePutResolumeInstancesConfig(w http.ResponseWriter, r *ht
 		if err := checkRevisionPrecondition(config.ResolumeInstancesConfigKind, config.ResolumeInstancesConfigObjectID, precondition, currentRevision, false); err != nil {
 			return identity.AuditEntry{}, err
 		}
-		if err := checkDroppedConnections(ctx, tx, resolumeConnectionKind(), currentRevision, keptIDs, delayActive); err != nil {
+		if err := checkDroppedConnections(ctx, tx, resolumeConnectionKind(), currentRevision, keptIDs, delay); err != nil {
 			return identity.AuditEntry{}, err
 		}
 
