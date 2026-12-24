@@ -675,7 +675,7 @@ func TestCmdConfigSetNotFoundSendsNoIfMatch(t *testing.T) {
 
 // TestCmdConfigSetRevisionConflictRendersMovedSinceReadMessage proves a
 // 409 config-revision-precondition-failed problem renders the server's
-// Detail verbatim, adds the re-read suggestion, and exits exitConflict.
+// Detail verbatim and exits exitConflict.
 func TestCmdConfigSetRevisionConflictRendersMovedSinceReadMessage(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
@@ -707,8 +707,41 @@ func TestCmdConfigSetRevisionConflictRendersMovedSinceReadMessage(t *testing.T) 
 	if !strings.Contains(stderr.String(), "The current version is 3") {
 		t.Errorf("stderr = %q, want the server's Detail surfaced verbatim", stderr.String())
 	}
-	if !strings.Contains(stderr.String(), "get") || !strings.Contains(stderr.String(), "retry") {
-		t.Errorf("stderr = %q, want a re-read suggestion naming the matching get command", stderr.String())
+}
+
+// TestCmdConfigSetDeletedConflictDoesNotSuggestRetry proves the CLI adds no
+// advice of its own: retrying against a deleted object cannot succeed.
+func TestCmdConfigSetDeletedConflictDoesNotSuggestRetry(t *testing.T) {
+	const detail = "The action opening has been deleted. Create it again if you still need it."
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("ShowMesh-API-Version", "1")
+		if r.Method == http.MethodGet {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprint(w, testFPPEndpointsConfigResponse)
+			return
+		}
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusConflict)
+		_, _ = fmt.Fprint(w, `{"type":"https://showmesh.dev/problems/config-revision-precondition-failed",`+
+			`"title":"Config write refused: this has been deleted","status":409,"detail":"`+detail+`"}`)
+	}))
+	defer ts.Close()
+
+	file := filepath.Join(t.TempDir(), "endpoints.json")
+	if err := os.WriteFile(file, []byte(`{"endpoints":[{"id":"player-01","url":"http://10.0.1.20"}]}`), 0o600); err != nil {
+		t.Fatalf("write payload file: %v", err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := cmdConfig([]string{"set", "--file", file, "--server", ts.URL, "--token", "t"}, &stdout, &stderr, time.Now)
+	if code != exitConflict {
+		t.Fatalf("exit code = %d, want exitConflict (%d); stderr=%s", code, exitConflict, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), detail) {
+		t.Errorf("stderr = %q, want the server's Detail surfaced verbatim", stderr.String())
+	}
+	if strings.Contains(stderr.String(), "retry") {
+		t.Errorf("stderr = %q, want no retry advice for a deleted object", stderr.String())
 	}
 }
 

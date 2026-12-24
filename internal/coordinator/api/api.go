@@ -1337,6 +1337,10 @@ func (noConfigStore) GetConfigObject(context.Context, string, string) (store.Con
 	return store.ConfigObjectRecord{}, store.ErrConfigObjectNotFound
 }
 
+func (noConfigStore) GetConfigObjectIncludingDeleted(context.Context, string, string) (store.ConfigObjectRecord, error) {
+	return store.ConfigObjectRecord{}, store.ErrConfigObjectNotFound
+}
+
 func (noConfigStore) GetConfigRevision(context.Context, string, string, int64) (store.ConfigRevisionRecord, error) {
 	return store.ConfigRevisionRecord{}, store.ErrConfigRevisionNotFound
 }

@@ -366,14 +366,6 @@ func decodeProblemError(resp *http.Response, body []byte) error {
 	for _, check := range p.BlockedChecks {
 		msg = fmt.Sprintf("%s\n  %s: %s", msg, check.Name, check.Reason)
 	}
-	if p.Type == problemConfigRevisionPreconditionFailed {
-		// p.Detail (surfaced above, verbatim, not reparsed) already names
-		// the object's current revision: configRevisionConflictProblem's
-		// own "its current revision is N". This only adds the generic
-		// remedy: re-read the object with its matching "get"/"show"
-		// command, then retry the write.
-		msg = fmt.Sprintf("%s Someone else changed this since it was read. Run the matching \"get\", then retry.", msg)
-	}
 	if p.Type == problemUnsupportedAPIVersion && len(p.SupportedVersions) > 0 {
 		msg = fmt.Sprintf("%s (this CLI requested version %s; coordinator supports %v)", msg, clientAPIVersion, p.SupportedVersions)
 	}
