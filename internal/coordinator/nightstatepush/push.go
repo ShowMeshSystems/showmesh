@@ -1,11 +1,15 @@
-// Package nightstatepush tells every node whether a night session is open
+// Package nightstatepush tells nodes whether a night session is open
 // (ADR-067), over the node command topic: on change, on node hello, and on a
 // slow resend so a missed send heals. Best effort; nothing waits on it.
 package nightstatepush
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -13,6 +17,7 @@ import (
 
 	"github.com/showmeshsystems/showmesh/internal/coordinator/assetsync"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/store"
+	"github.com/showmeshsystems/showmesh/pkg/capability"
 	"github.com/showmeshsystems/showmesh/pkg/mqttproto"
 )
 
@@ -28,15 +33,32 @@ type Publisher interface {
 	Publish(ctx context.Context, topic string, qos byte, retain bool, payload []byte) error
 }
 
-// Push sends {"open": open} to nodeID. Each send gets a fresh idempotency
-// key so a later flip back is never answered from the node's cache.
-func Push(ctx context.Context, pub Publisher, now func() time.Time, nodeID string, open bool) error {
+// idempotencyKeyFor is stable across resends, and differs after every
+// reopening so the node never answers a new state from its cache.
+func idempotencyKeyFor(nodeID string, open bool, sessionID string) string {
+	h := sha256.New()
+	_, _ = fmt.Fprintf(h, "%s\x00%t\x00%s", nodeID, open, sessionID)
+	return fmt.Sprintf("%s/%s/%s", Action, nodeID, hex.EncodeToString(h.Sum(nil))[:16])
+}
+
+// gatesTestTriggers reports whether the node acts on the night state at all.
+func gatesTestTriggers(n store.NodeRecord) bool {
+	if n.Hello == nil {
+		return false
+	}
+	_, ok := n.Hello.Capabilities.Lookup(capability.CueTestTriggers)
+	return ok
+}
+
+// Push sends {"open": open} to nodeID. sessionID names the night session
+// open was read from.
+func Push(ctx context.Context, pub Publisher, now func() time.Time, nodeID string, open bool, sessionID string) error {
 	topic, err := mqttproto.CmdTopic(nodeID)
 	if err != nil {
 		return err
 	}
 	cmd := mqttproto.CmdPayload{
-		CommandID: uuid.NewString(), IdempotencyKey: uuid.NewString(), Action: Action,
+		CommandID: uuid.NewString(), IdempotencyKey: idempotencyKeyFor(nodeID, open, sessionID), Action: Action,
 		Target: mqttproto.CmdTarget{Kind: "node", ID: nodeID}, Params: map[string]any{"open": open},
 		Issuer:             mqttproto.CmdIssuer{PrincipalID: pushIssuer, PrincipalName: pushIssuer},
 		ConfirmationMethod: "evidence",
@@ -54,19 +76,35 @@ func Push(ctx context.Context, pub Publisher, now func() time.Time, nodeID strin
 	return pub.Publish(pctx, topic, mqttproto.CmdDeliveryPolicy.QoS, mqttproto.CmdDeliveryPolicy.Retain, raw)
 }
 
-// BestEffort pushes the current night state to one node, logging failures.
+// BestEffort pushes the current night state to one node if it gates test
+// triggers, logging failures.
 func BestEffort(ctx context.Context, st *store.Store, pub Publisher, now func() time.Time, nodeID string, logger *slog.Logger) {
-	open, err := assetsync.NightSessionOpen(ctx, st)
-	if err == nil {
-		err = Push(ctx, pub, now, nodeID, open)
-	}
+	err := bestEffort(ctx, st, pub, now, nodeID)
 	if err != nil && logger != nil {
 		logger.Warn("night state push failed", "node_id", nodeID, "error", err)
 	}
 }
 
-// Loop pushes the night state to every declared node when it changes and
-// every Resend otherwise. Poll is how often the night session is read.
+func bestEffort(ctx context.Context, st *store.Store, pub Publisher, now func() time.Time, nodeID string) error {
+	n, err := st.GetNode(ctx, nodeID)
+	if errors.Is(err, store.ErrNodeNotFound) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("get node: %w", err)
+	}
+	if !gatesTestTriggers(n) {
+		return nil
+	}
+	open, sessionID, err := assetsync.CurrentNightSession(ctx, st)
+	if err != nil {
+		return err
+	}
+	return Push(ctx, pub, now, nodeID, open, sessionID)
+}
+
+// Loop pushes the night state to every node that gates test triggers when it
+// changes and every Resend otherwise. Poll is how often the night session is read.
 type Loop struct {
 	Store  *store.Store
 	Pub    Publisher
@@ -94,10 +132,10 @@ func (l *Loop) Run(ctx context.Context) {
 	}
 }
 
-// Pass reads the night state once and pushes it to every node when it
-// changed or the resend interval elapsed.
+// Pass reads the night state once and pushes it when it changed or the
+// resend interval elapsed.
 func (l *Loop) Pass(ctx context.Context) {
-	open, err := assetsync.NightSessionOpen(ctx, l.Store)
+	open, sessionID, err := assetsync.CurrentNightSession(ctx, l.Store)
 	if err != nil {
 		l.warn("night state push: read night session failed", "error", err)
 		return
@@ -112,7 +150,10 @@ func (l *Loop) Pass(ctx context.Context) {
 		return
 	}
 	for _, n := range nodes {
-		if err := Push(ctx, l.Pub, l.Now, n.NodeID, open); err != nil {
+		if !gatesTestTriggers(n) {
+			continue
+		}
+		if err := Push(ctx, l.Pub, l.Now, n.NodeID, open, sessionID); err != nil {
 			l.warn("night state push failed", "node_id", n.NodeID, "open", open, "error", err)
 		}
 	}

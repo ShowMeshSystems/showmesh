@@ -22,11 +22,21 @@ const (
 // NightSessionOpen reports whether a night session exists that has not
 // stopped. Sequence testing (ADR-067) is off while one does.
 func NightSessionOpen(ctx context.Context, st *store.Store) (bool, error) {
+	open, _, err := CurrentNightSession(ctx, st)
+	return open, err
+}
+
+// CurrentNightSession is [NightSessionOpen] plus the id of the session that
+// answer came from, empty when no session has ever existed.
+func CurrentNightSession(ctx context.Context, st *store.Store) (open bool, sessionID string, err error) {
 	rec, ok, err := st.GetCurrentNightSession(ctx)
 	if err != nil {
-		return false, fmt.Errorf("get current night session: %w", err)
+		return false, "", fmt.Errorf("get current night session: %w", err)
 	}
-	return ok && rec.State != nightSessionStateInactive && rec.State != nightSessionStateStopped, nil
+	if !ok {
+		return false, "", nil
+	}
+	return rec.State != nightSessionStateInactive && rec.State != nightSessionStateStopped, rec.ID, nil
 }
 
 // SequenceTestingEnabled reports whether showID's test mappings run now.

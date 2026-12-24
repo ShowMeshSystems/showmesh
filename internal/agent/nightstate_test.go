@@ -2,11 +2,14 @@ package agent
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/showmeshsystems/showmesh/internal/agent/heldcatalog"
 	"github.com/showmeshsystems/showmesh/pkg/cuecatalog"
+	"github.com/showmeshsystems/showmesh/pkg/mqttproto"
 )
 
 func setNightOpen(t *testing.T, h *NightStateHolder, open bool) {
@@ -65,5 +68,91 @@ func TestMultiSyncTestTriggersFollowTheNightFlag(t *testing.T) {
 	setNightOpen(t, night, true)
 	if _, ok := trigger.lookup("New.fseq", catalogStore); ok {
 		t.Fatal("test trigger fired while the night was open")
+	}
+}
+
+func TestNightStateUnchangedLeavesTheFileUntouched(t *testing.T) {
+	dir := t.TempDir()
+	setNightOpen(t, NewNightStateHolder(dir, discardLogger()), false)
+	h := NewNightStateHolder(dir, discardLogger())
+	old := time.Unix(1000, 0)
+	if err := os.Chtimes(h.path(), old, old); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(h.path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	setNightOpen(t, h, false)
+	after, err := os.Stat(h.path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(before, after) || !after.ModTime().Equal(old) {
+		t.Fatal("an unchanged night state rewrote the state file")
+	}
+}
+
+func TestNightStateWritesTheDefaultOnceWhenNoRecordIsReadable(t *testing.T) {
+	for name, content := range map[string]string{"missing": "", "unreadable": "not json"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, nightStateSubdir, nightStateFile)
+			if content != "" {
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			setNightOpen(t, NewNightStateHolder(dir, discardLogger()), true)
+			data, err := os.ReadFile(path)
+			if err != nil || string(data) != `{"open":true}` {
+				t.Fatalf("state file = %q, %v; want the open state recorded", data, err)
+			}
+		})
+	}
+}
+
+func TestNightStateFailedWriteKeepsTheFlagAndAResendRetries(t *testing.T) {
+	dir := t.TempDir()
+	night := NewNightStateHolder(dir, discardLogger())
+	// A plain file where the state directory belongs fails every write.
+	blocker := filepath.Join(dir, nightStateSubdir)
+	if err := os.WriteFile(blocker, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	clock := &fakeClock{t: time.Now()}
+	h := newTestHandler(map[string]OperationFunc{"night.state.set": night.set}, clock)
+	send := func() mqttproto.ResultPayload {
+		t.Helper()
+		pub := newFakePublisher()
+		cmd := baseEchoCmd("cmd-1", "idem-night")
+		cmd.Action = "night.state.set"
+		cmd.Params = map[string]any{"open": false}
+		topic, payload := buildCmdMessage(t, clock, cmd)
+		h.HandleMessage(context.Background(), pub, topic, payload)
+		calls := pub.snapshot()
+		if len(calls) == 0 {
+			t.Fatal("no result published")
+		}
+		return decodeResultFromCall(t, calls[0])
+	}
+
+	if result := send(); result.Outcome != mqttproto.OutcomeFailed {
+		t.Fatalf("Outcome with a failing disk = %q, want %q", result.Outcome, mqttproto.OutcomeFailed)
+	}
+	if !night.Open() {
+		t.Fatal("a failed write changed the night flag")
+	}
+	if err := os.Remove(blocker); err != nil {
+		t.Fatal(err)
+	}
+	if result := send(); result.Outcome != mqttproto.OutcomeConfirmed {
+		t.Fatalf("Outcome after the disk recovered = %q (%s), want %q", result.Outcome, result.Reason, mqttproto.OutcomeConfirmed)
+	}
+	if night.Open() || NewNightStateHolder(dir, discardLogger()).Open() {
+		t.Fatal("the resent state was not applied and saved")
 	}
 }

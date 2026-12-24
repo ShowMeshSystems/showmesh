@@ -31,8 +31,9 @@ type NightStateHolder struct {
 	dir    string
 	logger *slog.Logger
 
-	mu   sync.Mutex
-	open bool
+	mu    sync.Mutex
+	open  bool
+	saved bool // open is what the state file holds
 }
 
 // NewNightStateHolder loads the persisted flag. A missing or unreadable file
@@ -53,7 +54,7 @@ func NewNightStateHolder(assetDir string, logger *slog.Logger) *NightStateHolder
 		}
 		return h
 	}
-	h.open = rec.Open
+	h.open, h.saved = rec.Open, true
 	return h
 }
 
@@ -82,12 +83,17 @@ func (h *NightStateHolder) set(_ context.Context, params map[string]any, now fun
 	}
 	h.mu.Lock()
 	changed := h.open != open
-	h.open = open
-	err := h.saveLocked()
+	var err error
+	if changed || !h.saved {
+		if err = h.saveLocked(open); err == nil {
+			h.open, h.saved = open, true
+		}
+	}
 	h.mu.Unlock()
 	executedAt := now()
 	if err != nil {
-		return OperationResult{}, fmt.Errorf("%s: persisting night state: %w", action, err)
+		// Resends reuse the key, so a cached failure would never be retried.
+		return OperationResult{}, markDoNotCacheFailure(fmt.Errorf("%s: persisting night state: %w", action, err))
 	}
 	if changed && h.logger != nil {
 		h.logger.Info("night state changed", "open", open)
@@ -97,11 +103,11 @@ func (h *NightStateHolder) set(_ context.Context, params map[string]any, now fun
 
 // saveLocked replaces the state file through a rename so a crash leaves the
 // old or the new value. The caller holds h.mu.
-func (h *NightStateHolder) saveLocked() error {
+func (h *NightStateHolder) saveLocked(open bool) error {
 	if err := os.MkdirAll(h.dir, 0o755); err != nil {
 		return err
 	}
-	data, err := json.Marshal(nightStateRecord{Open: h.open})
+	data, err := json.Marshal(nightStateRecord{Open: open})
 	if err != nil {
 		return err
 	}
