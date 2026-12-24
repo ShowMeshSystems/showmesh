@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ApiError, PROBLEM_TYPE, deployNodeCueCatalog, getNodeCueCatalog, type CueCatalogDeployResult, type CueCatalogResponse } from '../api'
 import { describeApiError } from '../domain/session'
 
@@ -41,7 +41,7 @@ export function useCueCatalogDeploy(nodeId: string) {
 }
 
 
-export type NodeDeployStatus = 'pending' | 'confirmed' | 'unconfirmed' | 'refused' | 'conflict' | 'failed'
+export type NodeDeployStatus = 'pending' | 'confirmed' | 'unconfirmed' | 'refused' | 'conflict' | 'failed' | 'skipped'
 export type NodeDeployRow = { nodeId: string; status: NodeDeployStatus; reason: string; overridden: string[] }
 
 const OUTCOME_STATUS: Record<string, NodeDeployStatus> = { confirmed: 'confirmed', unconfirmed: 'unconfirmed', refused: 'refused', '': 'pending' }
@@ -58,29 +58,53 @@ function rowFromResult(nodeId: string, result: CueCatalogDeployResult): NodeDepl
   return { nodeId, status, reason: result.reason ?? fallbackReason(status), overridden: (result.overriddenConditions ?? []).map((c) => c.claim) }
 }
 
-/** Deploys the active show's cue catalog to each node in turn through the per-node route; Deploy anyway retries only the claim-conflict nodes. */
-export function useShowCatalogDeploy(nodeIds: readonly string[]) {
+const SKIPPED_REASON = 'The active show changed, so this node was not sent the catalog. Deploy from the active show.'
+
+/**
+ * Deploys the active show's cue catalog to each node in turn; Deploy anyway retries only the claim-conflict nodes.
+ * No further node is sent a catalog once the active show is no longer `showId`.
+ */
+export function useShowCatalogDeploy(showId: string, activeShow: string | null, nodeIds: readonly string[]) {
   const [rows, setRows] = useState<NodeDeployRow[]>([])
   const [deploying, setDeploying] = useState(false)
   const [confirmingOverride, setConfirmingOverride] = useState(false)
   const conflicts = rows.filter((r) => r.status === 'conflict')
+  const runId = useRef(0)
+  const activeShowRef = useRef(activeShow)
+  activeShowRef.current = activeShow
+
+  useEffect(() => {
+    runId.current += 1
+    setRows([])
+    setDeploying(false)
+    setConfirmingOverride(false)
+  }, [showId])
 
   const run = async (targets: readonly string[], override: boolean) => {
+    const id = ++runId.current
+    let changed = false
     setDeploying(true)
     setRows((prev) => (override ? prev : targets.map((nodeId) => ({ nodeId, status: 'pending', reason: 'Waiting to deploy.', overridden: [] }))))
     for (const nodeId of targets) {
       let row: NodeDeployRow
-      try {
-        row = rowFromResult(nodeId, await deployNodeCueCatalog(nodeId, override ? true : undefined))
-      } catch (err: unknown) {
-        const conflict = err instanceof ApiError && err.problemType === PROBLEM_TYPE.cueCatalogClaimConflict
-        row = { nodeId, status: conflict ? 'conflict' : 'failed', reason: conflict ? (err as ApiError).message : describeApiError(err), overridden: [] }
+      if (changed || (activeShowRef.current !== null && activeShowRef.current !== showId)) {
+        row = { nodeId, status: 'skipped', reason: SKIPPED_REASON, overridden: [] }
+      } else {
+        try {
+          const result = await deployNodeCueCatalog(nodeId, override ? true : undefined)
+          // The result names the show the coordinator sent, which this screen may not have heard about yet.
+          changed = result.show !== undefined && result.show !== showId
+          row = rowFromResult(nodeId, result)
+        } catch (err: unknown) {
+          const conflict = err instanceof ApiError && err.problemType === PROBLEM_TYPE.cueCatalogClaimConflict
+          row = { nodeId, status: conflict ? 'conflict' : 'failed', reason: conflict ? (err as ApiError).message : describeApiError(err), overridden: [] }
+        }
       }
+      if (runId.current !== id) return
       setRows((prev) => prev.map((r) => (r.nodeId === nodeId ? row : r)))
     }
     setDeploying(false)
   }
-
   return {
     rows,
     deploying,

@@ -16,6 +16,7 @@ const stubs = vi.hoisted(() => ({
   getShowActive: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
   putShowActive: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
   getShowActiveRevisions: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
+  deployNodeCueCatalog: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
 }))
 
 vi.mock('../api', async () => {
@@ -31,6 +32,7 @@ vi.mock('../api', async () => {
     getShowActive: (...args: never[]) => stubs.getShowActive(...args),
     putShowActive: (...args: never[]) => stubs.putShowActive(...args),
     getShowActiveRevisions: (...args: never[]) => stubs.getShowActiveRevisions(...args),
+    deployNodeCueCatalog: (...args: never[]) => stubs.deployNodeCueCatalog(...args),
   }
 })
 
@@ -545,5 +547,150 @@ describe('Shows · Identity', () => {
     await waitFor(() => expect(putSpy).toHaveBeenCalled())
     const [, sent] = putSpy.mock.calls[0] as [string, { audioNodes?: string[] }]
     expect(sent.audioNodes).toEqual(['node-a', 'node-b'])
+  })
+})
+
+describe('Shows · deploy cue catalog', () => {
+  afterEach(() => {
+    cleanup()
+    vi.restoreAllMocks()
+  })
+
+  const runs = (show: string | null) =>
+    ({ serverTime: '2026-08-30T21:00:00Z', activeShow: show === null ? { configured: false } : { configured: true, show, generation: 1 }, runs: [] }) as never
+  const operator = signedIn(['config:write', 'cuecatalog:deploy'])
+  const confirmed = (nodeId: string, show = 'winter-ridge-2026') => ({ outcome: 'confirmed', revision: 'r1', node: nodeId, show })
+  const conflict = () => new ApiError('Two cues claim the same surface.', 409, 'https://showmesh.dev/problems/cue-catalog-claim-conflict')
+
+  let reads: string[] = []
+  let sent: unknown[][] = []
+
+  function setup(options: { audioNodes?: Record<string, string[]>; deploy?: (nodeId: string, override?: boolean) => Promise<unknown> } = {}) {
+    const audioNodes = options.audioNodes ?? { 'winter-ridge-2026': ['node-a', 'node-b'], 'other-show': ['node-c'] }
+    reads = []
+    sent = []
+    stubs.listConfigObjects = (kind: string, show?: string) => {
+      reads.push(`${kind}:${show ?? '*'}`)
+      return Promise.resolve({ serverTime: '2026-08-30T21:00:00Z', kind, objects: [] })
+    }
+    stubs.listAssets = assetsEmpty
+    stubs.getShow = (id: string) => Promise.resolve({ id, payload: { audioNodes: audioNodes[id] ?? [] } })
+    stubs.getShowActive = () => new Promise(() => {})
+    stubs.deployNodeCueCatalog = (...args: unknown[]) => {
+      sent.push(args)
+      return options.deploy?.(args[0] as string, args[1] as boolean | undefined) ?? Promise.resolve(confirmed(args[0] as string))
+    }
+  }
+
+  const page = (model: Partial<Model>) => (
+    <ModelContext.Provider value={{ ...initialModel(), session: operator, currentRuns: runs('winter-ridge-2026'), ...model }}>
+      <MemoryRouter>
+        <Shows />
+      </MemoryRouter>
+    </ModelContext.Provider>
+  )
+
+  const button = () => screen.getByRole('button', { name: 'Deploy cue catalog' })
+  const outcome = () => screen.findByRole('status', { name: 'Cue catalog deploy outcome' })
+  async function deploy() {
+    await waitFor(() => expect(button()).toBeEnabled())
+    fireEvent.click(button())
+    return outcome()
+  }
+
+  it('deploys to both nodes and reads only the active show', async () => {
+    setup()
+    render(page({}))
+    const list = await deploy()
+    await waitFor(() => expect(within(list).getByText('node-b · Confirmed')).toBeInTheDocument())
+    expect(within(list).getByText('node-a · Confirmed')).toBeInTheDocument()
+    expect(sent.map((args) => args[0])).toEqual(['node-a', 'node-b'])
+    expect(reads.filter((r) => r.startsWith('show.cue') || r.startsWith('show.surface')).sort()).toEqual(['show.cue:winter-ridge-2026', 'show.surface:winter-ridge-2026'])
+  })
+
+  it('carries on to the next node when one fails', async () => {
+    setup({ deploy: (node) => (node === 'node-a' ? Promise.reject(new Error('unreachable')) : Promise.resolve(confirmed(node))) })
+    render(page({}))
+    const list = await deploy()
+    await waitFor(() => expect(within(list).getByText('node-b · Confirmed')).toBeInTheDocument())
+    expect(within(list).getByText('node-a · Failed')).toBeInTheDocument()
+  })
+
+  it('retries only the conflicting node after Deploy anyway is confirmed', async () => {
+    setup({ deploy: (node, override) => (node === 'node-b' && !override ? Promise.reject(conflict()) : Promise.resolve(confirmed(node))) })
+    render(page({}))
+    await deploy()
+    fireEvent.click(await screen.findByRole('button', { name: 'Deploy anyway' }))
+    fireEvent.click(within(await screen.findByRole('dialog', { name: 'Deploy anyway?' })).getByRole('button', { name: 'Deploy anyway' }))
+    await waitFor(() => expect(screen.getByText('node-b · Confirmed')).toBeInTheDocument())
+    expect(sent.slice(2)).toEqual([['node-b', true]])
+  })
+
+  it.each<[string, Partial<Model>, string]>([
+    ['no active show', { currentRuns: runs(null) }, 'No show is active. Activate a show to deploy its cue catalog.'],
+    ['a pending active show read', { currentRuns: null }, 'Reading the active show.'],
+    ['a failed active show read', { currentRuns: null, currentRunsFetchFailed: true }, 'The active show could not be read. Reload the page to try again.'],
+  ])('is disabled with visible text for %s', async (_name, model, reason) => {
+    setup()
+    render(page(model))
+    expect(await screen.findByText(reason)).toBeVisible()
+    expect(button()).toBeDisabled()
+  })
+
+  it('is disabled with visible text without permission', () => {
+    setup()
+    render(page({ session: signedIn(['config:write']) }))
+    expect(button()).toBeDisabled()
+    expect(screen.getByText(button().getAttribute('title') as string)).toBeVisible()
+  })
+
+  it('is disabled with visible text while the nodes are read, and when there are none', async () => {
+    setup({ audioNodes: {} })
+    render(page({}))
+    expect(screen.getByText("Reading this show's nodes.")).toBeVisible()
+    expect(await screen.findByText('This show declares no nodes. Add a surface or audio node first.')).toBeVisible()
+    expect(button()).toBeDisabled()
+  })
+
+  it('is disabled with the read failure as text', async () => {
+    setup()
+    stubs.listConfigObjects = (kind: string) =>
+      kind === 'show.surface' ? Promise.reject(new Error('boom')) : Promise.resolve({ serverTime: '2026-08-30T21:00:00Z', kind, objects: [] })
+    render(page({}))
+    await waitFor(() => expect(button().getAttribute('title')).not.toBe("Reading this show's nodes."))
+    expect(button()).toBeDisabled()
+    expect(screen.getByText(button().getAttribute('title') as string)).toBeVisible()
+  })
+
+  it('acts on the newly activated show and drops the old results', async () => {
+    setup()
+    const view = render(page({}))
+    await deploy()
+    stubs.getShowActive = () => Promise.resolve({ revision: 2, payload: { show: 'other-show' }, updatedAt: '2026-08-30T21:00:00Z', createdByPrincipalName: 'op' })
+    view.rerender(page({ currentRuns: runs('other-show') }))
+    await waitFor(() => expect(screen.queryByRole('status', { name: 'Cue catalog deploy outcome' })).not.toBeInTheDocument())
+    expect(await screen.findByText('other-show')).toBeInTheDocument()
+    sent = []
+    await deploy()
+    expect(sent.map((args) => args[0])).toEqual(['node-c'])
+  })
+
+  it('sends nothing more once another show is activated during a deploy', async () => {
+    let finish: (value: unknown) => void = () => {}
+    setup({ deploy: () => new Promise((resolve) => (finish = resolve)) })
+    const view = render(page({}))
+    await deploy()
+    view.rerender(page({ currentRuns: runs('other-show') }))
+    finish(confirmed('node-a'))
+    await waitFor(() => expect(button()).toBeEnabled())
+    expect(sent.map((args) => args[0])).toEqual(['node-a'])
+  })
+
+  it('stops when a result names another show before this screen has heard of it', async () => {
+    setup({ deploy: (node) => Promise.resolve(confirmed(node, 'other-show')) })
+    render(page({}))
+    const list = await deploy()
+    await waitFor(() => expect(within(list).getByText('node-b · Not deployed')).toBeInTheDocument())
+    expect(sent.map((args) => args[0])).toEqual(['node-a'])
   })
 })
