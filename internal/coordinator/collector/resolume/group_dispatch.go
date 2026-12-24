@@ -10,12 +10,12 @@ import (
 	"github.com/showmeshsystems/showmesh/pkg/resolumecomp"
 )
 
-// Layer group actions over REST. Arena's only single-request group column route
-// is positional, and this package addresses objects by id only, so each action
-// is one request per layer or clip in the group.
+// Layer group actions over REST. Arena's only documented group column route is
+// positional, and this package addresses objects by id only, so each action is
+// one request per layer or clip in the group.
 
-// groupSlot is what a group column launch does to one layer: connect clipID,
-// or clear the layer when the column has no clip there (clipID nil).
+// groupSlot is what a group action does to one layer: connect clipID, or clear
+// the layer when clipID is nil.
 type groupSlot struct {
 	layerID ObjectID
 	label   string
@@ -29,42 +29,111 @@ func (s groupSlot) satisfied(clip Clip, layer Layer) bool {
 	return clipIsConnected(clip) && layerActiveClipIs(layer, *s.clipID)
 }
 
-// groupLayers returns the group's 1-based number and its layers, or number 0
-// when the composition has no such group.
-func groupLayers(tc *TrackedComposition, groupID ObjectID) (number int, layers []TrackedLayer) {
+func groupNumber(tc *TrackedComposition, groupID ObjectID) (int, bool) {
 	for i, g := range tc.LayerGroups() {
 		if g.ID == groupID {
-			number = i + 1
+			return i + 1, true
 		}
 	}
-	for _, l := range tc.Layers() {
-		if l.LayerGroupID != nil && *l.LayerGroupID == groupID {
-			layers = append(layers, l)
-		}
-	}
-	return number, layers
+	return 0, false
 }
 
-// slotFor finds the clip column holds on layer. A persistent clip fills its
-// slot on every deck.
-func slotFor(tc *TrackedComposition, column TrackedColumn, layer TrackedLayer) groupSlot {
-	label, _ := resolumecomp.LayerLabel(layer.Index, layer.Name)
-	slot := groupSlot{layerID: layer.ID, label: label}
+func quotedLayerLabel(l TrackedLayer) string {
+	label, _ := resolumecomp.LayerLabel(l.Index, l.Name)
+	return fmt.Sprintf("%q", label)
+}
+
+// uploadedClip is the clip the uploaded composition has in column on layer, or
+// nil. A persistent clip fills its slot on every deck.
+func uploadedClip(tc *TrackedComposition, column TrackedColumn, layerID ObjectID) *ObjectID {
 	for _, c := range tc.ClipsOnDeck(column.DeckID) {
-		if c.ColumnIndex == column.Index && c.LayerID != nil && *c.LayerID == layer.ID {
+		if c.ColumnIndex == column.Index && c.LayerID != nil && *c.LayerID == layerID {
 			id := c.ID
-			slot.clipID = &id
-			return slot
+			return &id
 		}
 	}
 	for _, c := range tc.PersistentClips() {
-		if c.ColumnIndex == column.Index && c.LayerID != nil && *c.LayerID == layer.ID {
+		if c.ColumnIndex == column.Index && c.LayerID != nil && *c.LayerID == layerID {
 			id := c.ID
-			slot.clipID = &id
-			return slot
+			return &id
 		}
 	}
-	return slot
+	return nil
+}
+
+// planSlot decides what a column launch does to one layer. skip leaves the
+// layer alone; refusal stops the whole action. That Arena leaves an ignoring
+// layer or clip alone, and clears a layer whose slot is empty, is unmeasured.
+// The slot's position is only ever used to refuse, never to address anything.
+func planSlot(tc *TrackedComposition, column TrackedColumn, l TrackedLayer, live launchLayer) (slot groupSlot, skip bool, refusal string) {
+	label := quotedLayerLabel(l)
+	slot = groupSlot{layerID: l.ID, label: label, clipID: uploadedClip(tc, column, l.ID)}
+	if !live.IgnoreColumnTrigger.known {
+		return slot, false, fmt.Sprintf("ShowMesh could not tell whether layer %s ignores column triggers, so nothing was sent. Launch the clips one at a time.", label)
+	}
+	if live.IgnoreColumnTrigger.ignore {
+		return slot, true, ""
+	}
+	if column.Index < 0 || column.Index >= len(live.Clips) {
+		return slot, false, fmt.Sprintf("Arena did not report this column on layer %s, so nothing was sent. Upload the composition again.", label)
+	}
+	at := live.Clips[column.Index]
+	state, ok := at.Connected.String()
+	if !ok {
+		return slot, false, fmt.Sprintf("ShowMesh could not tell whether layer %s has a clip in this column, so nothing was sent. Retry.", label)
+	}
+	if empty := state == "Empty"; empty != (slot.clipID == nil) || (!empty && at.ID != *slot.clipID) {
+		return slot, false, fmt.Sprintf("This column on layer %s is different in Arena from the uploaded composition, so nothing was sent. Upload the composition again.", label)
+	}
+	if !at.IgnoreColumnTrigger.known {
+		return slot, false, fmt.Sprintf("ShowMesh could not tell whether this column on layer %s ignores column triggers, so nothing was sent. Launch the clips one at a time.", label)
+	}
+	return slot, at.IgnoreColumnTrigger.ignore, ""
+}
+
+// uploadedMembers returns the uploaded composition's layers in groupID, and
+// whether they are exactly the layers Arena reports in it now.
+func uploadedMembers(tc *TrackedComposition, groupID ObjectID, live liveGroup) (members []TrackedLayer, match bool) {
+	inArena := make(map[ObjectID]bool, len(live.Layers))
+	for _, l := range live.Layers {
+		inArena[l.ID] = true
+	}
+	match = live.Layers != nil
+	for _, l := range tc.Layers() {
+		if l.LayerGroupID != nil && *l.LayerGroupID == groupID {
+			members = append(members, l)
+			match = match && inArena[l.ID]
+		}
+	}
+	return members, match && len(members) == len(inArena)
+}
+
+// clearSlots is one clear per layer Arena reports in the group now. ok is false
+// when Arena did not report the layers or left out an id.
+func clearSlots(tc *TrackedComposition, live liveGroup) (slots []groupSlot, ok bool) {
+	for i, l := range live.Layers {
+		if l.ID == 0 {
+			return nil, false
+		}
+		label := fmt.Sprintf("%d of the group", i+1)
+		if known, found := tc.LayerByID(l.ID); found {
+			label = quotedLayerLabel(known)
+		} else if name, named := l.Name.String(); named && name != "" {
+			label = fmt.Sprintf("%q", name)
+		}
+		slots = append(slots, groupSlot{layerID: l.ID, label: label})
+	}
+	return slots, live.Layers != nil
+}
+
+func isTimeout(err error) bool { return errors.Is(err, context.DeadlineExceeded) }
+
+// notSentReason words a read failure that stopped a group action before its send.
+func (b *baselineReader) notSentReason(what string) string {
+	if b.spent || isTimeout(b.err) {
+		return "Resolume did not answer in time, so nothing was sent. Check that Arena is running."
+	}
+	return fmt.Sprintf("%s could not be read, so nothing was sent. %s Check Arena, then retry.", what, b.failure())
 }
 
 // readSlot reads the layer, and the clip when the slot has one. at is the
@@ -82,39 +151,60 @@ func (d *ActionDispatcher) readSlot(ctx context.Context, s groupSlot) (clip Clip
 	return clip, layer, at, err
 }
 
-// writeSlots sends every slot's request in one pass, continuing past a failure.
-// bad is non-nil when any request failed or the identity gate refused.
-func (d *ActionDispatcher) writeSlots(ctx context.Context, w dispatchWindow, name ActionName, what string, slots []groupSlot) (time.Time, *ActionOutcome) {
-	var failures []string
-	onlyTimeouts := true
-	dispatchedAt, bad := d.writePhase(ctx, w, name, what, func(c context.Context) error {
+// writeSlots sends every slot's request in one pass, continuing past a failure,
+// and first drops what the recovery record holds for those layers. unanswered
+// is non-empty when the only problem was requests that got no answer in time;
+// bad is non-nil when a request was rejected or nothing was sent.
+func (d *ActionDispatcher) writeSlots(ctx context.Context, w dispatchWindow, name ActionName, what string, slots []groupSlot, alreadySatisfied bool) (dispatchedAt time.Time, unanswered string, bad *ActionOutcome) {
+	var rejected, timedOut []string
+	var reasons []string
+	layersByReason := map[string][]string{}
+	dispatchedAt, bad = d.writePhase(ctx, w, name, what, func(c context.Context) error {
+		d.collector.recoveryForgetSlots(slots, alreadySatisfied, d.now())
 		var firstErr error
 		for i, s := range slots {
-			if err := d.writeSlot(c, s, len(slots)-i); err != nil {
-				failures = append(failures, fmt.Sprintf("%q: %s", s.label, ClassifyError(err)))
-				onlyTimeouts = onlyTimeouts && errors.Is(err, context.DeadlineExceeded)
-				if firstErr == nil {
-					firstErr = err
-				}
+			err := d.writeSlot(c, s, len(slots)-i)
+			if err == nil {
+				continue
 			}
+			if firstErr == nil {
+				firstErr = err
+			}
+			if isTimeout(err) {
+				timedOut = append(timedOut, s.label)
+			} else {
+				rejected = append(rejected, s.label)
+			}
+			reason := ClassifyError(err)
+			if layersByReason[reason] == nil {
+				reasons = append(reasons, reason)
+			}
+			layersByReason[reason] = append(layersByReason[reason], s.label)
 		}
-		if len(failures) == len(slots) {
+		if len(rejected)+len(timedOut) == len(slots) {
 			return firstErr
 		}
 		return nil
 	})
-	if len(failures) == 0 {
-		return dispatchedAt, bad
+	failures := len(rejected) + len(timedOut)
+	if failures == 0 {
+		return dispatchedAt, "", bad
 	}
-	out := failedOutcome(name, dispatchedAt, fmt.Sprintf(
-		"%s failed on %d of %d layers. %s Check Arena, then retry.", what, len(failures), len(slots), strings.Join(failures, " ")))
-	if onlyTimeouts {
-		// A timed-out request may still have reached Arena.
-		out.State = ActionUnconfirmed
-		out.Reason = fmt.Sprintf("%s got no answer for %d of %d layers, so it may not have reached them. %s",
-			what, len(failures), len(slots), strings.Join(failures, " "))
+	if len(rejected) == 0 {
+		return dispatchedAt, fmt.Sprintf("Resolume did not answer in time for layer %s, so %s may not have reached it.",
+			strings.Join(timedOut, ", "), strings.ToLower(what[:1])+what[1:]), nil
 	}
-	return dispatchedAt, &out
+	var text strings.Builder
+	fmt.Fprintf(&text, "%s failed on %d of %d layers.", what, failures, len(slots))
+	for _, reason := range reasons {
+		fmt.Fprintf(&text, " Layer %s: %s", strings.Join(layersByReason[reason], ", "), reason)
+	}
+	if failures < len(slots) {
+		text.WriteString(" The other layers were sent.")
+	}
+	text.WriteString(" Check Arena, then retry.")
+	out := failedOutcome(name, dispatchedAt, text.String())
+	return dispatchedAt, "", &out
 }
 
 // writeSlot gives this request an equal share of the time left, so one that
@@ -131,26 +221,29 @@ func (d *ActionDispatcher) writeSlot(ctx context.Context, s groupSlot, remaining
 	return d.collector.client.ClearLayer(ctx, s.layerID)
 }
 
-// confirmSlots polls until every slot is satisfied by reads made after the send.
-func (d *ActionDispatcher) confirmSlots(ctx context.Context, w dispatchWindow, name ActionName, dispatchedAt time.Time, deadline time.Duration, slots []groupSlot, done string) ActionOutcome {
-	return d.pollUntilConfirmedOrDeadline(ctx, w, name, dispatchedAt, deadline, func(s confirmScope) (bool, time.Time, string) {
+// confirmSlots polls until every slot is satisfied by reads made after the
+// send, and records the layers for recovery when it is. deadline counts from
+// the end of the sends, which can themselves take most of a write budget.
+func (d *ActionDispatcher) confirmSlots(ctx context.Context, w dispatchWindow, name ActionName, dispatchedAt time.Time, deadline time.Duration, slots []groupSlot, unanswered, done string) ActionOutcome {
+	deadline += d.now().Sub(dispatchedAt).Round(100 * time.Millisecond)
+	outcome := d.pollUntilConfirmedOrDeadline(ctx, w, name, dispatchedAt, deadline, func(s confirmScope) (bool, time.Time, string) {
 		var latest time.Time
 		for _, slot := range slots {
 			if s.expired() {
-				return false, time.Time{}, fmt.Sprintf("checking the layers did not finish in time. It stopped at layer %q.", slot.label)
+				return false, time.Time{}, fmt.Sprintf("checking the layers did not finish in time. It stopped at layer %s.", slot.label)
 			}
 			clip, layer, at, err := d.readSlot(s.ctx, slot)
 			if err != nil {
-				return false, time.Time{}, fmt.Sprintf("checking layer %q failed: %s", slot.label, ClassifyError(err))
+				return false, time.Time{}, fmt.Sprintf("checking layer %s failed: %s", slot.label, ClassifyError(err))
 			}
 			if !evidenceIsPostDispatch(at, dispatchedAt) {
 				return false, time.Time{}, "this has not been checked again since the command was sent"
 			}
 			if !slot.satisfied(clip, layer) {
 				if slot.clipID == nil {
-					return false, time.Time{}, fmt.Sprintf("layer %q is not reported clear yet", slot.label)
+					return false, time.Time{}, fmt.Sprintf("layer %s is not reported clear yet", slot.label)
 				}
-				return false, time.Time{}, fmt.Sprintf("layer %q does not report its clip in this column as playing yet", slot.label)
+				return false, time.Time{}, fmt.Sprintf("layer %s does not report its clip in this column as playing yet", slot.label)
 			}
 			if now := d.now(); now.After(latest) {
 				latest = now
@@ -158,6 +251,12 @@ func (d *ActionDispatcher) confirmSlots(ctx context.Context, w dispatchWindow, n
 		}
 		return true, latest, fmt.Sprintf("%s (confirmed %s)", done, latest.Format(time.RFC3339))
 	})
+	if outcome.State == ActionConfirmed {
+		d.collector.recoverySetSlots(slots, outcome.ConfirmedAt)
+	} else if unanswered != "" {
+		outcome.Reason = unanswered + " Last check: " + outcome.Reason
+	}
+	return outcome
 }
 
 // slotsClearDeadline is the longest [deriveClearDeadline] over the layers the
@@ -173,46 +272,59 @@ func slotsClearDeadline(slots []groupSlot, layers []Layer) time.Duration {
 	return longest
 }
 
+// alreadySatisfiedReason explains a result that was true before the send.
+func alreadySatisfiedReason(unanswered string) string {
+	if unanswered != "" {
+		return unanswered + " The layers already looked this way before it was sent."
+	}
+	return "The command was sent but its result could not be confirmed."
+}
+
 // --- launchGroupColumn --------------------------------------------------
 
 func (d *ActionDispatcher) dispatchLaunchGroupColumn(ctx context.Context, w dispatchWindow, params ActionParams) ActionOutcome {
 	name := ActionLaunchGroupColumn
 
-	snap := d.collector.LastSurveySnapshot()
-	if reason, refuse := d.identityGate(name, snap); refuse {
+	if reason, refuse := d.identityGate(name, d.collector.LastSurveySnapshot()); refuse {
 		return refusedOutcome(name, reason)
 	}
 	tc, err := d.collector.compositionStore.Current()
 	if err != nil {
 		return refusedOutcome(name, "no composition has been uploaded to this coordinator yet")
 	}
-	number, members := groupLayers(tc, params.GroupID)
-	if number == 0 {
+	number, ok := groupNumber(tc, params.GroupID)
+	if !ok {
 		return refusedOutcome(name, "This layer group is not in the uploaded composition, so nothing was sent. Upload the composition again.")
 	}
 	column, ok := tc.ColumnByID(params.ColumnID)
 	if !ok {
 		return refusedOutcome(name, "This column is not in the uploaded composition, so nothing was sent. Upload the composition again.")
 	}
-	if len(members) == 0 {
-		return refusedOutcome(name, fmt.Sprintf("Layer group %d has no layers in the uploaded composition, so nothing was sent.", number))
-	}
 
 	baseline := w.beginBaseline(ctx)
 	defer baseline.close()
 
-	// Clip ids resolve only while their deck is selected. Selecting it here
-	// would change what every other layer's controls act on, so refuse instead.
-	var deck Deck
-	var deckAt time.Time
+	if refusal := d.columnDeckRefusal(baseline, tc, column.DeckID); refusal != "" {
+		return refusedOutcome(name, refusal)
+	}
+
+	var live liveGroup
 	if !baseline.read(func(bctx context.Context) (err error) {
-		deck, deckAt, err = d.readDeck(bctx, column.DeckID)
+		live, err = d.collector.client.liveGroup(bctx, params.GroupID)
 		return
 	}) {
-		return refusedOutcome(name, fmt.Sprintf("could not read whether this column's deck is selected: %s", baseline.failure()))
+		return refusedOutcome(name, baseline.notSentReason(fmt.Sprintf("Layer group %d", number)))
 	}
-	if reason, refuse := deckSelectionRefusalFor("this column", tc, column.DeckID, deck, deckAt, snap); refuse {
-		return refusedOutcome(name, reason)
+	members, match := uploadedMembers(tc, params.GroupID, live)
+	switch {
+	case !match:
+		return refusedOutcome(name, fmt.Sprintf("The layers in layer group %d are different in Arena from the uploaded composition, so nothing was sent. Upload the composition again.", number))
+	case len(members) == 0:
+		return refusedOutcome(name, fmt.Sprintf("Layer group %d has no layers, so nothing was sent.", number))
+	case !live.IgnoreColumnTrigger.known:
+		return refusedOutcome(name, fmt.Sprintf("ShowMesh could not tell whether layer group %d ignores column triggers, so nothing was sent. Launch the clips one at a time.", number))
+	case live.IgnoreColumnTrigger.ignore:
+		return refusedOutcome(name, fmt.Sprintf("Layer group %d is set to ignore column triggers in Arena, so nothing was sent. Turn that setting off in Arena, then retry.", number))
 	}
 
 	var slots []groupSlot
@@ -220,44 +332,69 @@ func (d *ActionDispatcher) dispatchLaunchGroupColumn(ctx context.Context, w disp
 	var ignored []string
 	alreadySatisfied := true
 	for _, m := range members {
-		slot := slotFor(tc, column, m)
-		var clip Clip
-		var layer Layer
-		if !baseline.read(func(bctx context.Context) (err error) { clip, layer, _, err = d.readSlot(bctx, slot); return }) {
-			return refusedOutcome(name, fmt.Sprintf("could not read layer %q before launching, so nothing was sent: %s", slot.label, baseline.failure()))
+		var layer launchLayer
+		if !baseline.read(func(bctx context.Context) (err error) {
+			layer, err = d.collector.client.launchLayer(bctx, m.ID)
+			return
+		}) {
+			return refusedOutcome(name, baseline.notSentReason("Layer "+quotedLayerLabel(m)))
 		}
-		// Arena's own column launch leaves a layer with this setting alone.
-		if ignore, ok := layer.IgnoreColumnTrigger.Bool(); ok && ignore {
-			ignored = append(ignored, fmt.Sprintf("%q", slot.label))
+		slot, skip, refusal := planSlot(tc, column, m, layer)
+		if refusal != "" {
+			return refusedOutcome(name, refusal)
+		}
+		if skip {
+			ignored = append(ignored, slot.label)
 			continue
 		}
+		var clip Clip
+		if slot.clipID != nil && !baseline.read(func(bctx context.Context) (err error) { clip, _, err = d.readClip(bctx, *slot.clipID); return }) {
+			return refusedOutcome(name, baseline.notSentReason("The clip on layer "+slot.label))
+		}
 		slots = append(slots, slot)
-		layers = append(layers, layer)
-		alreadySatisfied = alreadySatisfied && slot.satisfied(clip, layer)
+		layers = append(layers, layer.Layer)
+		alreadySatisfied = alreadySatisfied && slot.satisfied(clip, layer.Layer)
 	}
 	if len(slots) == 0 {
 		return refusedOutcome(name, fmt.Sprintf(
-			"Every layer in layer group %d is set to ignore column triggers in Arena, so nothing was sent. Turn that setting off in Arena, or launch the clips one at a time.", number))
+			"Every layer in layer group %d is set to ignore column triggers here, so nothing was sent. Turn that setting off in Arena, or launch the clips one at a time.", number))
+	}
+	// The slots just read belong to whichever deck was selected at the time.
+	if refusal := d.columnDeckRefusal(baseline, tc, column.DeckID); refusal != "" {
+		return refusedOutcome(name, refusal)
 	}
 
-	dispatchedAt, bad := d.writeSlots(ctx, w, name, "The group column launch", slots)
+	dispatchedAt, unanswered, bad := d.writeSlots(ctx, w, name, "The group column launch", slots, alreadySatisfied)
 	if bad != nil {
 		return *bad
 	}
 	if alreadySatisfied {
-		return unconfirmableOutcome(name, dispatchedAt, "The command was sent but its result could not be confirmed.")
+		return unconfirmableOutcome(name, dispatchedAt, alreadySatisfiedReason(unanswered))
 	}
 
 	done := fmt.Sprintf("every launched layer in layer group %d shows this column", number)
 	if len(ignored) > 0 {
-		done += fmt.Sprintf("; %s ignores column triggers and was left alone", strings.Join(ignored, ", "))
+		done += fmt.Sprintf("; left alone because column triggers are ignored there: %s", strings.Join(ignored, ", "))
 	}
-	deadline := max(DefaultActionConfirmDeadline, slotsClearDeadline(slots, layers))
-	outcome := d.confirmSlots(ctx, w, name, dispatchedAt, deadline, slots, done)
-	if outcome.State == ActionConfirmed {
-		d.collector.recoverySetSlots(slots, outcome.ConfirmedAt)
+	return d.confirmSlots(ctx, w, name, dispatchedAt, max(DefaultActionConfirmDeadline, slotsClearDeadline(slots, layers)), slots, unanswered, done)
+}
+
+// columnDeckRefusal refuses unless the column's deck is selected: clip ids
+// resolve only then, and selecting it here would affect more than this group.
+func (d *ActionDispatcher) columnDeckRefusal(baseline *baselineReader, tc *TrackedComposition, deckID ObjectID) string {
+	label, _ := deckLabelForID(tc, deckID)
+	var deck Deck
+	if !baseline.read(func(bctx context.Context) (err error) { deck, _, err = d.readDeck(bctx, deckID); return }) {
+		return baseline.notSentReason(fmt.Sprintf("Deck %q", label))
 	}
-	return outcome
+	selected, ok := deck.Selected.Bool()
+	if !ok {
+		return fmt.Sprintf("ShowMesh could not tell whether deck %q is selected, so nothing was sent. Retry.", label)
+	}
+	if !selected {
+		return fmt.Sprintf("This column is on deck %q, which is not selected, so nothing was sent. Select that deck, then retry.", label)
+	}
+	return ""
 }
 
 // --- clearGroup ---------------------------------------------------------
@@ -272,47 +409,52 @@ func (d *ActionDispatcher) dispatchClearGroup(ctx context.Context, w dispatchWin
 	if err != nil {
 		return refusedOutcome(name, "no composition has been uploaded to this coordinator yet")
 	}
-	number, members := groupLayers(tc, params.GroupID)
-	if number == 0 {
+	number, ok := groupNumber(tc, params.GroupID)
+	if !ok {
 		return refusedOutcome(name, "This layer group is not in the uploaded composition, so nothing was sent. Upload the composition again.")
-	}
-	if len(members) == 0 {
-		return refusedOutcome(name, fmt.Sprintf("Layer group %d has no layers in the uploaded composition, so nothing was sent.", number))
-	}
-
-	slots := make([]groupSlot, len(members))
-	for i, m := range members {
-		label, _ := resolumecomp.LayerLabel(m.Index, m.Name)
-		slots[i] = groupSlot{layerID: m.ID, label: label}
 	}
 
 	baseline := w.beginBaseline(ctx)
+	defer baseline.close()
+
+	// Which layers to clear comes from Arena, never from the upload: a layer
+	// moved out of the group must not go dark.
+	var live liveGroup
+	if !baseline.read(func(bctx context.Context) (err error) {
+		live, err = d.collector.client.liveGroup(bctx, params.GroupID)
+		return
+	}) {
+		return refusedOutcome(name, baseline.notSentReason(fmt.Sprintf("Layer group %d", number)))
+	}
+	slots, ok := clearSlots(tc, live)
+	if !ok {
+		return refusedOutcome(name, fmt.Sprintf("Arena did not report which layers are in layer group %d, so nothing was sent. Clear the layers one at a time.", number))
+	}
+	if len(slots) == 0 {
+		return refusedOutcome(name, fmt.Sprintf("Layer group %d has no layers, so nothing was sent.", number))
+	}
+
 	layers := make([]Layer, len(slots))
 	alreadySatisfied := true
 	for i, s := range slots {
 		if !baseline.read(func(bctx context.Context) (err error) { layers[i], _, err = d.readLayer(bctx, s.layerID); return }) {
+			alreadySatisfied = false
 			break
 		}
 		alreadySatisfied = alreadySatisfied && layerActiveClipAbsent(layers[i])
 	}
-	baseline.close()
 
-	dispatchedAt, bad := d.writeSlots(ctx, w, name, "The layer group clear", slots)
+	dispatchedAt, unanswered, bad := d.writeSlots(ctx, w, name, "The layer group clear", slots, alreadySatisfied)
 	if bad != nil {
 		return *bad
 	}
-	if why := baseline.failure(); why != "" {
-		return unconfirmableOutcome(name, dispatchedAt, fmt.Sprintf(
-			"The layer group clear was sent. It could not be confirmed because the layers could not be read first: %s", why))
+	if baseline.failure() != "" {
+		return unconfirmableOutcome(name, dispatchedAt, strings.TrimSpace(
+			"The layer group clear was sent. It could not be confirmed because the layers could not be read first. Check Arena. "+unanswered))
 	}
 	if alreadySatisfied {
-		return unconfirmableOutcome(name, dispatchedAt, "The command was sent but its result could not be confirmed.")
+		return unconfirmableOutcome(name, dispatchedAt, alreadySatisfiedReason(unanswered))
 	}
-
-	outcome := d.confirmSlots(ctx, w, name, dispatchedAt, slotsClearDeadline(slots, layers), slots,
+	return d.confirmSlots(ctx, w, name, dispatchedAt, slotsClearDeadline(slots, layers), slots, unanswered,
 		fmt.Sprintf("every layer in layer group %d reports no active clip", number))
-	if outcome.State == ActionConfirmed {
-		d.collector.recoverySetSlots(slots, outcome.ConfirmedAt)
-	}
-	return outcome
 }

@@ -164,6 +164,28 @@ func (c *Collector) recoverySetSlots(slots []groupSlot, at time.Time) {
 	}
 }
 
+// recoveryForgetSlots marks each layer a group action is about to change as
+// unknown, so a result that is never confirmed cannot bring an old clip back.
+// keepMatching keeps an entry that already names what the action asks for.
+func (c *Collector) recoveryForgetSlots(slots []groupSlot, keepMatching bool, at time.Time) {
+	c.recoveryMu.Lock()
+	defer c.recoveryMu.Unlock()
+	if c.recoveryRecord == nil {
+		c.recoveryRecord = make(map[ObjectID]recoveryEntry, len(slots))
+	}
+	for _, s := range slots {
+		if e, ok := c.recoveryRecord[s.layerID]; keepMatching && ok {
+			if s.clipID == nil && e.state == RecoveryLayerDark || s.clipID != nil && e.state == RecoveryLayerClip && e.clipID == *s.clipID {
+				continue
+			}
+		}
+		c.recoveryRecord[s.layerID] = recoveryEntry{
+			state: RecoveryLayerUnknown, source: RecoverySourceAction, establishedAt: at,
+			reason: "A layer group action was sent to this layer and its result was not confirmed.",
+		}
+	}
+}
+
 // recoverySetAllDark implements blackout's own recovery-record effect:
 // every tracked layer in the CURRENT composition becomes dark. If the
 // composition is not available, nothing is recorded — a blackout that

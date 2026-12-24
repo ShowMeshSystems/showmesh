@@ -6253,7 +6253,7 @@ export interface components {
                 master: number;
             };
         };
-        /** @description `action: "launchGroupColumn"`: launches a column inside one layer group only. On a REST instance it connects the column's clip on each layer of the group and clears each layer whose slot is empty, one request per layer, then confirms from reads of those clips and layers. A layer set to ignore column triggers is left alone. It is refused when the column's deck is not selected, and `failed` when any request fails, naming the layer. On an instance set to OSC control (ADR-066) it selects the column's deck, then launches the column, and is `unconfirmable` because OSC sends no reply. */
+        /** @description `action: "launchGroupColumn"`: launches a column inside one layer group only. On a REST instance it connects the column's clip on each layer of the group and clears each layer whose slot is empty, one request per layer, then confirms from reads of those clips and layers. A layer or slot set to ignore column triggers is left alone. It is refused, with nothing sent, when the column's deck is not selected, when the group itself ignores column triggers, or when the group or the column differs in Arena from the uploaded composition. It is `failed` when Arena rejects any request, naming the layer. On an instance set to OSC control (ADR-066) it selects the column's deck, then launches the column, and is `unconfirmable` because OSC sends no reply. */
         ResolumeLaunchGroupColumnActionRequest: {
             /**
              * @description discriminator enum property added by openapi-typescript
@@ -6270,7 +6270,7 @@ export interface components {
                 deck: string;
             };
         };
-        /** @description `action: "clearGroup"`: disconnects every layer in one layer group. On a REST instance it clears each layer with its own request, then confirms from reads of those layers. It is `failed` when any request fails, naming the layer; the other layers are still cleared. On an instance set to OSC control (ADR-066) it is `unconfirmable` because OSC sends no reply. */
+        /** @description `action: "clearGroup"`: disconnects every layer in one layer group. On a REST instance it clears each layer Arena reports in the group with its own request, then confirms from reads of those layers. It is refused when the group cannot be read, and `failed` when Arena rejects any request, naming the layer; the other layers are still sent. On an instance set to OSC control (ADR-066) it is `unconfirmable` because OSC sends no reply. */
         ResolumeClearGroupActionRequest: {
             /**
              * @description discriminator enum property added by openapi-typescript
@@ -6337,7 +6337,7 @@ export interface components {
             resolvedAt: string | null;
             /** @description The Resolume object id this action's own name reference resolved to, kept visible for debugging (ADR-037 removes the id from what an operator types, not from the record). Absent for `blackout`, which addresses nothing, and for a refusal reached before any name was resolved. */
             resolvedId?: string;
-            /** @description Whether the selected deck changed between this action's decision and its confirmation. Meaningful only for a confirmed `launchClip` (the only action that can race a deck - layers are deck-independent). ALWAYS present; null, never false, both when the deck could not be read at confirmation time and for every action other than a confirmed launchClip. Evidence, never a refusal. */
+            /** @description Whether the selected deck changed between this action's decision and its confirmation. Meaningful only for a confirmed `launchClip`. `launchGroupColumn` can also race a deck selection but does not report it here. ALWAYS present; null, never false, both when the deck could not be read at confirmation time and for every action other than a confirmed launchClip. Evidence, never a refusal. */
             selectedDeckChanged: boolean | null;
         };
         /** @description One layer's row in the crash-recovery record (Track D seam D-3a). Every object reference is a name (ADR-037), never an id. clip, clipNameGenerated, and deck are absent when state is not "clip". establishedAt and source are absent only when no record has ever been established for this layer at all (state "unknown", reason "never observed"). reason is always present when state is "unknown". */

@@ -122,7 +122,12 @@ func (a *e2eFakeArena) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if a.layerActiveClip != nil {
 			activeClip = fmt.Sprintf(`{"id":%d}`, *a.layerActiveClip)
 		}
-		_, _ = fmt.Fprintf(w, `{"id":%s,"active_clip":%s}`, e2eLayerID, activeClip)
+		_, _ = fmt.Fprintf(w, `{"id":%s,"active_clip":%s,"ignorecolumntrigger":{"id":5,"value":false},`+
+			`"clips":[{"id":%s,"connected":{"id":6,"value":%q},"ignorecolumntrigger":{"id":7,"value":"Off"}}]}`,
+			e2eLayerID, activeClip, e2eClipID, a.clipConnected)
+
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/composition/layergroups/by-id/6001":
+		_, _ = fmt.Fprintf(w, `{"id":6001,"ignorecolumntrigger":{"id":8,"value":false},"layers":[{"id":%s}]}`, e2eLayerID)
 
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/composition/clips/by-id/"+e2eClipID:
 		_, _ = fmt.Fprintf(w, `{"id":%s,"connected":{"id":10,"value":%q,"options":["Empty","Disconnected","Previewing","Connected","Connected & previewing"]}}`,

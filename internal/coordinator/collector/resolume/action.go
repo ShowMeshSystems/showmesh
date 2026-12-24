@@ -163,9 +163,9 @@ type ActionOutcome struct {
 	// §3.8) — evidence carried alongside the outcome, never a refusal
 	// (making it one would reintroduce the fail-closed inversion D-3's own
 	// review found three times in one diff). nil means either this is not
-	// [ActionLaunchClip] (the only action that races a deck — layers are
-	// deck-independent) or the deck could not be read at confirmation
-	// time; nil is NEVER coerced to false.
+	// [ActionLaunchClip] or the deck could not be read at confirmation time;
+	// nil is NEVER coerced to false. launchGroupColumn also launches clips by
+	// id and can race a deck, but does not report it here.
 	SelectedDeckChanged *bool
 }
 
@@ -700,12 +700,6 @@ func (d *ActionDispatcher) identityGate(name ActionName, snap SurveySnapshot) (s
 // reading is the disguise §3.4 names. snap contributes only the last-known
 // selected deck for the message, attributed with its own age.
 func deckSelectionRefusal(tc *TrackedComposition, expectedDeck ObjectID, deck Deck, readAt time.Time, snap SurveySnapshot) (reason string, refuse bool) {
-	return deckSelectionRefusalFor("this clip", tc, expectedDeck, deck, readAt, snap)
-}
-
-// deckSelectionRefusalFor is [deckSelectionRefusal] naming subject, the thing
-// that lives on expectedDeck.
-func deckSelectionRefusalFor(subject string, tc *TrackedComposition, expectedDeck ObjectID, deck Deck, readAt time.Time, snap SurveySnapshot) (reason string, refuse bool) {
 	expectedName := ""
 	if tc != nil {
 		if dk, ok := tc.DeckByID(expectedDeck); ok {
@@ -715,8 +709,8 @@ func deckSelectionRefusalFor(subject string, tc *TrackedComposition, expectedDec
 	selected, ok := deck.Selected.Bool()
 	if !ok {
 		return fmt.Sprintf(
-			"%s belongs to %s, and that deck did not report whether it is selected when read at %s, so its deck cannot be verified",
-			subject, formatRef(expectedDeck, expectedName), readAt.Format(time.RFC3339)), true
+			"this clip belongs to %s, and that deck did not report whether it is selected when read at %s, so its deck cannot be verified",
+			formatRef(expectedDeck, expectedName), readAt.Format(time.RFC3339)), true
 	}
 	if selected {
 		return "", false
@@ -726,8 +720,8 @@ func deckSelectionRefusalFor(subject string, tc *TrackedComposition, expectedDec
 		other = fmt.Sprintf("the most recently observed selected deck is %s (as of %s)",
 			formatRef(snap.SelectedDeckID, snap.SelectedDeckName), snap.SelectedDeckObservedAt.Format(time.RFC3339))
 	}
-	return fmt.Sprintf("%s belongs to %s, and that deck is not selected (read at %s); %s",
-		subject, formatRef(expectedDeck, expectedName), readAt.Format(time.RFC3339), other), true
+	return fmt.Sprintf("this clip belongs to %s, and that deck is not selected (read at %s); %s",
+		formatRef(expectedDeck, expectedName), readAt.Format(time.RFC3339), other), true
 }
 
 // --- The confirmation poll (§4.1, §4.3) -----------------------------------

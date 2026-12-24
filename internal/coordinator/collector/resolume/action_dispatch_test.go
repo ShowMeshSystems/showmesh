@@ -68,7 +68,10 @@ type faLayer struct {
 	bypassedValueless bool
 	masterValueless   bool
 
-	ignoreColumnTrigger bool
+	// ignoreTrigger and slots are raw JSON for "ignorecolumntrigger" and
+	// "clips"; empty means the key is absent.
+	ignoreTrigger string
+	slots         []string
 }
 
 type faClip struct {
@@ -122,6 +125,9 @@ type fakeArena struct {
 
 	// failStatus answers a matching "METHOD /path" with this status and no effect.
 	failStatus map[string]int
+
+	// groups holds the raw JSON body each layer group's by-id read answers.
+	groups map[ObjectID]string
 }
 
 // newFakeArena pre-registers deck one as the selected deck, because §3.4's
@@ -156,9 +162,16 @@ func layerJSON(l *faLayer) string {
 	if l.masterValueless {
 		masterJSON = fmt.Sprintf(`{"id":%d}`, int64(l.masterParamID))
 	}
+	extra := ""
+	if l.ignoreTrigger != "" {
+		extra += `,"ignorecolumntrigger":` + l.ignoreTrigger
+	}
+	if l.slots != nil {
+		extra += `,"clips":[` + strings.Join(l.slots, ",") + `]`
+	}
 	return fmt.Sprintf(
-		`{"id":1,"bypassed":%s,"master":%s,"active_clip":%s,"transition":%s,"ignorecolumntrigger":{"id":1,"value":%t}}`,
-		bypassedJSON, masterJSON, activeClipJSON, transitionJSON, l.ignoreColumnTrigger)
+		`{"id":1,"bypassed":%s,"master":%s,"active_clip":%s,"transition":%s%s}`,
+		bypassedJSON, masterJSON, activeClipJSON, transitionJSON, extra)
 }
 
 func clipJSON(c *faClip) string {
@@ -207,6 +220,14 @@ func (a *fakeArena) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			l.clearPending = false
 		}
 		_, _ = w.Write([]byte(layerJSON(l)))
+
+	case r.Method == http.MethodGet && strings.HasPrefix(path, "/api/v1/composition/layergroups/by-id/"):
+		body, ok := a.groups[idFromTail(path)]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_, _ = w.Write([]byte(body))
 
 	case r.Method == http.MethodGet && strings.HasPrefix(path, "/api/v1/composition/clips/by-id/"):
 		id := idFromTail(path)
