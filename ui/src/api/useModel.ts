@@ -85,6 +85,7 @@ import type {
   PrincipalResponse,
   PrincipalsResponse,
   AlignedAudioStartResult,
+  AudioSessionApplyParams,
   AudioSessionCommandResult,
   RenderCommandResult,
   RenderSettingsConfigResponse,
@@ -779,7 +780,7 @@ export function applyAudioSession(
   nodeId: string,
   sessionId: string,
   revision: bigint,
-  params?: components['schemas']['AudioSessionApplyParams'],
+  params?: AudioSessionApplyParams,
 ): Promise<AudioSessionCommandResult> {
   return store.applyAudioSession(nodeId, sessionId, revision, params)
 }

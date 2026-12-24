@@ -167,6 +167,7 @@ export type ObservationsResponse = components['schemas']['ObservationsResponse']
 // output.unmute's own response shape, aliased for the identical reason
 // as RenderCommandResult above.
 export type AudioSessionCommandResult = components['schemas']['AudioSessionCommandResult']
+export type AudioSessionApplyParams = components['schemas']['AudioSessionApplyParams']
 
 /**
  * POST /audio/sessions/{sessionId}/aligned-start's response, with the one

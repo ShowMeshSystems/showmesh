@@ -4816,6 +4816,16 @@ describe('ApiStore: audio session command params', () => {
       void send('n', 's', 'seek', 1n, { gainDb: 1 })
       // @ts-expect-error missing required field
       void send('n', 's', 'gain/fade', 1n, { curve: 'linear' })
+      // @ts-expect-error seek with params omitted
+      void send('n', 's', 'seek', 1n)
+      // @ts-expect-error gain with params omitted
+      void send('n', 's', 'gain', 1n)
+      // @ts-expect-error gain/fade with params omitted
+      void send('n', 's', 'gain/fade', 1n)
+      // Commands with no required field may omit params.
+      void send('n', 's', 'start', 1n)
+      void send('n', 's', 'apply', 1n)
+      void send('n', 's', 'pause', 1n)
       // @ts-expect-error params on a command that takes none
       void send('n', 's', 'pause', 1n, { positionMs: 1 })
       // @ts-expect-error scheduledAtNs must stay a bigint

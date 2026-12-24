@@ -49,6 +49,7 @@ import {
   type ResolumeActionResult,
   type WeatherDelayTargetOutcome,
   randomUUIDv4,
+  type AudioSessionApplyParams,
 } from '../api'
 import {
   Button,
@@ -1284,15 +1285,13 @@ function audioSessionSignal(observations: ObservationEntry[], sessionId: string,
   )
 }
 
-type ApplyParams = Parameters<typeof applyAudioSession>[3]
-
 /**
  * Parses the Apply session textarea. Empty input maps to `undefined`, mirroring
  * `applyAudioSession`'s own "omitted entirely, not sent as {}" contract and
  * `showmeshctl audio session apply`'s optional positional argument. A parse
  * or shape failure never reaches the network: it is reported locally.
  */
-function parseAudioSessionApplyParams(raw: string): { params: ApplyParams } | { error: string } {
+function parseAudioSessionApplyParams(raw: string): { params: AudioSessionApplyParams | undefined } | { error: string } {
   const trimmed = raw.trim()
   if (trimmed === '') return { params: undefined }
   let parsed: unknown
@@ -1307,7 +1306,7 @@ function parseAudioSessionApplyParams(raw: string): { params: ApplyParams } | { 
       error: `Not sent. The payload must be a JSON object, not ${kind}.`,
     }
   }
-  return { params: parsed as ApplyParams }
+  return { params: parsed as AudioSessionApplyParams }
 }
 
 /**

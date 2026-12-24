@@ -74,6 +74,7 @@ import {
   asEventSeq,
   initialModel,
   type AlignedAudioStartResult,
+  type AudioSessionApplyParams,
   type AudioSessionCommandResult,
   type ConnectionState,
   type CurrentRunsResponse,
@@ -95,7 +96,7 @@ import { SSEParser, type SSEFrame } from './sse'
 import { sleep, waitUntilAborted } from './async-utils'
 import { clearStoredToken, setStoredToken } from './token'
 import { randomUUIDv4 } from './uuid'
-import type { components } from './generated/schema'
+import type { components, paths } from './generated/schema'
 
 type SchemaSnapshot = components['schemas']['Snapshot']
 type SchemaEventsResponse = components['schemas']['EventsResponse']
@@ -194,7 +195,6 @@ type SchemaRenderApplyRequest = components['schemas']['RenderApplyRequest']
 type SchemaRenderSurfaceRequest = components['schemas']['RenderSurfaceRequest']
 // First audio-dispatch slice: pause/resume/stop/output.mute/output.unmute.
 type SchemaAudioSessionCommandResponse = components['schemas']['AudioSessionCommandResponse']
-type SchemaAudioSessionApplyParams = components['schemas']['AudioSessionApplyParams']
 type SchemaAudioSessionNoParams = components['schemas']['AudioSessionNoParamsRequest']['params']
 // Keyed by path so one command's params cannot be sent to another. scheduledAtNs stays bigint to keep every digit.
 type AudioSessionParamsByPath = {
@@ -210,8 +210,15 @@ type AudioSessionParamsByPath = {
   seek: components['schemas']['AudioSessionSeekParams']
   gain: components['schemas']['AudioSessionGainParams']
   'gain/fade': components['schemas']['AudioSessionGainFadeParams']
-  apply: SchemaAudioSessionApplyParams
+  apply: AudioSessionApplyParams
 }
+type AudioSessionApiCommand =
+  Extract<keyof paths, `/nodes/{nodeId}/audio/sessions/{sessionId}/${string}`> extends `/nodes/{nodeId}/audio/sessions/{sessionId}/${infer C}` ? C : never
+type AssertNever<T extends never> = T
+// Fails tsc when the API's per-node session commands and the map above differ.
+export type AudioSessionCommandMismatch = AssertNever<
+  Exclude<AudioSessionApiCommand, keyof AudioSessionParamsByPath> | Exclude<keyof AudioSessionParamsByPath, AudioSessionApiCommand>
+>
 // GET /observations, the flat evidence list an operator uses to
 // discover a real audio session id (resourceKind=audio_session) and its
 // desired_revision, since the API lists no sessions any other way.
@@ -2030,14 +2037,15 @@ export class ApiStore {
   // `.outcome`, which for this endpoint family is "unconfirmable" (not
   // "unconfirmed") whenever the dispatch was accepted but not
   // corroborated.
-  //
-
   private async dispatchAudioSessionCommand<P extends keyof AudioSessionParamsByPath>(
     nodeId: string,
     sessionId: string,
     path: P,
     revision: bigint,
-    params?: AudioSessionParamsByPath[NoInfer<P>],
+    // params may be omitted only when the command's type has no required field.
+    ...[params]: Record<never, never> extends AudioSessionParamsByPath[NoInfer<P>]
+      ? [params?: AudioSessionParamsByPath[NoInfer<P>] | undefined]
+      : [params: AudioSessionParamsByPath[NoInfer<P>]]
   ): Promise<AudioSessionCommandResult> {
     const controller = this.beginSideCall()
     try {
@@ -2190,7 +2198,7 @@ export class ApiStore {
     nodeId: string,
     sessionId: string,
     revision: bigint,
-    params?: SchemaAudioSessionApplyParams,
+    params?: AudioSessionApplyParams,
   ): Promise<AudioSessionCommandResult> {
     return this.dispatchAudioSessionCommand(nodeId, sessionId, 'apply', revision, params)
   }
