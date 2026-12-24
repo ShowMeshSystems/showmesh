@@ -11,6 +11,11 @@ not the public API version (`/api/v1` moves independently).
 
 ## Unreleased
 
+### Fixes
+
+- Built with Go 1.26.12 and golang.org/x/net 0.64.0, clearing GO-2026-7037,
+  GO-2026-7039, GO-2026-7049, GO-2026-7051 and GO-2026-7052.
+
 ## 0.6.2 - 2026-12-24
 
 Fix release on the 0.6 line. Upgrade the coordinator, the operator UI and
