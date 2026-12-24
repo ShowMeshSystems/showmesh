@@ -21,10 +21,9 @@ import (
 // This walks every user table's own schema rather than naming tables and
 // columns by hand: this package's own convention (queries.go's timeLayout
 // and dbToTime doc comments) is that a timestamp column is always TEXT and
-// always named ending in "_at", so a generic sweep stays correct for every
-// table this migration reaches, including one a later migration adds,
-// without this migration needing an update every time a new timestamp
-// column is added. A column holding the empty string, this package's
+// always named ending in "_at", so a generic sweep reaches every such column
+// that exists when it runs. It runs once, so a later migration's column must
+// be written with timeToDB from the start. A column holding the empty string, this package's
 // existing "unset" sentinel for a handful of TEXT NOT NULL DEFAULT ”
 // columns, e.g. fpp_instance_uuid_observations.changed_at (schemaV16's own
 // doc comment), is left untouched, exactly like a SQL NULL one: neither

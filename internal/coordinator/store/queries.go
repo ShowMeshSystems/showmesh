@@ -26,6 +26,9 @@ import (
 // byte in the same order as the time it represents.
 // migrateV31FixedWidthTimestamps (migration_v31.go) rewrites every row
 // written under the old trimmed format to this one.
+//
+// A new timestamp column must be TEXT, written with timeToDB, and named
+// ending in "_at". checkTimestampColumnNames reports one left in a test store.
 const timeLayout = "2006-01-02T15:04:05.000000000Z07:00"
 
 func timeToDB(t time.Time) string {

@@ -1428,6 +1428,9 @@ a.sm-tile:hover {
 /* Labelled fields in a row: buttons line up with the inputs, not the labels. */
 .sm-inline-row--end { align-items: flex-end; }
 .sm-inline-row--end > .sm-field { grid-template-rows: auto auto; }
+/* Help sits under an input, so these rows align from the top. 27px is the label line plus the field gap. */
+.sm-inline-row--end:has(> .sm-field > .sm-field__help) { align-items: flex-start; }
+.sm-inline-row--end:has(> .sm-field > .sm-field__help) > :not(.sm-field) { margin-top: 27px; }
 
 /* A field's control plus its adjacent action, sharing one line. */
 .sm-inline-row--fill > .sm-input,

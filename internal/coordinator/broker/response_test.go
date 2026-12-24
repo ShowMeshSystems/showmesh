@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/eclipse/paho.golang/autopaho"
 	"github.com/eclipse/paho.golang/packets"
 	"github.com/eclipse/paho.golang/paho"
 
@@ -114,6 +115,18 @@ func TestPublishFailsClearlyWithNoBroker(t *testing.T) {
 	err := bm.Publish(context.Background(), "home/projectors/set", 1, false, []byte("ON"))
 	if !errors.Is(err, ErrBrokerUnavailable) {
 		t.Fatalf("Publish with no broker: err = %v, want it to wrap ErrBrokerUnavailable", err)
+	}
+}
+
+func TestPublishReportsADroppedConnectionAsUnavailable(t *testing.T) {
+	bm := newResponseTestBrokerManager(&fakeMQTTClient{
+		publishFunc: func(context.Context, *paho.Publish) (*paho.PublishResponse, error) {
+			return nil, autopaho.ConnectionDownError
+		},
+	})
+
+	if err := bm.Publish(context.Background(), "home/projectors/set", 1, false, []byte("ON")); !errors.Is(err, ErrBrokerUnavailable) {
+		t.Fatalf("Publish on a dropped connection: err = %v, want it to wrap ErrBrokerUnavailable", err)
 	}
 }
 

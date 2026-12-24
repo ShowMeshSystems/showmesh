@@ -32,6 +32,8 @@ type ExcludedRangesOutcome struct {
 	StatusCode int
 	Refusal    string
 	Body       string
+	// ReadBackNotFound is set by a caller whose read-back answered 404 or 410.
+	ReadBackNotFound bool
 }
 
 // SetBrightnessExcludedRanges replaces the whole excluded list on this
@@ -68,6 +70,9 @@ func (c *Client) SetBrightnessExcludedRanges(ctx context.Context, ranges []Chann
 	}
 
 	outcome := ExcludedRangesOutcome{StatusCode: resp.StatusCode, Body: string(body)}
+	if pluginRouteGone(resp.StatusCode) {
+		return outcome, fmt.Errorf("fppcommand: writing excluded ranges: %w", ErrPluginRouteMissing)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		var refused struct {
 			Error string `json:"error"`

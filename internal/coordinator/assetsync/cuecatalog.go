@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 
 	"github.com/showmeshsystems/showmesh/internal/coordinator/config"
@@ -138,6 +139,7 @@ func ResolveCueCatalog(ctx context.Context, st *store.Store, active ActiveShow, 
 	}
 	claimants := make(map[config.ShowCueClaim]claimant)
 	var conflicts []CatalogConflict
+	testOnlyCues := make(map[string]bool)
 
 	entries := make([]cuecatalog.Entry, 0, len(referencedCues))
 	for _, obj := range cueObjs {
@@ -183,6 +185,7 @@ func ResolveCueCatalog(ctx context.Context, st *store.Store, active ActiveShow, 
 
 		// A test-only Cue plays instead of a playlist entry, never beside one.
 		if testOnly {
+			testOnlyCues[obj.ID] = true
 			continue
 		}
 		scoped := scopeShowCueOutputsForNode(payload, nodeHasSurface, nodeHasAudioNode, nodeHasLTC, targets, showAudioNodes)
@@ -217,6 +220,7 @@ func ResolveCueCatalog(ctx context.Context, st *store.Store, active ActiveShow, 
 		Show: showID, Generation: active.Generation, Node: nodeID,
 		Entries: entries, Revision: revision, Conflicts: conflicts,
 		RenderNode: nodeHasSurface, Resting: resting, RestingCoveredByCue: restingCoveredBy,
+		testOnly: testOnlyCues,
 	}, nil
 }
 
@@ -249,6 +253,31 @@ type Catalog struct {
 	// RestingCoveredByCue names the Cue that already renders the resting
 	// sequence on this node, in which case Resting is nil.
 	RestingCoveredByCue string
+
+	// testOnly names the entries only a sequence test row references. It is
+	// outside Entries so Revision and the wire format do not change.
+	testOnly map[string]bool
+}
+
+// ReadinessEntries is Entries without the cues only a sequence test uses.
+func (c Catalog) ReadinessEntries() []cuecatalog.Entry {
+	entries := make([]cuecatalog.Entry, 0, len(c.Entries))
+	for _, e := range c.Entries {
+		if !c.testOnly[e.CueID] {
+			entries = append(entries, e)
+		}
+	}
+	return entries
+}
+
+// HasReadinessOutput reports whether a ReadinessEntries cue has an output.
+// It does not count the resting sequence.
+func (c Catalog) HasReadinessOutput() bool {
+	return slices.ContainsFunc(c.ReadinessEntries(), hasOutput)
+}
+
+func hasOutput(e cuecatalog.Entry) bool {
+	return e.Outputs.Render != nil || e.Outputs.Audio != nil || e.Outputs.LTC != nil || e.Outputs.Announcement != nil
 }
 
 // AllEntries is every entry the node holds, the resting entry included, in
@@ -280,7 +309,7 @@ func sortedWithResting(entries []cuecatalog.Entry, resting cuecatalog.Entry) []c
 // ask it from Catalog directly.
 func (c Catalog) HasAnyOutput() bool {
 	for _, e := range c.AllEntries() {
-		if e.Outputs.Render != nil || e.Outputs.Audio != nil || e.Outputs.LTC != nil || e.Outputs.Announcement != nil {
+		if hasOutput(e) {
 			return true
 		}
 	}

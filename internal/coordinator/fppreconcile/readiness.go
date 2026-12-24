@@ -1081,16 +1081,8 @@ func undecodableCueID(err error) (cueID string, ok bool) {
 // [nodeRenderAssignmentReadiness] takes for a surface payload that no
 // longer decodes.
 //
-// A node "participates" for this purpose when [assetsync.ResolveCueCatalog]
-// resolves it at least one non-empty output anywhere in the active show's
-// catalog (render, audio, LTC, or announcement) — the same test
-// [participatingNodesForShow] in internal/coordinator/cueactivate/decide.go
-// applies for its own, unrelated purpose (the blackAndSilence effect's
-// target set), reimplemented narrowly here because that function is
-// unexported and internal/coordinator/cueactivate is out of this seam's
-// bounds to modify. A node with no resolved output has no catalog
-// obligation at all and is silently skipped, matching
-// [NodeCatalogAckStatus]'s own currentRevision == "" rule.
+// A node participates when a cue that is not test-only has an output on it.
+// Other nodes are skipped, as [NodeCatalogAckStatus] skips an empty revision.
 func nodeCatalogReadiness(ctx context.Context, st *store.Store, p config.ShowPlaylistPayload) (ReadinessCondition, string, error) {
 	active, err := assetsync.ResolveActiveShow(ctx, st)
 	if err != nil {
@@ -1110,7 +1102,7 @@ func nodeCatalogReadiness(ctx context.Context, st *store.Store, p config.ShowPla
 		if err != nil {
 			return "", "", fmt.Errorf("fppreconcile: resolve cue catalog for node %q: %w", n.NodeID, err)
 		}
-		if !catalogHasAnyOutput(catalog) {
+		if !catalog.HasReadinessOutput() {
 			continue
 		}
 		status, _, _, err := NodeCatalogAckStatus(ctx, st, n.NodeID, catalog.Revision)
@@ -1123,22 +1115,6 @@ func nodeCatalogReadiness(ctx context.Context, st *store.Store, p config.ShowPla
 		}
 	}
 	return "", "", nil
-}
-
-// catalogHasAnyOutput reports whether catalog resolves at least one
-// non-empty output (render, audio, LTC, or announcement) for ANY Cue —
-// i.e. whether the node this catalog was resolved for actually
-// participates in the active show at all, mirroring
-// internal/coordinator/cueactivate/decide.go's own unexported
-// hasAnyOutput, reimplemented here for the identical reason
-// [nodeCatalogReadiness]'s own doc comment gives.
-func catalogHasAnyOutput(catalog assetsync.Catalog) bool {
-	for _, e := range catalog.Entries {
-		if e.Outputs.Render != nil || e.Outputs.Audio != nil || e.Outputs.LTC != nil || e.Outputs.Announcement != nil {
-			return true
-		}
-	}
-	return false
 }
 
 // cueMultisyncTriggerReadiness implements condition 13 (see
@@ -1186,7 +1162,7 @@ func cueMultisyncTriggerReadiness(ctx context.Context, st *store.Store, p config
 		if err != nil {
 			return "", fmt.Errorf("fppreconcile: resolve cue catalog for node %q: %w", n.NodeID, err)
 		}
-		for _, e := range catalog.Entries {
+		for _, e := range catalog.ReadinessEntries() {
 			if e.Outputs.Audio != nil && len(e.Triggers) == 0 {
 				return fmt.Sprintf(
 					"Cue %s has no FPP sequence, so the coordinator starts its audio.", e.CueID), nil
@@ -1358,7 +1334,7 @@ func audioNodeNotMultisyncRemoteReadiness(ctx context.Context, st *store.Store, 
 			continue
 		}
 		var cues []string
-		for _, e := range catalog.Entries {
+		for _, e := range catalog.ReadinessEntries() {
 			if e.Outputs.Audio != nil {
 				cues = append(cues, e.CueID)
 			}
@@ -1414,7 +1390,7 @@ func audioLTCSeparateLocalClockReadiness(ctx context.Context, st *store.Store, p
 			return "", fmt.Errorf("fppreconcile: resolve cue catalog for node %q: %w", n.NodeID, err)
 		}
 		carriesAudio := false
-		for _, e := range catalog.Entries {
+		for _, e := range catalog.ReadinessEntries() {
 			if e.Outputs.Audio != nil {
 				carriesAudio = true
 				break
@@ -1462,7 +1438,7 @@ func audioLTCCapableUnconfiguredReadiness(ctx context.Context, st *store.Store, 
 			return nil, fmt.Errorf("fppreconcile: resolve cue catalog for node %q: %w", n.NodeID, err)
 		}
 		carriesAudio := false
-		for _, e := range catalog.Entries {
+		for _, e := range catalog.ReadinessEntries() {
 			if e.Outputs.Audio != nil {
 				carriesAudio = true
 				break
@@ -1582,7 +1558,7 @@ func audioRouteMissingReadiness(ctx context.Context, st *store.Store, p config.S
 			return nil, fmt.Errorf("fppreconcile: resolve cue catalog for node %q: %w", n.NodeID, err)
 		}
 		carriesAudio := false
-		for _, e := range catalog.Entries {
+		for _, e := range catalog.ReadinessEntries() {
 			if e.Outputs.Audio != nil {
 				carriesAudio = true
 				break

@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/showmeshsystems/showmesh/internal/coordinator/collector"
+	"github.com/showmeshsystems/showmesh/internal/coordinator/fppplugin"
 	"github.com/showmeshsystems/showmesh/pkg/mqttproto"
 	"github.com/showmeshsystems/showmesh/pkg/observation"
 )
@@ -57,7 +58,7 @@ const PluginPath = "/api/plugin-apis/showmesh/brightness"
 
 // absentOn404Reason is what an operator reads when the host answers but
 // the plugin is not there to answer for it.
-const absentOn404Reason = "This player does not report brightness. Install or update the ShowMesh plugin to 0.2 or later."
+var absentOn404Reason = fppplugin.Missing("This player does not report brightness", "it")
 
 // absentOnUnreadReason is what an operator reads when the plugin answered
 // with the all-zero document it sends when it could not render its state.
@@ -111,7 +112,7 @@ type Options struct {
 }
 
 // Reading is one poll's outcome for the display ceiling reconciler. Err is
-// set when the poll failed; NotFound when the host answered 404.
+// set when the poll failed; NotFound when the host answered 404 or 410.
 type Reading struct {
 	InstanceID string
 	ReceivedAt time.Time
@@ -257,7 +258,7 @@ func (c *Collector) Poll(ctx context.Context) ([]observation.Observation, bool) 
 	reading := Reading{InstanceID: c.instanceID, ReceivedAt: c.now()}
 	if err != nil {
 		var statusErr *httpStatusError
-		if errors.As(err, &statusErr) && statusErr.StatusCode == http.StatusNotFound {
+		if errors.As(err, &statusErr) && (statusErr.StatusCode == http.StatusNotFound || statusErr.StatusCode == http.StatusGone) {
 			reading.NotFound = true
 			c.report(reading)
 			return c.absentAll(observation.StateUnsupported, absentOn404Reason, now), true
@@ -410,8 +411,8 @@ func (c *Collector) absence(sig observation.SignalID, state observation.State, r
 	return o
 }
 
-// httpStatusError carries a non-2xx status so Poll can tell a 404, which
-// means the plugin is not installed, from every other failure.
+// httpStatusError carries a non-2xx status so Poll can tell a 404 or 410,
+// which mean the plugin is not there, from every other failure.
 type httpStatusError struct{ StatusCode int }
 
 func (e *httpStatusError) Error() string {

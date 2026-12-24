@@ -156,7 +156,7 @@ const (
 	// deferred list), so this listener never claims to accept one.
 	fppConnectPathModels = "/api/models"
 
-	// fppConnectPathFPPDRestart is GET /api/system/fppd/restart, matched
+	// fppConnectPathFPPDRestart is GET or POST /api/system/fppd/restart, matched
 	// without its query string (route() dispatches on r.URL.EscapedPath(),
 	// which never includes it): xLights calls this with and without
 	// "?quick=1" to end an upload, and both forms reach the same handler.
@@ -700,15 +700,16 @@ func newFPPConnectHandler(view fppConnectView, nodeID string, held *fppConnectHe
 //
 // The file and playlist routes are matched first, ahead of the fixed
 // four-route switch, and each dispatches on method itself
-// (handleFileRoute, handlePlaylistRoute): they carry PATCH and POST, which
-// the fixed routes never do, and the file route in particular carries a
+// (handleFileRoute, handlePlaylistRoute): they carry PATCH and POST writes,
+// which no fixed route does, and the file route in particular carries a
 // chunk body far larger than fppConnectMaxBodyBytes, so it must never pass
 // through fppConnectLimitBody's small cap. Only the fixed four-route
 // switch is wrapped in that cap, applied here rather than in
 // newFPPConnectHandler so the file and playlist routes bound their own
 // bodies instead (fppConnectMaxChunkBytes, fppConnectMaxPlaylistBodyBytes).
 //
-// The fixed routes serve only GET and HEAD. net/http's server already
+// The fixed routes serve only GET and HEAD, except that the restart path also
+// takes POST. net/http's server already
 // strips a HEAD response's body while sending accurate headers (verified:
 // Content-Length reflects the real body size, the body itself is empty),
 // so no handler below needs its own HEAD case. Every other method on a
@@ -762,20 +763,22 @@ func fppConnectSetWriteDeadline(w http.ResponseWriter, d time.Duration, logger *
 
 // routeFixed is FC1's fixed-path dispatch table (its original four
 // discovery routes, plus /api/models, /api/system/fppd/restart and
-// /api/system/status): GET/HEAD only, wrapped by route() in
-// fppConnectLimitBody's small body cap.
+// /api/system/status): GET/HEAD, and POST on the restart path alone,
+// wrapped by route() in fppConnectLimitBody's small body cap.
 func (s *fppConnectServer) routeFixed(w http.ResponseWriter, r *http.Request) {
 	fppConnectSetReadDeadline(w, fppConnectDiscoveryReadDeadline, s.logger)
 	// Safe to set up front on this route: every branch below responds
 	// immediately with no further body read in between, unlike the file
 	// PATCH route (fppconnectupload.go's handleFilePatch).
 	fppConnectSetWriteDeadline(w, fppConnectWriteDeadline, s.logger)
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+	path := r.URL.EscapedPath()
+	restartPost := r.Method == http.MethodPost && path == fppConnectPathFPPDRestart
+	if r.Method != http.MethodGet && r.Method != http.MethodHead && !restartPost {
 		http.NotFound(w, r)
 		return
 	}
 
-	switch r.URL.EscapedPath() {
+	switch path {
 	case fppConnectPathSystemInfo:
 		s.handleSystemInfo(w, r)
 	case fppConnectPathSystemStatus:
@@ -1002,7 +1005,7 @@ func (s *fppConnectServer) handleModels(w http.ResponseWriter, r *http.Request) 
 	fppConnectWriteJSON(w, http.StatusOK, entries)
 }
 
-// handleFPPDRestart serves GET /api/system/fppd/restart, with or without
+// handleFPPDRestart serves GET or POST /api/system/fppd/restart, with or without
 // "?quick=1": xLights calls it, unconditionally, to end every upload.
 //
 // This handler MUST NEVER take any action. A ShowMesh node has no fppd and

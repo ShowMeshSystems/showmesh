@@ -428,7 +428,7 @@ func (h *handlers) fireOneCueAction(ctx context.Context, act cueactivation.Activ
 		Form:      issuer.Form, CredentialID: issuer.CredentialID,
 	}, ok: true}
 	dispatchCtx, cancel := context.WithTimeout(ctx, actionInvokeHTTPWriteDeadline-actionInvokeBookkeepingBudget)
-	outcome, outcomeState, outcomeReason, dispatchedAt, resolvedAt := h.dispatchCheckedActionTarget(dispatchCtx, payload, cmdID, callerIntent, rev.Revision, ac, "", payload.SafetyClass != config.ShowSafetyClassNone)
+	outcome, outcomeState, outcomeReason, dispatchedAt, resolvedAt, waitRecorded := h.dispatchCheckedActionTarget(dispatchCtx, payload, cmdID, callerIntent, rev.Revision, ac, "", payload.SafetyClass != config.ShowSafetyClassNone)
 	cancel()
 	if outcomeState == "" && outcome == outcomeWordConfirmed {
 		outcomeState = "current"
@@ -444,6 +444,7 @@ func (h *handlers) fireOneCueAction(ctx context.Context, act cueactivation.Activ
 		Kind: identity.AuditOutcome, CommandID: cmdID, Params: auditParams,
 		Outcome: outcome, OutcomeState: outcomeState, OutcomeReason: outcomeReason,
 	})
+	waitRecorded()
 	final, _ := json.Marshal(cueActionFireResultPayload{CueID: act.CueID, Label: payload.Label, Outcome: outcome})
 	if err := h.updateCommandOutcomeBounded(ctx, cmdID, store.CommandOutcomeUpdate{
 		DispatchedAt: dispatchedAt, ResolvedAt: &resolvedAt, State: strPtr("resolved"),
