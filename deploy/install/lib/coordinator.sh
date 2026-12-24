@@ -327,11 +327,11 @@ coord_admin() {
   local token
   out="$(coord_exec issue-token -principal "$name" -label "showmeshctl on $(hostname)" 2>&1)" ||
     { printf '%s\n' "$out" > "$errs"
-      fail_with "$errs" "A token for showmeshctl could not be issued." "showmeshctl token issue <principal-id>"; }
+      fail_with "$errs" "A token for showmeshctl could not be issued." "showmeshctl token issue <account-id>"; }
   token="$(printf '%s\n' "$out" | awk 'NF {last = $0} END {print last}')"
   mkdir -p "$ETC_DIR"
   env_set "$CTL_ENV" 0600 "SHOWMESH_SERVER=http://127.0.0.1:$HTTP_PORT" "SHOWMESH_CTL_TOKEN=$token"
-  coord_ctl_token_works || fail "The coordinator refused the token issued for showmeshctl." "showmeshctl token issue <principal-id>"
+  coord_ctl_token_works || fail "The coordinator refused the token issued for showmeshctl." "showmeshctl token issue <account-id>"
   ok "showmeshctl on this machine signs in as $name"
   ADMIN_READY=1
 }

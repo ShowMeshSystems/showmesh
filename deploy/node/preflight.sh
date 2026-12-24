@@ -63,14 +63,14 @@ if [ -r /etc/os-release ]; then
     if [ -n "${major:-}" ] && [ "$major" -ge 13 ] 2>/dev/null; then
       ok "platform: Debian $VERSION_ID (>= 13)"
     else
-      fail "platform: Debian ${VERSION_ID:-unknown} (need Debian 13 or newer; the agent's cgo build does not build against Debian 12's GLib 2.74)" \
-        "install onto a Debian 13 (trixie) or newer host; there is no supported workaround on Debian 12"
+      fail "platform: Debian ${VERSION_ID:-unknown}. The agent needs Debian 13 or newer, because it does not build against Debian 12's GLib 2.74." \
+        "a Debian 13 or newer system on this machine. There is no workaround on Debian 12."
     fi
   else
-    info "platform: ID=${ID:-unknown}, not Debian; this preflight only asserts the Debian 13 floor this project has actually measured. Proceeding with the remaining checks, but the platform itself is unverified."
+    info "platform: ID=${ID:-unknown}, not Debian, so this platform is unverified. The remaining checks still run."
   fi
 else
-  info "platform: /etc/os-release not found; cannot verify the Debian 13 floor. Proceeding with the remaining checks."
+  info "platform: /etc/os-release was not found, so the Debian 13 requirement was not checked. The remaining checks still run."
 fi
 
 # --- pkg-config-based version floors (build-time) ---
@@ -173,9 +173,9 @@ if command -v gst-inspect-1.0 >/dev/null 2>&1; then
   # gst-plugins-rs NDI element has its own separately owned build recipe;
   # see deploy/node/README.md).
   if gst-inspect-1.0 ndisink >/dev/null 2>&1; then
-    info "ndisink resolves: this host can drive NDI output. (Not verified against real hardware or a real NDI receiver by this script.)"
+    info "ndisink resolves, so this host can drive NDI output. This script did not test it with hardware or a receiver."
   else
-    info "ndisink does not resolve. That is expected on an audio node. On a render node, install the NDI plugin with: sudo showmesh-install --role render"
+    info "ndisink does not resolve, which is expected on an audio node. On a render node, run: sudo showmesh-install --role render"
   fi
 else
   fail "gst-inspect-1.0 (needed to check GStreamer elements)" "apt-get install -y gstreamer1.0-tools"
@@ -198,13 +198,13 @@ fi
 # start over it would trade one real capability for a warning about a
 # different one it may not even need yet.
 if [ ! -e "$ENV_FILE" ]; then
-  info "FPP Connect registration credential: $ENV_FILE not installed yet (run install.sh first); nothing to check."
+  info "FPP Connect registration credential: $ENV_FILE is not installed yet, so there is nothing to check. Run install.sh first."
 elif ! grep -q '^SHOWMESH_NODE_ID=.\+' "$ENV_FILE" 2>/dev/null; then
-  info "FPP Connect registration credential: $ENV_FILE has no SHOWMESH_NODE_ID set yet; this node is not configured to start, so its credential is not checked yet."
+  info "FPP Connect registration credential: $ENV_FILE has no SHOWMESH_NODE_ID yet, so the credential was not checked. Set it and run preflight.sh again."
 elif grep -q '^SHOWMESH_AGENT_API_TOKEN=.\+' "$ENV_FILE" 2>/dev/null; then
   ok "FPP Connect registration credential: SHOWMESH_AGENT_API_TOKEN is set in $ENV_FILE"
 else
-  warn "FPP Connect registration credential: $ENV_FILE has no SHOWMESH_AGENT_API_TOKEN set. This node's FPP Connect HTTP listener accepts uploads unconditionally, but every uploaded sequence will fail to register, permanently, with no visible error at upload time. Provision a machine principal and an admin-role token from the coordinator (showmeshctl principal create ...; showmeshctl token issue <principalId>), set SHOWMESH_AGENT_API_TOKEN in $ENV_FILE, then: systemctl restart showmesh-agent"
+  warn "FPP Connect registration credential: $ENV_FILE has no SHOWMESH_AGENT_API_TOKEN, so uploads to this node will be accepted and then never registered. Run 'showmeshctl principal create' and 'showmeshctl token issue <id>' on the coordinator for an admin token, set SHOWMESH_AGENT_API_TOKEN in $ENV_FILE, then run: systemctl restart showmesh-agent"
 fi
 
 echo

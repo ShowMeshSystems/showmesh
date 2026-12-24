@@ -78,7 +78,7 @@ bad()  { echo "FAIL: $1" >&2; FAIL=$((FAIL + 1)); }
 # negative result -- that is bad()'s job -- and never let a caller of err()
 # fall through into ok()/bad() using data the failed instrument could not
 # have produced.
-err()  { echo "ERROR: $1 -- check did not run, this is not a negative result" >&2; ERR=$((ERR + 1)); }
+err()  { echo "ERROR: not checked: $1" >&2; ERR=$((ERR + 1)); }
 info() { echo "INFO: $1"; }
 
 echo "verify-ptp-audio.sh: checking the PTP-disciplined PipeWire audio path"
@@ -87,11 +87,11 @@ echo ""
 # --- 1. ptp4l: running, locked, and to whom ---
 echo "--- ptp4l ---"
 if ! systemctl is-active --quiet ptp4l-showmesh.service 2>/dev/null; then
-  bad "ptp4l-showmesh.service is not active (systemctl status ptp4l-showmesh.service)"
+  bad "ptp4l-showmesh.service is not active. Run: systemctl status ptp4l-showmesh.service"
 elif ! command -v pmc >/dev/null 2>&1; then
-  err "pmc not found (part of the linuxptp package; install-ptp-audio.sh should have installed it)"
+  err "pmc was not found. Install the linuxptp package and run this script again."
 elif [ ! -S "$PTP_RO_SOCKET" ]; then
-  bad "ptp4l-showmesh.service is active but its management socket $PTP_RO_SOCKET does not exist"
+  bad "ptp4l-showmesh.service is active but its management socket $PTP_RO_SOCKET does not exist. Run: systemctl restart ptp4l-showmesh.service"
 else
   PORT_DATA="$(pmc -u -b 0 -d "$PTP_DOMAIN" -s "$PTP_RO_SOCKET" 'GET PORT_DATA_SET' 2>/dev/null)"
   PORT_STATE="$(echo "$PORT_DATA" | awk -F'[[:space:]]+' '/portState/{print $NF; exit}')"
@@ -104,16 +104,16 @@ else
       ok "ptp4l port state SLAVE, following grandmaster ${GM_IDENTITY:-unknown}, master_offset=${MASTER_OFFSET:-unknown}ns"
       ;;
     MASTER)
-      ok "ptp4l port state MASTER -- this node is the domain's current active clock (expected when it holds the grandmaster or auto role and nothing better is on the wire; a follower-role node should never report this)"
+      ok "ptp4l port state MASTER, so this node is the domain's active clock. That is expected for grandmaster or auto with nothing better on the wire, and wrong for follower."
       ;;
     LISTENING)
-      bad "ptp4l port state LISTENING -- not yet locked to any grandmaster (BMCA still settling, or nothing else is speaking PTP on this domain/interface). Not a hard failure if this node is freshly started; re-run in a few seconds."
+      bad "ptp4l port state LISTENING, so it is not yet locked to any grandmaster. If this node has just started, run this script again in a few seconds."
       ;;
     "")
-      bad "pmc got no response from $PTP_RO_SOCKET (ptp4l may still be starting, or the domain in its config does not match anything on the wire -- a mismatched domain gets no response at all, not an error)"
+      bad "pmc got no response from $PTP_RO_SOCKET. ptp4l may still be starting or its domain matches nothing on the wire, so check the domain and run this script again."
       ;;
     *)
-      bad "ptp4l port state $PORT_STATE (not locked)"
+      bad "ptp4l port state $PORT_STATE, so it is not locked. Run: systemctl status ptp4l-showmesh.service"
       ;;
   esac
 fi
@@ -156,7 +156,7 @@ resolve_clock_target() {
   echo "$raw"
 }
 if ! command -v pgrep >/dev/null 2>&1; then
-  err "pgrep not found (part of procps); cannot check for duplicate phc2sys/ptp4l writers"
+  err "pgrep was not found, so duplicate phc2sys and ptp4l writers cannot be found. Install the procps package and run this script again."
 else
   declare -A PHC2SYS_TARGETS
   PHC2SYS_PIDS="$(pgrep -x phc2sys 2>/dev/null || true)"
@@ -212,7 +212,7 @@ else
     fi
   done
   if [ "$PTP4L_PID_COUNT" -eq 0 ]; then
-    bad "no ptp4l process running -- this script only makes sense on a node running one, unlike phc2sys which is legitimately absent on a PHC-less node"
+    bad "no ptp4l process is running. Run: systemctl start ptp4l-showmesh.service"
   elif [ "$PTP4L_DUP" -eq 0 ]; then
     ok "exactly one ptp4l process per interface (${!PTP4L_IFACES[*]})"
   fi
@@ -249,11 +249,11 @@ OFFSET_BOUND_NS=1000000
 SATURATED_FREQ_PPB=100000000
 SAMPLE_WINDOW=8
 if ! command -v python3 >/dev/null 2>&1; then
-  err "python3 not found; cannot parse servo log output"
+  err "python3 was not found, so servo output cannot be read. Install python3 and run this script again."
 elif [ ! -r "$SERVO_HEALTH_PY" ]; then
-  err "servo health parser not found at $SERVO_HEALTH_PY; cannot check servo health"
+  err "the servo health parser was not found at $SERVO_HEALTH_PY. Restore that file and run this script again."
 elif ! command -v journalctl >/dev/null 2>&1; then
-  err "journalctl not found; cannot read recent servo output from ptp4l-showmesh.service/phc2sys-showmesh.service"
+  err "journalctl was not found, so recent servo output cannot be read. Run this script on a host that runs systemd."
 else
   SERVO_UNIT=""
   SERVO_LABEL=""
@@ -266,7 +266,7 @@ else
   fi
 
   if [ -z "$SERVO_UNIT" ]; then
-    info "nothing to sample: no phc2sys running and ptp4l is not in SLAVE (this node has no local servo of its own to check, or check 1 above already explains why)"
+    info "nothing to sample, because no phc2sys is running and ptp4l is not in SLAVE. See the ptp4l section above if that is unexpected."
   else
     # journalctl and python3 run as two separate commands, not one pipeline,
     # so each one's own exit code is checked: $? after a pipeline inside a
@@ -275,12 +275,14 @@ else
     JOURNAL_OUTPUT="$(journalctl -u "$SERVO_UNIT" -n 500 --no-pager -o cat 2>&1)"
     JOURNALCTL_RC=$?
     if [ "$JOURNALCTL_RC" -ne 0 ]; then
-      err "journalctl failed to read $SERVO_UNIT's recent log (exit $JOURNALCTL_RC): $(echo "$JOURNAL_OUTPUT" | tr '\n' ' ')"
+      err "journalctl could not read $SERVO_UNIT's recent log, exit $JOURNALCTL_RC. Run this script again as root."
+      printf '%s\n' "$JOURNAL_OUTPUT" | sed 's/^/  /' >&2
     else
-      READING="$(printf '%s' "$JOURNAL_OUTPUT" | python3 "$SERVO_HEALTH_PY")"
+      READING="$(printf '%s' "$JOURNAL_OUTPUT" | python3 "$SERVO_HEALTH_PY" 2>&1)"
       RC=$?
       if [ "$RC" -ne 0 ]; then
-        err "the servo health parser failed to run against $SERVO_UNIT's log (exit $RC)"
+        err "the servo health parser failed on $SERVO_UNIT's log, exit $RC. It printed:"
+        printf '%s\n' "$READING" | sed 's/^/  /' >&2
       else
         SAMPLE_COUNT="$(echo "$READING" | awk -F= '/^SAMPLE_COUNT=/{print $2; exit}')"
         if [ "${SAMPLE_COUNT:-0}" -eq 0 ]; then
@@ -288,7 +290,7 @@ else
           # outside systemd-journal/adm gets an empty, zero-exit journalctl
           # read, which is this check's own instrument failing to run, not a
           # confirmed negative -- see the header's exit-2 contract.
-          err "no parseable servo sample lines in $SERVO_UNIT's recent log ($SERVO_LABEL); this may mean the unit just (re)started, or that this account cannot read its journal (needs systemd-journal/adm group membership) -- re-run as a privileged reader before trusting a clean result next to this"
+          err "no parseable servo sample lines in $SERVO_UNIT's recent log for $SERVO_LABEL. The unit may have just restarted or this account cannot read its journal, so run this script again as root."
         else
           SAMPLES="$(echo "$READING" | awk -F= '/^SAMPLE=/{print $2}' | tail -n "$SAMPLE_WINDOW")"
           STATES=""
@@ -319,19 +321,19 @@ else
 
           SERVO_BAD=0
           if [ "$MAX_ABS_OFFSET" -ge "$OFFSET_BOUND_NS" ]; then
-            bad "$SERVO_LABEL offset reached ${MAX_ABS_OFFSET}ns over the last $ACTUAL_SAMPLES sample(s) -- past the ${OFFSET_BOUND_NS}ns (1ms) bound, three orders of magnitude past a locked node's own tens-of-microseconds offset"
+            bad "$SERVO_LABEL offset reached ${MAX_ABS_OFFSET}ns over the last $ACTUAL_SAMPLES sample(s), past the ${OFFSET_BOUND_NS}ns bound of 1ms. Check for a second clock writer and run this script again."
             SERVO_BAD=1
           fi
           if [ "$MAX_ABS_FREQ" -ge "$SATURATED_FREQ_PPB" ]; then
-            bad "$SERVO_LABEL frequency adjustment reached ${MAX_ABS_FREQ}ppb over the last $ACTUAL_SAMPLES sample(s) -- at or near linuxptp's own 900000000ppb clamp, not ordinary crystal drift"
+            bad "$SERVO_LABEL frequency adjustment reached ${MAX_ABS_FREQ}ppb over the last $ACTUAL_SAMPLES sample(s), at or near linuxptp's 900000000ppb clamp. Check for a second clock writer."
             SERVO_BAD=1
           fi
           if [ "$DISTINCT_COUNT" -gt 1 ]; then
-            bad "$SERVO_LABEL servo state is flapping ($DISTINCT_STATES) over the last $ACTUAL_SAMPLES sample(s) instead of holding steady"
+            bad "$SERVO_LABEL servo state is flapping, $DISTINCT_STATES over the last $ACTUAL_SAMPLES sample(s). Check for a second clock writer."
             SERVO_BAD=1
           fi
           if [ -n "$MIN_DELAY" ] && [ "$MIN_DELAY" -lt 0 ]; then
-            bad "$SERVO_LABEL reported a negative delay (${MIN_DELAY}ns) -- never physically possible, this is the clearest sign the clock is being fought over"
+            bad "$SERVO_LABEL reported a negative delay of ${MIN_DELAY}ns, which is never physically possible. Check for a second process writing this clock."
             SERVO_BAD=1
           fi
           if [ "$SERVO_BAD" -eq 0 ]; then
@@ -360,11 +362,11 @@ echo ""
 # trusting the install path's own intent.
 echo "--- Agent socket reachability (as $AGENT_USER, not root, not the graph's own user) ---"
 if ! id "$AGENT_USER" >/dev/null 2>&1; then
-  err "user $AGENT_USER does not exist on this host; cannot check socket reachability as the agent's own account"
+  err "user $AGENT_USER does not exist, so socket access cannot be tried as the agent. Run install-ptp-audio.sh first."
 elif [ ! -S "$PIPEWIRE_SOCKET" ]; then
-  bad "$PIPEWIRE_SOCKET does not exist (pipewire-showmesh.service may not be running)"
+  bad "$PIPEWIRE_SOCKET does not exist. Run: systemctl status pipewire-showmesh.service"
 elif ! command -v python3 >/dev/null 2>&1; then
-  err "python3 not found; cannot check socket reachability"
+  err "python3 was not found, so socket access cannot be tried. Install python3 and run this script again."
 else
   CONNECT_SCRIPT='import socket,sys
 s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -386,11 +388,12 @@ print("CONNECT_OK")'
     CONNECT_RC=2
   fi
   if [ "$CONNECT_RC" -eq 2 ] && [ -z "$CONNECT_OUT" ]; then
-    err "must run this script as root or as $AGENT_USER to check socket reachability as $AGENT_USER (currently running as $CURRENT_USER, and runuser is unavailable to drop to it)"
+    err "this script is running as $CURRENT_USER and cannot switch to $AGENT_USER. Run it again as root or as $AGENT_USER."
   elif [ "$CONNECT_RC" -eq 0 ] && echo "$CONNECT_OUT" | grep -q '^CONNECT_OK$'; then
     ok "user $AGENT_USER can connect() to $PIPEWIRE_SOCKET -- the same socket the agent's own pw-dump/pipewiresink calls open"
   else
-    bad "user $AGENT_USER cannot connect() to $PIPEWIRE_SOCKET ($CONNECT_OUT); check the socket's own mode and this user's group membership, not just whether the service is active"
+    bad "user $AGENT_USER cannot connect() to $PIPEWIRE_SOCKET. Check the socket's mode and this user's groups. The attempt printed:"
+    printf '%s\n' "$CONNECT_OUT" | sed 's/^/  /' >&2
   fi
 fi
 echo ""
@@ -417,20 +420,21 @@ export PIPEWIRE_RUNTIME_DIR=/run/pipewire
 export XDG_RUNTIME_DIR=/run/pipewire
 DRIVER_ELECTION_PY="$SCRIPT_DIR/ptp-audio/driver-election.py"
 if ! systemctl is-active --quiet pipewire-showmesh.service 2>/dev/null; then
-  bad "pipewire-showmesh.service is not active"
+  bad "pipewire-showmesh.service is not active. Run: systemctl start pipewire-showmesh.service"
 elif ! command -v pw-dump >/dev/null 2>&1; then
-  err "pw-dump not found (part of the pipewire package); cannot determine driver election"
+  err "pw-dump was not found, so the driver cannot be determined. Install the pipewire package and run this script again."
 elif ! command -v python3 >/dev/null 2>&1; then
-  err "python3 not found; cannot parse pw-dump output to determine driver election"
+  err "python3 was not found, so pw-dump output cannot be read. Install python3 and run this script again."
 elif [ ! -r "$DRIVER_ELECTION_PY" ]; then
-  err "driver election parser not found at $DRIVER_ELECTION_PY; cannot determine driver election"
+  err "the driver election parser was not found at $DRIVER_ELECTION_PY. Restore that file and run this script again."
 else
   DUMP="$(pw-dump 2>&1)"
   PWDUMP_RC=$?
   if [ "$PWDUMP_RC" -ne 0 ]; then
-    err "pw-dump failed to run (exit $PWDUMP_RC): $(echo "$DUMP" | tr '\n' ' ')"
+    err "pw-dump failed, exit $PWDUMP_RC. It printed:"
+    printf '%s\n' "$DUMP" | sed 's/^/  /' >&2
   elif [ -z "$DUMP" ]; then
-    bad "pw-dump returned nothing; PipeWire may not have finished starting, or this shell cannot reach /run/pipewire (check the socket's permissions against the user running this check)"
+    bad "pw-dump returned nothing. Check that PipeWire has started and that this user can reach /run/pipewire, then run this script again."
   else
     # pw-dump's output is fed on stdin, never as an argument or environment
     # variable to python3: a real node's pw-dump output can exceed the
@@ -443,11 +447,12 @@ else
     READING="$(printf '%s' "$DUMP" | python3 "$DRIVER_ELECTION_PY" "$ALSA_MATCH" 2>&1)"
     PY_RC=$?
     if [ "$PY_RC" -ne 0 ]; then
-      err "the pw-dump driver-election parser failed to run (exit $PY_RC): $(echo "$READING" | tr '\n' ' ')"
+      err "the driver election parser failed, exit $PY_RC. It printed:"
+      printf '%s\n' "$READING" | sed 's/^/  /' >&2
     else
     DRIVER_FOUND="$(echo "$READING" | awk -F= '/^DRIVER_FOUND=/{print $2; exit}')"
     if [ "$DRIVER_FOUND" != "1" ]; then
-      bad "no PipeWire node named showmesh-ptp-driver found in the graph (10-showmesh-ptp-clock.conf may not be loaded -- check /etc/pipewire/pipewire.conf.d/)"
+      bad "no PipeWire node named showmesh-ptp-driver is in the graph. Check 10-showmesh-ptp-clock.conf in /etc/pipewire/pipewire.conf.d/, then restart pipewire-showmesh.service."
     else
       DRIVER_ID="$(echo "$READING" | awk -F= '/^DRIVER_ID=/{print $2; exit}')"
       DRIVER_GROUP="$(echo "$READING" | awk -F= '/^DRIVER_GROUP=/{print $2; exit}')"
@@ -456,7 +461,7 @@ else
 
       ALSA_COUNT="$(echo "$READING" | awk -F= '/^ALSA_COUNT=/{print $2; exit}')"
       if [ "${ALSA_COUNT:-0}" -eq 0 ]; then
-        bad "no ALSA node matching '$ALSA_MATCH' found in the graph (the sound card's sink may not have been created yet, WirePlumber's ALSA monitor may be disabled, or --alsa-match needs to match this node's actual name)"
+        bad "no ALSA node matching '$ALSA_MATCH' is in the graph. Check the sound card and WirePlumber, or pass --alsa-match with the node's actual name."
       else
         FOUND_FOLLOWER=0
         while IFS='|' read -r name driven_by group; do
@@ -469,7 +474,7 @@ else
         if [ "$FOUND_FOLLOWER" -eq 1 ]; then
           ok "at least one ALSA node's node.driver-id points at showmesh-ptp-driver's own id ($DRIVER_ID) -- this node's driver election actually landed on showmesh-ptp-driver, not just coexists with it"
         else
-          bad "no ALSA node's node.driver-id points at showmesh-ptp-driver's id ($DRIVER_ID) -- the card is being driven by something else (itself, or another node in a different group). Check the ALSA node's node.group above against 51-showmesh-alsa-rate.conf's node.name match and node.group."
+          bad "no ALSA node's node.driver-id points at showmesh-ptp-driver's id $DRIVER_ID, so something else drives the card. Compare the node.group above with the node.name match and node.group in 51-showmesh-alsa-rate.conf."
         fi
       fi
     fi
@@ -481,7 +486,7 @@ echo ""
 # --- 6. xrun count, best-effort via pw-top (not exposed through pw-dump) ---
 echo "--- ALSA sink xrun count ---"
 if ! command -v pw-top >/dev/null 2>&1; then
-  info "pw-top not found; xrun count unavailable (part of the pipewire package)"
+  info "pw-top was not found, so the xrun count is unavailable. Install the pipewire package to see it."
 elif ! systemctl is-active --quiet pipewire-showmesh.service 2>/dev/null; then
   info "skipped: pipewire-showmesh.service is not active"
 else
@@ -498,7 +503,7 @@ else
   if [ -n "$XRUN_LINE" ]; then
     info "pw-top row for an ALSA node matching '$ALSA_MATCH': $XRUN_LINE"
   else
-    info "could not parse an ERR/xrun column for an ALSA node matching '$ALSA_MATCH' out of pw-top -b output; not a hard failure, this reading is best-effort (pw-top's exact column layout is not guaranteed across versions)"
+    info "could not read an ERR/xrun column for an ALSA node matching '$ALSA_MATCH' from pw-top -b output. This reading is best effort, so no action is needed."
   fi
 fi
 echo ""
@@ -506,9 +511,9 @@ echo ""
 # --- 7. The load-bearing reading: does alsasink ever slave-skew ---
 echo "--- Sink slaving behavior (the reading that actually matters) ---"
 if [ "$PLAY_SECONDS" -le 0 ]; then
-  info "skipped (--play 0 or default overridden); this is the check that actually proves the rate lock is doing anything, run it before trusting the graph-driver checks above"
+  info "skipped, because --play is 0. Run without --play 0 before trusting the driver checks above."
 elif ! command -v gst-launch-1.0 >/dev/null 2>&1; then
-  err "gst-launch-1.0 not found (part of gstreamer1.0-tools); cannot run the sink-slaving check"
+  err "gst-launch-1.0 was not found, so sink slaving cannot be checked. Install gstreamer1.0-tools and run this script again."
 else
   LOG="$(mktemp)"
   GST_DEBUG=audiobasesink:6 timeout "$((PLAY_SECONDS + 2))" \
@@ -521,13 +526,13 @@ else
     # instead -- almost certainly zero matches, which used to print the
     # confident, wrong "OK: no skew lines" even though this check never
     # actually exercised the signal path it claims to have exercised.
-    err "gst-launch-1.0 through pipewiresink exited $RC before completing; the sink-slaving reading below did not run, see $LOG"
+    err "gst-launch-1.0 through pipewiresink exited $RC before completing. Read $LOG for what it printed."
   else
     SLEW_LINES="$(grep -c -E 'slave|skew|resync' "$LOG" || true)"
     if [ "$SLEW_LINES" -eq 0 ]; then
-      ok "no alsasink skew/slaving lines in ${PLAY_SECONDS}s of GST_DEBUG=audiobasesink:6 output through pipewiresink -- consistent with alsasink no longer being in the signal path (pipewiresink is) and the ALSA sink being rate-matched by PipeWire's own DLL instead of alsasink's slave-method"
+      ok "no alsasink skew/slaving lines in ${PLAY_SECONDS}s of GST_DEBUG=audiobasesink:6 output through pipewiresink."
     else
-      bad "$SLEW_LINES skew/slaving line(s) found in GST_DEBUG output ($LOG) -- alsasink's own slaving should not be active when the pipeline plays through pipewiresink; this usually means the pipeline under test is not actually the one described in this repository's PR (a raw alsasink pipeline, or a fallback path)"
+      bad "$SLEW_LINES skew/slaving line(s) found in GST_DEBUG output at $LOG, though alsasink should not be slaving. Check that the pipeline played through pipewiresink and not alsasink."
     fi
   fi
   info "full debug log: $LOG"

@@ -88,7 +88,7 @@ assert_refused() {
     echo "$OUT" >&2
     exit 1
   fi
-  if ! echo "$OUT" | grep -q 'does not look like the locked-down system account'; then
+  if ! echo "$OUT" | grep -q 'Did not adopt the existing account'; then
     echo "FAIL: $label: install.sh refused, but not with the expected collision message" >&2
     echo "$OUT" >&2
     exit 1
