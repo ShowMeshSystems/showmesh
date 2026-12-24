@@ -67,6 +67,8 @@ type faLayer struct {
 	// PresenceNull's.
 	bypassedValueless bool
 	masterValueless   bool
+
+	ignoreColumnTrigger bool
 }
 
 type faClip struct {
@@ -117,6 +119,9 @@ type fakeArena struct {
 	// whenever that happens to equal the requested value, report
 	// ActionConfirmed off evidence that was never actually read.
 	answerValuelessAfterWrite bool
+
+	// failStatus answers a matching "METHOD /path" with this status and no effect.
+	failStatus map[string]int
 }
 
 // newFakeArena pre-registers deck one as the selected deck, because §3.4's
@@ -152,8 +157,8 @@ func layerJSON(l *faLayer) string {
 		masterJSON = fmt.Sprintf(`{"id":%d}`, int64(l.masterParamID))
 	}
 	return fmt.Sprintf(
-		`{"id":1,"bypassed":%s,"master":%s,"active_clip":%s,"transition":%s}`,
-		bypassedJSON, masterJSON, activeClipJSON, transitionJSON)
+		`{"id":1,"bypassed":%s,"master":%s,"active_clip":%s,"transition":%s,"ignorecolumntrigger":{"id":1,"value":%t}}`,
+		bypassedJSON, masterJSON, activeClipJSON, transitionJSON, l.ignoreColumnTrigger)
 }
 
 func clipJSON(c *faClip) string {
@@ -185,6 +190,10 @@ func (a *fakeArena) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	path := r.URL.Path
+	if status, ok := a.failStatus[r.Method+" "+path]; ok {
+		w.WriteHeader(status)
+		return
+	}
 	switch {
 	case r.Method == http.MethodGet && strings.HasPrefix(path, "/api/v1/composition/layers/by-id/"):
 		id := idFromTail(path)
@@ -1717,23 +1726,6 @@ func TestFadeLayerStartRefusesWhenTheCompositionIsNotConfirmed(t *testing.T) {
 	d := newTestActionDispatcher(t, arena, &now, snap)
 	if _, reason := d.FadeLayerStart(context.Background(), testLayerOne); reason == "" {
 		t.Fatal("FadeLayerStart did not refuse a fade against an unconfirmed composition")
-	}
-	arena.mu.Lock()
-	defer arena.mu.Unlock()
-	if len(arena.requests) != 0 {
-		t.Errorf("requests = %v, want zero", arena.requests)
-	}
-}
-
-func TestGroupActionsAreRefusedOverREST(t *testing.T) {
-	now := time.Now()
-	arena := newFakeArena(&now)
-	d := newTestActionDispatcher(t, arena, &now, identifiedSnapshot(now))
-	for _, name := range []ActionName{ActionLaunchGroupColumn, ActionClearGroup} {
-		out, err := d.Dispatch(context.Background(), name, ActionParams{})
-		if err != nil || out.State != ActionRefused || out.Reason == "" {
-			t.Errorf("%s: outcome %+v, err %v, want refused with a reason", name, out, err)
-		}
 	}
 	arena.mu.Lock()
 	defer arena.mu.Unlock()

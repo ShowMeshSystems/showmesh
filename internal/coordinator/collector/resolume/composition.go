@@ -714,6 +714,9 @@ type Layer struct {
 	// the conjunction itself does not consume it directly.
 	Solo ParamBooleanField `json:"solo"`
 
+	// IgnoreColumnTrigger: a column launch leaves this layer as it is.
+	IgnoreColumnTrigger ParamBooleanField `json:"ignorecolumntrigger"`
+
 	// Video carries video.opacity, the third per-layer conjunction term.
 	// Unexported and reached through VideoOpacity() rather than exposed
 	// directly, because the "video" object is itself the nesting point —

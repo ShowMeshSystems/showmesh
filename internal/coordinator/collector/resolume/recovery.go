@@ -98,6 +98,9 @@ type RecoveryLayerRecord struct {
 // throw away good evidence; marking layers dark would manufacture
 // absence. Doing nothing is honest — the entries are simply older, which
 // their own EstablishedAt already states.
+//
+// launchGroupColumn and clearGroup are absent here: they know exactly which
+// layers they confirmed and record them through [Collector.recoverySetSlots].
 func (c *Collector) applyConfirmedActionToRecoveryRecord(name ActionName, params ActionParams, at time.Time) {
 	switch name {
 	case ActionLaunchClip:
@@ -147,6 +150,18 @@ func (c *Collector) recoverySetDark(layerID ObjectID, source RecoverySource, at 
 		c.recoveryRecord = make(map[ObjectID]recoveryEntry)
 	}
 	c.recoveryRecord[layerID] = recoveryEntry{state: RecoveryLayerDark, establishedAt: at, source: source}
+}
+
+// recoverySetSlots records what a confirmed layer group action left on each
+// layer it reached: the launched clip, or dark where it cleared the layer.
+func (c *Collector) recoverySetSlots(slots []groupSlot, at time.Time) {
+	for _, s := range slots {
+		if s.clipID != nil {
+			c.recoverySetClip(s.layerID, *s.clipID, RecoverySourceAction, at)
+		} else {
+			c.recoverySetDark(s.layerID, RecoverySourceAction, at)
+		}
+	}
 }
 
 // recoverySetAllDark implements blackout's own recovery-record effect:

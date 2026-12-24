@@ -29,8 +29,7 @@ const (
 	ActionSetLayerMaster ActionName = "setLayerMaster"
 	// ActionFadeLayer is registered here for its safety class only. It is
 	// sent over OSC by internal/coordinator/oscfade, never by this package.
-	ActionFadeLayer ActionName = "fadeLayer"
-	// ActionLaunchGroupColumn and ActionClearGroup are OSC-only (ADR-066).
+	ActionFadeLayer         ActionName = "fadeLayer"
 	ActionLaunchGroupColumn ActionName = "launchGroupColumn"
 	ActionClearGroup        ActionName = "clearGroup"
 )
@@ -182,11 +181,14 @@ type ActionParams struct {
 	// LayerID: clearLayer, setLayerBypass, setLayerMaster.
 	LayerID ObjectID
 
-	// ColumnID: launchColumn.
+	// ColumnID: launchColumn, launchGroupColumn.
 	ColumnID ObjectID
 
 	// DeckID: selectDeck.
 	DeckID ObjectID
+
+	// GroupID: launchGroupColumn (with ColumnID), clearGroup.
+	GroupID ObjectID
 
 	// Bypassed: the requested value for setLayerBypass.
 	Bypassed bool
@@ -343,8 +345,10 @@ func (d *ActionDispatcher) Dispatch(ctx context.Context, name ActionName, params
 		outcome = d.dispatchSetLayerMaster(ctx, w, params)
 	case ActionFadeLayer:
 		return refusedOutcome(name, "A layer fade is sent over OSC, not through Resolume's web API, so it was not sent here."), nil
-	case ActionLaunchGroupColumn, ActionClearGroup:
-		return refusedOutcome(name, "Layer group actions are sent over OSC only, so nothing was sent. Set this Resolume instance to OSC control."), nil
+	case ActionLaunchGroupColumn:
+		outcome = d.dispatchLaunchGroupColumn(ctx, w, params)
+	case ActionClearGroup:
+		outcome = d.dispatchClearGroup(ctx, w, params)
 	default:
 		return ActionOutcome{}, fmt.Errorf("resolume: dispatch: unrecognized action %q", name)
 	}
@@ -696,6 +700,12 @@ func (d *ActionDispatcher) identityGate(name ActionName, snap SurveySnapshot) (s
 // reading is the disguise §3.4 names. snap contributes only the last-known
 // selected deck for the message, attributed with its own age.
 func deckSelectionRefusal(tc *TrackedComposition, expectedDeck ObjectID, deck Deck, readAt time.Time, snap SurveySnapshot) (reason string, refuse bool) {
+	return deckSelectionRefusalFor("this clip", tc, expectedDeck, deck, readAt, snap)
+}
+
+// deckSelectionRefusalFor is [deckSelectionRefusal] naming subject, the thing
+// that lives on expectedDeck.
+func deckSelectionRefusalFor(subject string, tc *TrackedComposition, expectedDeck ObjectID, deck Deck, readAt time.Time, snap SurveySnapshot) (reason string, refuse bool) {
 	expectedName := ""
 	if tc != nil {
 		if dk, ok := tc.DeckByID(expectedDeck); ok {
@@ -705,8 +715,8 @@ func deckSelectionRefusal(tc *TrackedComposition, expectedDeck ObjectID, deck De
 	selected, ok := deck.Selected.Bool()
 	if !ok {
 		return fmt.Sprintf(
-			"this clip belongs to %s, and that deck did not report whether it is selected when read at %s, so its deck cannot be verified",
-			formatRef(expectedDeck, expectedName), readAt.Format(time.RFC3339)), true
+			"%s belongs to %s, and that deck did not report whether it is selected when read at %s, so its deck cannot be verified",
+			subject, formatRef(expectedDeck, expectedName), readAt.Format(time.RFC3339)), true
 	}
 	if selected {
 		return "", false
@@ -716,8 +726,8 @@ func deckSelectionRefusal(tc *TrackedComposition, expectedDeck ObjectID, deck De
 		other = fmt.Sprintf("the most recently observed selected deck is %s (as of %s)",
 			formatRef(snap.SelectedDeckID, snap.SelectedDeckName), snap.SelectedDeckObservedAt.Format(time.RFC3339))
 	}
-	return fmt.Sprintf("this clip belongs to %s, and that deck is not selected (read at %s); %s",
-		formatRef(expectedDeck, expectedName), readAt.Format(time.RFC3339), other), true
+	return fmt.Sprintf("%s belongs to %s, and that deck is not selected (read at %s); %s",
+		subject, formatRef(expectedDeck, expectedName), readAt.Format(time.RFC3339), other), true
 }
 
 // --- The confirmation poll (§4.1, §4.3) -----------------------------------

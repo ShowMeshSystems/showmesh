@@ -6253,7 +6253,7 @@ export interface components {
                 master: number;
             };
         };
-        /** @description `action: "launchGroupColumn"`: selects the column's deck, then launches that column inside one layer group only, over Arena's OSC input (ADR-066). Refused when the instance is not set to OSC control. OSC sends no reply, so a sent launch is `unconfirmable`. */
+        /** @description `action: "launchGroupColumn"`: launches a column inside one layer group only. On a REST instance it connects the column's clip on each layer of the group and clears each layer whose slot is empty, one request per layer, then confirms from reads of those clips and layers. A layer set to ignore column triggers is left alone. It is refused when the column's deck is not selected, and `failed` when any request fails, naming the layer. On an instance set to OSC control (ADR-066) it selects the column's deck, then launches the column, and is `unconfirmable` because OSC sends no reply. */
         ResolumeLaunchGroupColumnActionRequest: {
             /**
              * @description discriminator enum property added by openapi-typescript
@@ -6270,7 +6270,7 @@ export interface components {
                 deck: string;
             };
         };
-        /** @description `action: "clearGroup"`: disconnects every layer in one layer group, over Arena's OSC input (ADR-066). Refused when the instance is not set to OSC control. OSC sends no reply, so a sent clear is `unconfirmable`. */
+        /** @description `action: "clearGroup"`: disconnects every layer in one layer group. On a REST instance it clears each layer with its own request, then confirms from reads of those layers. It is `failed` when any request fails, naming the layer; the other layers are still cleared. On an instance set to OSC control (ADR-066) it is `unconfirmable` because OSC sends no reply. */
         ResolumeClearGroupActionRequest: {
             /**
              * @description discriminator enum property added by openapi-typescript

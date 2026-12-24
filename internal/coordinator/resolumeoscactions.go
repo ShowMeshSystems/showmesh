@@ -143,13 +143,12 @@ func (d *resolumeOSCActionDispatcher) launchClip(tc *resolume.TrackedComposition
 // name in the composition file, so params.group is Arena's 1-based group number.
 func (d *resolumeOSCActionDispatcher) groupAction(name resolume.ActionName, params map[string]any, tc *resolume.TrackedComposition) api.ResolumeActionResult {
 	number, _ := params["group"].(float64)
-	groups := tc.LayerGroups()
-	if number != float64(int(number)) || int(number) < 1 || int(number) > len(groups) {
-		return oscRefused(fmt.Sprintf("Layer group %g is not in the uploaded composition, which has %d, so nothing was sent. Enter a group number from Arena.", number, len(groups)))
+	group, groupID, refusal := resolume.ResolveLayerGroup(tc, number)
+	if refusal != "" {
+		return oscRefused(refusal)
 	}
-	group := int(number) - 1
 	if name == resolume.ActionClearGroup {
-		return d.send(groups[group].ID.String(), oscfade.IntMessage(oscfade.GroupClearAddress(group), 1))
+		return d.send(groupID.String(), oscfade.IntMessage(oscfade.GroupClearAddress(group), 1))
 	}
 	columnName, _ := params["column"].(string)
 	deckName, _ := params["deck"].(string)
