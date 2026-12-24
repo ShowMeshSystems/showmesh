@@ -548,8 +548,8 @@ func (h *handlers) nightRunExempt(ctx context.Context, now time.Time, cmd string
 		}
 		return nil
 	})
-	if eventFailed && errors.Is(txErr, store.ErrCommitFailed) {
-		// The failed event took the command's own writes with it. Run once more without it.
+	if applied == nightRecordApplied && errors.Is(txErr, store.ErrCommitFailed) {
+		// The event may be what broke the commit, and it must never fail the command. Run once more without it.
 		out, problem, err := h.nightRunExempt(ctx, now, cmd, issuer, attributionDegraded, nightOmitEvents, decide)
 		out.eventUnsaved = err == nil && problem == nil
 		return out, problem, err
@@ -590,12 +590,9 @@ func (h *handlers) nightRunExempt(ctx context.Context, now time.Time, cmd string
 	return out, nil, nil
 }
 
-// nightRunGated wraps decide and the resulting write in one atomic
-// transaction with the command's own audit entry (identity.Service.
-// AuditedWrite). An unwritable audit store never refuses the command
-// (ADR-024 decision 11): the whole command, decide included, runs again
-// against a fresh read in a transaction without the audit entry. A failed
-// event write also runs the command again, without its events.
+// nightRunGated runs decide, its writes and its audit entry in one transaction. When
+// an event or the audit entry cannot be saved, the whole command runs again without
+// it against a fresh read, so neither can fail the command (ADR-024 decision 11).
 func (h *handlers) nightRunGated(ctx context.Context, now time.Time, cmd string, issuer identity.AuditEntry, applied nightAppliedEvent,
 	decide func(ctx context.Context, tx *store.Tx, current *store.NightSessionRecord) (nightCommandOutcome, *v1.Problem, error),
 ) (nightCommandOutcome, *v1.Problem, error) {
@@ -674,11 +671,11 @@ func (h *handlers) nightRunGated(ctx context.Context, now time.Time, cmd string,
 	unaudited := func() error { return h.deps.NightSessions.InTx(ctx, apply) }
 
 	eventUnsaved := false
-	// An event failure can undo the transaction's earlier writes while later ones
-	// still land, so nothing may be written after it in the same transaction.
+	// A failed event ends its transaction: later writes could land without the earlier
+	// ones. A failed commit may be the event's doing, so it also runs again without events.
 	withoutFailedEvents := func(run func() error) error {
 		err := run()
-		if errors.Is(err, errNightEventUnsaved) {
+		if applied != nightOmitEvents && (errors.Is(err, errNightEventUnsaved) || errors.Is(err, store.ErrCommitFailed)) {
 			eventUnsaved, applied = true, nightOmitEvents
 			err = run()
 		}
@@ -703,6 +700,9 @@ func (h *handlers) nightRunGated(ctx context.Context, now time.Time, cmd string,
 		h.reportDegradedAttribution(now, entry, auditErr, degradedAttributionReasonAuditNeverBlocks)
 		out.auditUnsaved = true
 		out.result.AttributionDegraded = true
+		if uerr := h.deps.NightSessions.MarkNightSessionAttributionDegraded(ctx, out.result.ID); uerr != nil {
+			h.logWarn("failed to persist attributionDegraded on night session", "sessionId", out.result.ID, "error", uerr)
+		}
 	}
 	return out, nil, nil
 }

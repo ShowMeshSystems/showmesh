@@ -153,8 +153,9 @@ func (r *nightEventRig) auditRows(t *testing.T, action string) int {
 }
 
 func TestNightCommandResponse_ReportsAuditAndEventSeparately(t *testing.T) {
+	stops := map[string]bool{nightCommandEndSession: true, nightCommandFadeOutNight: true, nightCommandPowerDownPresentation: true}
 	const missing = "The event history has no entry for this command."
-	for _, command := range []string{nightCommandPrepareSite, nightCommandEndSession} {
+	for _, command := range []string{nightCommandPrepareSite, nightCommandEndSession, nightCommandFadeOutNight, nightCommandPowerDownPresentation} {
 		for _, tc := range []struct {
 			name       string
 			auditFails bool
@@ -166,10 +167,12 @@ func TestNightCommandResponse_ReportsAuditAndEventSeparately(t *testing.T) {
 			{"audit failed, event saved", true, ""},
 			{"both failed", true, "ABORT"},
 			{"both failed, event rolled back", true, "ROLLBACK"},
+			{"audit saved, event breaks the commit", false, nightFailAtCommit},
+			{"both failed, event breaks the commit", true, nightFailAtCommit},
 		} {
 			t.Run(command+" "+tc.name, func(t *testing.T) {
 				rig := newNightEventRig(t, nil)
-				if command != nightCommandPrepareSite {
+				if stops[command] {
 					mustNightCommand(t, rig.api, rig.token, nightCommandPrepareSite)
 				}
 				if tc.eventRaise != "" {
@@ -189,6 +192,9 @@ func TestNightCommandResponse_ReportsAuditAndEventSeparately(t *testing.T) {
 				}
 				if got, want := strings.Contains(out.Command.Reason, missing), tc.eventRaise != ""; got != want {
 					t.Fatalf("reason = %q, want the missing entry reported: %v", out.Command.Reason, want)
+				}
+				if got := rig.session(t); got.State != out.Session.State || got.AttributionDegraded != tc.auditFails {
+					t.Fatalf("stored state = %q, degraded = %v, want %q and %v", got.State, got.AttributionDegraded, out.Session.State, tc.auditFails)
 				}
 				wantEvents, wantAudits := 1, 1
 				if tc.eventRaise != "" {
@@ -221,12 +227,18 @@ func TestNightCommandResponse_AnEarlierLostAuditEntryIsNotThisCommands(t *testin
 }
 
 func TestNightCommandResponse_FailedReadinessEventDoesNotCountAsALostAudit(t *testing.T) {
+	for _, raise := range []string{"ABORT", "ROLLBACK", nightFailAtCommit} {
+		t.Run(raise, func(t *testing.T) { testFailedReadinessEvent(t, raise) })
+	}
+}
+
+func testFailedReadinessEvent(t *testing.T, raise string) {
 	rig := newNightEventRig(t, func(d *Dependencies, _ *store.Store) { d.FPP = nightWireFPPForReadiness(t) })
 	mustNightCommand(t, rig.api, rig.token, nightCommandPrepareSite)
-	rig.failEvents(t, eventCategoryNightReadinessComplete, "ROLLBACK")
+	rig.failEvents(t, eventCategoryNightReadinessComplete, raise)
 
 	out := mustNightCommand(t, rig.api, rig.token, nightCommandRunReadiness)
-	if out.Command.AttributionDegraded || out.Command.Reason == "" {
+	if out.Command.AttributionDegraded || out.Command.Reason != nightEventUnsavedReason {
 		t.Fatalf("command = %+v, want the audit entry saved and the missing entry reported", out.Command)
 	}
 	got := rig.session(t)

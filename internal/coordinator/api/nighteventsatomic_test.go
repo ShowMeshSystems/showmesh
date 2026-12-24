@@ -162,8 +162,20 @@ func (r *nightEventRig) failAppliedEvents(t *testing.T, raise string) {
 	r.failEvents(t, eventCategoryNightCommandApplied, raise)
 }
 
+// nightFailAtCommit lets the event insert succeed and breaks the COMMIT that follows it.
+const nightFailAtCommit = "COMMIT"
+
 func (r *nightEventRig) failEvents(t *testing.T, category, raise string) {
 	t.Helper()
+	if raise == nightFailAtCommit {
+		r.execRaw(t, `
+			CREATE TABLE commit_probe (node_id TEXT REFERENCES nodes (node_id) DEFERRABLE INITIALLY DEFERRED);
+			CREATE TRIGGER fail_event AFTER INSERT ON events
+			WHEN NEW.category = '`+category+`'
+			BEGIN INSERT INTO commit_probe VALUES ('no-such-node'); END;
+		`)
+		return
+	}
 	r.execRaw(t, `
 		CREATE TRIGGER fail_event BEFORE INSERT ON events
 		WHEN NEW.category = '`+category+`'
