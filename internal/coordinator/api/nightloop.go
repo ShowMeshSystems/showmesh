@@ -152,6 +152,12 @@ func (h *handlers) nightTick(ctx context.Context, now time.Time) {
 		h.logWarn("night loop: failed to read current night session", "error", err)
 		return
 	}
+	if h.nightLeftBefore.SessionUnread {
+		h.nightLeftBefore = NightRestart{}
+		if ok {
+			h.nightLeftBefore = h.nightLeftBefore.leaving(rec)
+		}
+	}
 	if !ok {
 		return
 	}
@@ -276,10 +282,10 @@ func (h *handlers) nightTick(ctx context.Context, now time.Time) {
 }
 
 // nightDegradedPowerOffArmed reports whether a degraded stopped power down
-// may run. One that stopped before this process started and never began
-// its power down was parked by an earlier version and is left alone.
+// may run. One the previous process left asked for but never begun is left
+// alone. One asked for since then runs, even if the night had already stopped.
 func (h *handlers) nightDegradedPowerOffArmed(ctx context.Context, rec store.NightSessionRecord) bool {
-	if h.nightLoopStartedAt.IsZero() || !rec.StateEnteredAt.Before(h.nightLoopStartedAt) {
+	if !h.nightPredatesStart(rec) || !h.nightLeftBefore.PowerDownWaiting {
 		return true
 	}
 	if b, ok := decodeNightBoundary(rec.BoundaryJSON); ok && b.Kind == nightBoundaryKindStopUnconfirmed {

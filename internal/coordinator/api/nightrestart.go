@@ -44,6 +44,16 @@ type NightRestart struct {
 	// SessionUnread reports that the session could not be read, so the first
 	// one the check sees counts as left by the previous process.
 	SessionUnread bool
+	// PowerDownWaiting reports a stopped session whose power down had been
+	// asked for but not finished.
+	PowerDownWaiting bool
+}
+
+// leaving returns r naming rec as the session the previous process left.
+func (r NightRestart) leaving(rec store.NightSessionRecord) NightRestart {
+	r.SessionID, r.StateEnteredAt, r.SessionUnread = rec.ID, rec.StateEnteredAt, false
+	r.PowerDownWaiting = rec.State == nightStateStopped && rec.ShutdownIntent == "power-down" && rec.PowerPhase == nightPowerPhaseConfiguredNotDispatched
+	return r
 }
 
 // nightRestartCheck is the one pending decision about a session the previous
@@ -160,9 +170,6 @@ const (
 func (h *handlers) nightCheckRestart(ctx context.Context, now time.Time, rec store.NightSessionRecord) nightRestartVerdict {
 	if h.nightRestart == nil {
 		return nightRestartProceed
-	}
-	if h.nightLeftBefore.SessionUnread {
-		h.nightLeftBefore = NightRestart{SessionID: rec.ID, StateEnteredAt: rec.StateEnteredAt}
 	}
 	shutdownNow := rec.State == nightStateTransitionToResting && rec.ShutdownIntent != ""
 	if !h.nightPredatesStart(rec) || shutdownNow || !nightRestartChecked(rec.State) {
@@ -316,6 +323,9 @@ func (h *handlers) nightRestartToShow(ctx context.Context, now time.Time, rec st
 		return h.nightRestartDegrade(ctx, now, rec, nightDegradedRestartOtherFact, show.FPPInstanceID, obs.Playlist, show.Playlist)
 
 	case !sent:
+		if cue, ok := h.nightInterruptedBarrierCue(ctx, rec, nightPhaseEnterShow, payload.EnterShow.Cues); ok {
+			return h.nightRestartDegrade(ctx, now, rec, nightDegradedCueInterruptedFact, cue)
+		}
 		return nightRestartProceed
 
 	case now.Sub(h.nightNotBeforeStart(sentAt)) < nightStartConfirmWindow:
@@ -352,6 +362,8 @@ func (h *handlers) nightRestartToShow(ctx context.Context, now time.Time, rec st
 // gave a show that is still playing, so its real ending is recorded. A session
 // that a command ended, moved or held meanwhile keeps the sweep's outcome.
 func (h *handlers) nightReopenShowOutcome(ctx context.Context, rec store.NightSessionRecord) {
+	ctx, cancel := context.WithTimeout(ctx, nightCycleCloseTimeout)
+	defer cancel()
 	err := h.deps.NightSessions.InTx(ctx, func(ctx context.Context, tx *store.Tx) error {
 		cur, ok, err := tx.GetCurrentNightSession(ctx)
 		if err != nil || !ok || cur.ID != rec.ID || cur.State != rec.State || cur.Cycle != rec.Cycle || nightStopHoldStands(cur) {
