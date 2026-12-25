@@ -151,8 +151,7 @@ func TestStreamRevalidationLeavesUnauthenticatedConnectionAlone(t *testing.T) {
 // crosses SessionMaxIdle measured from the ORIGINAL login — which is only
 // true if the revalidation tick above did not touch LastUsedAt.
 func TestStreamRevalidationDoesNotSlideSessionLastUsedAt(t *testing.T) {
-	clockTime := testNow
-	clock := func() time.Time { return clockTime }
+	advance, clock := mutableClock(testNow)
 	svc := newTestIdentityService(t, clock)
 	p := mustCreatePrincipal(t, svc, "operator-1", identity.RoleOperator)
 
@@ -187,14 +186,14 @@ func TestStreamRevalidationDoesNotSlideSessionLastUsedAt(t *testing.T) {
 	// directly — matching TestStreamRevalidationLeavesUnauthenticatedConnectionAlone's
 	// own posture of calling it synchronously rather than waiting out a
 	// real ticker, so this stays a deterministic call, not a race.
-	clockTime = clockTime.Add(identity.SessionMaxIdle - time.Hour)
-	api.Hub.revalidateSubscribers(context.Background(), clockTime)
+	advance(identity.SessionMaxIdle - time.Hour)
+	api.Hub.revalidateSubscribers(context.Background(), clock())
 
 	// Now cross SessionMaxIdle measured from the ORIGINAL login. If the
 	// revalidation tick above had slid LastUsedAt (the bug), the session
 	// would still authenticate here; it must not.
-	clockTime = clockTime.Add(2 * time.Hour)
-	if _, err := svc.AuthenticateSession(context.Background(), cookie, clockTime); !errors.Is(err, identity.ErrInvalidCredential) {
+	advance(2 * time.Hour)
+	if _, err := svc.AuthenticateSession(context.Background(), cookie, clock()); !errors.Is(err, identity.ErrInvalidCredential) {
 		t.Fatalf("session still authenticates after crossing SessionMaxIdle from its original login: err = %v, want ErrInvalidCredential — "+
 			"a stream revalidation tick must never slide LastUsedAt the way a genuine request does", err)
 	}

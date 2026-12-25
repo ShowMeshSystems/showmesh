@@ -343,8 +343,7 @@ func TestStreamNodeChangedNotResentWhenNothingChangedAsClockAdvances(t *testing.
 	nodes := &fakeNodeLister{}
 	nodes.setViews([]inventory.NodeView{onlineNodeFixture(t)})
 
-	clockTime := testNow
-	advancingClock := func() time.Time { return clockTime }
+	advance, advancingClock := mutableClock(testNow)
 
 	api := New(Dependencies{
 		Nodes: nodes, FPP: &fakeFPPLister{}, Observations: &fakeObservationLister{},
@@ -385,7 +384,7 @@ func TestStreamNodeChangedNotResentWhenNothingChangedAsClockAdvances(t *testing.
 	// If CollectedAt (or anything else) were being re-stamped from "now" on
 	// each render, this would produce a second, spurious node.changed
 	// frame.
-	clockTime = clockTime.Add(10 * time.Second)
+	advance(10 * time.Second)
 	api.Hub.Notify()
 
 	select {
