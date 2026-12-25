@@ -86,10 +86,13 @@ func detectCapabilities(ctx context.Context) capability.Set {
 
 // withSoftwareCapabilities adds what this agent build supports on any host, without probing.
 func withSoftwareCapabilities(caps capability.Set) capability.Set {
-	if _, ok := caps.Lookup(capability.CueTestTriggers); ok {
-		return caps
+	caps = slices.Clone(caps)
+	for _, id := range []capability.ID{capability.CueTestTriggers, capability.AudioLTCTest} {
+		if _, ok := caps.Lookup(id); !ok {
+			caps = append(caps, capability.Capability{ID: id, Version: 1})
+		}
 	}
-	return append(slices.Clone(caps), capability.Capability{ID: capability.CueTestTriggers, Version: 1})
+	return caps
 }
 
 // detectRenderSurfaceFormats runs [pipeline.ProbeFSEQSourceFormat] per

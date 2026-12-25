@@ -101,6 +101,7 @@ var audioCommandDeadlineActions = map[string]bool{
 	"audio.session.seek":    true,
 	"audio.session.start":   true,
 	"audio.session.stop":    true,
+	"audio.ltc_test.start":  true,
 }
 
 const (
@@ -405,8 +406,10 @@ func (h *handlers) dispatchAudioSessionCommand(w http.ResponseWriter, r *http.Re
 // can build one from another package, mirroring [FPPCommandInput]'s
 // identical exported-for-cross-package-dispatch role.
 type AudioDispatchInput struct {
-	Action         string
-	NodeID         string
+	Action string
+	NodeID string
+	// SessionID is empty for a command to the node itself, which leaves no
+	// session state to store.
 	SessionID      string
 	Params         map[string]any
 	Revision       uint64
@@ -624,7 +627,7 @@ func (h *handlers) sendAudioSessionCommand(ctx context.Context, now time.Time, i
 			result.AttributionDegraded = dispatchDegraded || outcomeDegraded
 			// The command reached the node and only its confirmation is
 			// missing, so what was commanded is still recorded.
-			if h.deps.AudioSessions != nil && audioOutcomeShouldPersist(result.Outcome) {
+			if in.SessionID != "" && h.deps.AudioSessions != nil && audioOutcomeShouldPersist(result.Outcome) {
 				h.persistAudioSessionDesiredState(bgCtx, in)
 			}
 			return result, nil, nil
@@ -676,7 +679,7 @@ func (h *handlers) sendAudioSessionCommand(ctx context.Context, now time.Time, i
 		Outcome: outcome, OutcomeState: outcomeState, OutcomeReason: outcomeReason,
 	})
 
-	if h.deps.AudioSessions != nil && audioOutcomeShouldPersist(outcome) {
+	if in.SessionID != "" && h.deps.AudioSessions != nil && audioOutcomeShouldPersist(outcome) {
 		h.persistAudioSessionDesiredState(bgCtx, in)
 	}
 

@@ -74,6 +74,7 @@ var getResponseTypeOverrides = map[string]string{
 	"GET /resolume/recovery":               "resolumeRecoveryResponse",
 	"GET /node-enrollments":                "nodeEnrollmentsResponse",
 	"GET /fpp/sequences":                   "fppSequenceListResponse",
+	"GET /nodes/{nodeId}/audio/ltc-test":   "audioLTCTestResponse",
 }
 
 // getResponseFieldExemptions is exemptWritePaths' convention mirrored for

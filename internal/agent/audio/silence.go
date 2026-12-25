@@ -45,9 +45,16 @@ type SessionSilenceOutcome struct {
 // finish: the count above is then a floor, not a clean sweep, and the
 // caller must not report this operation as confirmed on the strength of
 // the per-session outcomes alone.
+//
+// A timecode test is not a session, so it is stopped here as well. One that
+// would not stop is reported through the third return.
 func (m *Manager) SilenceAll(ctx context.Context) ([]SessionSilenceOutcome, int, string) {
 	outcomes := m.silenceSessions(ctx, m.liveSessionsExcept())
+	testErr := m.endLTCTest(ctx, 0)
 	released, sweepReason := m.releaseEveryEngineBranchExcept(ctx)
+	if sweepReason == "" && testErr != nil {
+		sweepReason = LTCTestNotStoppedReason
+	}
 	return outcomes, released, sweepReason
 }
 
@@ -60,7 +67,11 @@ func (m *Manager) SilenceAll(ctx context.Context) ([]SessionSilenceOutcome, int,
 // never run against them.
 func (m *Manager) SilenceAllExcept(ctx context.Context, excludeIDs ...pkgaudio.SessionID) ([]SessionSilenceOutcome, int, string) {
 	outcomes := m.silenceSessions(ctx, m.liveSessionsExcept(excludeIDs...))
+	testErr := m.endLTCTest(ctx, 0)
 	released, sweepReason := m.releaseEveryEngineBranchExceptSessions(ctx, excludeIDs...)
+	if sweepReason == "" && testErr != nil {
+		sweepReason = LTCTestNotStoppedReason
+	}
 	return outcomes, released, sweepReason
 }
 

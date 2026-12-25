@@ -90,11 +90,16 @@ var knownIDs = map[ID]struct{}{
 	"audio.playback.ceiling": {},
 
 	CueTestTriggers: {},
+	AudioLTCTest:    {},
 }
 
 // CueTestTriggers is advertised by an agent that honors a cue catalog's
 // testTriggers (ADR-067); the coordinator sends test mappings to no other node.
 const CueTestTriggers ID = "cue.testtriggers"
+
+// AudioLTCTest is advertised by an agent that can start and stop test
+// timecode; the coordinator sends those two commands to no other node.
+const AudioLTCTest ID = "audio.ltc.test"
 
 // withdrawnIDs are identifiers ARCHITECTURE section 6 records as replaced:
 // audio.output.* superseded audio.playback/audio.multichannel/audio.dante,

@@ -429,6 +429,7 @@ above was added for.
 | `audio.transition.gapless` | reserved | Lane 17a SM-201 |
 | `audio.transition.crossfade` | reserved | Lane 17a SM-201 |
 | `cue.testtriggers` | shipped | ADR-067: the agent honors a cue catalog's `testTriggers`. Version 1, no attributes. The coordinator leaves test mappings out of the catalog for a node that does not advertise it |
+| `audio.ltc.test` | shipped | The agent can start and stop test timecode. Version 1, no attributes. The coordinator sends `audio.ltc_test.start` and `audio.ltc_test.stop` to no node that does not advertise it |
 
 **`audio.playback`, `audio.multichannel`, `audio.dante` and
 `timecode.ltc.generate` are withdrawn**, recorded in `withdrawnIDs` and
@@ -579,6 +580,8 @@ after shipping a breaking change to stored history.
 | `audio.node.configure` | shipped | Track C seam C5 |
 | `audio.settings.configure` | shipped | Track C seam C5 |
 | `audio.node.silence` | shipped | SM-494: the installation-wide emergency stop's node-scoped, unconditional per-node audio silence, no sessionId, no revision |
+| `audio.ltc_test.start` | shipped | Node timecode test: node-scoped, params `startTimecode` and `frameRate`. Sends test timecode until a stop, a show session's start or the node's own time limit. Refused while a show session holds the timecode |
+| `audio.ltc_test.stop` | shipped | Node timecode test: node-scoped, no params. Ends the test and never touches a show session's timecode |
 | `weatherdelay.start` | shipped | ADR-053 weather delay: node-scoped. Mutes every other session at the mixer, starts the alert with its repeat count, then stops the other sessions, and sets the node's own delay state |
 | `weatherdelay.resume` | shipped | ADR-053 weather delay: node-scoped. Ends the alert and clears the node's own delay state. Never accepted on the node's inbound HTTP listener |
 | `node.clock.configure` | reserved | Track I seam I1: the coordinator pushing the node's `node.clock` object over the existing MQTT command path, on write and on hello, exactly as `audio.node.configure` does. Payload schema string `showmesh.node.clock.config/v1` (ADR-044); the retained `observed/clock` payload is `showmesh.node.clock/v1` |
@@ -676,6 +679,8 @@ register entry comes from the code and never from a plan.
 | `show.weatherdelay.adopt` | shipped | ADR-053 weather delay: the coordinator entered a delay it had no record of because a node reported one |
 | `show.weatherdelay.trigger` | shipped | ADR-053 weather delay: an automatic trigger was received from a source |
 | `show.weatherdelay.decision` | shipped | ADR-053 weather delay: a trigger's question was answered by an operator or defaulted at its deadline |
+| `audio.ltc_test.start` | shipped | Node timecode test: the coordinator sent test timecode to a node, and what the node answered |
+| `audio.ltc_test.stop` | shipped | Node timecode test: an operator or the coordinator itself stopped it, and what the node answered |
 | `audio.alignment_run.start` | shipped | long-run program-to-LTC drift recording: starting a run |
 | `audio.alignment_run.stop` | shipped | long-run program-to-LTC drift recording: stopping a run |
 | `fpp.pair` | shipped | FPP plugin pairing: the dispatch entry when an operator opens a pairing, and the outcome entry when the plugin claims its token |
