@@ -525,7 +525,8 @@ func (h *handlers) emergencyStopAllResolumeInstances(ctx context.Context, now ti
 // dispatch itself has already completed by the time this order is
 // applied, so it affects nothing but readability.
 func (h *handlers) emergencyStopDispatchAllTargets(ctx context.Context, now time.Time, idempotencyKey string, ac authContext, clientAddr string, step *nightStopStep) (outcomes []v1.EmergencyStopInstanceOutcome, noInstancesConfigured, auditLost bool) {
-	h.emergencyStops.Add(1)
+	// Raised again after the night step, so a cue that started during it is held too.
+	h.nightStops().count.Add(1)
 	var fppOutcomes, nodeOutcomes, resolumeOutcomes, renderOutcomes []v1.EmergencyStopInstanceOutcome
 	gate := newStopReadGate()
 	go func() {

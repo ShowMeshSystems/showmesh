@@ -214,7 +214,7 @@ func (h *handlers) startCueActions(ctx context.Context, wg *sync.WaitGroup, acti
 	if len(actionIDs) == 0 {
 		return nil
 	}
-	stopsAtStart := h.emergencyStops.Load()
+	stopsAtStart := h.nightStops().count.Load()
 	run := newCueActionsRun(actionIDs, time.Now().Add(cueActionsSendBudget))
 	activationKey := cueActionsActivationKey(act, occurrence)
 
@@ -275,7 +275,7 @@ const (
 // since the run began or a weather delay is active, and "" otherwise. A
 // failed read counts as stopped.
 func (h *handlers) cueActionsStopped(ctx context.Context, stopsAtStart int64) string {
-	if h.emergencyStops.Load() != stopsAtStart {
+	if h.nightStops().count.Load() != stopsAtStart {
 		return cueActionStoppedReason
 	}
 	delayed, err := h.weatherDelayActive(ctx)

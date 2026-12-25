@@ -489,7 +489,7 @@ func TestDispatchCueActivationsEmergencyStopHoldsQueuedActions(t *testing.T) {
 	cueActionsSendBudget = 50 * time.Millisecond
 
 	h.dispatchCueActivationsWithActions(context.Background(), now, map[string]cueactivation.Activation{nodeID: act}, 1, cueActivationIssuer{PrincipalID: "system:test"}, nil)
-	h.emergencyStops.Add(1)
+	h.nightStops().begin()()
 	close(g.release)
 	h.cueActivationFailToBlackWG.Wait()
 
@@ -541,7 +541,7 @@ type stopOnDispatchAudit struct {
 
 func (s *stopOnDispatchAudit) WriteAudit(ctx context.Context, e identity.AuditEntry) error {
 	if e.Kind == identity.AuditDispatch && strings.HasPrefix(e.Action, "action.invoke:") {
-		s.h.emergencyStops.Add(1)
+		s.h.nightStops().begin()()
 	}
 	return s.Service.WriteAudit(ctx, e)
 }
