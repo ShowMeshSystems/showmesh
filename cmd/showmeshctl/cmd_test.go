@@ -164,16 +164,8 @@ func TestCmdNodeNotFound(t *testing.T) {
 	}
 }
 
-// TestCmdNodeRejectsBareNodeShapeWithNoServerTime is the inverse of what
-// this test used to assert: an earlier version of decodeSingleNode
-// tolerated a bare, unwrapped Node object with no serverTime at all (the
-// shape the parallel Task D implementation shipped before this session's
-// wiring pass fixed it to always wrap per contract §6.10) by falling back
-// to rendering it anyway with an "ages are approximate" note. That
-// tolerance has been removed: the API side is fixed now, and a client that
-// quietly tolerates a server contract violation is how the contract stops
-// being a contract. This body is a literal transcription of the shape
-// that must now be REJECTED, loudly, not rendered.
+// TestCmdNodeRejectsBareNodeShapeWithNoServerTime: a bare Node with no serverTime violates the wrapped
+// shape of contract §6.10 and must be rejected loudly, not rendered.
 func TestCmdNodeRejectsBareNodeShapeWithNoServerTime(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -305,14 +297,8 @@ func TestCmdEventsSurfacesGap(t *testing.T) {
 	}
 }
 
-// TestCmdEventsDecodesSeqBeyondInt64Range pins Step 3 review finding 4.7's
-// seq type divergence: contract §6.10 and internal/coordinator/api/v1
-// declare seq (and latestSeq/oldestRetainedSeq) as unsigned. A value that is
-// valid uint64 but out of int64's range is the one input that actually
-// distinguishes the two types — every seq value either type has ever
-// realistically carried in this project's own lifetime decodes identically
-// as either, which is exactly how this divergence went unnoticed. If Seq
-// were still declared int64, decoding this body would fail outright.
+// TestCmdEventsDecodesSeqBeyondInt64Range: seq, latestSeq and oldestRetainedSeq are unsigned on the
+// wire, so a uint64 value outside int64's range must decode.
 func TestCmdEventsDecodesSeqBeyondInt64Range(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

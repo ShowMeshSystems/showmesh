@@ -7,27 +7,15 @@ import (
 	"testing"
 )
 
-// This file is the protection Step 9 wave 3 review finding 1 named
-// missing: macro_print.go's rendering had no test at all, and the
-// reviewer proved that by mutating it three separate ways — collapsing
-// "completed but not confirmed" onto "confirmed" (STEP-9-SPEC.md section
-// 2.3's own forbidden collapse), deleting the attributionDegraded warning
-// line, and blanking the per-step outcome reason column — and the entire
-// suite stayed green for all three. Each test below is written against
-// that failure mode specifically: see each test's own doc comment for
-// which mutation it exists to catch, and this file's report entry for
-// which mutations were actually run to confirm these tests bite.
+// Tests for macro_print.go's rendering. They guard that "completed, not confirmed" stays distinct from
+// "confirmed", the attributionDegraded warning prints, and each step's outcome reason shows
+// (STEP-9-SPEC.md section 2.3).
 
 // --- macroRunOutcomeGlyph: the three finished renderings are pairwise
 // distinct ---
 
-// TestMacroRunOutcomeGlyphFinishedRenderingsArePairwiseDistinct is this
-// file's direct answer to the review's core finding: it asserts all three
-// (four, counting the nil-evidence case fixed alongside this test) of
-// macroRunOutcomeGlyph's finished-state outputs are DIFFERENT FROM EACH
-// OTHER, not merely non-empty. A future edit that merges "confirmed" and
-// "completed, not confirmed" into one label — exactly the mutation the
-// reviewer applied — makes two of these equal and this test fails.
+// TestMacroRunOutcomeGlyphFinishedRenderingsArePairwiseDistinct: every finished-state label, including
+// nil evidence, differs from every other.
 func TestMacroRunOutcomeGlyphFinishedRenderingsArePairwiseDistinct(t *testing.T) {
 	tru, fls := true, false
 
@@ -53,9 +41,7 @@ func TestMacroRunOutcomeGlyphFinishedRenderingsArePairwiseDistinct(t *testing.T)
 		seen[rendering] = name
 	}
 
-	// Also pin the specific case the reviewer's mutation collided:
-	// "confirmed" must never contain the word this label uses for the
-	// unconfirmed case, and vice versa.
+	// "confirmed" must never contain the unconfirmed label's wording, and vice versa.
 	if strings.Contains(strings.ToUpper(confirmed), "NOT CONFIRMED") {
 		t.Errorf("confirmed rendering = %q, must not read as unconfirmed", confirmed)
 	}
@@ -105,11 +91,8 @@ func TestMacroRunOutcomeGlyphShowsReasonWheneverEitherBooleanIsFalse(t *testing.
 
 // --- printMacroRunDetail: the attributionDegraded warning ---
 
-// TestPrintMacroRunDetailShowsAttributionDegradedWarning is this file's
-// direct catch for the reviewer's second mutation (deleting the
-// attributionDegraded warning line): it requires the warning text to be
-// present when the flag is true and ABSENT when it is false, so a mutant
-// that always prints (or never prints) the line fails either half.
+// TestPrintMacroRunDetailShowsAttributionDegradedWarning: the warning is present when the flag is true
+// and absent when it is false.
 func TestPrintMacroRunDetailShowsAttributionDegradedWarning(t *testing.T) {
 	tru := true
 	base := macroRun{
@@ -136,10 +119,7 @@ func TestPrintMacroRunDetailShowsAttributionDegradedWarning(t *testing.T) {
 
 // --- printMacroRunDetail: the per-step outcome reason column ---
 
-// TestPrintMacroRunDetailRendersPerStepOutcomeReason is this file's direct
-// catch for the reviewer's third mutation (blanking the per-step outcome
-// reason column): a step whose OutcomeReason is a distinctive string must
-// have that string appear somewhere in the rendered output.
+// TestPrintMacroRunDetailRendersPerStepOutcomeReason: a step's OutcomeReason appears in the output.
 func TestPrintMacroRunDetailRendersPerStepOutcomeReason(t *testing.T) {
 	tru := true
 	const reason = "collection_failed: the FPP collector could not reach bench-fpp-1 during the confirmation window"
@@ -157,7 +137,7 @@ func TestPrintMacroRunDetailRendersPerStepOutcomeReason(t *testing.T) {
 	}
 }
 
-// --- printMacroRunDetail: step command evidence (review finding 9) ---
+// --- printMacroRunDetail: step command evidence ---
 
 // TestPrintMacroRunDetailRendersStepCommandEvidence proves
 // macroRunStepCommand's state/id/reason — decoded off the wire per this
@@ -216,12 +196,8 @@ func TestPrintMacroRunDetailRendersOutcomeState(t *testing.T) {
 	}
 }
 
-// TestPrintShowActionDetailRendersAudioTarget defends the fourth
-// show.action.target.integration (Track F seam F5): the operator-facing
-// "action get" detail must show the audio node/session/action rather than
-// falling into the "(unrecognized integration)" default branch.
-// Mutation-checked: deleting the "audio" case from printShowActionDetail's
-// switch makes this fail on the "  Node:" assertion.
+// TestPrintShowActionDetailRendersAudioTarget: "action get" shows an audio target's node, session and
+// action, not "(unrecognized integration)".
 func TestPrintShowActionDetailRendersAudioTarget(t *testing.T) {
 	resp := showActionConfigResponse{
 		ID: "hush-background", Revision: 3,
@@ -303,21 +279,8 @@ func TestPrintShowActionDetailRendersIdempotentTriState(t *testing.T) {
 	}
 }
 
-// TestShowActionIdempotentSurvivesDecodeAsTriState is this fix's own
-// mutation-proof: showAction.Idempotent must be *bool, not bool, because a
-// declared-false action and an action that never declared idempotent both
-// decode from JSON with no error and no other signal to tell them apart.
-// json.Unmarshal leaves a plain bool at its zero value both when the key is
-// absent and when the value is `null` (encoding/json's own documented
-// "null has no effect on the value" rule) -- exactly the collapse
-// api/openapi.yaml's ConfigShowAction.idempotent doc comment forbids. With
-// *bool, absent/null decode to a nil pointer and `false` decodes to a
-// non-nil pointer to false, so this test distinguishes all three wire
-// shapes. Changing the field back to a plain bool makes the first
-// assertion below fail: Idempotent stops being comparable to nil at all
-// (a compile failure), and forcing it to compare against the zero value
-// instead collapses "absent" and "false" together, which the
-// wantNilForAbsent/wantNilForNull assertions catch.
+// TestShowActionIdempotentSurvivesDecodeAsTriState: Idempotent is *bool because absent and null must
+// stay distinct from a declared false (api/openapi.yaml, ConfigShowAction.idempotent).
 func TestShowActionIdempotentSurvivesDecodeAsTriState(t *testing.T) {
 	cases := []struct {
 		name    string

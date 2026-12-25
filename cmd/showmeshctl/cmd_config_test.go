@@ -161,15 +161,8 @@ func TestCmdConfigSetPutsTheFileContents(t *testing.T) {
 	}
 }
 
-// TestCmdConfigSetAcceptsAFullConfigGetResponse is Step 7 seam A review
-// defect 2's own regression test: feed `config set` the EXACT bytes
-// `config get --output json` prints (testFPPEndpointsConfigResponse — the
-// endpoint nested three levels down, under "payload"), and prove the PUT
-// body it sends still carries that endpoint. Before this fix, `config
-// set` decoded this shape directly as {"endpoints":[...]}, found no
-// top-level "endpoints" key, silently kept Endpoints nil, and PUT a body
-// that wiped every configured instance — reproduced against a live
-// coordinator, which then refused to start on its next restart.
+// TestCmdConfigSetAcceptsAFullConfigGetResponse feeds `config set` the exact `config get --output json`
+// bytes and requires the PUT body to keep the endpoint, which sits under "payload".
 func TestCmdConfigSetAcceptsAFullConfigGetResponse(t *testing.T) {
 	var gotBody []byte
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -272,12 +265,8 @@ func TestUnwrapConfigGetResponseRejectsAmbiguousShape(t *testing.T) {
 	}
 }
 
-// TestCmdConfigSetRejectsBodyWithNoEndpointsKeyAnywhere is Step 7 seam A
-// review defect 2's other half: this CLI must refuse, client-side, any
-// input where it cannot find an "endpoints" key at all (neither bare nor
-// under "payload") — it must never send a request with a nil/absent
-// endpoints list. The server URL is deliberately unreachable: a correct
-// fix never issues the request at all.
+// TestCmdConfigSetRejectsBodyWithNoEndpointsKeyAnywhere: input with no "endpoints" key, bare or under
+// "payload", is refused client-side. The server URL is unreachable so no request can be sent.
 func TestCmdConfigSetRejectsBodyWithNoEndpointsKeyAnywhere(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "no-endpoints.json")

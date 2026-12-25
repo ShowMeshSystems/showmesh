@@ -11,28 +11,9 @@ import (
 	"time"
 )
 
-// This file is Step 7 seam A's showmeshctl surface: `config get`, `config
-// set`, and `config revisions`, over GET/PUT /api/v1/config/fpp.endpoints
-// and GET /api/v1/config/fpp.endpoints/revisions. This is the FIRST write
-// this CLI has ever issued — every prior command is GET-only (see
-// main.go's top-level help text, corrected by this seam) — so `config set`
-// is also the first exercise of [client.putJSON].
-//
-// Only "fpp.endpoints" exists as a configuration kind today (RES-008 D1),
-// so none of these three subcommands takes a kind argument; a future
-// config kind is a CLI change, not something this shape has to anticipate
-// now.
-//
-// `config set`'s payload parsing ([parseConfigSetPayload]) is Step 7 seam
-// A review defect 2's fix: it accepts either a bare {"endpoints":[...]}
-// payload or the full object `config get --output json` prints (endpoints
-// nested under "payload"), and refuses client-side, before any request is
-// sent, when it cannot find an "endpoints" key in either shape — this CLI
-// must never be the one that sends a nil/absent endpoints list, because
-// showmeshctl is a deliberately independent client of the coordinator's
-// API (an enforced import-graph test forbids it from importing any
-// coordinator package), and a server that trusts its clients not to send
-// a wipe is exactly how this defect happened.
+// `config get`, `config set` and `config revisions` for fpp.endpoints. `config set` refuses before
+// sending when it finds no "endpoints" key, bare or in `config get --output json` form, because an
+// absent list would wipe every configured endpoint.
 
 func cmdConfig(args []string, stdout, stderr io.Writer, clock func() time.Time) int {
 	if len(args) == 0 {
@@ -140,19 +121,9 @@ func cmdConfigGet(args []string, stdout, stderr io.Writer, clock func() time.Tim
 	return exitOK
 }
 
-// cmdConfigSet implements `showmeshctl config set`
-// (PUT /api/v1/config/fpp.endpoints): this CLI's first write. The payload
-// is read from --file, or from stdin when --file is not given, and is
-// parsed by [parseConfigSetPayload] — see that function's doc comment for
-// exactly which two shapes it accepts. This now genuinely composes with
-// `showmeshctl config get --output json` piped through an edit and back
-// in (TestCmdConfigSetAcceptsAFullConfigGetResponse pins the actual round
-// trip): an earlier version of this doc comment made that same claim while
-// `config set` only ever accepted a bare {"endpoints":[...]} payload, so
-// piping `config get`'s own output back in silently decoded to nil
-// endpoints and PUT a body that wiped every configured instance — Step 7
-// seam A review defect 2. A hand-written file kept under version control,
-// in the bare shape, still works exactly as before.
+// cmdConfigSet implements `config set` (PUT /api/v1/config/fpp.endpoints), reading --file or stdin.
+// [parseConfigSetPayload] lists the accepted shapes, so `config get --output json` output can be edited
+// and sent back.
 func cmdConfigSet(args []string, stdout, stderr io.Writer, clock func() time.Time) int {
 	fs, g := newFlagSet("showmeshctl config set", stderr)
 	var file string
@@ -306,44 +277,9 @@ func unwrapConfigGetResponse(raw []byte) ([]byte, error) {
 	return payloadRaw, nil
 }
 
-// parseConfigSetPayload implements `config set`'s own half of Step 7 seam
-// A review defect 2, described precisely: the coordinator's own PUT
-// requires a bare {"endpoints":[...]} body (config.go's own
-// decodeFPPEndpointsConfigPutBody), while `config get --output json`
-// emits the FULL response object, with endpoints nested three levels down
-// under "payload" — the two shapes are genuinely different, and this
-// command's own doc comment recommended piping one into the other. Before
-// this fix, `config set` only ever decoded raw directly as
-// configFPPEndpointsPayload: fed the full response shape, "endpoints"
-// does not exist at that level, so Endpoints silently stayed nil — no
-// error, no warning — and this command PUT a body that wiped every
-// endpoint the coordinator had configured. I reproduced this against a
-// live coordinator: it printed "revision N is now active" and "(no FPP
-// endpoints configured)".
-//
-// The two shapes are told apart DETERMINISTICALLY, by which top-level key
-// is actually present — never by trial-and-error unmarshalling into a
-// permissive struct that would hide which shape was actually matched:
-//
-//   - A top-level "endpoints" key means the bare payload shape. Used
-//     as-is.
-//   - Otherwise, a top-level "payload" key means the full `config get`
-//     response shape. Its OWN "endpoints" key is required to be present —
-//     a "payload" object with no "endpoints" key at all does not silently
-//     become an empty list.
-//   - Neither key present: refused, naming both shapes this command
-//     accepts, rather than guessing.
-//
-// In every case reached, if the resolved "endpoints" value is present but
-// literally JSON `null`, this is ALSO refused rather than silently
-// producing a nil slice — the identical "a JSON null is not an absent
-// key" rule the coordinator's own decodeFPPEndpointsConfigPutBody
-// enforces, applied here so this CLI can never be the one that sends a
-// nil/absent endpoints list to the server, matching this seam's own
-// review finding that the server-side fix alone is not enough: showmeshctl
-// is a deliberately independent client (its own enforced import-graph
-// test), and a server that trusts its clients not to send a wipe is
-// exactly how this defect happened in the first place.
+// parseConfigSetPayload accepts a bare {"endpoints":[...]} body or the `config get` response with endpoints
+// under "payload", told apart by top-level key. A missing or null "endpoints" is refused: this independent
+// client must never send a body that wipes every configured endpoint.
 func parseConfigSetPayload(raw []byte) (configFPPEndpointsPayload, error) {
 	var top map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &top); err != nil {

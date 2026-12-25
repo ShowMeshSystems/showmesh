@@ -135,15 +135,8 @@ func TestCmdDeclareSendsLabelAndNotes(t *testing.T) {
 	}
 }
 
-// TestCmdDeclareWithNoFlagsOmitsLabelAndNotesFromTheRequest is DEFECT 6's
-// own regression coverage: before the fix, cmdDeclare sent
-// {"label":"","notes":""} on EVERY invocation regardless of whether
-// --label/--notes were passed, so a bare `showmeshctl declare shed-01`
-// after an earlier `showmeshctl declare --label "Shed controller"
-// shed-01` silently erased the label. Broken deliberately to confirm this
-// fails first: reverting cmdDeclare's fs.Visit gating (declareNodeRequest{Label:
-// &label, Notes: &notes} unconditionally) makes gotBody.Label/Notes both
-// non-nil pointers to "" here, and this test catches that immediately.
+// TestCmdDeclareWithNoFlagsOmitsLabelAndNotesFromTheRequest: without --label or --notes, neither is
+// sent, so a repeat `declare` cannot erase an earlier label.
 func TestCmdDeclareWithNoFlagsOmitsLabelAndNotesFromTheRequest(t *testing.T) {
 	var gotBody declareNodeRequest
 	var gotBodyRaw []byte

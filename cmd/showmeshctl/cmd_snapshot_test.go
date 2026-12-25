@@ -8,14 +8,8 @@ import (
 	"testing"
 )
 
-// TestSnapshotAudioConfigPushAbsentAgainstPreSM357Coordinator is this
-// review round's own regression test: a coordinator that predates PR #189
-// (this field's addition) omits "audioConfigPush" from GET
-// /api/v1/snapshot's body entirely — not "usable", not any of the enum's
-// members, simply absent. Per this file's own doc comment elsewhere in
-// this package, an absent optional field must decode to nil, distinguishable
-// from a JSON zero value, and must never be reprinted as if the
-// coordinator had actually reported an empty string state.
+// TestSnapshotAudioConfigPushAbsentAgainstPreSM357Coordinator: a coordinator may omit "audioConfigPush"
+// entirely. It must decode to nil and never be reprinted as an empty state.
 func TestSnapshotAudioConfigPushAbsentAgainstPreSM357Coordinator(t *testing.T) {
 	c, _ := testServer(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

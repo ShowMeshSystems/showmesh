@@ -290,11 +290,8 @@ func TestGetJSONNonProblemErrorBody(t *testing.T) {
 	}
 }
 
-// TestGetRawRejectsOversizedBody pins the bound added for Step 3 review
-// finding 4.7 ("Unbounded io.ReadAll of the response body, where the FPP
-// collector deliberately bounds its reads"): a body larger than
-// maxResponseBytes must be rejected outright, never silently truncated
-// and handed to the JSON decoder as if it were a short, valid document.
+// TestGetRawRejectsOversizedBody: a body over maxResponseBytes is rejected outright, never truncated
+// and handed to the JSON decoder as a short, valid document.
 func TestGetRawRejectsOversizedBody(t *testing.T) {
 	c, _ := testServer(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

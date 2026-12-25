@@ -30,12 +30,7 @@ type evidence struct {
 	CollectedAt time.Time  `json:"collectedAt"`
 	Source      string     `json:"source"`
 	Quality     string     `json:"quality"`
-	// ValidForSeconds is *int64, matching internal/coordinator/api/v1.Evidence
-	// and the openapi.yaml schema (an integer, never a fraction of a
-	// second) — it used to be declared *float64 here with nothing pinning
-	// it against either (Step 3 review finding 4.7). A coordinator that
-	// only ever emits whole seconds happened to decode fine either way,
-	// which is exactly how a real type mismatch hides.
+	// ValidForSeconds is an integer, as in v1.Evidence and openapi.yaml.
 	ValidForSeconds *int64 `json:"validForSeconds"`
 }
 
@@ -94,16 +89,8 @@ type node struct {
 	AgentVersion *string    `json:"agentVersion"`
 	BootID       *string    `json:"bootId"`
 	StartedAt    *time.Time `json:"startedAt"`
-	// FirstSeenAt and UpdatedAt are non-pointer time.Time, not *time.Time:
-	// contract §6.10 and internal/coordinator/api/v1.Node both make them
-	// coordinator-inventory bookkeeping that is always set, unlike
-	// Label/Platform/AgentVersion/BootID/StartedAt (null only when no hello
-	// has ever been observed). Declaring these two optional too was a
-	// divergence from the pinned contract with nothing to catch it (Step 3
-	// review finding 4.7) — a JSON `null` here still decodes cleanly to the
-	// zero time (time.Time.UnmarshalJSON treats "null" as a no-op), so this
-	// stays additive-only-tolerant even against a body that violates the
-	// "always present" guarantee.
+	// FirstSeenAt and UpdatedAt are not pointers: contract §6.10 always sets them. A JSON null
+	// still decodes to the zero time, so a violating body does not fail.
 	FirstSeenAt  time.Time    `json:"firstSeenAt"`
 	UpdatedAt    time.Time    `json:"updatedAt"`
 	Capabilities []capability `json:"capabilities"`
@@ -124,16 +111,9 @@ type node struct {
 	// field simply leaves it at its zero value, State "".
 	ShowParticipation nodeShowParticipation `json:"showParticipation"`
 
-	// Render is Track B seam B2b's addition, additive per contract §6.2:
-	// whatever render-pipeline observations this coordinator currently
-	// holds for this node, one [observationEntry] per signal. Never null
-	// on a coordinator that has this field — an empty slice means this
-	// node has never published a render report. Most entries' resource is
-	// a surface (ADR-026); the exception (finding 7) is the two
-	// node.multisync.* signals, whose resource is this node itself, since
-	// one MultiSync listener serves every surface a node supervises.
-	// "render status" (cmd_render.go) reports [exitRenderUnavailable] when
-	// no SURFACE entry is present, regardless of node.multisync.*.
+	// Render holds this node's render observations, one per signal; empty means no report yet.
+	// Resources are surfaces (ADR-026) except node.multisync.*, whose resource is the node
+	// and which never counts toward availability.
 	Render []observationEntry `json:"render"`
 
 	// Audio is required (api/openapi.yaml's Node schema): whatever
@@ -186,10 +166,8 @@ type nodeDeclaration struct {
 	DiscoveryState  string  `json:"discoveryState"`
 	DiscoveryReason *string `json:"discoveryReason"`
 
-	// LastDiscoveryRunID/LastDiscoveredAt are this declaration's OWN
-	// last-seen-by-discovery bookkeeping (null if it has never once been
-	// seen) — never the identity of a run that did NOT see it. See
-	// NotSeenAsOfRunID/NotSeenAsOfRunFinishedAt below for that (DEFECT 8).
+	// LastDiscoveryRunID/LastDiscoveredAt record when discovery last saw this declaration
+	// (null if never), never a run that did not see it; see NotSeenAsOfRunID.
 	LastDiscoveryRunID *string    `json:"lastDiscoveryRunId"`
 	LastDiscoveredAt   *time.Time `json:"lastDiscoveredAt"`
 
@@ -229,15 +207,9 @@ type discoveryRunResponse struct {
 	Proposals  []discoveryProposal `json:"proposals"`
 }
 
-// declareNodeRequest is the body of POST /api/v1/nodes/{nodeId}/declaration.
-// Label/Notes are *string, matching internal/coordinator/api/v1's own
-// DeclareNodeRequest (DEFECT 6): nil/omitted leaves that field's currently
-// declared value UNCHANGED; a non-nil pointer, including one pointing at
-// "", sets it. cmd_discovery.go's cmdDeclare only ever sets a field when
-// the corresponding --label/--notes flag was ACTUALLY passed on this
-// invocation — see its own doc comment — so this type can represent, and
-// this program can now issue, the "leave this field alone" request a
-// second `showmeshctl declare` with no flags needs.
+// declareNodeRequest is the body of POST /api/v1/nodes/{nodeId}/declaration. A nil Label or Notes leaves
+// the declared value unchanged; a pointer, even to "", sets it. cmdDeclare sets only flags that
+// were passed.
 type declareNodeRequest struct {
 	Label *string `json:"label,omitempty"`
 	Notes *string `json:"notes,omitempty"`
@@ -350,14 +322,7 @@ type resourceRef struct {
 	ID   string `json:"id"`
 }
 
-// event is the Event shape from contract §6.10.
-//
-// Seq is uint64, matching internal/coordinator/api/v1.Event and
-// openapi.yaml's schema (an unsigned integer — seq numbers never go
-// negative and the store's own type is uint64). Declared int64 here with
-// nothing pinning it against either was a Step 3 review finding 4.7
-// divergence; every real seq value in range for both types decodes
-// identically, which is exactly how the mismatch stayed invisible.
+// event is the Event shape from contract §6.10. Seq is unsigned, matching v1.Event and openapi.yaml.
 type event struct {
 	Seq           uint64         `json:"seq"`
 	RecordedAt    time.Time      `json:"recordedAt"`
@@ -400,14 +365,8 @@ type nodesResponse struct {
 	Nodes      []node    `json:"nodes"`
 }
 
-// nodeResponse is the body of GET /api/v1/nodes/{nodeId}: a single node
-// wrapped the same way the list wraps its slice, per contract §6.10 (pinned
-// during this session's wiring pass specifically to close this gap — every
-// single-resource endpoint is wrapped so §6.2's "every response body
-// carries serverTime" has no exception). decodeSingleNode in cmd_nodes.go
-// decodes strictly against this shape and fails loudly if serverTime or
-// the node object is missing, rather than tolerating a bare, unwrapped
-// object the way an earlier version of this file did.
+// nodeResponse is the body of GET /api/v1/nodes/{nodeId}, wrapped per contract §6.10. decodeSingleNode
+// fails if serverTime or the node object is missing.
 type nodeResponse struct {
 	ServerTime time.Time `json:"serverTime"`
 	Node       node      `json:"node"`
@@ -455,16 +414,8 @@ type snapshotFPP struct {
 	Instances []fppInstance `json:"instances"`
 }
 
-// snapshot is the body of GET /api/v1/snapshot.
-//
-// AudioConfigPush is *audioConfigPushState, not a bare value: a
-// coordinator that predates this field (before PR #189) omits it
-// entirely, and encoding/json leaves a missing field's pointer nil rather
-// than inventing a zero-value struct — the same "absent is a pointer"
-// rule this file's own doc comment states above. A bare struct here would
-// decode a pre-#189 coordinator's response as state="", which is not a
-// member of the state enum and prints/re-marshals as if the coordinator
-// had actually reported something.
+// snapshot is the body of GET /api/v1/snapshot. AudioConfigPush is a pointer so a coordinator that omits
+// it decodes as absent, not as state "", which is outside the enum.
 type snapshot struct {
 	ServerTime      time.Time             `json:"serverTime"`
 	LatestEventSeq  uint64                `json:"latestEventSeq"`

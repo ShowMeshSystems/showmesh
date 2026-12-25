@@ -2,29 +2,9 @@ package main
 
 import "testing"
 
-// TestExitCodeForProblemConflict is Finding 4 (Step 8 client-side review):
-// this Step 8 endpoint's 409s — originally fppStartPlaylistBusyProblem,
-// fppStartPlaylistEvidenceNotCurrentProblem, fppCommandReplayConflictProblem,
-// and fppCommandReplayParamsConflictProblem (internal/coordinator/api/problem.go)
-// all carried the SAME ProblemTypeConflict — and exitCodeForProblem had no
-// case for it and no 409 in its HTTP-status fallback, so it landed on
-// exitAPIError (6) — documented in --help as "the coordinator returned some
-// other error." A script cannot branch on that to distinguish "refused on
-// purpose, retry with --if-busy=replace" from "the coordinator is broken."
-// Broken to verify: deleting either the `case problemConflict:` arm or the
-// `case 409:` fallback arm in exitCodeForProblem makes the corresponding
-// half of this test fail — see this task's report.
-//
-// A LATER review finding (8) caught that the split naming
-// fppStartPlaylistEvidenceNotCurrentProblem its own type had left
-// fppStartPlaylistBusyProblem still sharing ProblemTypeConflict with the two
-// idempotency-conflict constructors — opposite remedies ("mint a fresh key"
-// versus "resend with ifBusy: replace"), same type. problemFPPStartPlaylistBusy
-// finishes that split; this CLI still maps it to the SAME exitConflict (it
-// prints `detail` verbatim rather than branching on remedy the way an
-// Operator UI does), so the exit-code CONTRACT this test asserts is
-// unchanged — only the explicit-case-vs-fallback path exercised differs, per
-// the subtest below.
+// TestExitCodeForProblemConflict: these endpoints' 409s map to exitConflict, by problem type or by
+// status fallback, never exitAPIError, so a script can tell a deliberate refusal from a broken
+// coordinator.
 func TestExitCodeForProblemConflict(t *testing.T) {
 	t.Run("by recognized type", func(t *testing.T) {
 		p := &problem{Type: problemConflict, Title: "Start Playlist refused", Status: 409}
@@ -38,9 +18,8 @@ func TestExitCodeForProblemConflict(t *testing.T) {
 		}
 	})
 
-	// problemFPPStartPlaylistBusy's own explicit case (finding 8): proves
-	// the NOW-SEPARATE type still lands on exitConflict via its own named
-	// case, not merely via the status fallback below.
+	// problemFPPStartPlaylistBusy lands on exitConflict by its own case, not only the
+	// status fallback.
 	t.Run("by recognized type (fpp-start-playlist-busy)", func(t *testing.T) {
 		p := &problem{Type: problemFPPStartPlaylistBusy, Title: "Start Playlist refused: a different playlist is currently playing", Status: 409}
 		got := exitCodeForProblem(409, p)

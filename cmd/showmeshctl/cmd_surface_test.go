@@ -44,13 +44,8 @@ func TestCmdSurfaceListPassesShowFilter(t *testing.T) {
 	}
 }
 
-// TestCmdSurfaceListPassesNodeFilter proves CLI parity (CLAUDE.md's "every
-// API capability gets CLI coverage in the step that adds it") for the
-// server-side ?node= filter added for the PR #14 review finding.
-//
-// Broken and confirmed to fail: reverted --node to a parsed-but-unused
-// flag — gotQuery came back empty instead of "node=render-01" and the
-// test failed on that assertion. Restored afterward.
+// TestCmdSurfaceListPassesNodeFilter proves --node reaches the server-side ?node= filter, keeping
+// CLI parity with the API.
 func TestCmdSurfaceListPassesNodeFilter(t *testing.T) {
 	var gotPath, gotQuery string
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

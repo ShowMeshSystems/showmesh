@@ -233,13 +233,9 @@ func TestCmdAudioNodeSetSendsSinkBackendFlags(t *testing.T) {
 	}
 }
 
-// TestCmdAudioNodeSetPreservesSinkBackendWhenOmitted proves an edit that
-// omits --sink-backend and --pipewire-target-node carries the node's
-// current values forward instead of resetting them: this endpoint is a
-// full replacement, and these two fields have no way to express "leave
-// unchanged" other than reading what "unchanged" currently is. Before
-// this fix, an operator changing only the route silently reset a
-// PipeWire-routed node's agent back to alsasink.
+// TestCmdAudioNodeSetPreservesSinkBackendWhenOmitted: this endpoint replaces the whole object, so an
+// omitted --sink-backend or --pipewire-target-node carries the node's current value forward instead of
+// resetting a PipeWire node to alsasink.
 func TestCmdAudioNodeSetPreservesSinkBackendWhenOmitted(t *testing.T) {
 	var putBody []byte
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -277,12 +273,8 @@ func TestCmdAudioNodeSetPreservesSinkBackendWhenOmitted(t *testing.T) {
 	}
 }
 
-// TestCmdAudioNodeSetSwitchesBackToAlsasink proves --sink-backend alsasink
-// succeeds on a node currently pipewiresink, by not carrying the now
-// invalid pipewireTargetNode forward. Before this fix, the PUT always
-// carried the current node's pipewireTargetNode forward whenever
-// --pipewire-target-node was omitted, so the server refused the request
-// with sinkBackend alsasink and a non-empty pipewireTargetNode.
+// TestCmdAudioNodeSetSwitchesBackToAlsasink: --sink-backend alsasink on a pipewiresink node must not
+// carry pipewireTargetNode forward, because the server refuses that combination.
 func TestCmdAudioNodeSetSwitchesBackToAlsasink(t *testing.T) {
 	var putBody []byte
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -320,11 +312,8 @@ func TestCmdAudioNodeSetSwitchesBackToAlsasink(t *testing.T) {
 	}
 }
 
-// TestCmdAudioNodeSetForceCarriesSinkBackendForwardWhenReadSucceeds proves
-// --force does not itself drop sinkBackend/pipewireTargetNode: it only
-// skips If-Match, and the carry-forward read it still performs succeeds
-// here, so a --force route change on a healthy read path must not reset a
-// pipewiresink node to alsasink (re-review finding A, PR #454).
+// TestCmdAudioNodeSetForceCarriesSinkBackendForwardWhenReadSucceeds: --force only skips If-Match. When
+// the read succeeds, a route change must not reset a pipewiresink node to alsasink.
 func TestCmdAudioNodeSetForceCarriesSinkBackendForwardWhenReadSucceeds(t *testing.T) {
 	var putBody []byte
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -481,11 +470,8 @@ func TestCmdAudioNodeSetCarriesOutputLatencyForwardWhenNoFlagGiven(t *testing.T)
 	}
 }
 
-// TestCmdAudioNodeSetForceWarnsAndProceedsWhenReadFails proves --force still
-// attempts the carry-forward read (a degraded read path is what --force is
-// for, not a reason to skip it); when that read also fails, the write
-// proceeds anyway and this command warns which fields it will therefore
-// reset instead of silently dropping them (re-review finding A, PR #454).
+// TestCmdAudioNodeSetForceWarnsAndProceedsWhenReadFails: --force still tries the carry-forward read.
+// If it fails, the write proceeds and warns which fields it will reset.
 func TestCmdAudioNodeSetForceWarnsAndProceedsWhenReadFails(t *testing.T) {
 	var gotBody []byte
 	var getSeen bool
@@ -559,15 +545,9 @@ func TestCmdAudioNodeSetRequiresProgramChannelsAndLTCChannel(t *testing.T) {
 	}
 }
 
-// TestCmdAudioNodeSetLTCChannelZeroReachesServer proves --ltc-channel=0
-// is sent to the coordinator rather than refused locally: the CLI is not
-// the authority on whether 0 is a valid channel index, the coordinator
-// is. Before this fix, ltcChannel's int zero value was indistinguishable
-// from "flag not passed", so an operator who typed --ltc-channel=0 got a
-// local "required flags missing" usage refusal and the request was never
-// sent — this asserts the request IS sent, which is the one thing a
-// coordinator-side 400 (also exitUsage, so the exit code alone cannot
-// distinguish the two cases) cannot prove by itself.
+// TestCmdAudioNodeSetLTCChannelZeroReachesServer: --ltc-channel=0 is sent, not treated as omitted,
+// because the coordinator decides what is valid. The request itself is asserted, since a server 400
+// and a local refusal share exitUsage.
 func TestCmdAudioNodeSetLTCChannelZeroReachesServer(t *testing.T) {
 	var requestSeen bool
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

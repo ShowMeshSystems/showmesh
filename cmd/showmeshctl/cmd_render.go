@@ -174,13 +174,8 @@ func cmdRenderStatus(args []string, stdout, stderr io.Writer, clock func() time.
 	}
 	printClockSkew(stderr, serverTime, clock())
 
-	// exitRenderUnavailable is decided on SURFACE evidence specifically
-	// (finding 7): node.multisync.* entries are node-level facts the agent
-	// publishes as soon as it connects, independent of whether any surface
-	// has ever been assigned, so their presence alone must never read as
-	// "this node's render pipeline is available" — that would report a
-	// node with zero surfaces as available the instant its MultiSync
-	// listener binds.
+	// Decided on surface evidence only: node.multisync.* is published as soon as the agent
+	// connects, so it must not make a node with no surfaces read as available.
 	available := hasSurfaceEvidence(n.Render)
 
 	if g.output == outputJSON {
@@ -208,9 +203,7 @@ func cmdRenderStatus(args []string, stdout, stderr io.Writer, clock func() time.
 	return exitOK
 }
 
-// hasSurfaceEvidence reports whether entries carries at least one
-// surface-resource observation, as opposed to only node-resource ones
-// (currently just node.multisync.listening/reason — finding 7).
+// hasSurfaceEvidence reports whether entries has a surface-resource observation, not only node ones.
 func hasSurfaceEvidence(entries []observationEntry) bool {
 	for _, e := range entries {
 		if e.Resource.Kind == "surface" {
@@ -220,13 +213,8 @@ func hasSurfaceEvidence(entries []observationEntry) bool {
 	return false
 }
 
-// printRenderStatus groups n.Render (a flat per-signal list) by resource
-// and prints one block per resource, mirroring format.go's own
-// grouped-evidence conventions elsewhere in this program. Node-resource
-// entries (node.multisync.* — finding 7) print under their own "node <id>:"
-// header rather than being mislabeled as a surface: one MultiSync listener
-// serves every surface a node supervises, so it is a node-level fact, not a
-// surface one.
+// printRenderStatus prints one block per resource. node.multisync.* entries print under "node <id>:",
+// not as a surface, because one MultiSync listener serves every surface on the node.
 func printRenderStatus(w io.Writer, nodeID string, entries []observationEntry) {
 	byResource := make(map[string][]observationEntry)
 	kindByID := make(map[string]string)

@@ -54,16 +54,8 @@ func TestExitCodeForMacroRunAbortedTakesPrecedenceOverConfirmed(t *testing.T) {
 	}
 }
 
-// TestExitCodeForMacroRunNilCompletedIsNotAborted is review finding 2's own
-// regression test: a FINISHED run whose Completed pointer is nil (the
-// coordinator did not report it) must NOT be read as exitMacroRunAborted.
-// A prior version computed `completed != nil && !*completed` inverted —
-// no, computed the OUTCOME glyph as `c := completed != nil && *completed`,
-// which silently treats a nil Completed as false and therefore ABORTED.
-// This test pins the exit-code sibling specifically: exitCodeForMacroRun
-// must return something other than exitOK/exitMacroRunAborted/
-// exitCommandUnconfirmed for this case, since none of those is what a
-// FINISHED-but-unreported run actually is.
+// TestExitCodeForMacroRunNilCompletedIsNotAborted: a finished run whose Completed is nil was not
+// reported, so its exit code is not exitOK, exitMacroRunAborted or exitCommandUnconfirmed.
 func TestExitCodeForMacroRunNilCompletedIsNotAborted(t *testing.T) {
 	tru := true
 	run := macroRun{State: "finished", Completed: nil, Confirmed: &tru}
@@ -91,12 +83,8 @@ func TestExitCodeForMacroRunNilConfirmedIsNotAborted(t *testing.T) {
 	}
 }
 
-// TestExitCodeForMacroRunAndOutcomeGlyphAgreeOnNilEvidence proves the two
-// surfaces review finding 2 named — macroRunOutcomeGlyph (macro_print.go)
-// and exitCodeForMacroRun (this file) — agree with each other on the
-// finished-but-unreported case: the glyph must not read as a clean success
-// or as an unqualified ABORTED whenever the exit code is neither exitOK
-// nor exitMacroRunAborted.
+// TestExitCodeForMacroRunAndOutcomeGlyphAgreeOnNilEvidence: for a finished but unreported run, the glyph
+// must read as neither clean success nor plain ABORTED, matching exitCodeForMacroRun.
 func TestExitCodeForMacroRunAndOutcomeGlyphAgreeOnNilEvidence(t *testing.T) {
 	run := macroRun{State: "finished", Completed: nil, Confirmed: nil, Reason: ""}
 	code := exitCodeForMacroRun(run)
@@ -408,18 +396,9 @@ func TestFollowMacroRunSurvivesTransientTransportFailureThenIdlesOut(t *testing.
 	}
 }
 
-// TestFollowMacroRunCtxCancellationExitsCleanlyWithNoTransportFailureNote
-// is review finding 8's own regression test, proved-first per this file's
-// standing rule: signal.NotifyContext cancels ctx on Ctrl+C/SIGTERM, which
-// aborts poll()'s own in-flight HTTP request too — classifyRequestError
-// cannot tell that apart from a genuinely dead coordinator by error value
-// alone, so a prior version of this loop printed "temporarily unable to
-// reach the coordinator" for an operator's own Ctrl+C, which is false and
-// alarming at exactly the moment the operator is trying to stop watching.
-//
-// The server here deliberately blocks past the cancellation point, so the
-// poll in flight when ctx is cancelled is guaranteed to observe the
-// cancellation rather than finish first.
+// TestFollowMacroRunCtxCancellationExitsCleanlyWithNoTransportFailureNote: Ctrl+C aborts the in-flight
+// poll, which looks like an unreachable coordinator, so no such note is printed. The server blocks past
+// the cancellation to guarantee a poll is in flight.
 func TestFollowMacroRunCtxCancellationExitsCleanlyWithNoTransportFailureNote(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(2 * time.Second) // blocks well past this test's own cancellation below
@@ -458,17 +437,10 @@ func TestFollowMacroRunCtxCancellationExitsCleanlyWithNoTransportFailureNote(t *
 	}
 }
 
-// --- renderMacroRunProgress / followMacroRun text-mode deduplication and
-// JSON-mode streaming (review finding 4) ---
+// --- renderMacroRunProgress / followMacroRun text-mode deduplication and JSON-mode streaming ---
 
-// TestFollowMacroRunTextModeSuppressesDuplicateLines is review finding 4's
-// own regression test. A prior version of renderMacroRunProgress printed
-// unconditionally on every poll and returned a fingerprint the CALLER then
-// compared against ITS OWN separate lastRendered variable and did nothing
-// with the result — lastRendered was written and never read. The reviewer
-// measured 11 identical stdout lines from 11 polls of one unchanging run.
-// This test polls a server that answers with the identical unchanging
-// state many times and asserts exactly ONE progress line reaches stdout.
+// TestFollowMacroRunTextModeSuppressesDuplicateLines: many polls of one unchanging run print exactly
+// one progress line.
 func TestFollowMacroRunTextModeSuppressesDuplicateLines(t *testing.T) {
 	var pollCount int64
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -567,14 +539,8 @@ func TestFollowMacroRunJSONModePrintsEveryPollEvenWhenUnchanged(t *testing.T) {
 	}
 }
 
-// TestFollowMacroRunJSONModeStreamIsLineDelimited is review finding 3's
-// (second half) own regression test: renderMacroRunProgress's own doc
-// comment claims each JSON object printed in follow mode is "a complete
-// snapshot a scripted consumer can line-diff itself," which used to be
-// false — printJSON indents with two spaces, so a follow stream was many
-// multi-line objects concatenated, and no line-oriented tool can tell one
-// object from the next. This test polls several times and asserts every
-// non-empty line of stdout parses as ITS OWN complete JSON object.
+// TestFollowMacroRunJSONModeStreamIsLineDelimited: every non-empty stdout line in follow mode is its
+// own complete JSON object, so line-oriented tools can separate them.
 func TestFollowMacroRunJSONModeStreamIsLineDelimited(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		jsonServer(w, macroRunFixture("run-lines", "running", nil, nil, ""))
@@ -610,17 +576,10 @@ func TestFollowMacroRunJSONModeStreamIsLineDelimited(t *testing.T) {
 	}
 }
 
-// --- --output json --follow idle-timeout notice (review finding 3, first
-// half) ---
+// --- --output json --follow idle-timeout notice ---
 
-// TestFollowMacroRunJSONModeIdleTimeoutNoticeIsJSONNotProse proves the
-// "this command stopped watching" terminal message is a JSON object on
-// stdout in --output json mode, not the human sentence. A prior version
-// always wrote the prose sentence to stdout regardless of --output, which
-// meant "showmeshctl run show --follow --output json <id> | jq" died
-// exactly at the moment STEP-9-SPEC.md section 9's whole --follow design
-// exists to keep clean: the one moment this loop legitimately stops
-// watching without a definite outcome.
+// TestFollowMacroRunJSONModeIdleTimeoutNoticeIsJSONNotProse: in --output json mode the "stopped
+// watching" message is a JSON object, so piping to jq does not fail (STEP-9-SPEC.md section 9).
 func TestFollowMacroRunJSONModeIdleTimeoutNoticeIsJSONNotProse(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		jsonServer(w, macroRunFixture("run-idle-json", "running", nil, nil, ""))

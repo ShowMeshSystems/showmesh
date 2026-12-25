@@ -136,20 +136,9 @@ func TestCmdFPPStartPlaylistRequiresPlaylistName(t *testing.T) {
 	}
 }
 
-// TestCmdFPPStartPlaylistBusyConflictNamesWhatIsPlaying is this command's
-// own version of the 409 requirement: when the coordinator refuses
-// because a DIFFERENT playlist is confirmed playing (ifBusy=refuse, the
-// default), the CLI must print what is actually playing and how to
-// override, not a bare "conflict" — the coordinator's own Problem.Detail
-// (problem.go's fppStartPlaylistBusyProblem) already carries that text,
-// and this command must not discard it. The fixture's own `type` is
-// "fpp-start-playlist-busy" (Step 8 review finding 8: this used to be the
-// plain, shared "conflict" — problemFPPStartPlaylistBusy's own doc
-// comment in problem.go), not "conflict" — this test would still pass
-// against the OLD type too (this CLI maps every 409 it does not
-// specifically recognize to exitConflict via the status fallback), but
-// the fixture is kept honest about what the real coordinator now sends,
-// per this same finding.
+// TestCmdFPPStartPlaylistBusyConflictNamesWhatIsPlaying: when a different playlist is confirmed playing
+// and ifBusy is refuse, the CLI prints the coordinator's Detail, which names it and how to override.
+// The fixture uses the real problem type, "fpp-start-playlist-busy".
 func TestCmdFPPStartPlaylistBusyConflictNamesWhatIsPlaying(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/problem+json")
@@ -167,11 +156,8 @@ func TestCmdFPPStartPlaylistBusyConflictNamesWhatIsPlaying(t *testing.T) {
 	if code == exitOK {
 		t.Fatalf("exit code = 0 for a 409 conflict; must never exit success")
 	}
-	// Finding 4 (Step 8 client-side review): this must land on its own
-	// exitConflict code, not collapse into exitAPIError (6, "the
-	// coordinator returned some other error") — a script branching on $?
-	// needs to tell "refused on purpose, retry with --if-busy=replace"
-	// apart from an actual coordinator malfunction.
+	// exitConflict, not exitAPIError: a script must tell a deliberate refusal from a
+	// coordinator malfunction.
 	if code != exitConflict {
 		t.Errorf("exit code = %d, want exitConflict (%d); stderr=%s", code, exitConflict, stderr.String())
 	}

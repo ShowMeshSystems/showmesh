@@ -80,10 +80,8 @@ func TestSnapshotJSONPassthroughSurfacesFieldNoStructDeclares(t *testing.T) {
 		t.Errorf("passthrough JSON output dropped a field the snapshot struct does not declare; got:\n%s", stdout.String())
 	}
 
-	// The positive control: the OLD mechanism (getJSON into the struct,
-	// then printJSON the struct) against the IDENTICAL body must NOT show
-	// it -- proving this test would have failed before this change, not
-	// merely that the new one passes.
+	// Positive control: decoding into the struct and re-printing it must NOT show the field
+	// for the identical body, or this test proves nothing.
 	c, _ := testServer(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("ShowMesh-API-Version", "1")
@@ -125,18 +123,13 @@ func TestNodeJSONPassthroughSurfacesFieldNoStructDeclaresAndRenests(t *testing.T
 	if !strings.Contains(stdout.String(), `"futureFieldNoCLIStructDeclares":"surprise"`) {
 		t.Errorf("passthrough JSON output dropped a field the node struct does not declare; got:\n%s", stdout.String())
 	}
-	// The re-nesting: the response's own top-level "node" wrapper key must
-	// survive into the output, proving this now emits the WRAPPED body
-	// (contract section 6.10's own shape) rather than the unwrapped node
-	// object this command used to print.
+	// The top-level "node" wrapper (contract section 6.10) must survive into the output.
 	if !strings.Contains(stdout.String(), `"node":{`) {
 		t.Errorf("passthrough JSON output is not wrapped in the response's own \"node\" key; got:\n%s", stdout.String())
 	}
 
-	// Positive control: the OLD mechanism printed the UNWRAPPED node (no
-	// "node" key, no top-level "serverTime") and dropped the undeclared
-	// field. Reproduce it against the identical body via decodeSingleNode
-	// (still this package's own real decode path, not a reimplementation).
+	// Positive control: decode-and-reprint gives the unwrapped node (no "node" key or
+	// "serverTime") and drops the undeclared field. It uses the real decodeSingleNode.
 	n, _, err := decodeSingleNode([]byte(body))
 	if err != nil {
 		t.Fatalf("decodeSingleNode: %v", err)
@@ -153,10 +146,8 @@ func TestNodeJSONPassthroughSurfacesFieldNoStructDeclaresAndRenests(t *testing.T
 	}
 }
 
-// --- Absent, null, empty and populated are four distinct wire inputs;
-// passthrough must reproduce each exactly, never substitute a CLI-side
-// default. resolumeConfigured is the sharpest case (Finding 1 from the
-// prior review round on this same field). ---
+// --- Absent, null, empty and populated are four distinct wire inputs; passthrough must
+// reproduce each exactly, never substitute a CLI-side default such as for resolumeConfigured. ---
 
 func resolumeRecoveryServer(t *testing.T, body string) *httptest.Server {
 	t.Helper()

@@ -20,16 +20,9 @@ import (
 // for a version it does not support.
 const clientAPIVersion = "1"
 
-// maxResponseBytes bounds how much of one REST response body this client
-// reads. SHOWMESH HYPOTHESIS, NOT MEASURED — no bench has sized a real
-// snapshot or node/observation list — chosen only so that a misbehaving or
-// compromised coordinator (or a proxy serving something unrelated at the
-// same URL) cannot make this CLI buffer an unbounded body in memory.
-// Mirrors the FPP REST collector's own bounded reads
-// (internal/coordinator/collector/fpp's DefaultMaxResponseBytes and
-// fetch/io.LimitReader): that package deliberately never reads past its
-// limit, and this client had no equivalent bound at all, reading the whole
-// body via a bare io.ReadAll (Step 3 review finding 4.7).
+// maxResponseBytes bounds one REST response body so a broken or hostile server cannot make this CLI
+// buffer without limit, as the FPP collector bounds its reads.
+// SHOWMESH HYPOTHESIS, NOT MEASURED: no bench has sized a real snapshot or list.
 const maxResponseBytes = 32 << 20 // 32 MiB
 
 // errResponseTooLarge is returned (wrapped in a *cliError) when a response
@@ -165,10 +158,8 @@ func (c *client) getRaw(ctx context.Context, apiPath string, query url.Values) (
 // method this API actually uses, so a call reads as the verb it issues
 // rather than as a string argument.
 //
-// One request core rather than one per verb, because Step 7's three seams
-// each arrived with a near-identical copy of it and three copies of a
-// bounded read, a status check and a version check are three places for
-// those to stop agreeing.
+// One request core rather than one per verb, so the bounded read, status check and version
+// check cannot drift apart.
 //
 // No Sec-Fetch-Site handling here, and none is needed: ADR-024 decision
 // 6's same-origin CSRF check applies only to a request authenticated by

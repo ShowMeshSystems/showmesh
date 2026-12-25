@@ -111,14 +111,8 @@ func TestCmdResolumeStatusOneNotFound(t *testing.T) {
 	}
 }
 
-// TestCmdResolumeStatusJSONOutput proves --output json round-trips the raw
-// decoded response rather than the text table. Owner review finding 6
-// (2026-08-16): the original version of this test asserted `"instances"`
-// against an EMPTY fixture, a key encoding/json always emits for a
-// resolumeInstancesResponse regardless of whether printJSON actually did
-// anything — the assertion could not fail. This drives a non-empty
-// fixture and asserts a value that only a real decode-then-re-encode
-// could have produced.
+// TestCmdResolumeStatusJSONOutput proves --output json re-encodes the decoded response. The fixture is
+// non-empty because an empty one emits "instances" regardless, so the assertion could not fail.
 func TestCmdResolumeStatusJSONOutput(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

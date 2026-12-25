@@ -30,23 +30,9 @@ func TestReportRenderCommandResultConfirmedExitsOK(t *testing.T) {
 	}
 }
 
-// TestReportRenderCommandResultUnconfirmedFailedExitsRenderPipelineDown is
-// this seam's own sharper exit code: PipelineFailed is DIRECT evidence the
-// pipeline is down, distinct from every other unconfirmed cause, which
-// stays on exitCommandUnconfirmed.
-//
-// Finding 15: this fixture used to set OutcomeState: "failed" directly —
-// a value no real coordinator response can ever carry, since OutcomeState
-// only ever holds pkg/observation's six-value evidence-state vocabulary
-// (see internal/coordinator/api/renderdispatch.go's
-// evaluateRenderSurfaceState, which never returns "failed" as a state).
-// That made this test pass whether or not exitRenderPipelineDown's own
-// mapping logic was reachable by anything real. OutcomeState here is
-// "current" — the actual state a fresh-but-wrong-value pipeline reading
-// carries — and PipelineFailed:true is what a real coordinator response
-// sets in exactly that case; TestRenderRestartUnconfirmedWithFailedPipelineExits23
-// (test/integration/render_pipeline_failed_test.go) proves the server side
-// of that claim against the real dispatch/confirm handler, not a fake.
+// TestReportRenderCommandResultUnconfirmedFailedExitsRenderPipelineDown: PipelineFailed alone selects the
+// pipeline-down exit code. OutcomeState is "current", as a real response carries it: it never holds
+// "failed". TestRenderRestartUnconfirmedWithFailedPipelineExits23 proves the server side.
 func TestReportRenderCommandResultUnconfirmedFailedExitsRenderPipelineDown(t *testing.T) {
 	var buf bytes.Buffer
 	code := reportRenderCommandResult(&buf, "render apply", renderCommandResult{
