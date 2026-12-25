@@ -245,7 +245,7 @@ func (h *handlers) handlePutShowModeConfig(w http.ResponseWriter, r *http.Reques
 	}
 
 	if payload.Mode == config.ShowModeShow {
-		h.stopNodeAudioTests(ctx)
+		h.stopNodeAudioTests(context.WithoutCancel(ctx))
 	}
 
 	jsonWrite(w, mapShowModeConfigResponse(now, activated, store.ConfigObjectRecord{

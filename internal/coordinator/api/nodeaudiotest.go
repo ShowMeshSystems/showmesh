@@ -29,11 +29,11 @@ import (
 
 const (
 	// nodeAudioTestSessionID is the one session id every node's test uses.
-	nodeAudioTestSessionID = "node-test"
+	nodeAudioTestSessionID = string(pkgaudio.NodeTestSessionID)
 
 	// nodeAudioTestExpiresInMs makes the stored session already expired, so
-	// a restarted agent deletes it instead of playing it. It never ends a
-	// session that is running.
+	// a restarted agent deletes it. It never ends a session that is running,
+	// and it backs up the agent's own rule that a test is never restored.
 	nodeAudioTestExpiresInMs = 1
 
 	maxNodeAudioTestBodyBytes = 1024
@@ -60,7 +60,26 @@ const (
 	nodeAudioTestWeatherReason         = "A weather delay is active, so audio tests are off. Resume the show to run a test."
 	nodeAudioTestWeatherUnreadable     = "The weather delay state could not be read, so audio tests are off. Check the coordinator, then try again."
 	nodeAudioTestNotLoadedReason       = "No audio test is loaded on this node. Play a file to start one."
+	nodeAudioTestReservedReason        = "The session name node-test is reserved for audio tests. Use another name, or play the file as an audio test."
 )
+
+const (
+	eventCategoryNodeAudioTestStopUnconfirmed = "audio_test.stop.unconfirmed"
+	eventCategoryNodeAudioTestStopped         = "audio_test.stopped"
+
+	// nodeAudioTestStoppedDesired replaces the stored state of a test the
+	// node confirmed is over. Any later command stores more than this.
+	nodeAudioTestStoppedDesired = "{}"
+)
+
+// nodeAudioTestSharedActions are the general session commands still accepted
+// for the test session: they quiet it or change its level, and none starts it.
+var nodeAudioTestSharedActions = map[string]bool{
+	string(pkgaudio.OperationSessionPause): true, string(pkgaudio.OperationSessionStop): true,
+	string(pkgaudio.OperationSessionClear): true, string(pkgaudio.OperationGainSet): true,
+	string(pkgaudio.OperationGainFade): true, string(pkgaudio.OperationOutputMute): true,
+	string(pkgaudio.OperationOutputUnmute): true,
+}
 
 // nodeAudioTestExtensions marks a held file no asset record explains as audio.
 var nodeAudioTestExtensions = map[string]bool{
@@ -126,29 +145,48 @@ func (h *handlers) nodeAudioTestNotAllowedReason(ctx context.Context, now time.T
 }
 
 // nodeAudioTestOtherAudioReason refuses unless a current report shows no other
-// session that is active. A missing or old report proves nothing, so it refuses.
+// session that is active. A missing, old or full report proves nothing, so it
+// refuses.
 func nodeAudioTestOtherAudioReason(obs []observation.Observation, now time.Time, nodeID string) string {
-	unknown := fmt.Sprintf("Node %s has no recent audio report, so other audio may be playing. Wait for a new report, then try again.", nodeID)
 	if _, current := nodeAudioTestReportCollectedAt(obs, now); !current {
-		return unknown
+		return fmt.Sprintf("Node %s has no recent audio report, so other audio may be playing. Wait for a new report, then try again.", nodeID)
 	}
+	unknown := ""
 	for _, o := range obs {
 		if o.Signal != audioSessionStateSignalID || o.Resource.Kind != observation.ResourceAudioSession || o.Resource.ID == nodeAudioTestSessionID {
 			continue
 		}
-		if o.StateAt(now) != observation.StateCurrent {
-			return unknown
-		}
 		state, _ := o.Value.(string)
+		if o.StateAt(now) != observation.StateCurrent {
+			state = string(pkgaudio.StateUnknown)
+		}
 		switch pkgaudio.State(state) {
 		case pkgaudio.StateReady, pkgaudio.StateStopped, pkgaudio.StateCompleted, pkgaudio.StateFailed:
 		case pkgaudio.StatePreparing, pkgaudio.StatePlaying, pkgaudio.StatePaused, pkgaudio.StateStopping, pkgaudio.StateRestorePending:
 			return fmt.Sprintf("Other audio is active on node %s in session %s. Stop it or let it finish, then try again.", nodeID, o.Resource.ID)
 		default:
-			return unknown
+			unknown = o.Resource.ID
 		}
 	}
+	if unknown != "" {
+		return fmt.Sprintf("Node %s cannot say whether audio session %s is playing. Stop that session or silence the node, then try again.", nodeID, unknown)
+	}
+	if nodeAudioTestReportFull(obs) {
+		return fmt.Sprintf("Node %s has more audio sessions than it can report, so other audio may be playing. Clear the sessions you no longer need, then try again.", nodeID)
+	}
 	return ""
+}
+
+// nodeAudioTestReportFull reports whether the node listed as many sessions as
+// one report holds, so it may have left some out.
+func nodeAudioTestReportFull(obs []observation.Observation) bool {
+	seen := map[string]bool{}
+	for _, o := range obs {
+		if o.Resource.Kind == observation.ResourceAudioSession {
+			seen[o.Resource.ID] = true
+		}
+	}
+	return len(seen) >= nightBedSessionReportLimit
 }
 
 // nodeAudioTestReportCollectedAt is when the node's latest audio report
@@ -358,7 +396,7 @@ func (h *handlers) nodeAudioTestRevision(ctx context.Context, nodeID string) uin
 // the shared audio dispatcher, which records and audits it.
 func (h *handlers) dispatchNodeAudioTest(ctx context.Context, issuer AudioDispatchInput, nodeID string, op pkgaudio.Operation, revision uint64, params map[string]any) (v1.AudioSessionCommandResult, *v1.Problem, error) {
 	in := issuer
-	in.Action, in.NodeID, in.SessionID = string(op), nodeID, nodeAudioTestSessionID
+	in.Action, in.NodeID, in.SessionID, in.nodeAudioTest = string(op), nodeID, nodeAudioTestSessionID, true
 	in.Revision, in.IdempotencyKey = revision, uuid.NewString()
 	in.Params = map[string]any{"sessionId": nodeAudioTestSessionID, "invocationId": in.IdempotencyKey, "revision": revision}
 	for k, v := range params {
@@ -371,8 +409,37 @@ func (h *handlers) dispatchNodeAudioTest(ctx context.Context, issuer AudioDispat
 	return result, problem, err
 }
 
+// stopNodeAudioTest sends one stop. When the node confirms it, the stored
+// test is marked over at the next revision, which a newer play always exceeds.
 func (h *handlers) stopNodeAudioTest(ctx context.Context, issuer AudioDispatchInput, nodeID string) (v1.AudioSessionCommandResult, *v1.Problem, error) {
-	return h.dispatchNodeAudioTest(ctx, issuer, nodeID, pkgaudio.OperationSessionStop, h.nodeAudioTestRevision(ctx, nodeID), nil)
+	revision := h.nodeAudioTestRevision(ctx, nodeID)
+	result, problem, err := h.dispatchNodeAudioTest(ctx, issuer, nodeID, pkgaudio.OperationSessionStop, revision, nil)
+	if err != nil || problem != nil || !nodeAudioTestStopSettled(result) {
+		return result, problem, err
+	}
+	if err := h.deps.AudioSessions.PutAudioSession(ctx, store.AudioSessionRecord{
+		ID: nodeAudioTestSessionID, NodeID: nodeID, DesiredJSON: nodeAudioTestStoppedDesired, Revision: revision + 1,
+	}); err != nil {
+		h.logWarn("audio test: failed to record that a test stopped", "nodeId", nodeID, "error", err)
+	}
+	if _, was := h.nodeAudioTestUnstopped.LoadAndDelete(nodeID); was {
+		h.recordNodeAudioTestEvent(ctx, nodeID, eventCategoryNodeAudioTestStopped, "informational",
+			fmt.Sprintf("Node %s confirmed that its audio test is stopped.", nodeID))
+	}
+	return result, nil, nil
+}
+
+func (h *handlers) recordNodeAudioTestEvent(ctx context.Context, nodeID, category, severity, summary string) {
+	if h.deps.WeatherDelayEvents == nil {
+		return
+	}
+	now := h.now()
+	if _, err := h.deps.WeatherDelayEvents.AppendEvent(ctx, store.EventRecord{
+		Source: "audio-test", Resource: observation.ResourceRef{Kind: observation.ResourceNode, ID: nodeID},
+		Category: category, Severity: severity, Summary: summary, OccurredAt: &now,
+	}); err != nil {
+		h.logWarn("audio test: failed to record an event", "nodeId", nodeID, "category", category, "error", err)
+	}
 }
 
 func (h *handlers) writeNodeAudioTestResult(w http.ResponseWriter, now time.Time, result v1.AudioSessionCommandResult, problem *v1.Problem, err error) {
@@ -531,7 +598,13 @@ func (h *handlers) quietNodeAudioTest(w http.ResponseWriter, r *http.Request, op
 		return
 	}
 	ctx := r.Context()
-	result, problem, err := h.dispatchNodeAudioTest(ctx, h.nodeAudioTestIssuer(r), nodeID, op, h.nodeAudioTestRevision(ctx, nodeID), nil)
+	issuer := h.nodeAudioTestIssuer(r)
+	if op == pkgaudio.OperationSessionStop {
+		result, problem, err := h.stopNodeAudioTest(context.WithoutCancel(ctx), issuer, nodeID)
+		h.writeNodeAudioTestResult(w, now, result, problem, err)
+		return
+	}
+	result, problem, err := h.dispatchNodeAudioTest(ctx, issuer, nodeID, op, h.nodeAudioTestRevision(ctx, nodeID), nil)
 	h.writeNodeAudioTestResult(w, now, result, problem, err)
 }
 
@@ -547,27 +620,32 @@ func nodeAudioTestStopSettled(result v1.AudioSessionCommandResult) bool {
 func (h *handlers) nodeAudioTestMayBeRunning(ctx context.Context, now time.Time, nodeID string) bool {
 	obs := h.deps.Audio.NodeAudioObservations(nodeID)
 	state := ""
+	var stateAt time.Time
 	for _, o := range obs {
 		if o.Signal == audioSessionStateSignalID && o.Resource.Kind == observation.ResourceAudioSession && o.Resource.ID == nodeAudioTestSessionID {
 			state, _ = o.Value.(string)
+			stateAt = o.CollectedAt
 			if o.StateAt(now) != observation.StateCurrent {
 				state = string(pkgaudio.StateUnknown)
 			}
 		}
 	}
-	over := state == "" || state == string(pkgaudio.StateStopped) || state == string(pkgaudio.StateCompleted) || state == string(pkgaudio.StateFailed)
+	over := (state == "" && !nodeAudioTestReportFull(obs)) || state == string(pkgaudio.StateStopped) || state == string(pkgaudio.StateCompleted) || state == string(pkgaudio.StateFailed)
 	rec, err := h.deps.AudioSessions.GetAudioSession(ctx, nodeID, nodeAudioTestSessionID)
 	if errors.Is(err, store.ErrAudioSessionNotFound) {
 		return !over
+	}
+	if err == nil && rec.DesiredJSON == nodeAudioTestStoppedDesired {
+		return !over && stateAt.After(rec.UpdatedAt.Add(nodeAudioTestReportMargin))
 	}
 	collectedAt, current := nodeAudioTestReportCollectedAt(obs, now)
 	return err != nil || !over || !current || !collectedAt.After(rec.UpdatedAt.Add(nodeAudioTestReportMargin))
 }
 
 // stopNodeAudioTests stops every node's test when a night opens or the mode
-// becomes show. It works in the background, so it never delays or fails either.
-func (h *handlers) stopNodeAudioTests(parent context.Context) {
-	ctx := context.WithoutCancel(parent)
+// becomes show. It works in the background, so it never delays or fails either;
+// ctx must outlive the request that called it.
+func (h *handlers) stopNodeAudioTests(ctx context.Context) {
 	h.nodeAudioTestStops.Add(1)
 	go func() {
 		defer h.nodeAudioTestStops.Done()
@@ -582,6 +660,7 @@ func (h *handlers) stopNodeAudioTests(parent context.Context) {
 			if !h.nodeAudioTestMayBeRunning(ctx, now, view.NodeID) {
 				continue
 			}
+			h.nodeAudioTestUnstopped.Delete(view.NodeID)
 			wg.Add(1)
 			go func(nodeID string) {
 				defer wg.Done()
@@ -592,8 +671,27 @@ func (h *handlers) stopNodeAudioTests(parent context.Context) {
 	}()
 }
 
+// stopNodeAudioTestOnHello stops a reconnected node's test in the background
+// when tests are closed. A report queued while the node was away may be old,
+// so only a confirmed stop, never a report, excuses a node with a stored test.
+func (h *handlers) stopNodeAudioTestOnHello(ctx context.Context, nodeID string) {
+	h.nodeAudioTestStops.Add(1)
+	go func() {
+		defer h.nodeAudioTestStops.Done()
+		if h.nodeAudioTestClosedReason(ctx) == "" {
+			return
+		}
+		rec, err := h.deps.AudioSessions.GetAudioSession(ctx, nodeID, nodeAudioTestSessionID)
+		unsettled := err == nil && rec.DesiredJSON != nodeAudioTestStoppedDesired
+		if unsettled || h.nodeAudioTestMayBeRunning(ctx, h.now(), nodeID) {
+			h.stopNodeAudioTestUntilSettled(ctx, nodeID)
+		}
+	}()
+}
+
 // stopNodeAudioTestUntilSettled retries an unanswered stop a few times, and
-// gives up early if tests have opened again.
+// gives up early if tests have opened again. Giving up records a warning
+// event; the node's next hello tries again.
 func (h *handlers) stopNodeAudioTestUntilSettled(ctx context.Context, nodeID string) {
 	issuer := AudioDispatchInput{IssuerID: "system:node-audio-test", IssuerName: "audio test", IssuerForm: identity.FormCLI}
 	for attempt := 1; ; attempt++ {
@@ -603,10 +701,19 @@ func (h *handlers) stopNodeAudioTestUntilSettled(ctx context.Context, nodeID str
 		}
 		if attempt == nodeAudioTestStopAttempts {
 			h.logWarn("audio test: the node did not confirm that its test stopped", "nodeId", nodeID, "outcome", result.Outcome, "reason", result.Reason, "error", err)
+			if _, recorded := h.nodeAudioTestUnstopped.LoadOrStore(nodeID, true); !recorded {
+				h.recordNodeAudioTestEvent(ctx, nodeID, eventCategoryNodeAudioTestStopUnconfirmed, "warning", fmt.Sprintf(
+					"Node %s did not confirm that its audio test stopped, so the test may still be playing. Check the node; the stop is sent again when it reconnects.", nodeID))
+			}
 			return
 		}
-		time.Sleep(nodeAudioTestStopRetryDelay)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(nodeAudioTestStopRetryDelay):
+		}
 		if h.nodeAudioTestClosedReason(ctx) == "" {
+			h.nodeAudioTestUnstopped.Delete(nodeID)
 			return
 		}
 	}

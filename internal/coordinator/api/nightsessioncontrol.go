@@ -844,7 +844,7 @@ func (h *handlers) nightPrepareSiteCommand(ctx context.Context, now time.Time, i
 	// comment), and must never affect whether prepare-site itself
 	// succeeded.
 	if err == nil && problem == nil && out.outcome == nightOutcomeApplied {
-		h.stopNodeAudioTests(ctx)
+		h.stopNodeAudioTests(context.WithoutCancel(ctx))
 		h.nightResetAnnouncementSessionsAtPrepareSite(ctx, now, out.result, newEpochPayload)
 		h.nightRunPrepareSiteActions(ctx, out.result, newEpochPayload)
 	}

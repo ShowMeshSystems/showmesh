@@ -332,6 +332,9 @@ func Run() int {
 	// clockconfigpush) follows the identical precedent, best-effort
 	// alongside it.
 	var bm *broker.BrokerManager
+	// helloAPI is set once the API exists; its startup pass covers hellos
+	// that arrive before then.
+	var helloAPI atomic.Pointer[api.API]
 	onHello := func(nodeID string) {
 		if bm == nil {
 			return
@@ -343,6 +346,9 @@ func Run() int {
 		// internal/coordinator/fppconnectpush.
 		go fppconnectpush.BestEffort(ctx, st, bm, time.Now, nodeID, logger, fppConnectStatus)
 		go nightstatepush.BestEffort(ctx, st, bm, time.Now, nodeID, logger)
+		if a := helloAPI.Load(); a != nil {
+			a.NodeHello(ctx, nodeID)
+		}
 	}
 
 	// assetSync is constructed further down (it needs bm itself as its
@@ -1457,6 +1463,8 @@ func Run() int {
 		weatherDelayEnforcer.Run(ctx)
 	})
 	weatherDelayAdopter.Store(api.NewWeatherDelayAdopter(apiDeps, apiOpts))
+	helloAPI.Store(apiInst)
+	apiInst.StopNodeAudioTestsIfClosed(ctx)
 	// weatherDelayTriggerLoop always runs: an unconfigured triggers.nws
 	// (the default) leaves it applying only pending-decision deadlines,
 	// of which there is never one until an inbound trigger raises one.

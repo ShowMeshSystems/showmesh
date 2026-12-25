@@ -1902,6 +1902,20 @@ func (a *API) AutoDeployCueCatalog(ctx context.Context, now time.Time, nodeID st
 	a.h.AutoDeployCueCatalog(ctx, now, nodeID)
 }
 
+// StopNodeAudioTestsIfClosed stops audio tests left running by an earlier
+// process, when a night is open or show mode is on. It returns at once.
+func (a *API) StopNodeAudioTestsIfClosed(ctx context.Context) {
+	if a.h.nodeAudioTestClosedReason(ctx) != "" {
+		a.h.stopNodeAudioTests(ctx)
+	}
+}
+
+// NodeHello stops nodeID's audio test when the node reconnects while a night
+// is open or show mode is on. It returns at once.
+func (a *API) NodeHello(ctx context.Context, nodeID string) {
+	a.h.stopNodeAudioTestOnHello(ctx, nodeID)
+}
+
 // New builds an [API] from deps and opts. It does not start anything: no
 // goroutine runs until the caller starts [API.Hub].Run, and no HTTP
 // request is served until the caller mounts [API.Handler] on a listening

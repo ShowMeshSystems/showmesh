@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -98,6 +99,7 @@ func newNodeAudioTestFixture(t *testing.T, change func(*Dependencies)) *nodeAudi
 
 	deps := setup.deps()
 	deps.Nodes, deps.Audio, deps.AssetManifests, deps.WeatherDelay = f.nodes, f.audio, setup.st, setup.st
+	deps.WeatherDelayEvents = setup.st
 	if change != nil {
 		change(&deps)
 	}
@@ -254,6 +256,15 @@ func TestNodeAudioTestRefusesFileNodeDoesNotHold(t *testing.T) {
 	}
 }
 
+// fullReport is a report listing as many sessions as one can hold.
+func fullReport(state string) []observation.Observation {
+	obs := []observation.Observation{engineObservation(testNow)}
+	for i := range nightBedSessionReportLimit {
+		obs = append(obs, sessionStateObservation(fmt.Sprintf("bed-%d", i), state, testNow, testNow))
+	}
+	return obs
+}
+
 func TestNodeAudioTestClosedStates(t *testing.T) {
 	otherSession := func(value string, age time.Duration) func(*testing.T, *nodeAudioTestFixture) {
 		return func(_ *testing.T, f *nodeAudioTestFixture) {
@@ -279,8 +290,11 @@ func TestNodeAudioTestClosedStates(t *testing.T) {
 		}, want: "Node node-a is not online."},
 		{name: "other audio playing", setup: otherSession("playing", 0), want: "Other audio is active on node node-a in session night-bed."},
 		{name: "other audio paused", setup: otherSession("paused", 0), want: "Other audio is active"},
-		{name: "other audio state unknown", setup: otherSession("unknown", 0), want: "no recent audio report"},
-		{name: "other audio state old", setup: otherSession("stopped", time.Hour), want: "no recent audio report"},
+		{name: "other audio state unknown", setup: otherSession("unknown", 0), want: "cannot say whether audio session night-bed is playing. Stop that session or silence the node"},
+		{name: "other audio state old", setup: otherSession("stopped", time.Hour), want: "cannot say whether audio session night-bed"},
+		{name: "full report", setup: func(_ *testing.T, f *nodeAudioTestFixture) {
+			f.audio.setObservations("node-a", fullReport("stopped"))
+		}, want: "more audio sessions than it can report"},
 		{name: "no report", setup: func(_ *testing.T, f *nodeAudioTestFixture) { f.audio.setObservations("node-a", nil) }, want: "no recent audio report"},
 		{name: "old report", setup: func(_ *testing.T, f *nodeAudioTestFixture) {
 			f.audio.setObservations("node-a", []observation.Observation{engineObservation(testNow.Add(-time.Hour))})
@@ -427,7 +441,7 @@ func TestNodeAudioTestStopRetriesUntilTheNodeAnswers(t *testing.T) {
 
 func TestNodeAudioTestSkipsNodesWhoseTestIsOver(t *testing.T) {
 	f := newNodeAudioTestFixture(t, nil)
-	rec := store.AudioSessionRecord{ID: nodeAudioTestSessionID, NodeID: "node-a", DesiredJSON: "{}", Revision: 1}
+	rec := store.AudioSessionRecord{ID: nodeAudioTestSessionID, NodeID: "node-a", DesiredJSON: `{"revision":1}`, Revision: 1}
 	if err := f.st.PutAudioSession(context.Background(), rec); err != nil {
 		t.Fatalf("put session: %v", err)
 	}
@@ -518,4 +532,127 @@ func TestOpenAPINodeAudioTestMatchesRealResponses(t *testing.T) {
 	assertMatchesSchema(t, c, "NodeAudioTestResponse", []byte(body))
 	_, body = f.do(t, http.MethodPost, "/play", playSong)
 	assertMatchesSchema(t, c, "Problem", []byte(body))
+}
+
+func (f *nodeAudioTestFixture) hello(t *testing.T) {
+	t.Helper()
+	f.api.NodeHello(context.Background(), "node-a")
+	f.api.h.nodeAudioTestStops.Wait()
+}
+
+func (f *nodeAudioTestFixture) testEvents(t *testing.T) (out []string) {
+	t.Helper()
+	events, _, err := f.st.ListEvents(context.Background(), 0, 100)
+	if err != nil {
+		t.Fatalf("list events: %v", err)
+	}
+	for _, e := range events {
+		if e.Source == "audio-test" {
+			if e.Resource.Kind != observation.ResourceNode || e.Resource.ID != "node-a" {
+				t.Errorf("event resource = %+v, want node-a", e.Resource)
+			}
+			out = append(out, e.Severity+" "+e.Category)
+		}
+	}
+	return out
+}
+
+// Not parallel: it shortens the shared retry delay.
+func TestNodeAudioTestIsStoppedWhenAnUnreachableNodeReturns(t *testing.T) {
+	old := nodeAudioTestStopRetryDelay
+	nodeAudioTestStopRetryDelay = time.Millisecond
+	t.Cleanup(func() { nodeAudioTestStopRetryDelay = old })
+	f := newNodeAudioTestFixture(t, nil)
+	const failed, stopped = "warning audio_test.stop.unconfirmed", "informational audio_test.stopped"
+
+	f.command(t, "play", playSong)
+	f.hello(t)
+	if got := f.actions(); got != "clear,apply,start" {
+		t.Fatalf("commands = %s, want a hello in program mode to leave the test alone", got)
+	}
+	f.pub.awaitErr = broker.ErrResponseDeadlineExceeded
+	f.saveShowMode(t, config.ShowModeShow)
+	if got := f.testEvents(t); len(got) != 1 || got[0] != failed {
+		t.Fatalf("events = %v, want one warning", got)
+	}
+	f.hello(t)
+	if got := f.testEvents(t); len(got) != 1 {
+		t.Fatalf("events = %v, want the same failure recorded once", got)
+	}
+
+	// A report that arrives with the hello, even one without the test, must
+	// not excuse a node that never confirmed the stop.
+	sent := f.pub.count()
+	f.pub.awaitErr = nil
+	f.hello(t)
+	if got := f.pub.count(); got != sent+1 {
+		t.Fatalf("the hello sent %d commands, want 1 stop", got-sent)
+	}
+	if got := f.testEvents(t); len(got) != 2 || got[1] != stopped {
+		t.Errorf("events = %v, want the stop recorded", got)
+	}
+	f.hello(t)
+	f.api.StopNodeAudioTestsIfClosed(context.Background())
+	f.api.h.nodeAudioTestStops.Wait()
+	if got := f.pub.count(); got != sent+1 {
+		t.Errorf("a confirmed stop was sent again %d times", got-sent-1)
+	}
+
+	f.saveShowMode(t, config.ShowModeProgram)
+	f.command(t, "play", playSong)
+	f.pub.dispatched = nil
+	f.openNight(t)
+	f.api.StopNodeAudioTestsIfClosed(context.Background())
+	f.api.h.nodeAudioTestStops.Wait()
+	if got := f.actions(); got != "stop" {
+		t.Errorf("commands at coordinator startup = %q, want a stop for the new test", got)
+	}
+}
+
+func TestNodeAudioTestStopsOnHelloDuringANight(t *testing.T) {
+	f := newNodeAudioTestFixture(t, nil)
+	f.command(t, "play", playSong)
+	f.openNight(t)
+	f.hello(t)
+	if got := f.actions(); got != "clear,apply,start,stop" {
+		t.Errorf("commands = %s, want a stop", got)
+	}
+}
+
+func TestNodeAudioTestFullReportDoesNotProveTheTestIsOver(t *testing.T) {
+	f := newNodeAudioTestFixture(t, nil)
+	f.audio.setObservations("node-a", fullReport("stopped"))
+	if !f.api.h.nodeAudioTestMayBeRunning(context.Background(), testNow, "node-a") {
+		t.Error("a full report without the test was taken as proof that there is none")
+	}
+}
+
+func TestGeneralAudioCommandsCannotStartTheTestSession(t *testing.T) {
+	f := newNodeAudioTestFixture(t, nil)
+	post := func(path, body string) (int, string) {
+		resp, raw := doRawRequest(t, f.api.Handler, newAudioRequest(t, http.MethodPost, "/api/v1/"+path, body, f.token))
+		return resp.StatusCode, string(raw)
+	}
+	for _, op := range []string{"apply", "prepare", "start", "resume", "seek", "advance"} {
+		status, body := post("nodes/node-a/audio/sessions/node-test/"+op, `{"revision":1}`)
+		if status != http.StatusBadRequest || !strings.Contains(body, nodeAudioTestReservedReason) {
+			t.Errorf("%s: status = %d, body = %s, want 400 for the reserved name", op, status, body)
+		}
+	}
+	if status, body := post("audio/sessions/node-test/aligned-start", `{"nodeIds":["node-a"]}`); status != http.StatusBadRequest || !strings.Contains(body, nodeAudioTestReservedReason) {
+		t.Errorf("aligned start: status = %d, body = %s, want 400 for the reserved name", status, body)
+	}
+	d := NewAudioActionDispatcher(f.deps(), Options{Clock: fixedClock(testNow), Logger: testLogger()})
+	_, problem, err := d.Dispatch(context.Background(), AudioDispatchInput{
+		Action: "audio.session.apply", NodeID: "node-a", SessionID: nodeAudioTestSessionID, IdempotencyKey: "k", Revision: 1,
+	})
+	if err != nil || problem == nil || problem.Detail != nodeAudioTestReservedReason {
+		t.Errorf("macro dispatch: problem = %+v, err = %v, want the reserved name refused", problem, err)
+	}
+	if f.pub.count() != 0 {
+		t.Fatalf("sent %s, want nothing", f.actions())
+	}
+	if status, body := post("nodes/node-a/audio/sessions/node-test/stop", `{"revision":1}`); status != http.StatusOK {
+		t.Errorf("stop: status = %d, body = %s, want it accepted", status, body)
+	}
 }

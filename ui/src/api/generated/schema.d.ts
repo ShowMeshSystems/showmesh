@@ -480,7 +480,7 @@ export interface paths {
         put?: never;
         /**
          * Dispatch audio.session.apply to a node's playback session
-         * @description Behind `audio:command`. Merges the request body onto the session's desired state, creating the session if it does not already exist - `revision` and `idempotencyKey` go through the node's own revision/idempotency ledger for this session, so a stale or replayed revision is refused rather than applied out of order. A `200` response is never itself success: `command.outcome` is the only place that is decided, and `"unconfirmable"` remains a real, expected outcome whenever the node's own evidence does not corroborate the dispatched command - it carries a reason, and is not a transport failure. See AudioSessionCommandResult.outcome.
+         * @description Behind `audio:command`. Merges the request body onto the session's desired state, creating the session if it does not already exist (`node-test` is reserved for audio tests: apply, prepare, start, resume, seek and advance refuse it with a `400`) - `revision` and `idempotencyKey` go through the node's own revision/idempotency ledger for this session, so a stale or replayed revision is refused rather than applied out of order. A `200` response is never itself success: `command.outcome` is the only place that is decided, and `"unconfirmable"` remains a real, expected outcome whenever the node's own evidence does not corroborate the dispatched command - it carries a reason, and is not a transport failure. See AudioSessionCommandResult.outcome.
          */
         post: operations["dispatchAudioSessionApply"];
         delete?: never;
@@ -860,7 +860,7 @@ export interface paths {
         put?: never;
         /**
          * Stop the node's audio test
-         * @description Behind `audio:command`. Takes no body. Never refused for the show mode or an open night. The coordinator also stops a running test itself when a night opens or show mode turns on. Read `command.outcome` for what the node answered.
+         * @description Behind `audio:command`. Takes no body. Never refused for the show mode or an open night. The coordinator also stops a running test itself when a night opens or show mode turns on. If a node does not confirm that stop, a warning event with category `audio_test.stop.unconfirmed` is recorded, and the stop is sent again when the node reconnects. Read `command.outcome` for what the node answered.
          */
         post: operations["stopNodeAudioTest"];
         delete?: never;
@@ -7625,7 +7625,7 @@ export interface components {
             audioNodeId?: string | string[];
             /** @description ADR-049 decision 10: nodes to remove from the show's own audioNodes list when audioNodeId is absent or empty. Valid only together with an absent or empty audioNodeId - declaring both is refused. Each id must name a node in the show's audioNodes list, and excluding every one of them is refused. */
             excludeNodes?: string[];
-            /** @description audio-only: the target pkg/audio session id. */
+            /** @description audio-only: the target pkg/audio session id. `node-test` is reserved for audio tests and refused. */
             audioSessionId?: string;
             /** @description audio-only: one of the reserved audio.session.*\/audio.gain.*\/ audio.output.* operation names (docs/build/IDENTIFIER-REGISTER.md's "Agent operation names" table) - never a new operation name. `params` is otherwise opaque here and validated by the node, with one exception: `audio.gain.set` requires `params.gainDb` and `audio.gain.fade` requires `params.targetGainDb`, both in DECIBELS on the same scale as the gain endpoints (0 dB unity, -60 dB silence, +12 dB the most accepted). The pre-decibel `params.gain`/`params.targetGain` are refused here at authoring time, naming the replacement, rather than discovered when the Cue fires mid-show. */
             audioAction?: string;
@@ -11493,7 +11493,7 @@ export interface operations {
                 };
             };
             405: components["responses"]["MethodNotAllowed"];
-            /** @description A test may not start now, and `detail` says why: show mode is on or could not be read, a night session is open or could not be read, a weather delay is active, the node is not online, or the node reports other active audio or has no current audio report. Also returned when show mode or a night began while the test was starting; the test is then stopped. */
+            /** @description A test may not start now, and `detail` says why: show mode is on or could not be read, a night session is open or could not be read, a weather delay is active, the node is not online, or the node reports other active audio, has no current audio report, or lists as many audio sessions as one report can hold. Also returned when show mode or a night began while the test was starting; the test is then stopped. */
             409: {
                 headers: {
                     "ShowMesh-API-Version": components["headers"]["ShowMesh-API-Version"];
@@ -11579,7 +11579,7 @@ export interface operations {
                 };
             };
             405: components["responses"]["MethodNotAllowed"];
-            /** @description A test may not start now, and `detail` says why: show mode is on or could not be read, a night session is open or could not be read, a weather delay is active, the node is not online, or the node reports other active audio or has no current audio report. Also returned when show mode or a night began while the test was starting; the test is then stopped. */
+            /** @description A test may not start now, and `detail` says why: show mode is on or could not be read, a night session is open or could not be read, a weather delay is active, the node is not online, or the node reports other active audio, has no current audio report, or lists as many audio sessions as one report can hold. Also returned when show mode or a night began while the test was starting; the test is then stopped. */
             409: {
                 headers: {
                     "ShowMesh-API-Version": components["headers"]["ShowMesh-API-Version"];

@@ -1300,7 +1300,7 @@ paths:
       operationId: dispatchAudioSessionApply
       summary: Dispatch audio.session.apply to a node's playback session
       description: >-
-        Behind `audio:command`. Merges the request body onto the session's desired state, creating the session if it does not already exist - `revision` and `idempotencyKey` go through the node's own revision/idempotency ledger for this session, so a stale or replayed revision is refused rather than applied out of order. A `200` response is never itself
+        Behind `audio:command`. Merges the request body onto the session's desired state, creating the session if it does not already exist (`node-test` is reserved for audio tests: apply, prepare, start, resume, seek and advance refuse it with a `400`) - `revision` and `idempotencyKey` go through the node's own revision/idempotency ledger for this session, so a stale or replayed revision is refused rather than applied out of order. A `200` response is never itself
         success: `command.outcome` is the only place that is decided, and
         `"unconfirmable"` remains a real, expected outcome whenever
         the node's own evidence does not corroborate the dispatched
@@ -2423,7 +2423,8 @@ paths:
             A test may not start now, and `detail` says why: show mode is on or
             could not be read, a night session is open or could not be read, a
             weather delay is active, the node is not online, or the node reports
-            other active audio or has no current audio report. Also returned when
+            other active audio, has no current audio report, or lists as many
+            audio sessions as one report can hold. Also returned when
             show mode or a night began while the test was starting; the test is
             then stopped.
           headers:
@@ -2524,7 +2525,8 @@ paths:
             A test may not start now, and `detail` says why: show mode is on or
             could not be read, a night session is open or could not be read, a
             weather delay is active, the node is not online, or the node reports
-            other active audio or has no current audio report. Also returned when
+            other active audio, has no current audio report, or lists as many
+            audio sessions as one report can hold. Also returned when
             show mode or a night began while the test was starting; the test is
             then stopped.
           headers:
@@ -2543,6 +2545,9 @@ paths:
       description: >-
         Behind `audio:command`. Takes no body. Never refused for the show mode or an open night. The coordinator also
         stops a running test itself when a night opens or show mode turns on.
+        If a node does not confirm that stop, a warning event with category
+        `audio_test.stop.unconfirmed` is recorded, and the stop is sent again
+        when the node reconnects.
         Read `command.outcome` for what the node answered.
       parameters:
         - name: nodeId
@@ -20968,7 +20973,7 @@ components:
             minLength: 1
         audioSessionId:
           type: string
-          description: "audio-only: the target pkg/audio session id."
+          description: "audio-only: the target pkg/audio session id. `node-test` is reserved for audio tests and refused."
           minLength: 1
         audioAction:
           type: string
