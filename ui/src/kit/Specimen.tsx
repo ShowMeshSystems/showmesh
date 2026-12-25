@@ -771,6 +771,21 @@ export function Specimen() {
             ]}
           />
           <p className="sm-small sm-muted" style={{ marginTop: '20px' }}>
+            Dense, with a withheld reason shown as text:
+          </p>
+          <LifecycleCommands
+            dense
+            groups={[
+              {
+                id: 'specimen-lc-dense',
+                commands: [
+                  { command: 'run-readiness', label: 'Run readiness', detail: 'Runs all checks.', withheldReason: 'Run Prepare site first.', onRun: () => {} },
+                  { command: 'end-session', label: 'End session', detail: 'Abandons the session.', onRun: () => {} },
+                ],
+              },
+            ]}
+          />
+          <p className="sm-small sm-muted" style={{ marginTop: '20px' }}>
             Titled groups (Live Control):
           </p>
           <LifecycleCommands

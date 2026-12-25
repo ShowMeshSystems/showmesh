@@ -346,7 +346,8 @@ describe('Live Control', () => {
     render(tree({ nightSession: listed('start-preshow', 'resume-show') }))
     expect(lifecycle('Start preshow')).toBeDisabled()
     expect(resumeButton()).toBeDisabled()
-    expect(screen.getAllByText(reason)).toHaveLength(2)
+    expect(screen.getByText(reason)).toBeInTheDocument()
+    expect(screen.getByText(`Resume: ${reason}`)).toBeInTheDocument()
     expect(lifecycle('Run readiness')).toBeEnabled()
   })
 

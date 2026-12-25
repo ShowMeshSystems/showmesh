@@ -37,11 +37,15 @@ export function useCurrentNightSession(model: Model): NightSessionState | null {
   }
   const live = model.connection.kind === 'live'
   const unstreamed = streamed === null
-  // The stream sends nothing before the first session exists, so the read is repeated until it does.
+  // The stream sends nothing before the first session exists, or after a reconnect until the session
+  // changes, so the read repeats. One read at a time, so an older reply never replaces a newer one.
   useEffect(() => {
     if (!unstreamed) return
     let cancelled = false
+    let reading = false
     const read = () => {
+      if (reading) return
+      reading = true
       getCurrentNightSession()
         .then((response) => {
           if (!cancelled) setSeeded(response.session)
@@ -49,6 +53,9 @@ export function useCurrentNightSession(model: Model): NightSessionState | null {
         .catch(() => {
           // A failed read keeps the hold but drops reasons that may no longer be true.
           if (!cancelled) setSeeded((previous) => (previous === null ? null : { ...previous, withheldCommands: [] }))
+        })
+        .finally(() => {
+          reading = false
         })
     }
     read()

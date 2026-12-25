@@ -655,7 +655,7 @@ export function LiveControl() {
               {weatherDelay.busy === 'cancelNight' ? 'Cancelling night…' : 'Cancel night'}
             </Button>
           </ButtonRow>
-          {resumeShow.withheldReason !== undefined && <p className="sm-small sm-muted">{resumeShow.withheldReason}</p>}
+          {resumeShow.withheldReason !== undefined && <p className="sm-small sm-muted">Resume: {resumeShow.withheldReason}</p>}
           {resumeShow.error !== null && <Notice tone="bad" headline={`Resume was refused: ${resumeShow.error}`} />}
           <ConfirmDialog
             open={resumeShow.confirmOpen}

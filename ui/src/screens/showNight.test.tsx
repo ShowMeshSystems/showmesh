@@ -2789,6 +2789,21 @@ describe('ShowNight stop hold', () => {
     expect(screen.queryByText(reason)).not.toBeInTheDocument()
   })
 
+  it('disables nothing for a command name it does not know', () => {
+    render(tree({ nightSession: listed('a-command-from-later') }))
+    for (const name of ['Prepare site', 'Run readiness', 'Start preshow', 'Start night', 'Request final show', 'Resume']) {
+      expect(button(name)).toBeEnabled()
+    }
+    expect(screen.queryByText(reason)).not.toBeInTheDocument()
+  })
+
+  it('disables the Run readiness link with the button', () => {
+    render(tree({ nightSession: listed('run-readiness') }))
+    expect(button('Run readiness')).toBeDisabled()
+    expect(button('Run readiness again')).toBeDisabled()
+    expect(button('Run readiness again')).toHaveAttribute('title', reason)
+  })
+
   it('never disables the commands that end a night', () => {
     render(tree({ nightSession: listed('fade-out-night', 'power-down-presentation', 'end-session') }))
     for (const name of ['Fade out night', 'Power down presentation', 'End session']) expect(button(name)).toBeEnabled()

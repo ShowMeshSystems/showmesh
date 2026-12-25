@@ -309,6 +309,8 @@ export function ShowNight() {
       ? Math.min(100, Math.max(0, (elapsedSeconds / totalSeconds) * 100))
       : null
 
+  const readinessWithheld = gate.allowed ? withheldReasons(model, current).get('run-readiness') : undefined
+
   const statusSection = (
       <Section id="sn-evidence" title="Status">
         {evidenceReadouts(session, nowIso).map((readout) => (
@@ -324,8 +326,8 @@ export function ShowNight() {
                       <button
                         type="button"
                         className="sm-linkbutton"
-                        disabled={!gate.allowed}
-                        title={gate.allowed ? undefined : gate.reason}
+                        disabled={!gate.allowed || readinessWithheld !== undefined}
+                        title={gate.allowed ? readinessWithheld : gate.reason}
                         onClick={() => send('run-readiness')}
                       >
                         Run readiness again
