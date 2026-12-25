@@ -490,8 +490,7 @@ func (e *Engine) SetGain(ctx context.Context, handle agentaudio.EngineHandle, ga
 	if err := gain.Validate(); err != nil {
 		return agentaudio.EngineObservation{}, err
 	}
-	b.cancelFade()
-	b.volume.SetObjectProperty("volume", float64(gain))
+	b.holdGain(gain)
 	return b.observe(e.cfg.now()), nil
 }
 
