@@ -3,6 +3,8 @@ import { Link, useNavigate, useParams } from 'react-router-dom'
 import {
   applyRenderSurface,
   clearRenderSurface,
+  getAudioNode,
+  getNodeLtcTest,
   declareNode,
   deleteNodeDeclaration,
   previewNodeDelete,
@@ -50,7 +52,9 @@ import { AudioTestStopWarning } from './AudioTestStopWarning'
 import { NodeAudioTest } from './NodeAudioTest'
 import { nodesSilentDuringTest, unconfirmedStop } from './nodeAudioTestModel'
 import { NodeDeletePanel } from './NodeDeletePanel'
-import { audioTestRereadKey, useNodeAudioTest } from './useNodeAudioTest'
+import { NodeLtcTest } from './NodeLtcTest'
+import { ltcRereadKey, unconfirmedLtcStop } from './nodeLtcTestModel'
+import { audioTestRereadKey, useNodeAudioTest, useNodeTestRead } from './useNodeAudioTest'
 import { nodeSignalGroups, signalRows, signalSummary } from './monitorModel'
 import { nodePlaybackStatus, type FreshReading, type SessionPlaybackRow } from './nodePlaybackModel'
 import { nodeSyncStatus, type SignalFact } from './nodeSyncModel'
@@ -59,6 +63,25 @@ import { KnownValueField, type KnownValues } from './knownValueField'
 import { useCueCatalogDeploy } from './cueCatalogDeploy'
 import { activeShowId, formatBytes, hashLabel, surfaceRenderStatus } from './showsModel'
 import type { Model, Node } from '../api'
+
+/** Whether this node is set to send timecode. Only a sign-in that can read node settings can tell from them. */
+function useSetToSendTimecode(nodeId: string, enabled: boolean): boolean {
+  const [held, setHeld] = useState<string | null>(null)
+  useEffect(() => {
+    if (!enabled) return
+    let cancelled = false
+    getAudioNode(nodeId).then(
+      (r) => {
+        if (!cancelled && r.payload.role === 'program+ltc') setHeld(nodeId)
+      },
+      () => {},
+    )
+    return () => {
+      cancelled = true
+    }
+  }, [nodeId, enabled])
+  return held === nodeId
+}
 
 /** Stable heading id for the drawer's `aria-labelledby`, present in both the found and not-found branches. */
 export const NODE_DRAWER_TITLE_ID = 'nd-drawer-title'
@@ -829,6 +852,14 @@ export function NodeDetail() {
     node === undefined ? '' : audioTestRereadKey(node, model),
   )
 
+  const setToSendTimecode = useSetToSendTimecode(nodeId, gate.allowed && (node?.capabilities.some((c) => c.id.startsWith('audio.')) ?? false))
+  const sendsTimecode =
+    node !== undefined &&
+    (setToSendTimecode ||
+      node.capabilities.some((c) => c.id === 'audio.ltc.test') ||
+      node.audio.some((e) => e.signal === 'node.audio.ltc.test.running' && e.value === true))
+  const ltcTest = useNodeTestRead(getNodeLtcTest, nodeId, audioGate.allowed && sendsTimecode, node === undefined ? '' : ltcRereadKey(node, model))
+
   if (node === undefined) {
     return (
       <>
@@ -870,6 +901,8 @@ export function NodeDetail() {
   const missingRoutes = missingRouteNames(node)
   const testStop = unconfirmedStop(audioTest.state.kind === 'loaded' ? audioTest.state.test : null)
   const testMayBePlaying = testStop !== null || nodesSilentDuringTest(model, nowIso).some((n) => n.nodeId === node.nodeId)
+
+  const ltcStop = unconfirmedLtcStop(model, node.nodeId)
 
   const saveLabel = () => {
     setSavingLabel(true)
@@ -958,6 +991,18 @@ export function NodeDetail() {
 
       {testMayBePlaying && (
         <AudioTestStopWarning key={`stop-${node.nodeId}`} node={node} stop={testStop} gate={audioGate} link={false} onSettled={audioTest.reload} />
+      )}
+
+      {ltcStop !== null && (
+        <AudioTestStopWarning
+          key={`ltc-stop-${node.nodeId}`}
+          test="timecode"
+          node={node}
+          stop={ltcStop}
+          gate={audioGate}
+          link={false}
+          onSettled={ltcTest.reload}
+        />
       )}
 
       <Section id="nd-ident" title="Identity">
@@ -1052,6 +1097,10 @@ export function NodeDetail() {
       {hasAudioCapability && <PlaybackSection node={node} nowMs={nowMs} />}
 
       {hasAudioCapability && <NodeAudioTest key={`test-${node.nodeId}`} node={node} nowMs={nowMs} gate={audioGate} read={audioTest.state} reload={audioTest.reload} />}
+
+      {sendsTimecode && (
+        <NodeLtcTest key={`ltc-${node.nodeId}`} node={node} nowMs={nowMs} gate={audioGate} settingsAllowed={gate.allowed} read={ltcTest.state} reload={ltcTest.reload} />
+      )}
 
       {hasAudioCapability && <SyncStatusSection node={node} />}
 
