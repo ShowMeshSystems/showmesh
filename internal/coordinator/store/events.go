@@ -157,36 +157,9 @@ func (e EventRecord) validate() error {
 // (instead of q) would silently defeat the whole point of a caller
 // passing a [Tx] in.
 func appendEvent(ctx context.Context, q querier, s *Store, ev EventRecord, hooks commitHook) (int64, error) {
-	if err := ev.validate(); err != nil {
-		return 0, fmt.Errorf("store: append event: %w", err)
-	}
-
-	details := ev.Details
-	if len(details) == 0 {
-		details = json.RawMessage("{}")
-	}
-	var correlationID any
-	if ev.CorrelationID != nil {
-		correlationID = *ev.CorrelationID
-	}
-
-	res, err := q.ExecContext(ctx, `
-		INSERT INTO events (
-			recorded_at, occurred_at, source, resource_kind, resource_id,
-			category, severity, summary, details, correlation_id
-		)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`,
-		timeToDB(s.now()), timePtrToDB(ev.OccurredAt), ev.Source,
-		string(ev.Resource.Kind), ev.Resource.ID,
-		ev.Category, ev.Severity, ev.Summary, string(details), correlationID,
-	)
+	seq, err := insertEvent(ctx, q, s, ev)
 	if err != nil {
-		return 0, fmt.Errorf("store: append event: %w", err)
-	}
-	seq, err := res.LastInsertId()
-	if err != nil {
-		return 0, fmt.Errorf("store: append event: read assigned seq: %w", err)
+		return 0, err
 	}
 
 	// Two independent triggers, either sufficient on its own: insert
@@ -227,6 +200,43 @@ func appendEvent(ctx context.Context, q querier, s *Store, ev EventRecord, hooks
 		hooks.after(func() { s.lastPruneAtNanos.Store(prunedAt.UnixNano()) })
 	}
 	hooks.after(func() { s.eventAppendCount.Add(1) })
+
+	return seq, nil
+}
+
+// insertEvent validates ev and writes its row, and does nothing about retention.
+func insertEvent(ctx context.Context, q querier, s *Store, ev EventRecord) (int64, error) {
+	if err := ev.validate(); err != nil {
+		return 0, fmt.Errorf("store: append event: %w", err)
+	}
+
+	details := ev.Details
+	if len(details) == 0 {
+		details = json.RawMessage("{}")
+	}
+	var correlationID any
+	if ev.CorrelationID != nil {
+		correlationID = *ev.CorrelationID
+	}
+
+	res, err := q.ExecContext(ctx, `
+		INSERT INTO events (
+			recorded_at, occurred_at, source, resource_kind, resource_id,
+			category, severity, summary, details, correlation_id
+		)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`,
+		timeToDB(s.now()), timePtrToDB(ev.OccurredAt), ev.Source,
+		string(ev.Resource.Kind), ev.Resource.ID,
+		ev.Category, ev.Severity, ev.Summary, string(details), correlationID,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("store: append event: %w", err)
+	}
+	seq, err := res.LastInsertId()
+	if err != nil {
+		return 0, fmt.Errorf("store: append event: read assigned seq: %w", err)
+	}
 
 	return seq, nil
 }
@@ -303,6 +313,13 @@ func (s *Store) AppendEvent(ctx context.Context, ev EventRecord) (int64, error) 
 // already lets a state change and its audit entry land together.
 func (t *Tx) AppendEvent(ctx context.Context, ev EventRecord) (int64, error) {
 	return appendEvent(ctx, t.tx, t.s, ev, t)
+}
+
+// AppendEventWithoutPruning is [Tx.AppendEvent] for a caller with a short time
+// limit: it never prunes and does not count toward the next prune, so a slow
+// prune cannot cost it the event. [Tx.AppendEvent]'s callers keep retention going.
+func (t *Tx) AppendEventWithoutPruning(ctx context.Context, ev EventRecord) (int64, error) {
+	return insertEvent(ctx, t.tx, t.s, ev)
 }
 
 const eventColumns = `

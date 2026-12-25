@@ -871,13 +871,24 @@ function auditOutcomeInfo(outcome: string): { tone: Tone; label: string } | null
   return { tone: AUDIT_OUTCOME_TONE[outcome] ?? 'unknown', label: humanizeOutcome(outcome) }
 }
 
+const EVENT_SOURCE_LABEL: ReadonlyMap<string, string> = new Map([
+  ['night', 'Night'],
+  ['night-loop', 'Night'],
+  ['weather-delay', 'Weather delay'],
+  ['mqtt-inventory', 'Nodes'],
+  ['asset-sync', 'File sync'],
+  ['audio-test', 'Audio test'],
+  ['macro-executor', 'Macros'],
+  ['fallback-player-state', 'Fallback playback'],
+])
+
 function eventRow(event: Event): TimedRow {
   const at = event.occurredAt ?? event.recordedAt
   return {
     key: `event:${event.seq}`,
     time: formatClock(at) ?? 'unrecorded',
     summary: event.summary,
-    source: event.source,
+    source: EVENT_SOURCE_LABEL.get(event.source) ?? event.source,
     origin: 'event',
     state: event.severity === 'informational' ? null : SEVERITY_LABEL[event.severity],
     tone: SEVERITY_TONE[event.severity],

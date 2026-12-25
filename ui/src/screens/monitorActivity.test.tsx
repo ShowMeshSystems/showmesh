@@ -80,6 +80,22 @@ describe('Monitor · Activity', () => {
     listAudit.mockReset()
   })
 
+  it('names known event sources in plain words and keeps an unknown one as it is', () => {
+    listAudit.mockResolvedValue({ entries: [], oldestRetainedId: null })
+    renderScreen({
+      session: session([]),
+      events: [
+        event({ seq: 1 as never, source: 'mqtt-inventory', summary: 'Node stage is now offline.' }),
+        event({ seq: 2 as never, source: 'night-loop', summary: 'The show started.' }),
+        event({ seq: 3 as never, source: 'constructor', summary: 'Something else' }),
+      ],
+    })
+    const sourceOf = (summary: string) => screen.getByText(summary).closest('tr')?.lastElementChild?.textContent
+    expect(sourceOf('Node stage is now offline.')).toBe('Nodes')
+    expect(sourceOf('The show started.')).toBe('Night')
+    expect(sourceOf('Something else')).toBe('constructor')
+  })
+
   it('names the facet heading', () => {
     listAudit.mockReturnValue(new Promise(() => {}))
     renderScreen({ session: session(['audit:read']) })

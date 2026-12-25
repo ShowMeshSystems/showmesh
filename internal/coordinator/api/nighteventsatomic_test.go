@@ -190,7 +190,12 @@ func (r *nightEventRig) dropTrigger(t *testing.T, name string) {
 
 func (r *nightEventRig) execRaw(t *testing.T, stmt string) {
 	t.Helper()
-	raw, err := sql.Open("sqlite", "file:"+filepath.Join(r.storeDir, "showmesh.db"))
+	execRawSQL(t, r.storeDir, stmt)
+}
+
+func execRawSQL(t *testing.T, storeDir, stmt string) {
+	t.Helper()
+	raw, err := sql.Open("sqlite", "file:"+filepath.Join(storeDir, "showmesh.db"))
 	if err != nil {
 		t.Fatalf("open raw connection: %v", err)
 	}
@@ -347,11 +352,11 @@ func TestNightEvents_EmergencyStopRecordsNoAppliedEvent(t *testing.T) {
 	ctx := context.Background()
 	for name, run := range map[string]func(*handlers) v1.EmergencyStopNightSessionOutcome{
 		"power down": func(h *handlers) v1.EmergencyStopNightSessionOutcome {
-			out, _ := h.nightEmergencyPowerDown(ctx, testNow, identity.AuditEntry{})
+			out, _, _ := h.nightEmergencyPowerDown(ctx, testNow, identity.AuditEntry{})
 			return out
 		},
 		"end session": func(h *handlers) v1.EmergencyStopNightSessionOutcome {
-			out, _ := h.nightEmergencyEndSession(ctx, testNow, identity.AuditEntry{})
+			out, _, _ := h.nightEmergencyEndSession(ctx, testNow, identity.AuditEntry{})
 			return out
 		},
 	} {

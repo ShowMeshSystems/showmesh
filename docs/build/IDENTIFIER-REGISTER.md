@@ -1688,6 +1688,9 @@ categories predate this section and are not yet listed.
 | `night.command.refused` | shipped | ADR-068: a night command was refused; the reason the operator saw |
 | `night.command.applied` | shipped | ADR-068: a night command was applied |
 | `night.readiness.completed` | shipped | ADR-068: Run readiness finished; outcome and failing checks |
+| `night.state.changed` | shipped | the night moved from one state to the next |
+| `night.degraded` | shipped | the night became degraded, with the reason |
+| `night.recovered` | shipped | the night left degraded |
 | `audio.test.stop_unconfirmed` | shipped | Node audio test: a node did not confirm that its test stopped, so it may still be playing |
 | `audio.test.stopped` | shipped | Node audio test: a node confirmed the stop after an earlier one went unconfirmed |
 

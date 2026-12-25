@@ -701,7 +701,8 @@ func (h *handlers) weatherDelayResumeNightSession(ctx context.Context, now time.
 		closeCycle   int64
 		closeCycleID string
 	)
-	err := h.deps.NightSessions.InTx(ctx, func(ctx context.Context, tx *store.Tx) error {
+	err := h.nightSessionInTx(ctx, func(ctx context.Context, tx *store.Tx, withEvents bool) error {
+		closeCycle, closeCycleID = 0, ""
 		cur, ok, err := tx.GetCurrentNightSession(ctx)
 		if err != nil {
 			return err
@@ -714,7 +715,7 @@ func (h *handlers) weatherDelayResumeNightSession(ctx context.Context, now time.
 		held := cur.StopHold != nil
 		if cur.Degraded {
 			result = "untouched: session " + cur.ID + " is degraded"
-			return clearStopHoldOnly(ctx, tx, cur, held, now)
+			return h.clearStopHoldOnly(ctx, tx, cur, held, now, withEvents)
 		}
 		next := cur
 		next.StopHold = nil
@@ -741,11 +742,11 @@ func (h *handlers) weatherDelayResumeNightSession(ctx context.Context, now time.
 			next.BoundaryJSON = ""
 		default:
 			result = "untouched: session " + cur.ID + " is " + cur.State
-			return clearStopHoldOnly(ctx, tx, cur, held, now)
+			return h.clearStopHoldOnly(ctx, tx, cur, held, now, withEvents)
 		}
 		next.StateEnteredAt = now
 		result = "session " + cur.ID + " moved from " + cur.State + " to " + next.State
-		return tx.UpdateNightSession(ctx, next, now)
+		return h.nightUpdateSessionTx(ctx, tx, next, now, withEvents)
 	})
 	if err != nil {
 		h.logWarn("weather delay resume: failed to return the night session to its show transition", "error", err)
@@ -759,12 +760,12 @@ func (h *handlers) weatherDelayResumeNightSession(ctx context.Context, now time.
 	return result
 }
 
-func clearStopHoldOnly(ctx context.Context, tx *store.Tx, cur store.NightSessionRecord, held bool, now time.Time) error {
+func (h *handlers) clearStopHoldOnly(ctx context.Context, tx *store.Tx, cur store.NightSessionRecord, held bool, now time.Time, withEvents bool) error {
 	if !held {
 		return nil
 	}
 	cur.StopHold = nil
-	return tx.UpdateNightSession(ctx, cur, now)
+	return h.nightUpdateSessionTx(ctx, tx, cur, now, withEvents)
 }
 
 // buildWeatherDelayPlan resolves show.weatherdelay's alert config into the

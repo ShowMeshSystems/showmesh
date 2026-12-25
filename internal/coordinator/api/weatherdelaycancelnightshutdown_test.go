@@ -249,6 +249,8 @@ func TestWeatherDelayCancelNightShutdownRunsAtOnceWithNoAlertConfigured(t *testi
 
 	r.cancelNight()
 	r.waitForFadingOut("with no cancel alert configured")
+	weatherDelayCancelShutdownBackground.Wait()
+	assertNightSummaries(t, r.st, eventCategoryNightStateChanged, []string{"The night is fading out."})
 }
 
 // TestWeatherDelayCancelNightShutdownRunsOncePerCancel proves a second
