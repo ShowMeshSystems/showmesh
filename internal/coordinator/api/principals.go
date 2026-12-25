@@ -660,7 +660,7 @@ func (h *handlers) principalHasReachableCredential(ctx context.Context, p identi
 		return false, err
 	}
 	for _, t := range tokens {
-		if t.ID == excludeTokenID {
+		if t.ID == excludeTokenID || t.Generation < p.Generation {
 			continue
 		}
 		if t.ExpiresAt != nil && !now.Before(*t.ExpiresAt) {
