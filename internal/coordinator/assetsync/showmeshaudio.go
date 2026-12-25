@@ -169,6 +169,12 @@ func loadShowCuePayload(ctx context.Context, st *store.Store, cueID string) (con
 	return payload, nil
 }
 
+// ConfigObjectReader is the config read [*store.Store] and [*store.Tx] share.
+type ConfigObjectReader interface {
+	ListConfigObjects(ctx context.Context, kind string) ([]store.ConfigObjectRecord, error)
+	GetConfigRevision(ctx context.Context, kind, id string, revision int64) (store.ConfigRevisionRecord, error)
+}
+
 // ListShowmeshAudioPlaylists returns every current-revision show.playlist
 // in showID whose Runner is "showmesh-audio", sorted by object id for
 // deterministic iteration. A caller that finds more than one is expected
@@ -177,7 +183,7 @@ func loadShowCuePayload(ctx context.Context, st *store.Store, cueID string) (con
 // one authored showmesh-audio playlist in one Show is an authoring state
 // this seam does not refuse but also does not attempt to run
 // concurrently).
-func ListShowmeshAudioPlaylists(ctx context.Context, st *store.Store, showID string) ([]store.ConfigObjectRecord, map[string]config.ShowPlaylistPayload, error) {
+func ListShowmeshAudioPlaylists(ctx context.Context, st ConfigObjectReader, showID string) ([]store.ConfigObjectRecord, map[string]config.ShowPlaylistPayload, error) {
 	objs, err := st.ListConfigObjects(ctx, config.ShowPlaylistConfigKind)
 	if err != nil {
 		return nil, nil, fmt.Errorf("assetsync: list showmesh-audio playlists: list show.playlist objects: %w", err)

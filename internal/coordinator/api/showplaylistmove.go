@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -175,14 +176,12 @@ func (h *handlers) refusalForMovedPlaylist(ctx context.Context, id string, propo
 		}
 		return moveSummaryCannotSave, nil
 	}
-	claim, err := h.checkSequenceFilenameClaims(ctx, id, decoded)
-	if err != nil {
-		return "", err
-	}
-	if claim != nil {
+	err = checkSequenceFilenameClaims(ctx, h.deps.Config, id, decoded)
+	var claim *playlistClaimError
+	if errors.As(err, &claim) {
 		return moveSummaryCannotSave, nil
 	}
-	return "", nil
+	return "", err
 }
 
 // sectionLabel is how an operator sentence names an FPP playlist section.

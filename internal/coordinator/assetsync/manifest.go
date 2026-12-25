@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"time"
 
@@ -440,6 +441,29 @@ func surfaceIDsForNode(ctx context.Context, st *store.Store, showID, nodeID stri
 		}
 	}
 	return ids, nil
+}
+
+// surfaceNodeIDs returns the nodes holding a show.surface of showID.
+func surfaceNodeIDs(ctx context.Context, st *store.Store, showID string) ([]string, error) {
+	objs, err := st.ListConfigObjects(ctx, config.ShowSurfaceConfigKind)
+	if err != nil {
+		return nil, fmt.Errorf("assetsync: list show.surface objects: %w", err)
+	}
+	var nodes []string
+	for _, obj := range objs {
+		rev, err := st.GetConfigRevision(ctx, config.ShowSurfaceConfigKind, obj.ID, obj.CurrentRevision)
+		if err != nil {
+			return nil, fmt.Errorf("assetsync: read show.surface %q revision %d: %w", obj.ID, obj.CurrentRevision, err)
+		}
+		payload, verr := config.DecodeShowSurfacePayload(rev.PayloadJSON, alwaysTrue, alwaysTrue)
+		if verr != nil {
+			return nil, fmt.Errorf("assetsync: decode stored show.surface %q: %s", obj.ID, verr.Detail)
+		}
+		if payload.Show == showID && !slices.Contains(nodes, payload.Node) {
+			nodes = append(nodes, payload.Node)
+		}
+	}
+	return nodes, nil
 }
 
 // ManifestState is [ComputeNodeManifest]'s three-valued verdict.
