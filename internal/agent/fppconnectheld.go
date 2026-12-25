@@ -45,9 +45,7 @@ import (
 // directory-cap reservation live only in memory (s.inFlight), not on disk:
 // a restart already discards every partial file at boot regardless (the
 // sweep above), so persisting that bookkeeping to disk would only add I/O
-// per chunk for state a restart throws away anyway. Review round 1 on this
-// seam's PR flagged the earlier on-disk sidecar as exactly that: an unused
-// durability guarantee paid for on every chunk.
+// per chunk for state a restart throws away anyway.
 
 // fppConnectUploadStateSubdir roots FC2's own durable state under the
 // agent's asset directory, matching internal/agent/heldcatalog.stateSubdir
@@ -126,16 +124,9 @@ type fppConnectHeldRecord struct {
 	// RegistrationAssetID.
 	RegistrationRolledBack bool `json:"registrationRolledBack,omitempty"`
 
-	// RegistrationReason is human-readable evidence for the current
-	// RegistrationState: why registration is skipped, the retry reason
-	// while pending, the failure detail, or the asset name a registered
-	// music file took. Otherwise empty when RegistrationState is "" or
-	// "registered", except immediately after BindShow resets an
-	// already-registered record to "" for a rebind to a new show or
-	// sequence identity (review round 5 finding 1,
-	// resetRegistrationForRebindLocked): RegistrationReason then carries
-	// the superseded asset id as evidence, until the next registration
-	// attempt under the new identity overwrites it.
+	// RegistrationReason is operator-readable evidence for RegistrationState. It
+	// is empty for "" and "registered", except that a song keeps its asset name and
+	// a rebind of a registered file keeps the superseded asset id.
 	RegistrationReason string `json:"registrationReason,omitempty"`
 
 	// RegistrationProblemType is the coordinator's RFC 9457 problem `type`
@@ -171,14 +162,9 @@ type fppConnectEvent struct {
 	Dir    string `json:"dir,omitempty"`
 	Reason string `json:"reason,omitempty"`
 
-	// Entries is capped at fppConnectMaxEventEntries, independently of
-	// fppConnectMaxEvents' bound on the whole log (review round 3 finding
-	// 2): a single POST /api/playlist/{name} body, up to 1 MiB
-	// (fppConnectMaxPlaylistBodyBytes) with no per-entry count limit,
-	// could otherwise name tens of thousands of distinct values and carry
-	// every one of them in this one event, onto every render report,
-	// forever. EntriesTruncated states how many were cut so the
-	// capping itself is never silent.
+	// Entries is capped at fppConnectMaxEventEntries because one playlist body can
+	// name thousands of files and every report would carry them. EntriesTruncated
+	// counts what was cut, so capping is never silent.
 	Entries          []string `json:"entries,omitempty"`
 	EntriesTruncated int      `json:"entriesTruncated,omitempty"`
 	MatchCount       int      `json:"matchCount,omitempty"`
@@ -194,15 +180,9 @@ const fppConnectMaxEvents = 50
 // field's own doc comment.
 const fppConnectMaxEventEntries = 32
 
-// fppConnectMaxEventStringBytes bounds fppConnectEvent.Name, Reason, and
-// each of Entries' own strings (review round 4 finding 1): Name can be an
-// Upload-Name header value bounded only by fppConnectMaxHeaderBytes (16
-// KiB) upstream, Reason often echoes Name straight back inside a
-// formatted sentence, and a single playlist entry has no length limit of
-// its own short of fppConnectMaxPlaylistBodyBytes (1 MiB): any one of
-// those alone could already carry a single event past mqttproto's own
-// envelope limit, independent of fppConnectMaxEventEntries' bound on how
-// MANY entries one event carries.
+// fppConnectMaxEventStringBytes bounds an event's Name, Dir, Reason and each
+// entry. Any one of them unbounded could push a single event past the MQTT
+// envelope limit, however few entries it carries.
 const fppConnectMaxEventStringBytes = 256
 
 // fppConnectEventStringTruncatedSuffix marks a string this store bounded
@@ -225,12 +205,9 @@ func fppConnectBoundEventString(s string) string {
 	return s[:cut] + fppConnectEventStringTruncatedSuffix
 }
 
-// capEventEntries truncates entries to fppConnectMaxEventEntries,
-// reporting how many were cut, and bounds each surviving entry's own
-// length to fppConnectMaxEventStringBytes (review round 4 finding 1: the
-// count cap alone does nothing against a single, individually oversized
-// entry). Pure and side-effect-free so it can be exercised directly in a
-// test independent of the store.
+// capEventEntries caps both the number of entries and the length of each one,
+// since a count cap alone does not stop one oversized entry. It reports how
+// many entries were cut.
 func capEventEntries(entries []string) (capped []string, truncated int) {
 	if len(entries) > fppConnectMaxEventEntries {
 		truncated = len(entries) - fppConnectMaxEventEntries
@@ -252,17 +229,9 @@ func capEventEntries(entries []string) (capped []string, truncated int) {
 // without bound from a single POST.
 const fppConnectMaxPending = 500
 
-// fppConnectPendingBinding is one entry of fppConnectHeldStore.pending: the
-// show a POST /api/playlist/{name} named for a file that did not exist
-// yet, resolved to both its display name (what BindShow's own idempotent
-// re-application compares against) and its config object id (FC3, ADR-028
-// decision 8), so a file completing afterwards binds with the same id a
-// same-tick bind would have used, never a name alone that a later
-// registration attempt would have to re-resolve. ShowID is empty exactly
-// when the display name resolved but its id has not been pushed yet
-// (review round 2 finding D, BindPendingShowID): the entry survives in
-// this same map either way, and RebindPendingShowIDs is what fills in
-// ShowID once a later push can.
+// fppConnectPendingBinding is the show a playlist post named for a file not yet
+// held. ShowID is empty when the name is known but its id has not been pushed;
+// RebindPendingShowIDs fills it in later.
 type fppConnectPendingBinding struct {
 	ShowName string `json:"showName"`
 	ShowID   string `json:"showId"`
@@ -272,14 +241,9 @@ type fppConnectPendingBinding struct {
 	PairedSequence string `json:"pairedSequence,omitempty"`
 }
 
-// fppConnectUnboundReasonShowIDNotPushed is fppConnectHeldRecord.
-// UnboundReason's value for review round 2 finding D: a POST
-// /api/playlist/{name} (or the active-show pending fallback) named a
-// show this node's ShowNames() lists exactly once, but whose config
-// object id has not been pushed yet (a node snapshot, or the pushing
-// coordinator, that predates the additive "shows" field). Distinct from
-// genuine ambiguity (two shows sharing the display name): the fix is a
-// later push resolving automatically, not an operator renaming a show.
+// fppConnectUnboundReasonShowIDNotPushed marks a show name that resolves but
+// whose id has not been pushed yet. It is not ambiguity: a later push resolves
+// it with no operator action.
 const fppConnectUnboundReasonShowIDNotPushed = "show id not yet pushed"
 
 // fppConnectIndex is the whole of fppConnectHeldStore's durable state, and
@@ -302,19 +266,14 @@ type fppConnectIndex struct {
 // filling a disk. The production implementation, osFPPConnectChunkWriter,
 // writes through the real filesystem.
 type fppConnectChunkWriter interface {
-	// WriteChunk copies up to n bytes read from r into path at offset,
-	// creating path if needed, and returns how many bytes were actually
-	// written. When truncate is true (offset 0's "start fresh" case;
-	// review round 1 finding 7), path is truncated to exactly the bytes
-	// this call writes: no tail from a longer previous attempt at this
-	// name can ever survive into the new one, even if an earlier
-	// best-effort os.Remove of the stale file silently failed.
+	// WriteChunk copies up to n bytes from r into path at offset. With truncate set,
+	// path holds only the bytes of this call, so no tail of an earlier attempt can
+	// survive even if removing the stale file failed.
 	WriteChunk(path string, offset int64, r io.Reader, n int64, truncate bool) (written int64, err error)
 }
 
-// fppConnectChunkFile is the *os.File subset osFPPConnectChunkWriter needs:
-// positioned writes, and a Close whose own error must never be discarded
-// (review round 7 finding 2).
+// fppConnectChunkFile is the *os.File subset the chunk writer needs. Close can
+// report a full disk, so its error is never discarded.
 type fppConnectChunkFile interface {
 	io.WriterAt
 	io.Closer
@@ -352,17 +311,9 @@ func (osFPPConnectChunkWriter) WriteChunk(path string, offset int64, r io.Reader
 	if copyErr != nil {
 		return written, copyErr
 	}
-	// A write failure can surface only at Close, not at the write itself
-	// (review round 7 finding 2): delayed allocation means ENOSPC, or any
-	// other write error, on some filesystems (and on a network mount) is
-	// reported only once the kernel actually flushes buffered pages,
-	// which Close is what forces. Discarding this error previously
-	// reported io.Copy's own byte count as a successful chunk regardless,
-	// so finishChunkLocked recorded a content hash for bytes that were
-	// never actually committed to disk. fppConnectIsDiskFull classifies
-	// this the identical way it already classifies a write-time ENOSPC,
-	// since finishChunkLocked branches on writeErr alone, never on which
-	// step produced it.
+	// Close can report a full disk or another write failure (delayed allocation,
+	// network mounts), so its error is checked. Otherwise bytes never committed to
+	// disk would be hashed and recorded as received.
 	return written, closeErr
 }
 
@@ -407,35 +358,21 @@ const (
 	fppConnectChunkWriteFailed
 )
 
-// fppConnectInFlight is one upload's in-memory bookkeeping while chunks
-// are still arriving: its running content hash (review round 1 finding 4:
-// hashed incrementally as chunks land, so completion only finalizes
-// rather than re-reading a multi-gigabyte file from disk against
-// WriteTimeout), how many bytes have landed so far, and the total this
-// attempt declared. Also this upload's asset-directory-cap reservation
-// (review round 1 finding 5): uploadLength-bytesReceived is what it still
-// intends to write, added to any concurrent upload's own offset-0 check so
-// two uploads that individually fit under today's on-disk usage cannot
-// together exceed the cap. Lives only in s.inFlight, never on disk: see
-// this file's package doc comment.
+// fppConnectInFlight is one upload's memory-only state: a running hash (so
+// completion never re-reads the file) and a reservation: uploadLength minus
+// bytesReceived counts against the directory cap for concurrent uploads.
 type fppConnectInFlight struct {
 	hash          hash.Hash
 	bytesReceived int64
 	uploadLength  int64
 
-	// writing is true while a goroutine is actively copying a chunk for
-	// this key with the store's mutex released (review round 3 finding
-	// 3, see WriteChunk's own doc comment): a second request for the same
-	// key must never be allowed to discard or continue this entry out
-	// from under the goroutine that owns it, so every locked section that
-	// would otherwise mutate or delete this entry checks writing first
-	// and refuses instead.
+	// writing is true while a goroutine copies a chunk with the mutex released. Any
+	// other locked section must check it, and refuse, before changing or deleting
+	// this entry.
 	writing bool
 
-	// lastChunkAt is stamped on creation and on every successfully
-	// reconciled chunk, never while writing is true. sweepIdleInFlightLocked
-	// uses it to find, and discard, an abandoned upload's reservation
-	// (review round 3 finding 4).
+	// lastChunkAt is stamped on creation and on each reconciled chunk. The idle
+	// sweep uses it to release an abandoned upload's reservation.
 	lastChunkAt time.Time
 }
 
@@ -558,13 +495,9 @@ func (s *fppConnectHeldStore) HeldFilePath(dir, name string) string {
 	return s.heldFilePath(dir, name)
 }
 
-// RecordFor returns the currently held record for (dir, name), if any.
-// FC3's registerLoop calls this at the top of every iteration to read the
-// record's CURRENT state rather than trust the copy it was started or
-// last retried with, which can be stale by the time it actually runs (a
-// concurrent rebind, or another path already resolving this record's
-// registration state while this goroutine was queued, review round 1
-// finding 3).
+// RecordFor returns the current record for (dir, name), if any. The register
+// loop reads it on every iteration because the copy it was started with can be
+// stale after a rebind or a new upload.
 func (s *fppConnectHeldStore) RecordFor(dir, name string) (fppConnectHeldRecord, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -572,32 +505,9 @@ func (s *fppConnectHeldStore) RecordFor(dir, name string) (fppConnectHeldRecord,
 	return rec, ok
 }
 
-// CollidingRecords returns every OTHER record in dir that shares (dir,
-// name)'s intended identity (review round 7 finding 1: with three or more
-// files sharing one identity, returning only the first match, as a single
-// prior record did, could surface any one of the OTHER competitors, not
-// necessarily the strongest one, letting a caller wrongly conclude that
-// identity has no registered or in-flight owner when it actually does): two
-// distinct file name stems can slugify to the identical sequence id ("My
-// Show.fseq" and "my_show.fseq" both slug to "my-show"), and the assets
-// API's identity is (show, sequence, targetKind, target), never the
-// filename, so registering both under the same show would silently
-// supersede one with the other. A competitor is either another currently
-// bound record sharing showID and logicalSequence, or another record still
-// awaiting its show's config object id
-// (fppConnectUnboundReasonShowIDNotPushed, BindPendingShowID) whose
-// intended show name (showName) and logicalSequence both match (review
-// round 5 finding 4): BindPendingShowID temporarily unbinds a record
-// exactly like this while it waits for a later push to carry the id it
-// needs, and skipping every unbound record here used to make it invisible
-// to a competitor's collision check for as long as that wait lasted,
-// letting whichever of two colliding files happened to attempt while the
-// other was mid-wait claim the identity uncontested, decided by push
-// timing rather than claimIdentity's own ReceivedAt fairness rule.
-// Scoped to dir so a music or videos file is never flagged against a
-// sequences file it could never actually collide with at the API (the
-// media type differs). Returns nil when no such collision
-// exists.
+// CollidingRecords returns every other record in dir with the same identity:
+// bound to showID, or awaiting the id of showName, with logicalSequence. All are
+// returned because the strongest one may not be the first found.
 func (s *fppConnectHeldStore) CollidingRecords(dir, name, showID, showName, logicalSequence string) []fppConnectHeldRecord {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -617,19 +527,9 @@ func (s *fppConnectHeldStore) CollidingRecords(dir, name, showID, showName, logi
 	return out
 }
 
-// setRegistrationLocked applies one registration-state transition to
-// key's (dir, name) record and persists it, s.mu already held. A no-op
-// (returns false) when the record no longer exists, its content hash no
-// longer matches wantHash, or its resolved identity (ShowID,
-// LogicalSequence) no longer matches wantShowID/wantLogicalSequence:
-// either the first means a fresh upload has since replaced what this call
-// was about to report on, or the second means a rebind (BindShow) landed
-// while this attempt was in flight (review round 6 finding 1) and the
-// record now belongs to a different show or sequence than the attempt
-// this call reports on ever ran against. Either way, whatever process
-// owns the record now (a fresh upload's own registerLoop, or the same
-// loop's next iteration re-reading the rebound record) owns its state,
-// never this stale call.
+// setRegistrationLocked applies one registration transition and persists it.
+// It returns false if the record is gone or its hash, ShowID or LogicalSequence
+// changed, so a stale attempt never overwrites newer state. s.mu held.
 func (s *fppConnectHeldStore) setRegistrationLocked(dir, name, wantHash, wantShowID, wantLogicalSequence string, apply func(*fppConnectHeldRecord)) bool {
 	key := dir + "/" + name
 	rec, exists := s.records[key]
@@ -886,40 +786,19 @@ func (s *fppConnectHeldStore) indexPath() string {
 	return filepath.Join(s.assetDir, fppConnectUploadStateSubdir, fppConnectIndexFileName)
 }
 
-// fppConnectInFlightTTL bounds how long an in-flight upload's asset-
-// directory-cap reservation (fppConnectInFlight.uploadLength -
-// bytesReceived) survives with no chunk arriving (review round 3 finding
-// 4): an abandoned upload (xLights crashed, the network dropped) would
-// otherwise reserve that headroom against fppconnect.settings.
-// maxAssetDirBytes for the rest of this process's life, since nothing
-// else ever revisits an in-flight entry once its client stops sending
-// chunks. A few multiples of fppConnectFileReadDeadline
-// (fppconnecthttp.go), so it never fires on an upload that is merely
-// slow, only one that has genuinely stopped.
+// fppConnectInFlightTTL bounds how long an abandoned upload keeps its directory
+// cap reservation. It is several read deadlines, so a slow upload is never
+// swept, only a stopped one.
 const fppConnectInFlightTTL = 3 * fppConnectFileReadDeadline
 
-// fppConnectStuckWritingTTL bounds how long an in-flight entry may stay
-// writing==true before the sweep reclaims it regardless of that flag
-// (review round 4 finding 5's second, independent safety net). WriteChunk's
-// own deferred cleanup already resets writing on every path, ordinary or
-// panicking (see that function's own doc comment), so this only ever
-// fires against some other way a writing entry's owning goroutine could
-// be gone without that deferred reset having run. Set well beyond
-// fppConnectFileReadDeadline (the longest a single legitimate chunk
-// transfer can possibly still be writing==true for), so this never
-// reclaims one that is merely slow.
+// fppConnectStuckWritingTTL reclaims an entry still marked writing whose owner
+// must be gone without resetting the flag. It is well beyond the longest
+// legitimate chunk transfer.
 const fppConnectStuckWritingTTL = 3 * fppConnectInFlightTTL // 90 minutes
 
-// sweepIdleInFlightLocked discards every in-flight entry whose last chunk
-// arrived more than fppConnectInFlightTTL before now, removing its
-// staging file the same way discardFragment does. Called at the top of
-// WriteChunk, s.mu already held. An entry currently being written
-// (writing true) is normally left alone regardless of how old
-// lastChunkAt is: its owning goroutine has the store unlocked and is
-// actively extending it (review round 3 finding 3), so it is not idle by
-// definition, but one still writing past fppConnectStuckWritingTTL is
-// reclaimed anyway (review round 4 finding 5): at that age, its owning
-// goroutine is gone, not merely slow.
+// sweepIdleInFlightLocked discards idle in-flight entries and their staging
+// files. An entry being written is kept until fppConnectStuckWritingTTL.
+// s.mu held.
 func (s *fppConnectHeldStore) sweepIdleInFlightLocked(now time.Time) {
 	for key, inf := range s.inFlight {
 		if inf.writing {
@@ -949,26 +828,17 @@ func fppConnectSplitKey(key string) (dir, name string) {
 	return parts[0], parts[1]
 }
 
-// discardFragment removes a staging file, ignoring a not-exist error, and
-// drops any in-memory tracking for key. Every abandonment path in
-// WriteChunk calls this so "the fragment is discarded" (ADR-044 decision
-// 9) is one code path, not several copies that could drift apart. It is
-// NOT what guarantees a stale tail cannot survive an offset-0 restart
-// (this os.Remove's error is deliberately ignored, exactly the case review
-// round 1 finding 7 flagged); the writer's truncate=true on that path is
-// what makes that guarantee real regardless of whether this Remove
-// succeeds.
+// discardFragment removes a staging file and its in-memory entry. The remove
+// error is ignored: truncating at offset 0, not this call, is what guarantees no
+// stale tail survives a restart of the upload.
 func (s *fppConnectHeldStore) discardFragment(dir, name string) {
 	key := dir + "/" + name
 	delete(s.inFlight, key)
 	_ = os.Remove(s.stagingFilePath(dir, name))
 }
 
-// refuseLocked records one refusal as evidence (review round 1 finding 2:
-// ADR-044 decision 4 says exceeding a bound, or exhausting the disk, "is
-// reported as evidence," and every refusal previously returned its reason
-// to the HTTP caller and persisted nothing), then returns WriteChunk's
-// result shape. s.mu already held.
+// refuseLocked records a refusal as evidence, as ADR-044 decision 4 requires,
+// and returns WriteChunk's result shape. s.mu held.
 func (s *fppConnectHeldStore) refuseLocked(outcome fppConnectChunkOutcome, kind, dir, name, reason string, at time.Time) (fppConnectChunkOutcome, string, fppConnectHeldRecord) {
 	s.appendEventLocked(fppConnectEvent{Kind: kind, Dir: dir, Name: name, Reason: reason, At: at})
 	if err := s.persistLocked(); err != nil {
@@ -991,41 +861,9 @@ func (s *fppConnectHeldStore) RecordRefusal(kind, dir, name, reason string, at t
 	}
 }
 
-// WriteChunk applies one PATCH /api/file/{dir} chunk: offset-0 discard,
-// gap detection, the per-file and asset-directory byte caps, the actual
-// streaming write (classifying ENOSPC distinctly), and, once accumulated
-// bytes equal uploadLength, finalizing the incrementally-computed hash,
-// renaming into the held area, and binding resolution.
-//
-// The store's mutex is held only for validation (prepareChunkLocked) and
-// for reconciling the result (finishChunkLocked), never for the network
-// read itself (review round 3 finding 3): the old single-lock version
-// held it across the whole copy, which meant one slow client blocked
-// Held()/Events() (and so the render report, and every other upload or
-// playlist request) for up to fppConnectFileReadDeadline. prepareChunkLocked
-// marks the in-flight entry writing=true before releasing the lock, so a
-// second concurrent request for the SAME key is refused outright rather
-// than racing this copy; a request for any OTHER key proceeds normally
-// and independently the whole time. A deferred cleanup resets writing
-// back to false even if the unlocked copy panics (review round 4 finding
-// 5): without it, a recovered per-connection panic would leave that
-// entry's writing flag stuck true forever, refusing every future request
-// for the same key, including a fresh offset-0 retry, as still "in
-// progress."
-//
-// body is read directly, never buffered whole in memory (review round 1
-// finding 3): n (the caller's r.ContentLength) bounds exactly how much of
-// body this call reads, and the running SHA-256 in s.inFlight is updated
-// as bytes stream through (finding 4), so completion never re-reads the
-// finished file from disk to hash it.
-//
-// dir is assumed already validated against fppConnectAllowedDirs by the
-// caller (fppconnectupload.go's handleFileRoute); name is assumed already
-// validated by fppConnectValidPlaylistName. activeShow and resolveShowID
-// are the view's ActiveShow and ShowID methods, threaded through as
-// functions rather than the whole view so this store stays independent of
-// fppConnectView (keeping this file's own test surface small: a test
-// supplies two small closures rather than a whole fake view).
+// WriteChunk applies one PATCH chunk. The body is streamed and hashed, never
+// buffered or read under the mutex, so a slow client cannot block other callers.
+// dir and name must already be validated; a second writer for one key is refused.
 func (s *fppConnectHeldStore) WriteChunk(dir, name string, offset, uploadLength int64, body io.Reader, n int64, maxFileBytes, maxAssetDirBytes int64, at time.Time, activeShow func() (name string, known bool, everSet bool), resolveShowID func(name string) (id string, ok bool), showNames func() []string) (outcome fppConnectChunkOutcome, reason string, rec fppConnectHeldRecord) {
 	key := dir + "/" + name
 	stagingPath := s.stagingFilePath(dir, name)
@@ -1035,37 +873,16 @@ func (s *fppConnectHeldStore) WriteChunk(dir, name string, offset, uploadLength 
 		return prepOutcome, prepReason, fppConnectHeldRecord{}
 	}
 
-	// finishedNormally guards the deferred cleanup below so it only ever
-	// runs on the panic path (review round 4 finding 5, tightened by
-	// review round 5 finding 1): the ordinary path already clears
-	// inf.writing, and reconciles far more besides, inside
-	// finishChunkLocked.
+	// finishedNormally limits the deferred cleanup to the panic path; otherwise
+	// finishChunkLocked does the reconciling.
 	finishedNormally := false
 	defer func() {
 		if finishedNormally {
 			return
 		}
-		// A panic during the unlocked copy below is recovered per
-		// connection by net/http, so the process keeps running, but this
-		// goroutine never reaches finishChunkLocked. TeeReader has
-		// already fed whatever bytes the writer read before panicking
-		// into inf.hash, but inf.bytesReceived was never advanced to
-		// match (only finishChunkLocked does that, and it is never
-		// reached), so the in-flight entry's hash and offset have gone
-		// out of sync with each other. Merely resetting writing back to
-		// false (review round 4's fix) left that poisoned entry in
-		// place: a retry at the offset the client still believes is
-		// correct would be accepted as an ordinary continuation, feed
-		// its bytes into the same already-poisoned hash a second time,
-		// and complete with a ContentHash that does not match the bytes
-		// actually on disk. Discarding the whole fragment instead forces
-		// any retry to restart at offset 0, the one place a fresh hash
-		// and stagingPath truncation are guaranteed. Guarded by an
-		// identity check against s.inFlight[key] (review round 5 finding
-		// 5's same guard): if this entry was already swept and replaced
-		// by the time the panic unwinds, that replacement, not this
-		// panicked attempt, owns the key now, and must not be discarded
-		// out from under it.
+		// A panic leaves the hash ahead of bytesReceived, so discard the whole fragment
+		// to force a restart at offset 0. Only discard if this attempt still owns key: a
+		// newer entry must not be removed.
 		s.mu.Lock()
 		if s.inFlight[key] == inf {
 			s.discardFragment(dir, name)
@@ -1100,13 +917,8 @@ func (s *fppConnectHeldStore) prepareChunkLocked(dir, name, key, stagingPath str
 
 	existing, exists := s.inFlight[key]
 
-	// A concurrent request for the SAME key currently being copied
-	// (review round 3 finding 3) must never be allowed to discard or
-	// continue it out from under the goroutine that owns it: refuse, the
-	// same way an ordinary gap is refused, rather than risk two
-	// goroutines writing one staging file at once. A real xLights client
-	// never sends two requests for the same upload concurrently, so this
-	// never fires in normal operation.
+	// Refuse a second request for a key whose chunk is still being copied, so two
+	// goroutines never write one staging file.
 	if exists && existing.writing {
 		o, r, _ := s.refuseLocked(fppConnectChunkGap, "gap", dir, name, fmt.Sprintf(
 			"another request for %q is already in progress; refused rather than racing it", name), at)
@@ -1128,12 +940,9 @@ func (s *fppConnectHeldStore) prepareChunkLocked(dir, name, key, stagingPath str
 			"Part of %s arrived out of order and was discarded. Upload it again from xLights.", name), at)
 		return nil, 0, o, r, false
 	} else if uploadLength != existing.uploadLength {
-		// The declared total changed mid-upload (review round 3 finding
-		// 5): trusting a later, different Upload-Length both mis-sizes
-		// the eventual held record and lets bytesReceived grow past the
-		// reservation frozen at offset 0, driving this upload's own
-		// asset-directory-cap remainder negative and manufacturing free
-		// headroom for a concurrent upload that should not exist.
+		// A changed Upload-Length is refused: it would mis-size the held record and let
+		// bytesReceived outgrow the reservation, creating false headroom under the
+		// directory cap.
 		s.discardFragment(dir, name)
 		o, r, _ := s.refuseLocked(fppConnectChunkGap, "length-mismatch", dir, name, fmt.Sprintf(
 			"The size of %s changed during the upload, so it was discarded. Upload it again.", name), at)
@@ -1158,17 +967,9 @@ func (s *fppConnectHeldStore) prepareChunkLocked(dir, name, key, stagingPath str
 				"could not measure the asset directory's current size against the %d byte cap: %v", maxAssetDirBytes, err), at)
 			return nil, 0, o, r, false
 		}
-		// Every OTHER in-flight upload's still-undelivered remainder
-		// counts against the cap too (review round 1 finding 5): without
-		// this, two concurrent uploads each individually under today's
-		// on-disk usage could both pass this check and, once both
-		// finish, together exceed maxAssetDirBytes. This upload's own
-		// remainder is its full uploadLength, added separately below.
-		// Each other remainder is clamped at zero (review round 3
-		// finding 5): the length-mismatch refusal above stops a negative
-		// remainder from arising going forward, but this clamp is
-		// defense in depth against ever letting one manufacture extra
-		// headroom for somebody else.
+		// Other uploads' undelivered bytes count against the cap, so concurrent uploads
+		// cannot exceed it together. Each remainder is clamped at zero so none can add
+		// headroom. This upload's full length is added below.
 		var reserved int64
 		for k, other := range s.inFlight {
 			if k == key {
@@ -1229,14 +1030,8 @@ func (s *fppConnectHeldStore) finishChunkLocked(dir, name, key, stagingPath stri
 	defer s.mu.Unlock()
 
 	if s.inFlight[key] != inf {
-		// This attempt's own in-flight entry was swept as idle (review
-		// round 5 finding 5) while its chunk copy ran unlocked above
-		// (see WriteChunk's own doc comment for why the copy runs
-		// unlocked at all). Whatever now occupies key, if anything,
-		// belongs to a newer attempt: this stale one must never clear
-		// its writing flag, discard its staging file, or rename it into
-		// place as if it were the newer upload's own bytes. Refuse
-		// without touching key's current entry.
+		// This entry was swept while the copy ran unlocked. Whatever holds key now is a
+		// newer attempt: do not clear its flag, discard its file or rename it.
 		return fppConnectChunkGap, fmt.Sprintf("The upload of %s stalled and was dropped. Upload it again from xLights.", name), fppConnectHeldRecord{}
 	}
 
@@ -1271,7 +1066,7 @@ func (s *fppConnectHeldStore) finishChunkLocked(dir, name, key, stagingPath stri
 	}
 
 	hashSum := "sha256:" + hex.EncodeToString(inf.hash.Sum(nil))
-	delete(s.inFlight, key) // clear the reservation on completion (round 1 finding 5)
+	delete(s.inFlight, key) // clear the reservation on completion
 
 	heldPath := s.heldFilePath(dir, name)
 	if err := os.MkdirAll(s.heldFileDir(dir), 0o755); err != nil {
@@ -1290,29 +1085,9 @@ func (s *fppConnectHeldStore) finishChunkLocked(dir, name, key, stagingPath stri
 	return fppConnectChunkCompleted, "", rec
 }
 
-// completeLocked resolves rec's binding on completion (ADR-044 decision
-// 8) and records it, s.mu already held. Resolution order: a pending
-// binding from a playlist POST that named this file before it existed
-// wins first and is consumed; otherwise a PRIOR record for this (dir,
-// name) that was already bound keeps its binding (a re-uploaded file, same
-// identity, updated bytes, is not silently unbound); otherwise the active
-// show, in ADR-039 decision 5's tri-state (bound if known AND non-empty,
-// else unbound with a reason distinguishing "pushed null," "never
-// pushed," and "pushed known but with an empty name," review round 1
-// finding 8). Every bound branch also resolves the show's config object
-// id via resolveShowID (FC3, ADR-028 decision 8): when the display name
-// does not currently resolve to exactly one show (an active show pushed
-// under a name that two shows now share, a genuinely stale edge case),
-// the file is left unbound with its own distinct reason rather than
-// binding with no id at all, which the registrar could never use. When
-// the name IS known (showNames) but resolveShowID still fails, the
-// coordinator has simply not pushed that show's id yet: bindTo holds the
-// file unbound with fppConnectUnboundReasonShowIDNotPushed and Show set,
-// mirroring handlePlaylistPost's identical distinction, so
-// RebindPendingShowIDs (which requires that exact reason and a non-empty
-// Show) converges it once a later push carries shows (review round 3
-// finding 2; before this, the generic reason left Show empty and this
-// record could never be rebound automatically).
+// completeLocked binds a completed file: pending playlist binding, then the prior
+// binding, then the active show. A known show with no pushed id stays unbound
+// with Show set, so RebindPendingShowIDs can bind it later. s.mu held.
 func (s *fppConnectHeldStore) completeLocked(dir, name string, sizeBytes int64, hash string, at time.Time, activeShow func() (name string, known bool, everSet bool), resolveShowID func(name string) (id string, ok bool), showNames func() []string) fppConnectHeldRecord {
 	key := dir + "/" + name
 	prev, hadPrev := s.records[key]
@@ -1342,11 +1117,8 @@ func (s *fppConnectHeldStore) completeLocked(dir, name string, sizeBytes int64, 
 			rec.PairedSequence = binding.PairedSequence
 		}
 		if binding.ShowID == "" {
-			// A POST /api/playlist/{name} named this file's show by
-			// display name before the coordinator ever pushed that
-			// show's id (review round 2 finding D): held unbound, not
-			// guessed, with a reason RebindPendingShowIDs specifically
-			// looks for once a later push carries shows.
+			// The playlist post named this show before its id was pushed: hold the file
+			// unbound, with the reason RebindPendingShowIDs looks for.
 			rec.Show = binding.ShowName
 			rec.LogicalSequence = fppConnectSequenceIDFor(dir, name, rec.PairedSequence)
 			rec.UnboundReason = fppConnectUnboundReasonShowIDNotPushed
@@ -1369,10 +1141,7 @@ func (s *fppConnectHeldStore) completeLocked(dir, name string, sizeBytes int64, 
 		case known && showName != "":
 			bindTo(showName)
 		case known:
-			// known==true with an empty name is not a real show to bind
-			// to (review round 1 finding 8): a prior version of this
-			// code bound to the empty show here, which is exactly the
-			// kind of wrong silent guess ADR-044 decision 8 forbids.
+			// An empty name is not a show to bind to (ADR-044 decision 8).
 			rec.UnboundReason = "active show was pushed as known but with an empty name"
 		case everSet:
 			rec.UnboundReason = "no active show: the coordinator explicitly pushed no active show (pushed null)"
@@ -1388,23 +1157,9 @@ func (s *fppConnectHeldStore) completeLocked(dir, name string, sizeBytes int64, 
 	return rec
 }
 
-// BindShow applies one POST /api/playlist/{name} whose name resolved to
-// exactly one show (fppconnectupload.go's handlePlaylistPost decides
-// that, and resolves showID from the same name at the same time, FC3,
-// ADR-028 decision 8): every held record, in any directory, whose Name is
-// in fileNames is bound to showName/showID; a name with no held match yet
-// is remembered in s.pending so a file completing afterwards binds on
-// completion (ADR-044 decision 8). Idempotent: binding an already-bound
-// record to the same show sets the same fields again, and re-posting the
-// same fileNames a second time produces the same records, not new ones
-// (RES-003 section 10.6's "up to twice per target" requirement). A record
-// that already carries registration progress under a DIFFERENT resolved
-// identity (ShowID or LogicalSequence) has that progress reset to
-// unregistered first (review round 5 finding 1): without this, a file
-// registered under one show that a later playlist POST renames into
-// another show kept reporting "registered" for the new show while no
-// asset existed there at all, since nothing ever told the registrar to
-// try again under the new identity.
+// BindShow idempotently binds held files to a show and remembers unmatched names
+// as pending. A record whose ShowID or LogicalSequence changes has its
+// registration reset, so it registers again under the new identity.
 func (s *fppConnectHeldStore) BindShow(showName, showID string, fileNames []string, pairs map[string]string, at time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1447,16 +1202,9 @@ func (s *fppConnectHeldStore) BindShow(showName, showID string, fileNames []stri
 	}
 }
 
-// resetRegistrationForRebindLocked clears rec's registration progress
-// ahead of a rebind to a new (ShowID, LogicalSequence) identity (review
-// round 5 finding 1's own helper, called from BindShow): the registrar's
-// OnHeld sees the resulting empty RegistrationState as a fresh, not yet
-// attempted candidate and starts a new attempt under the new identity.
-// When rec was actually registered, the superseded asset id, show id, and
-// sequence survive in RegistrationReason as evidence that a real
-// registration existed under the old identity, even though it is
-// otherwise empty for state "" (see RegistrationReason's own doc
-// comment for that one documented exception).
+// resetRegistrationForRebindLocked clears registration progress so the registrar
+// starts over. A registered file keeps its old asset and show ids in
+// RegistrationReason.
 func resetRegistrationForRebindLocked(rec fppConnectHeldRecord) fppConnectHeldRecord {
 	reason := ""
 	if rec.RegistrationState == fppConnectRegistrationRegistered {
@@ -1471,29 +1219,9 @@ func resetRegistrationForRebindLocked(rec fppConnectHeldRecord) fppConnectHeldRe
 	return rec
 }
 
-// BindPendingShowID applies one POST /api/playlist/{name} whose name
-// resolved to exactly one show by display name, but whose config object
-// id has not been pushed yet (review round 2 finding D,
-// fppConnectUnboundReasonShowIDNotPushed): every already-held record
-// among fileNames is marked unbound with that reason, carrying showName
-// so RebindPendingShowIDs can resolve it once a later push provides
-// shows; a name with no held match yet is remembered in s.pending with an
-// empty ShowID for the identical reason, resolved on completion
-// (fppConnectHeldStore.completeLocked) the same way. Mirrors BindShow's
-// own shape one field over, differing only in that nothing here ever sets
-// Bound true. A record already bound with a non-empty ShowID is left
-// untouched (review round 3 finding 5): without this, a push that
-// regresses the coordinator's shows list back to not carrying this show's
-// id (or a stale playlist POST arriving after a record has already bound
-// and registered) would knock an already-registered record back to
-// unbound, undoing real progress for no benefit, since the record is
-// already bound to a resolvable show id and needs no rescue. Unlike
-// ShowID, LogicalSequence is kept, not cleared (review round 5 finding
-// 4): CollidingRecord matches a record awaiting its show id against
-// showName and logicalSequence precisely so a second, colliding file
-// attempting to register while this one waits still finds it as a
-// competitor, rather than treating this temporary sub-state as if the
-// file did not exist at all.
+// BindPendingShowID holds named files unbound until their show's id is pushed.
+// It never unbinds a record that already has a ShowID, and it keeps
+// LogicalSequence so CollidingRecords still counts a waiting file.
 func (s *fppConnectHeldStore) BindPendingShowID(showName string, fileNames []string, pairs map[string]string, at time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1534,16 +1262,8 @@ func (s *fppConnectHeldStore) BindPendingShowID(showName string, fileNames []str
 	}
 }
 
-// RebindPendingShowIDs re-resolves every held record whose UnboundReason
-// is fppConnectUnboundReasonShowIDNotPushed, and every pending binding
-// with an empty ShowID, against resolveShowID (review round 2 finding D):
-// a node whose held store predates the coordinator's shows field, or that
-// bound a playlist post before a push ever carried it, converges
-// automatically the next time any push resolves the show name it already
-// knew, with no operator action required. Called after every applied
-// "fppconnect.configure" push (agent.go), whether or not this particular
-// push actually changed shows: a push carrying the identical list as
-// before just walks and finds nothing left to resolve.
+// RebindPendingShowIDs binds records and pending entries waiting on a show id,
+// with no operator action. It runs after every applied configure push.
 func (s *fppConnectHeldStore) RebindPendingShowIDs(resolveShowID func(name string) (id string, ok bool)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1588,18 +1308,9 @@ func (s *fppConnectHeldStore) RebindPendingShowIDs(resolveShowID func(name strin
 	}
 }
 
-// addPendingLocked records fname -> showName/showID in s.pending, evicting
-// the oldest pending entry first when fppConnectMaxPending would otherwise
-// be exceeded (review round 1 finding 6). Updating an already-pending
-// name's show does not change its position in the eviction order: it is
-// not a fresh entry. fname is bounded with fppConnectBoundEventString
-// (review round 8 finding 1) before it is ever used as a map key: it
-// comes straight from a playlist POST body's file name list, with no
-// length bound of its own, unlike every other string this store persists.
-// deletePendingLocked and completeLocked's own s.pending lookup apply the
-// identical bound, so a later upload of that same file (whose real,
-// unbounded Name completeLocked bounds the same way before looking it up)
-// still matches this entry. s.mu already held.
+// addPendingLocked records a pending binding, evicting the oldest past the cap;
+// an update keeps its place. The client-supplied name is bounded before use as a
+// key, and every lookup must bound it the same way. s.mu held.
 func (s *fppConnectHeldStore) addPendingLocked(fname, showName, showID, pairedSequence string) {
 	fname = fppConnectBoundEventString(fname)
 	binding := fppConnectPendingBinding{ShowName: showName, ShowID: showID, PairedSequence: fppConnectBoundEventString(pairedSequence)}
@@ -1626,10 +1337,8 @@ func (s *fppConnectHeldStore) addPendingLocked(fname, showName, showID, pairedSe
 	s.pendingOrder = append(s.pendingOrder, fname)
 }
 
-// deletePendingLocked removes fname from s.pending and s.pendingOrder, if
-// present. fname is bounded the same way addPendingLocked bounds it
-// (review round 8 finding 1), so a raw, unbounded fname still matches the
-// bounded key that was actually stored. s.mu already held.
+// deletePendingLocked removes fname, bounded as addPendingLocked bounds it so a
+// raw name still matches the stored key. s.mu held.
 func (s *fppConnectHeldStore) deletePendingLocked(fname string) {
 	fname = fppConnectBoundEventString(fname)
 	if _, exists := s.pending[fname]; !exists {
@@ -1644,18 +1353,9 @@ func (s *fppConnectHeldStore) deletePendingLocked(fname string) {
 	}
 }
 
-// fppConnectBoundEvent returns ev with every per-event bound applied: Name,
-// Dir, and Reason each capped to fppConnectMaxEventStringBytes, and
-// Entries capped both in count (fppConnectMaxEventEntries) and in each
-// surviving entry's own length, via capEventEntries. EntriesTruncated is
-// increased (never reset) by however many entries this call newly cuts, so
-// a value already carried on ev survives. Shared by appendEventLocked
-// (every freshly recorded event) and load (review round 4 finding 2: a
-// persisted index can carry an event that predates this bound, or one
-// edited or corrupted outside this store's own writes). Dir joined Name
-// and Reason under this bound in review round 5 finding 2: a "bad-dir"
-// refusal records the raw {dir} URL segment verbatim, which carries none
-// of Upload-Name's own length limit.
+// fppConnectBoundEvent applies every per-event bound, including to Dir, which can
+// be a raw URL segment. EntriesTruncated only increases. Both new and loaded
+// events pass through it.
 func fppConnectBoundEvent(ev fppConnectEvent) fppConnectEvent {
 	ev.Name = fppConnectBoundEventString(ev.Name)
 	ev.Dir = fppConnectBoundEventString(ev.Dir)
@@ -1666,13 +1366,8 @@ func fppConnectBoundEvent(ev fppConnectEvent) fppConnectEvent {
 	return ev
 }
 
-// appendEventLocked applies fppConnectBoundEvent to ev, then appends it to
-// s.events, dropping the oldest entry once fppConnectMaxEvents is
-// exceeded. This is the one checkpoint every freshly recorded event passes
-// through regardless of kind (review round 4 finding 1), whether built by
-// refuseLocked/RecordRefusal (Name and Reason, no Entries) or
-// RecordUnknownPlaylist/RecordAmbiguousPlaylist (Name and Entries, no
-// Reason). s.mu already held.
+// appendEventLocked is the one path for new events: it bounds ev, appends it and
+// drops the oldest past fppConnectMaxEvents. s.mu held.
 func (s *fppConnectHeldStore) appendEventLocked(ev fppConnectEvent) {
 	s.events = append(s.events, fppConnectBoundEvent(ev))
 	if len(s.events) > fppConnectMaxEvents {
@@ -1709,17 +1404,9 @@ func (s *fppConnectHeldStore) RecordAmbiguousPlaylist(name string, matchCount in
 	}
 }
 
-// RecordShowIDNotPushed records that a POST /api/playlist/{name} named a
-// show this node's ShowNames() lists exactly once, but whose config
-// object id ShowID cannot resolve (review round 2 finding D): a node
-// whose held snapshot, or the coordinator push that reached it, predates
-// the additive "shows" id/name list. Distinct from "ambiguous" (two shows
-// sharing this display name): reporting this case as ambiguous with a
-// matchCount of 1 would misname a temporary propagation gap as a genuine
-// naming collision. BindPendingShowID is this event's usual companion
-// call: it is what actually holds the named files pending, and
-// RebindPendingShowIDs is what resolves them once a later push carries
-// shows.
+// RecordShowIDNotPushed records a post naming a show whose id has not been pushed
+// yet. It is kept distinct from "ambiguous", which means two shows share the
+// name.
 func (s *fppConnectHeldStore) RecordShowIDNotPushed(name string, entries []string, at time.Time) {
 	capped, truncated := capEventEntries(entries)
 	s.mu.Lock()
@@ -1754,17 +1441,9 @@ func (s *fppConnectHeldStore) persistLocked() error {
 	return nil
 }
 
-// fppConnectIndexOnDisk mirrors fppConnectIndex's shape exactly, except
-// Pending is left as raw JSON: load decodes it tolerantly against either
-// shape (review round 2 finding E). An index the pre-FC3 build wrote has
-// Pending as map[string]string (a bare show display name); the current
-// build writes map[string]fppConnectPendingBinding. Unmarshaling the
-// WHOLE document strictly against the new shape fails outright on an
-// old-shape Pending value, which previously discarded Records too, even
-// though only Pending's own shape had changed underneath it: the node's
-// entire held-file memory was lost while the files themselves stayed on
-// disk, untracked. persistLocked still always writes the current shape;
-// only decoding needs to tolerate the old one.
+// fppConnectIndexOnDisk leaves Pending raw so an index with the older
+// name-only shape still loads. A strict decode would fail the whole document and
+// lose Records too.
 type fppConnectIndexOnDisk struct {
 	Records      map[string]fppConnectHeldRecord `json:"records"`
 	Pending      json.RawMessage                 `json:"pending"`
@@ -1826,21 +1505,9 @@ func (s *fppConnectHeldStore) load() error {
 			if !rec.Bound || rec.ShowID != "" {
 				continue
 			}
-			// A pre-FC3 index predates ShowID entirely (ADR-028 decision
-			// 8, review round 6 finding 2): every record it wrote decoded
-			// as Bound true with ShowID's zero value, "". Left alone,
-			// attemptRegister would send an empty show field forever, a
-			// request the coordinator can only ever refuse terminally,
-			// with nothing left to retry it: RebindPendingShowIDs only
-			// ever walks a record whose UnboundReason already names it as
-			// awaiting an id, and nothing rebinds an already-bound record
-			// on its own. Repaired into that exact awaiting-id shape
-			// instead, the same one BindPendingShowID produces: unbound,
-			// UnboundReason fppConnectUnboundReasonShowIDNotPushed, Show
-			// (a pre-FC3 field, already correct) kept, LogicalSequence
-			// recomputed since a pre-FC3 record predates it too, so
-			// RebindPendingShowIDs converges it the next time any push
-			// resolves the show it already names.
+			// An older index can hold a bound record with no ShowID, which can never register
+			// and is never rebound. Mark it as awaiting the id so RebindPendingShowIDs picks
+			// it up, and recompute LogicalSequence.
 			rec.Bound = false
 			rec.LogicalSequence = fppConnectSequenceIDFor(rec.Dir, rec.Name, rec.PairedSequence)
 			rec.UnboundReason = fppConnectUnboundReasonShowIDNotPushed
@@ -1853,24 +1520,14 @@ func (s *fppConnectHeldStore) load() error {
 	if idx.PendingOrder != nil {
 		s.pendingOrder = idx.PendingOrder
 	} else if len(s.pending) > 0 {
-		// A pre-finding-6 index has Pending but no PendingOrder: rebuild
-		// one (Go map iteration order, arbitrary but deterministic for
-		// this one rebuild) so eviction has a well-defined "oldest" from
-		// here on, rather than panicking on an empty pendingOrder the
-		// first time addPendingLocked needs to evict.
+		// An index can hold Pending with no PendingOrder. Rebuild one, in arbitrary
+		// order, so eviction has an oldest entry.
 		for k := range s.pending {
 			s.pendingOrder = append(s.pendingOrder, k)
 		}
 	}
-	// Re-apply the per-key bound to whatever was just loaded (review round
-	// 8 finding 1): a persisted index written before addPendingLocked
-	// bounded its own key, or one edited or corrupted outside this
-	// store's own writes, can hold a key far longer than
-	// fppConnectMaxEventStringBytes. Rebuilt keyed by the bounded form,
-	// in pendingOrder's own order, deduplicating (last write for a given
-	// bounded key wins, matching addPendingLocked's own update-in-place
-	// behavior for an existing key) so this matches exactly what
-	// addPendingLocked would already produce going forward.
+	// A loaded index may hold unbounded keys. Re-key them with the same bound
+	// addPendingLocked uses, keeping pendingOrder's order; a later duplicate wins.
 	if len(s.pending) > 0 {
 		boundedPending := make(map[string]fppConnectPendingBinding, len(s.pending))
 		boundedOrder := make([]string, 0, len(s.pendingOrder))
@@ -1890,14 +1547,8 @@ func (s *fppConnectHeldStore) load() error {
 		s.pending = boundedPending
 		s.pendingOrder = boundedOrder
 	}
-	// Re-apply both caps to whatever was just loaded (review round 3
-	// finding 9): a persisted index can exceed either one if it predates
-	// that cap, if the cap was lowered since, or if the file was edited
-	// or corrupted outside this store's own writes. addPendingLocked and
-	// appendEventLocked only ever enforce the cap going forward; loading
-	// is the one path that can hand this store a collection already over
-	// it, so it must trim on the way in rather than assume its own
-	// invariant already holds.
+	// A loaded index can exceed either cap (older file, lowered cap, outside edit),
+	// so trim on load.
 	if len(s.pendingOrder) > fppConnectMaxPending {
 		evicted := s.pendingOrder[:len(s.pendingOrder)-fppConnectMaxPending]
 		s.pendingOrder = s.pendingOrder[len(s.pendingOrder)-fppConnectMaxPending:]
@@ -1910,13 +1561,7 @@ func (s *fppConnectHeldStore) load() error {
 	if len(s.events) > fppConnectMaxEvents {
 		s.events = s.events[len(s.events)-fppConnectMaxEvents:]
 	}
-	// Re-apply the per-event Name/Reason/Entries bound to each loaded
-	// event too (review round 4 finding 2): appendEventLocked only ever
-	// enforces fppConnectBoundEvent going forward, so a persisted index
-	// predating fppConnectMaxEventStringBytes, or one whose Entries count
-	// cap was lowered since, or one edited or corrupted outside this
-	// store's own writes, must still be trimmed on the way in, the same
-	// way the pending/event LIST caps just above are.
+	// Loaded events need the per-event bounds too, for the same reason.
 	for i, ev := range s.events {
 		s.events[i] = fppConnectBoundEvent(ev)
 	}

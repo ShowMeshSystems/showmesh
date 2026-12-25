@@ -32,30 +32,9 @@ const (
 	// sending headers.
 	fppConnectReadHeaderTimeout = 5 * time.Second
 
-	// fppConnectWriteDeadline bounds the response-write side of every
-	// route, applied per request via fppConnectSetWriteDeadline /
-	// http.ResponseController, never as the server-wide WriteTimeout
-	// (see runFPPConnectHTTPListener's doc comment on why that is 0 now).
-	//
-	// Review round 3 finding 1, CONFIRMED and blocking: net/http arms a
-	// nonzero server-wide WriteTimeout's deadline on the connection as
-	// soon as headers are read, before the handler (and its body reads)
-	// ever runs, and that deadline governs the whole rest of the
-	// request-response cycle on that connection, not merely the final
-	// Write() calls the "WriteTimeout" name suggests. With
-	// fppConnectFileReadDeadline (10 minutes) far longer than the old
-	// fixed 10s WriteTimeout, a real chunk that took more than 10s to
-	// arrive would have that armed deadline expire mid-read: the client
-	// got an EOF instead of a response, and xLights retried the same
-	// chunk into this listener's gap branch, killing the upload with a
-	// 409 it never sent a byte wrong to deserve.
-	//
-	// The fix is to never have an active write deadline while a body read
-	// is still possibly in flight: every route sets this deadline only
-	// once it is actually about to write its response (fppconnectupload.
-	// go's handleFilePatch sets it after WriteChunk returns, never
-	// before), so its window can never overlap a slow chunk transfer
-	// regardless of how the two axes interact underneath net/http.
+	// fppConnectWriteDeadline is set per request, only when about to respond. A
+	// server-wide WriteTimeout is armed once headers are read, so it expires during a
+	// slow body read and fails a good upload.
 	fppConnectWriteDeadline = 10 * time.Second
 
 	// fppConnectDiscoveryReadDeadline bounds request reading (headers
@@ -67,42 +46,13 @@ const (
 	// the server-wide ReadTimeout floor below.
 	fppConnectDiscoveryReadDeadline = 10 * time.Second
 
-	// fppConnectFileReadDeadline bounds request reading on the file PATCH
-	// route alone: review round 1 finding 4 found the old server-wide
-	// ReadTimeout of 10s covered a chunk's body too, so a 16 MiB xLights
-	// chunk (RES-003 section 9.4) on a slow link could time out mid-
-	// transfer. Generous rather than idle-based (a single deadline set
-	// once, not reset per read): simpler to reason about, and this is a
-	// compatibility shim for one intended client on an isolated show
-	// network, not a public upload endpoint that needs to bound a
-	// deliberately slow-drip client's total connection time tightly.
+	// fppConnectFileReadDeadline covers one whole file PATCH request, generous enough
+	// for a 16 MiB xLights chunk on a slow link (RES-003 section 9.4).
 	fppConnectFileReadDeadline = 10 * time.Minute
 
-	// fppConnectServerReadTimeoutFloor is the http.Server-wide ReadTimeout
-	// (review round 3 finding 8, PLAUSIBLE): kept as a generous floor
-	// under the tighter per-route deadlines above, not 0. If a future
-	// ResponseWriter wrapper's http.ResponseController does not support
-	// SetReadDeadline (Go's own documented possibility), fppConnectSetReadDeadline's
-	// failure is only logged, and request body reads would otherwise be
-	// entirely unbounded on that connection. Well above
-	// fppConnectFileReadDeadline, so it is never the deadline that
-	// actually fires in normal operation; it exists only as the backstop
-	// under a mechanism that has already failed once.
-	//
-	// The write side has no equivalent floor (review round 4 finding 6),
-	// an accepted asymmetry, not an oversight. WriteTimeout is 0 (review
-	// round 3 finding 1) because a nonzero server-wide write timeout is
-	// exactly the bug that finding removed, and there is no write-side
-	// failure mode comparable to an unbounded body READ: a hostile or
-	// merely slow client can choose never to finish SENDING, which is
-	// what this floor guards against, but this listener never waits on
-	// further client input to finish producing a response, so a write has
-	// nothing analogous to wait on indefinitely. A write-side
-	// SetWriteDeadline failure is logged by fppConnectSetWriteDeadline the
-	// same way a read-deadline failure is logged here; after that, the
-	// write still bounds itself naturally, since a truly dead connection
-	// is torn down by the kernel's own TCP retransmission timeout
-	// regardless of any deadline this listener sets.
+	// fppConnectServerReadTimeoutFloor bounds body reads if setting a per-route
+	// deadline fails. Writes need no floor: they wait on no further client input,
+	// and TCP retransmission timeout ends a dead connection.
 	fppConnectServerReadTimeoutFloor = 15 * time.Minute
 
 	// fppConnectMaxHeaderBytes bounds the request line plus headers.
@@ -746,15 +696,9 @@ func fppConnectSetReadDeadline(w http.ResponseWriter, d time.Duration, logger *s
 	}
 }
 
-// fppConnectSetWriteDeadline sets w's underlying connection's write
-// deadline to d from now, via http.ResponseController. The per-route
-// replacement for the server-wide WriteTimeout this listener no longer
-// sets (review round 3 finding 1; see fppConnectWriteDeadline's own doc
-// comment on why that was the actual bug, and runFPPConnectHTTPListener's
-// doc comment on the server construction). Every caller must call this
-// only once it is actually about to write a response, never before a
-// body read that might still be in flight. A failure is logged, not
-// fatal, matching fppConnectSetReadDeadline's identical reasoning.
+// fppConnectSetWriteDeadline sets w's write deadline to d from now. Call it only
+// when about to respond, never before a body read that may still be in flight.
+// A failure is logged, not fatal.
 func fppConnectSetWriteDeadline(w http.ResponseWriter, d time.Duration, logger *slog.Logger) {
 	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(d)); err != nil {
 		logger.Warn("fppconnect: failed to set a per-route write deadline", "error", err)
@@ -863,28 +807,17 @@ func fppConnectValidPlaylistName(name string) bool {
 			return false
 		}
 	}
-	// Review round 1 finding 9: "." passed every check above (it is not
-	// "..", contains no separator) and then failed FC2's rename into the
-	// held area with a 500, rather than being refused up front with the
-	// 403 ADR-044 decision 4's bounds specify. filepath.Clean also
-	// catches "..", already refused above, so this is belt-and-braces
-	// against any other name that cleans down to either.
+	// "." passes the checks above but fails the rename into the held area, so refuse
+	// anything that cleans to "." or "..".
 	if cleaned := filepath.Clean(name); cleaned == "." || cleaned == ".." {
 		return false
 	}
 	return true
 }
 
-// fppConnectRequireEnabled 404s every request when view.Enabled() is false,
-// ahead of routing: a disabled listener answers exactly like an unmapped
-// path on every one of its own routes, per ADR-044's "enabled false"
-// requirement. The socket itself stays bound either way; only the routes'
-// behavior changes. This 404 sets its own write deadline before writing
-// (review round 4 finding 3): it runs ahead of every route's own
-// deadline-setting, including the file PATCH route's, so with the
-// server-wide WriteTimeout gone (review round 3 finding 1) this response
-// would otherwise have none at all. Safe to set immediately: nothing above
-// this check has read any part of the request.
+// fppConnectRequireEnabled 404s every route while the listener is disabled. It
+// runs before any route sets a write deadline, so it sets its own; nothing has
+// read the request yet.
 func fppConnectRequireEnabled(view fppConnectView, next http.Handler, logger *slog.Logger) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !view.Enabled() {
@@ -896,17 +829,9 @@ func fppConnectRequireEnabled(view fppConnectView, next http.Handler, logger *sl
 	})
 }
 
-// fppConnectLimitBody refuses a request body larger than
-// fppConnectMaxBodyBytes, or one whose size cannot be bounded upfront at
-// all (a chunked request, ContentLength == -1). None of this listener's
-// routes read the body, so MaxBytesReader alone is not the bound it looks
-// like: nothing here ever calls r.Body.Read, so a client that declares (or
-// streams) more than the cap would otherwise sit un-rejected until
-// ReadTimeout rather than being turned away outright. Refused the same way
-// an unmapped path is, a plain 404, never by reading first, and (review
-// round 4 finding 3) with its own write deadline set first: this refusal
-// runs ahead of routeFixed's own deadline-setting, and nothing above it
-// has read any part of the request either.
+// fppConnectLimitBody 404s an oversized or unknown-length body without reading
+// it, since these routes never read bodies. It runs before any route sets a
+// write deadline, so it sets its own.
 func fppConnectLimitBody(next http.Handler, logger *slog.Logger) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.ContentLength < 0 || r.ContentLength > fppConnectMaxBodyBytes {
@@ -1025,19 +950,9 @@ func (s *fppConnectServer) handleFPPDRestart(w http.ResponseWriter, r *http.Requ
 	fppConnectWriteJSON(w, http.StatusOK, map[string]string{"status": "OK"})
 }
 
-// handlePlaylistRoute is the fourth route's method dispatch: GET/HEAD
-// serves the read-modify-write's read half (handlePlaylist); POST is FC2's
-// binding write (handlePlaylistPost, fppconnectupload.go). Any other
-// method is this listener's ordinary 404, matching every other route's
-// "wrong method is 404, not 405" rule.
-//
-// The write deadline is set inside each of the three branches below, not
-// once up front here (review round 4 finding 4): an earlier version set
-// it here unconditionally, which for POST ran before handlePlaylistPost
-// had read its own body, exactly the "never before a body read that
-// might still be in flight" ordering fppConnectSetWriteDeadline's own doc
-// comment forbids. GET/HEAD reads no body, so handlePlaylist is free to
-// set it immediately.
+// handlePlaylistRoute dispatches GET, HEAD and POST; other methods get a 404.
+// Each branch sets its own write deadline, because POST must read its body
+// first.
 func (s *fppConnectServer) handlePlaylistRoute(w http.ResponseWriter, r *http.Request, name string) {
 	fppConnectSetReadDeadline(w, fppConnectDiscoveryReadDeadline, s.logger)
 	switch r.Method {
@@ -1098,47 +1013,18 @@ func fppConnectWriteJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// newFPPConnectProductionServer builds the *http.Server this listener runs
-// in production, with every deadline and safety field this seam's review
-// rounds have settled on. runFPPConnectHTTPListener and
-// TestFPPConnectUploadDrippedOverTenSeconds (review round 4 finding 6)
-// both call this one constructor, not each their own copy: a future
-// regression that re-adds a server-wide WriteTimeout (review round 3
-// finding 1, the actual bug that test exists to catch) would otherwise
-// only break a hand-copied literal nobody was still keeping in sync,
-// rather than the test itself.
+// newFPPConnectProductionServer builds the production *http.Server. Tests use it
+// too, so a change to its timeouts is exercised by
+// TestFPPConnectUploadDrippedOverTenSeconds.
 func newFPPConnectProductionServer(view fppConnectView, nodeID string, held *fppConnectHeldStore, weatherDelay weatherDelayHTTPConfig, logger *slog.Logger) *http.Server {
 	return &http.Server{
 		Handler:           newFPPConnectHandler(view, nodeID, held, weatherDelay, time.Now, logger),
 		ReadHeaderTimeout: fppConnectReadHeaderTimeout,
-		// ReadTimeout is fppConnectServerReadTimeoutFloor (15 minutes),
-		// not 0 (review round 3 finding 8): a generous floor under the
-		// tighter per-route deadlines every handler sets itself
-		// (fppConnectSetReadDeadline: fppConnectDiscoveryReadDeadline for
-		// the four discovery routes and the playlist routes,
-		// fppConnectFileReadDeadline for the file PATCH route), so a
-		// ResponseWriter whose http.ResponseController does not support
-		// SetReadDeadline never leaves a body read entirely unbounded.
-		// ReadHeaderTimeout above still bounds a client that never
-		// finishes sending headers at all. See this constant's own doc
-		// comment for why the write side below has no equivalent floor
-		// (review round 4 finding 6).
+		// A backstop under the per-route read deadlines, for a ResponseWriter that does
+		// not support SetReadDeadline.
 		ReadTimeout: fppConnectServerReadTimeoutFloor,
-		// WriteTimeout is 0 (review round 3 finding 1, CONFIRMED and
-		// blocking): net/http arms a nonzero WriteTimeout's deadline on
-		// the connection as soon as headers are read, before the handler
-		// or its body reads ever run, and that deadline covers the whole
-		// rest of the request-response cycle on that connection, not
-		// merely the final Write() calls. With fppConnectFileReadDeadline
-		// (10 minutes) far longer than the old fixed 10s WriteTimeout, a
-		// real chunk that took more than 10s to arrive had that armed
-		// deadline expire mid-read: the client got an EOF instead of a
-		// response, and xLights retried the same chunk into this
-		// listener's gap branch, killing the upload with a 409 it never
-		// earned. Every route now sets its own write deadline instead
-		// (fppConnectSetWriteDeadline), only once it is actually about to
-		// write a response, so that window can never overlap a body read
-		// still in flight.
+		// Must stay 0: net/http arms WriteTimeout once headers are read, so it would
+		// expire during a slow chunk upload. Each route sets its own write deadline.
 		WriteTimeout:   0,
 		MaxHeaderBytes: fppConnectMaxHeaderBytes,
 		ConnContext:    fppConnectConnContext,
@@ -1148,13 +1034,8 @@ func newFPPConnectProductionServer(view fppConnectView, nodeID string, held *fpp
 		// logger's handler keeps that recovery visible in the same
 		// structured log every other agent subsystem writes to.
 		ErrorLog: slog.NewLogLogger(logger.Handler(), slog.LevelWarn),
-		// Without this, net/http answers "OPTIONS * HTTP/1.1" itself, with a
-		// 200 and no body, before route() ever runs: its own general
-		// handler for that one specific request line, unconditional on
-		// which patterns are registered. ADR-044 decision 1 makes
-		// everything outside the four named routes 404, so that built-in
-		// answer is disabled here the same way route() replaced
-		// http.ServeMux's own redirect and 405 behavior in review round 1.
+		// Without this, net/http answers "OPTIONS *" with a 200 before routing. ADR-044
+		// decision 1 requires a 404 outside the named routes.
 		DisableGeneralOptionsHandler: true,
 	}
 }
@@ -1191,11 +1072,8 @@ func runFPPConnectHTTPListener(ctx context.Context, listenAddr string, view fppC
 		serveErr <- srv.Serve(ln)
 	}()
 
-	// enabledPoll re-reads view.Enabled() on a short interval so the
-	// render report's disabled-by-configuration evidence (finding 3) stays
-	// current: the view offers no change hook, and every route already
-	// reads Enabled() fresh per request regardless of this ticker, so this
-	// only bounds how promptly the STATUS an operator reads catches up.
+	// The view has no change hook, so poll Enabled() to keep the reported status
+	// current. Routes read it per request regardless.
 	enabledPoll := time.NewTicker(fppConnectEnabledPollInterval)
 	defer enabledPoll.Stop()
 

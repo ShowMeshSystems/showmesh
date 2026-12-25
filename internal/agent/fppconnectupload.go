@@ -48,9 +48,7 @@ func (s *fppConnectServer) handleFileRoute(w http.ResponseWriter, r *http.Reques
 	switch r.Method {
 	case http.MethodPatch, http.MethodPost:
 	default:
-		// Safe to set the write deadline immediately: nothing above this
-		// check has read any part of the request (review round 4 finding
-		// 3).
+		// Nothing has read the request yet, so the write deadline is safe to set now.
 		fppConnectSetWriteDeadline(w, fppConnectWriteDeadline, s.logger)
 		http.NotFound(w, r)
 		return
@@ -59,10 +57,7 @@ func (s *fppConnectServer) handleFileRoute(w http.ResponseWriter, r *http.Reques
 	if !fppConnectAllowedDirs[dir] {
 		reason := fmt.Sprintf("directory %q is not accepted; only sequences, music, and videos are", dir)
 		s.held.RecordRefusal("bad-dir", dir, "", reason, s.now())
-		// Safe to set the write deadline immediately before this
-		// response: nothing above read any of the body, so there is
-		// nothing this deadline's window could overlap (review round 3
-		// finding 1).
+		// No body has been read, so the write deadline is safe to set now.
 		fppConnectSetWriteDeadline(w, fppConnectWriteDeadline, s.logger)
 		fppConnectWriteErr(w, http.StatusForbidden, reason)
 		return
@@ -84,22 +79,8 @@ func (s *fppConnectServer) handleFileRoute(w http.ResponseWriter, r *http.Reques
 	s.handleFilePatch(w, r, dir)
 }
 
-// handleFilePatch assembles one chunk of a chunked upload (RES-003 section
-// 9.4): parse and validate the required headers, bound the chunk body,
-// then hand the raw bytes to fppConnectHeldStore.WriteChunk, which owns
-// every filesystem and byte-cap decision. dir is already known allowed by
-// the caller.
-//
-// Upload-Offset and Upload-Length are checked for bare presence here (a
-// missing one really is a different, genuinely malformed request, 400).
-// Upload-Name is NOT checked for bare presence before validation (review
-// round 3 finding 6): an empty Upload-Name used to fall into that same
-// 400 branch and record no evidence, when it should take exactly the
-// same 403 bad-name path any other unsafe name does, since
-// fppConnectValidPlaylistName already refuses "" on its own (its first
-// check): an absent header and a present-but-empty one are
-// indistinguishable to r.Header.Get either way, and both are a name
-// problem, not a missing-header problem.
+// Upload-Offset and Upload-Length must be present (400). An empty or absent
+// Upload-Name instead takes the 403 bad-name path, which records evidence.
 func (s *fppConnectServer) handleFilePatch(w http.ResponseWriter, r *http.Request, dir string) {
 	offsetHeader := r.Header.Get("Upload-Offset")
 	lengthHeader := r.Header.Get("Upload-Length")
@@ -140,18 +121,12 @@ func (s *fppConnectServer) handleFilePatch(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	// The chunk body streams straight into WriteChunk (review round 1
-	// finding 3): it is read directly off r.Body, at most r.ContentLength
-	// bytes, and never buffered whole in this handler's own memory the
-	// way io.ReadAll would (a real 16 MiB xLights chunk reallocating as
-	// it grows, times however many uploads are in flight).
+	// The body streams into WriteChunk, at most r.ContentLength bytes, so a 16 MiB
+	// chunk is never buffered whole in this handler.
 	outcome, reason, _ := s.held.WriteChunk(dir, name, offset, length, r.Body, r.ContentLength, s.view.MaxFileBytes(), s.view.MaxAssetDirBytes(), s.now(), s.view.ActiveShow, s.view.ShowID, s.view.ShowNames)
 
-	// Only now, after WriteChunk has fully finished reading the request
-	// body, is it safe to bound the response write (review round 3
-	// finding 1): setting this any earlier could have its deadline expire
-	// while the chunk copy above was still in flight, on the very
-	// connection the client is waiting on for its response.
+	// Bound the response write only now that the body is fully read, or the deadline
+	// could expire while the chunk is still arriving.
 	fppConnectSetWriteDeadline(w, fppConnectWriteDeadline, s.logger)
 
 	switch outcome {
@@ -232,26 +207,8 @@ func fppConnectCountShowMatches(names []string, want string) int {
 	return n
 }
 
-// handlePlaylistPost is POST /api/playlist/{name} (ADR-044 decision 8):
-// bind every held file named in the body's mainPlaylist to name, when name
-// resolves to exactly one show; otherwise record the unknown or ambiguous
-// case as evidence and bind nothing. Always answers 200 regardless of
-// outcome: RES-003 section 10.6 records that xLights never inspects this
-// call's status, fires it up to twice per target (the first time before
-// any file exists), and this route must be idempotent under that, which
-// fppConnectHeldStore.BindShow and its pending-map fallback provide. name
-// is route()-matched and NOT YET VALIDATED for filesystem safety;
-// fppConnectValidPlaylistName here is the same check GET's handlePlaylist
-// applies, refusing a path-shaped name with the same 404 an unknown name
-// would otherwise reach only after a membership check.
-//
-// The write deadline is set immediately before each response below, never
-// up front (review round 4 finding 4): this handler reads its own body
-// (up to fppConnectMaxPlaylistBodyBytes), so setting it any earlier would
-// be exactly the "before a body read that might still be in flight"
-// ordering fppConnectSetWriteDeadline's own doc comment forbids, even
-// though that read is itself already bounded by handlePlaylistRoute's
-// read deadline.
+// The write deadline is set just before each response, never up front, because
+// this handler reads its own body first.
 func (s *fppConnectServer) handlePlaylistPost(w http.ResponseWriter, r *http.Request, name string) {
 	if !fppConnectValidPlaylistName(name) {
 		fppConnectSetWriteDeadline(w, fppConnectWriteDeadline, s.logger)
@@ -293,16 +250,8 @@ func (s *fppConnectServer) handlePlaylistPost(w http.ResponseWriter, r *http.Req
 	default:
 		showID, ok := s.view.ShowID(name)
 		if !ok {
-			// matches == 1 against ShowNames() but ShowID cannot resolve
-			// it: a node snapshot, or the coordinator push that reached
-			// it, predates the additive "shows" id/name list (review
-			// round 2 finding D). Distinct from genuine ambiguity (two
-			// shows sharing this name): reporting this as "ambiguous"
-			// with a matchCount of 1 would misname a temporary
-			// propagation gap as a naming collision an operator would
-			// have to fix by hand. Held unbound with its own reason
-			// instead; RebindPendingShowIDs resolves it automatically the
-			// next time any push carries shows.
+			// The name is unique but its id is not pushed yet, which is not ambiguity. Hold
+			// the files unbound; RebindPendingShowIDs binds them after a later push.
 			s.held.RecordShowIDNotPushed(name, fileNames, now)
 			s.held.BindPendingShowID(name, fileNames, pairs, now)
 			break
