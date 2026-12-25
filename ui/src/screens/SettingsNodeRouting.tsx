@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import {
   ApiError,
   deleteAudioNode,
+  previewAudioNodeDelete,
   getAudioNode,
   getAudioNodeConfigRevisions,
   getAudioRoutingChoices,
@@ -18,9 +19,10 @@ import {
   type NodeClockConfigResponse,
   type ObservationEntry,
 } from '../api'
-import { Button, ButtonRow, Choice, DeletePanel, Field, Input, RadioCardList, RevisionHistory, RuledStrip, Section, Segmented, Select, StatusPair, type Absence } from '../kit'
+import { Button, ButtonRow, Choice, Field, Input, RadioCardList, RevisionHistory, RuledStrip, Section, Segmented, Select, StatusPair, type Absence } from '../kit'
 import type { ConfigAudioNode, ConfigAudioOutputLatency, ConfigNodeClock } from '../api'
 import { useModelContext } from '../app/ModelContext'
+import { NodeDeletePanel } from './NodeDeletePanel'
 import { routeName, routeShortName } from './audioRouteModel'
 import { describeApiError, evaluateScope, type ScopeGateResult } from '../domain/session'
 import { guardedCreate, guardedSave, type SaveOutcome } from '../domain/save'
@@ -137,6 +139,7 @@ export function SettingsNodeRouting() {
   const [nodesState, setNodesState] = useState<NodesState>({ kind: 'loading' })
   const [nodesAttempt, setNodesAttempt] = useState(0)
   const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [deletedCount, setDeletedCount] = useState(0)
   // node.clock is a separate config kind from audio.node (RES-019, ADR-039):
   // a node can carry a PTP clock configuration without ever advertising audio
   // routing, so its own node id is chosen independently of the audio.node
@@ -228,7 +231,7 @@ export function SettingsNodeRouting() {
 
       {shownId !== null && (
         <NodeRoutingForm
-          key={`audio:${shownId}`}
+          key={`audio:${shownId}:${deletedCount}`}
           nodeId={shownId}
           saveGate={gate}
           onCreated={(id) => {
@@ -238,6 +241,7 @@ export function SettingsNodeRouting() {
           onDeleted={(id) => {
             setNodesState((prev) => (prev.kind !== 'loaded' ? prev : { kind: 'loaded', nodes: prev.nodes.filter((n) => n.id !== id) }))
             setSelectedId((prev) => (prev === id ? null : prev))
+            setDeletedCount((n) => n + 1)
           }}
         />
       )}
@@ -317,8 +321,6 @@ function NodeRoutingForm({ nodeId, saveGate, onDeleted, onCreated }: { nodeId: s
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
   const [stale, setStale] = useState<Extract<SaveOutcome<AudioNodeConfigResponse>, { kind: 'stale' }> | null>(null)
-  const [deleting, setDeleting] = useState(false)
-  const [deleteError, setDeleteError] = useState<string | null>(null)
   const [choicesAttempt, setChoicesAttempt] = useState(0)
   const [choicesState, setChoicesState] = useState<ChoicesState>({ kind: 'loading' })
   const [modeOverride, setModeOverride] = useState<RoutingEntryMode | null>(null)
@@ -348,15 +350,6 @@ function NodeRoutingForm({ nodeId, saveGate, onDeleted, onCreated }: { nodeId: s
       : (modeOverride ?? defaultRoutingEntryMode(choices))
   const pipewireOutputs = choices?.routes.filter((r) => r.source === 'pipewire') ?? []
   const routeChoice = entryMode === 'choices' ? (choices?.routes.find((r) => r.route === programRoute) ?? null) : null
-
-  const removeNode = () => {
-    setDeleting(true)
-    setDeleteError(null)
-    deleteAudioNode(nodeId)
-      .then(() => onDeleted(nodeId))
-      .catch((err: unknown) => setDeleteError(describeApiError(err)))
-      .finally(() => setDeleting(false))
-  }
 
   useEffect(() => {
     let cancelled = false
@@ -985,19 +978,19 @@ function NodeRoutingForm({ nodeId, saveGate, onDeleted, onCreated }: { nodeId: s
       )}
       {saveError !== null && <RuledStrip absence="failed" label="Save failed" fact={saveError} />}
 
-      {!isNew && <DeletePanel
-        title="Delete this node"
-        confirmNoun="the node's own id"
-        confirmValue={nodeId}
-        actionLabel="Delete node"
-        deleting={deleting}
-        error={deleteError}
-        allowed={saveGate.allowed}
-        disallowedReason={saveGate.allowed ? undefined : saveGate.reason}
-        onDelete={removeNode}
-      >
-        <p className="sm-small sm-muted">Show actions and cues that target this node will report a missing target.</p>
-      </DeletePanel>}
+      {!isNew && (
+        <NodeDeletePanel
+          title="Delete audio settings"
+          nodeId={nodeId}
+          actionLabel="Delete audio settings"
+          intro="Deletes this node's audio settings. The node and its surfaces stay."
+          emptyFact="Nothing else names this node for audio."
+          gate={saveGate}
+          load={previewAudioNodeDelete}
+          remove={deleteAudioNode}
+          onDeleted={() => onDeleted(nodeId)}
+        />
+      )}
     </>
   )
 }

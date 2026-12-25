@@ -24,6 +24,7 @@ const stubs = vi.hoisted(() => ({
   getNodeAssetManifest: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
   declareNode: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
   deleteNodeDeclaration: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
+  previewNodeDelete: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
   runDiscovery: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
   applyRenderSurface: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
   clearRenderSurface: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
@@ -58,6 +59,7 @@ vi.mock('../api', async () => {
     getNodeAssetManifest: (...args: never[]) => stubs.getNodeAssetManifest(...args),
     declareNode: (...args: never[]) => stubs.declareNode(...args),
     deleteNodeDeclaration: (...args: never[]) => stubs.deleteNodeDeclaration(...args),
+    previewNodeDelete: (...args: never[]) => stubs.previewNodeDelete(...args),
     runDiscovery: (...args: never[]) => stubs.runDiscovery(...args),
     applyRenderSurface: (...args: never[]) => stubs.applyRenderSurface(...args),
     clearRenderSurface: (...args: never[]) => stubs.clearRenderSurface(...args),
@@ -205,6 +207,7 @@ describe('Node detail', () => {
     stubs.getNodeAssetManifest = () => new Promise(() => {})
     stubs.declareNode = () => new Promise(() => {})
     stubs.deleteNodeDeclaration = () => new Promise(() => {})
+    stubs.previewNodeDelete = () => new Promise(() => {})
     stubs.runDiscovery = () => new Promise(() => {})
     stubs.applyRenderSurface = () => new Promise(() => {})
     stubs.listAssets = () => new Promise(() => {})
@@ -423,28 +426,101 @@ describe('Node detail', () => {
     expect(screen.queryByText('Failed')).not.toBeInTheDocument()
   })
 
-  it('keeps Remove declaration disabled until the typed id matches exactly', async () => {
-    stubs.listShowSurfacesForNode = () => Promise.resolve({ serverTime: '2026-08-30T21:07:00Z', kind: 'show.surface', objects: [] })
-    stubs.getNodeAssetManifest = () => Promise.resolve({ serverTime: '2026-08-30T21:07:00Z', manifest: manifest() })
-    renderScreen([node()])
-    const button = screen.getByRole('button', { name: /Remove declaration/ })
-    expect(button).toBeDisabled()
-    const input = screen.getByLabelText('Type media-garage to confirm')
-    fireEvent.change(input, { target: { value: 'wrong-id' } })
-    expect(button).toBeDisabled()
-    fireEvent.change(input, { target: { value: 'media-garage' } })
-    await waitFor(() => expect(button).not.toBeDisabled())
-  })
+  describe('deleting the node', () => {
+    const preview = (overrides: Record<string, unknown> = {}) => ({
+      serverTime: '2026-08-30T21:07:00Z',
+      nodeId: 'media-garage',
+      fingerprint: 'fp-1',
+      summary: 'Deleting media-garage removes 2 items and changes 1 other.',
+      blockedReason: '',
+      objects: [
+        { kind: 'node', id: 'media-garage', name: 'Garage', show: '', outcome: 'deleted', loses: ['The node is no longer declared.'], after: [] },
+        { kind: 'show', id: 'xmas', name: 'Christmas', show: 'xmas', outcome: 'changed', loses: ["The show's audio nodes no longer include media-garage."], after: [] },
+        { kind: 'show.cue', id: 'c1', name: 'Opening', show: 'xmas', outcome: 'changed', loses: [], after: ['The timecode comes from porch at the default start offset.'] },
+      ],
+      showsWithoutAudioNode: [{ id: 'xmas', name: 'Christmas', summary: 'This show is left with no audio node set.' }],
+      ...overrides,
+    })
 
-  it('disables Remove declaration with its reason without config:write', async () => {
-    stubs.listShowSurfacesForNode = () => Promise.resolve({ serverTime: '2026-08-30T21:07:00Z', kind: 'show.surface', objects: [] })
-    stubs.getNodeAssetManifest = () => Promise.resolve({ serverTime: '2026-08-30T21:07:00Z', manifest: manifest() })
-    renderScreen([node()], { session: signedIn([]) })
-    const input = screen.getByLabelText('Type media-garage to confirm')
-    fireEvent.change(input, { target: { value: 'media-garage' } })
-    const button = screen.getByRole('button', { name: /Remove declaration/ })
-    expect(button).toBeDisabled()
-    expect(button).toHaveAttribute('title')
+    function open(options: Parameters<typeof renderScreen>[1] = {}) {
+      stubs.listShowSurfacesForNode = () => Promise.resolve({ serverTime: '2026-08-30T21:07:00Z', kind: 'show.surface', objects: [] })
+      stubs.getNodeAssetManifest = () => Promise.resolve({ serverTime: '2026-08-30T21:07:00Z', manifest: manifest() })
+      renderScreen([node()], options)
+    }
+    const typeId = (value = 'media-garage') => fireEvent.change(screen.getByLabelText('Type media-garage to confirm'), { target: { value } })
+    const button = () => screen.getByRole('button', { name: 'Delete node' })
+
+    it('reads the list only once the operator types, and stays disabled while reading', () => {
+      const load = vi.fn(() => new Promise(() => {}))
+      stubs.previewNodeDelete = load
+      open()
+      expect(load).not.toHaveBeenCalled()
+      typeId()
+      typeId('media-garag')
+      typeId()
+      expect(load).toHaveBeenCalledTimes(1)
+      expect(screen.getByText('Reading what deleting changes.')).toBeInTheDocument()
+      expect(button()).toBeDisabled()
+    })
+
+    it('shows the list and deletes only what it listed once the id is typed', async () => {
+      stubs.previewNodeDelete = () => Promise.resolve(preview())
+      const remove = vi.fn(() => Promise.resolve())
+      stubs.deleteNodeDeclaration = remove
+      open()
+      typeId('media')
+      expect(await screen.findByText('Show Christmas (2)')).toBeInTheDocument()
+      expect(screen.getByText('Not in a show (1)')).toBeInTheDocument()
+      expect(screen.getByText('This show is left with no audio node set.').closest('.sm-notice')).not.toBeNull()
+      expect(screen.getByText('The timecode comes from porch at the default start offset.')).toBeInTheDocument()
+      expect(screen.queryByText('Nothing else names this node.')).not.toBeInTheDocument()
+      expect(button()).toBeDisabled()
+      typeId()
+      fireEvent.click(button())
+      await waitFor(() => expect(remove).toHaveBeenCalledWith('media-garage', 'fp-1'))
+    })
+
+    it('says nothing else names the node', async () => {
+      stubs.previewNodeDelete = () => Promise.resolve(preview({ objects: [preview().objects[0]], showsWithoutAudioNode: [] }))
+      open()
+      typeId()
+      expect(await screen.findByText('Nothing else names this node.')).toBeInTheDocument()
+      expect(button()).not.toBeDisabled()
+    })
+
+    it('stays disabled on a failed read and reads again on Retry', async () => {
+      stubs.previewNodeDelete = () => Promise.reject(new ApiError('The list could not be built.', 500))
+      open()
+      typeId()
+      expect(await screen.findByText('The list could not be built.')).toBeInTheDocument()
+      expect(button()).toBeDisabled()
+      stubs.previewNodeDelete = () => Promise.resolve(preview())
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+      await waitFor(() => expect(button()).not.toBeDisabled())
+    })
+
+    it('shows the coordinator’s refusal and reads the list again', async () => {
+      const load = vi.fn().mockResolvedValueOnce(preview()).mockResolvedValue(preview({ blockedReason: 'FPP is playing. Stop it, then delete.' }))
+      stubs.previewNodeDelete = load
+      stubs.deleteNodeDeclaration = () => Promise.reject(new ApiError('Something changed since the list was shown.', 409))
+      open()
+      typeId()
+      await waitFor(() => expect(button()).not.toBeDisabled())
+      fireEvent.click(button())
+      expect(await screen.findByText('Something changed since the list was shown.')).toBeInTheDocument()
+      expect(await screen.findByText('FPP is playing. Stop it, then delete.')).toBeInTheDocument()
+      expect(load).toHaveBeenCalledTimes(2)
+    })
+
+    it('reads nothing and stays disabled without config:write', () => {
+      const load = vi.fn(() => new Promise(() => {}))
+      stubs.previewNodeDelete = load
+      open({ session: signedIn([]) })
+      typeId()
+      expect(button()).toBeDisabled()
+      expect(button()).toHaveAttribute('title')
+      expect(load).not.toHaveBeenCalled()
+    })
   })
 
   it('saves the label edit through declareNode and reports a failure without blanking the block', async () => {

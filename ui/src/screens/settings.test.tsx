@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, type Model, type SessionResponse } from '../api'
 import { initialModel } from '../api/domain'
 import { makeEvidence, makeFPPInstance, makeNode } from '../api/test-support/fixtures'
@@ -43,6 +43,8 @@ const stubs = vi.hoisted(() => ({
   putAudioNode: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
   getAudioNodeConfigRevisions: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
   deleteAudioNode: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
+  previewAudioNodeDelete: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
+  previewNodeDelete: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
   getNode: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
   getNodeClock: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
   putNodeClock: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
@@ -95,6 +97,8 @@ vi.mock('../api', async () => {
     putAudioNode: (...args: never[]) => stubs.putAudioNode(...args),
     getAudioNodeConfigRevisions: (...args: never[]) => stubs.getAudioNodeConfigRevisions(...args),
     deleteAudioNode: (...args: never[]) => stubs.deleteAudioNode(...args),
+    previewAudioNodeDelete: (...args: never[]) => stubs.previewAudioNodeDelete(...args),
+    previewNodeDelete: (...args: never[]) => stubs.previewNodeDelete(...args),
     getNode: (...args: never[]) => stubs.getNode(...args),
     getNodeClock: (...args: never[]) => stubs.getNodeClock(...args),
     putNodeClock: (...args: never[]) => stubs.putNodeClock(...args),
@@ -1790,7 +1794,7 @@ describe('Settings › Node routing', () => {
     })
   })
 
-  describe('deleting a node', () => {
+  describe('deleting audio settings', () => {
     function twoNodes() {
       stubs.listConfigObjects = (kind: string) =>
         kind === 'audio.node'
@@ -1807,6 +1811,25 @@ describe('Settings › Node routing', () => {
       stubs.getAudioNodeConfigRevisions = () => Promise.resolve({ serverTime: '2026-08-30T21:00:00Z', kind: 'audio.node', revisions: [] })
     }
 
+    const preview = (nodeId: string, overrides: Record<string, unknown> = {}) => ({
+      serverTime: '2026-08-30T21:00:00Z',
+      nodeId,
+      fingerprint: 'fp-1',
+      summary: `Deleting the audio settings of ${nodeId} removes 1 item and changes 0 others.`,
+      blockedReason: '',
+      objects: [{ kind: 'audio.node', id: nodeId, name: nodeId, show: '', outcome: 'deleted', loses: ['The audio settings are deleted.'], after: [] }],
+      showsWithoutAudioNode: [],
+      ...overrides,
+    })
+    const typeId = async () => {
+      fireEvent.change(screen.getByLabelText('Type audio-node-01 to confirm'), { target: { value: 'audio-node-01' } })
+      await screen.findByText('The audio settings are deleted.')
+    }
+
+    beforeEach(() => {
+      stubs.previewAudioNodeDelete = (nodeId: string) => Promise.resolve(preview(nodeId))
+    })
+
     function oneNode() {
       stubs.listConfigObjects = () =>
         Promise.resolve({ serverTime: '2026-08-30T21:00:00Z', kind: 'audio.node', objects: [{ id: 'audio-node-01', label: 'hw:CARD=USB,DEV=0', show: '', currentRevision: 4, updatedAt: '2026-08-30T18:00:00Z' }] })
@@ -1819,16 +1842,16 @@ describe('Settings › Node routing', () => {
       renderAt('/settings/node-routing', { nodes: [] })
 
       await waitFor(() => expect(screen.getByText(/Routing check passed/)).toBeInTheDocument())
-      const deleteButton = screen.getByRole('button', { name: 'Delete node' })
+      const deleteButton = screen.getByRole('button', { name: 'Delete audio settings' })
       expect(deleteButton).toBeDisabled()
 
       const deleteSpy = vi.fn(() => Promise.resolve())
       stubs.deleteAudioNode = deleteSpy
-      fireEvent.change(screen.getByLabelText('Type audio-node-01 to confirm'), { target: { value: 'audio-node-01' } })
+      await typeId()
       expect(deleteButton).not.toBeDisabled()
       fireEvent.click(deleteButton)
 
-      await waitFor(() => expect(deleteSpy).toHaveBeenCalledWith('audio-node-01'))
+      await waitFor(() => expect(deleteSpy).toHaveBeenCalledWith('audio-node-01', 'fp-1'))
       await waitFor(() => expect(screen.queryByRole('combobox', { name: 'Audio node' })).not.toBeInTheDocument())
       expect(screen.getByText('No node reports audio outputs, and none has audio routing saved.')).toBeInTheDocument()
     })
@@ -1836,13 +1859,63 @@ describe('Settings › Node routing', () => {
     it('renders the coordinator’s refusal verbatim and keeps the node open when the delete is refused', async () => {
       oneNode()
       stubs.deleteAudioNode = () => Promise.reject(new ApiError('audio-node-01 is targeted by a show action.', 409))
+      const load = vi.fn((nodeId: string) => Promise.resolve(preview(nodeId)))
+      stubs.previewAudioNodeDelete = load
+      renderAt('/settings/node-routing', { nodes: [] })
+
+      await waitFor(() => expect(screen.getByText(/Routing check passed/)).toBeInTheDocument())
+      await typeId()
+      fireEvent.click(screen.getByRole('button', { name: 'Delete audio settings' }))
+      expect(await screen.findByText('audio-node-01 is targeted by a show action.')).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Save routing' })).toBeInTheDocument()
+      expect(load).toHaveBeenCalledTimes(2)
+    })
+
+    it('reads the audio preview, never the node one, and shows the empty and no-audio lines', async () => {
+      oneNode()
+      const audio = vi.fn((nodeId: string) =>
+        Promise.resolve(preview(nodeId, { showsWithoutAudioNode: [{ id: 'xmas', name: 'Christmas', summary: 'This show is left with no audio node set.' }] })),
+      )
+      const whole = vi.fn(() => new Promise(() => {}))
+      stubs.previewAudioNodeDelete = audio
+      stubs.previewNodeDelete = whole
+      renderAt('/settings/node-routing', { nodes: [] })
+
+      await waitFor(() => expect(screen.getByText(/Routing check passed/)).toBeInTheDocument())
+      expect(audio).not.toHaveBeenCalled()
+      await typeId()
+      expect(audio).toHaveBeenCalledWith('audio-node-01')
+      expect(whole).not.toHaveBeenCalled()
+      expect(screen.getByText('Nothing else names this node for audio.')).toBeInTheDocument()
+      expect(screen.getByText('This show is left with no audio node set.')).toBeInTheDocument()
+    })
+
+    it('stays disabled while the list is loading and after a failed read', async () => {
+      oneNode()
+      let fail: (err: unknown) => void = () => {}
+      stubs.previewAudioNodeDelete = () => new Promise((_resolve, reject) => (fail = reject))
       renderAt('/settings/node-routing', { nodes: [] })
 
       await waitFor(() => expect(screen.getByText(/Routing check passed/)).toBeInTheDocument())
       fireEvent.change(screen.getByLabelText('Type audio-node-01 to confirm'), { target: { value: 'audio-node-01' } })
-      fireEvent.click(screen.getByRole('button', { name: 'Delete node' }))
-      expect(await screen.findByText('audio-node-01 is targeted by a show action.')).toBeInTheDocument()
-      expect(screen.getByRole('button', { name: 'Save routing' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Delete audio settings' })).toBeDisabled()
+      act(() => fail(new ApiError('The list could not be built.', 500)))
+      expect(await screen.findByText('The list could not be built.')).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Delete audio settings' })).toBeDisabled()
+      expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+    })
+
+    it('drops the deleted settings from a node that still reports audio', async () => {
+      oneNode()
+      stubs.deleteAudioNode = () => Promise.resolve()
+      renderAt('/settings/node-routing', { nodes: [makeNode('audio-node-01', { capabilities: [{ id: 'audio.output.local', version: 1, attributes: { routes: [] } }] })] })
+
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Delete audio settings' })).toBeInTheDocument())
+      await typeId()
+      stubs.getAudioNode = () => notConfigured('Nothing is saved for audio.node "audio-node-01" yet.')
+      fireEvent.click(screen.getByRole('button', { name: 'Delete audio settings' }))
+      expect(await screen.findByText(/Audio routing for audio-node-01 is not configured/)).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Delete audio settings' })).not.toBeInTheDocument()
     })
 
     it('is disabled without config:write, however it is typed', async () => {
@@ -1851,7 +1924,7 @@ describe('Settings › Node routing', () => {
 
       await waitFor(() => expect(screen.getByText(/Routing check passed|Routing check failed/)).toBeInTheDocument())
       fireEvent.change(screen.getByLabelText('Type audio-node-01 to confirm'), { target: { value: 'audio-node-01' } })
-      expect(screen.getByRole('button', { name: 'Delete node' })).toBeDisabled()
+      expect(screen.getByRole('button', { name: 'Delete audio settings' })).toBeDisabled()
     })
 
     it('switching to a different node clears the refusal and the typed confirm text', async () => {
@@ -1860,15 +1933,15 @@ describe('Settings › Node routing', () => {
       renderAt('/settings/node-routing', { nodes: [] })
 
       await waitFor(() => expect(screen.getByText(/Routing check passed/)).toBeInTheDocument())
-      fireEvent.change(screen.getByLabelText('Type audio-node-01 to confirm'), { target: { value: 'audio-node-01' } })
-      fireEvent.click(screen.getByRole('button', { name: 'Delete node' }))
+      await typeId()
+      fireEvent.click(screen.getByRole('button', { name: 'Delete audio settings' }))
       expect(await screen.findByText('audio-node-01 is targeted by a show action.')).toBeInTheDocument()
 
       fireEvent.change(screen.getByRole('combobox', { name: 'Audio node' }), { target: { value: 'audio-node-02' } })
       await waitFor(() => expect(screen.getByLabelText('Type audio-node-02 to confirm')).toBeInTheDocument())
       expect(screen.queryByText('audio-node-01 is targeted by a show action.')).not.toBeInTheDocument()
       expect(screen.getByLabelText('Type audio-node-02 to confirm')).toHaveValue('')
-      expect(screen.getByRole('button', { name: 'Delete node' })).toBeDisabled()
+      expect(screen.getByRole('button', { name: 'Delete audio settings' })).toBeDisabled()
     })
   })
 })
@@ -2099,7 +2172,7 @@ describe('Settings › Node routing › choices from the node', () => {
 
     expect(await screen.findByRole('option', { name: 'audio-node-01, not set up' })).toBeInTheDocument()
     expect(await screen.findByText(/Audio routing for audio-node-01 is not configured/)).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Delete node' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Delete audio settings' })).not.toBeInTheDocument()
 
     fireEvent.change(await screen.findByRole('combobox', { name: 'Output' }), { target: { value: M4 } })
     fireEvent.click(screen.getByRole('radio', { name: /Channels 1 and 2/ }))
