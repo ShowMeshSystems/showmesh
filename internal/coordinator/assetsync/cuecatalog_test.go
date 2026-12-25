@@ -444,9 +444,7 @@ func TestCueCatalogResolvesForProgramOnlyNodeAndOmitsLTC(t *testing.T) {
 		t.Fatalf("ResolveActiveShow: %v", err)
 	}
 
-	// Resolution SUCCEEDING is the primary assertion. Before the fix this
-	// returned "outputs.ltc is declared but ShowCueClaimContext.LTCNode/
-	// LTCRoute is empty" and no catalog at all.
+	// Resolution succeeding is the primary assertion.
 	catalog, err := ResolveCueCatalog(ctx, st, active, "pi-audio-01")
 	if err != nil {
 		t.Fatalf("ResolveCueCatalog (program-only node): %v; a node that emits no LTC must still resolve its catalog, not fail every cue", err)
@@ -685,20 +683,8 @@ func TestCueCatalogAudioOutputResolvesHashesBySequenceIDNotAssetRowID(t *testing
 	}
 }
 
-// TestCueCatalogResolvesFSEQAndAudioSeparatelyForOneSequenceID reproduces,
-// at the catalog-resolution layer, the defect ADR-028 decision 1's
-// amendment fixes: a Cue whose render output's Sequence and whose audio
-// output's Asset name the IDENTICAL sequence id ("opener"), the same
-// collision an FSEQ and its own audio registered under one sequence id
-// produce, with both an fseq-media-type asset and an audio-media-type
-// asset current for that sequence. Before the amendment, resolveAssetFor
-// consulted no media type at all: it sorted every current asset for the
-// sequence by content hash and returned whichever won that sort for BOTH
-// outputs, so which output got which filename depended on hash order, not
-// on what the output declared. This proves both outputs resolve
-// deterministically to the CORRECT file: the render output gets the fseq
-// filename and the audio output gets the audio filename, never swapped,
-// regardless of which content hash sorts first.
+// A render and an audio output naming the same sequence id must each get the file of its own
+// media type, never whichever content hash sorts first (ADR-028 decision 1).
 func TestCueCatalogResolvesFSEQAndAudioSeparatelyForOneSequenceID(t *testing.T) {
 	st := openTestStore(t)
 	ctx := context.Background()
@@ -762,36 +748,8 @@ type cueCatalogDeployWireParamsForTest struct {
 	Entries    []cuecatalog.Entry `json:"entries"`
 }
 
-// TestCueCatalogRevisionAgreesAfterWireRoundTrip is this build item's own
-// cross-boundary regression coverage. The reviewer's finding: every prior
-// revision-agreement test (both here and internal/agent/cuecatalogops_
-// test.go's computeExpectedRevision) computes its "expected" value from
-// entries the SAME test hand-authored, which proves nothing about whether
-// a REAL resolved catalog survives the actual cuecatalog.deploy wire
-// shape unchanged. internal/agent must never import internal/coordinator
-// (pkg/cuecatalog's own doc comment), so this file cannot call the
-// agent's catalogDeployOperation.deploy directly — a real coordinator
-// resolution IS crossed here as far as this project's own layering rule
-// allows: [ResolveCueCatalog]'s real output is marshaled through the
-// EXACT wire shape cuecatalog.deploy carries (cueCatalogDeployWireParamsForTest,
-// built from the real cuecatalog.Entry values ResolveCueCatalog produced,
-// never re-authored by hand) and decoded back with encoding/json — the
-// same decode internal/agent/cuecatalogops.go's deploy operation performs
-// — before recomputing the revision via [cuecatalog.ComputeRevision], the
-// ONE function both sides call. Agreement here rules out every wire/
-// marshalling-shaped disagreement (JSON number precision, field
-// omission, nil-vs-empty-slice, sort-order-sensitive canonicalization);
-// what it cannot rule out is a defect in internal/agent's own Go code
-// path, which is why cuecatalogops_test.go's own suite (against fixed,
-// hand-authored entries) remains that package's job to cover.
-//
-// Covers all three of this build item's required shapes in one
-// resolution each: media-01 (holds both a surface and an audio.node)
-// gets a render Cue whose sequence has TWO current assets (a node-
-// targeted upload and a show-targeted upload with different bytes, so
-// AssetHashes has two DISTINCT non-empty entries) and an announcement Cue
-// with a non-nil duckGainDb; quiet-01 (holds neither) gets an audio-only
-// Cue that resolves to a catalog Entry with every output field nil.
+// A really resolved catalog must keep its revision through the cuecatalog.deploy wire shape.
+// internal/agent cannot be imported here, so its own code path is covered by its own tests.
 func TestCueCatalogRevisionAgreesAfterWireRoundTrip(t *testing.T) {
 	st := openTestStore(t)
 	ctx := context.Background()

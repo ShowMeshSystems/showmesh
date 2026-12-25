@@ -1,16 +1,7 @@
 package coordinator
 
-// This file is review finding 5's own fix: the acceptance criterion 7 half
-// this package's own macro-package tests could not reach, because a fake
-// resolumeActionDispatcher can only assert what the macro package itself
-// wrote, never that a run genuinely re-resolves against the composition
-// Dispatch reads at the instant it runs. This file proves that property
-// through the real chain: a real *resolume.Collector, a real
-// *resolume.ActionDispatcher, the real resolumeActionDispatcherAdapter this
-// package's own resolumeactionwiring.go declares, and a real
-// *macro.Executor — the identical stack
-// resolumeactionwiring_e2e_test.go already proves for a single dispatched
-// action, extended here across two composition uploads and one macro run.
+// This file proves a macro run re-resolves against the composition current when it runs,
+// through the real Collector, ActionDispatcher, adapter and Executor across two uploads.
 
 import (
 	"context"

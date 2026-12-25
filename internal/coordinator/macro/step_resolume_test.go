@@ -264,16 +264,8 @@ func TestDispatchStepDefaultArmStillBehavesForUnrecognizedIntegration(t *testing
 	}
 }
 
-// TestMacroRunResolumeAuditEntriesCarryReferenceNamesAndResolvedID is
-// review finding 2: the macro-run audit trail must name which object a
-// step addressed, not only that a step of that action name ran. The
-// dispatch entry is written before Dispatch resolves anything, so it
-// carries the reference names but never a resolvedId; the outcome entry
-// carries both.
-//
-// Broken and confirmed to fail: reverted resolumeAuditParams to build only
-// {runId, stepId, stepIndex} — both the reference-name and resolvedId
-// assertions below failed. Restored afterward.
+// Audit entries name the object a step addressed. The dispatch entry precedes resolution, so
+// it has reference names and no resolvedId; the outcome entry has both.
 func TestMacroRunResolumeAuditEntriesCarryReferenceNamesAndResolvedID(t *testing.T) {
 	fake := &fakeResolumeActions{dispatchFn: func(ctx context.Context, action string, params map[string]any, now time.Time) (api.ResolumeActionResult, error) {
 		d := time.Now()
@@ -330,9 +322,7 @@ func TestMacroRunResolumeAuditEntriesCarryReferenceNamesAndResolvedID(t *testing
 	}
 }
 
-// TestMacroRunResolumeBlackoutAuditCarriesNoResolvedID proves the other
-// half of finding 2: blackout addresses nothing, so its audit entries
-// carry no resolvedId at all, never a blank or fabricated one.
+// blackout addresses nothing, so its audit entries carry no resolvedId at all.
 func TestMacroRunResolumeBlackoutAuditCarriesNoResolvedID(t *testing.T) {
 	fake := &fakeResolumeActions{}
 	e, st, _, svc := newTestExecutorWithResolume(t, &fakeDispatcher{}, &fakeBrokers{}, fake)
@@ -363,9 +353,7 @@ func TestMacroRunResolumeBlackoutAuditCarriesNoResolvedID(t *testing.T) {
 	}
 }
 
-// TestMapResolumeActionResult is review finding 4: mapResolumeActionResult
-// shipped with only its confirmed arm exercised through a full run. This
-// covers every outcome directly, including the unreachable default.
+// Covers every mapResolumeActionResult outcome, including the unreachable default.
 func TestMapResolumeActionResult(t *testing.T) {
 	now := time.Now()
 	cases := []struct {
@@ -423,13 +411,8 @@ func TestMapResolumeActionResultRefusalReasonSurvives(t *testing.T) {
 	}
 }
 
-// TestReconcileResolumeStepMidFlightIsNotSkipped is review finding 4:
-// resolveStrandedResolumeStep shipped at 0% coverage. Mirrors
-// TestReconcileMQTTStepMidFlightIsNotSkipped (run_test.go) for the
-// identical shape one integration over: a step whose own dispatch audit
-// entry exists (dispatch began before the coordinator died) resolves
-// unconfirmed naming the genuine uncertainty, never skipped; a step with
-// no such entry resolves skipped.
+// A stranded step with a dispatch audit entry resolves unconfirmed, naming the uncertainty;
+// a step with none resolves skipped.
 func TestReconcileResolumeStepMidFlightIsNotSkipped(t *testing.T) {
 	e, st, _, svc := newTestExecutorWithResolume(t, &fakeDispatcher{}, &fakeBrokers{}, &fakeResolumeActions{})
 

@@ -364,16 +364,8 @@ func TestDeleteBootstrapFileIsNotAnErrorWhenAlreadyGone(t *testing.T) {
 
 // --- Service: bootstrap lifecycle ---
 
-// TestHasAnyPrincipalNeverGeneratesBootstrapFile closes a review finding:
-// HasAnyPrincipal used to generate/maintain the bootstrap code and file as
-// a documented side effect, which meant an unauthenticated caller of the
-// API's GET /api/v1/session (that endpoint's only job is to call this
-// method) silently reissued an expired code on the very next
-// unauthenticated poll — the code's own expiry bounded nothing in
-// practice, "a window that stays open with rotating contents" rather than
-// a bounded, host-triggered one. HasAnyPrincipal is now a pure query;
-// [EnsureBootstrap] is the only method that may create the file — proven
-// by the two tests immediately below this one.
+// HasAnyPrincipal is a pure query: it backs unauthenticated GET /api/v1/session, so it must
+// never create or reissue the bootstrap code. Only [EnsureBootstrap] may.
 func TestHasAnyPrincipalNeverGeneratesBootstrapFile(t *testing.T) {
 	clock := &fakeClock{t: mustTime(t, "2026-01-01T00:00:00Z")}
 	svc, _, dataDir := newTestService(t, clock)
@@ -554,12 +546,8 @@ func TestHasAnyPrincipalTrueOnceAPrincipalExistsWithReservedPresent(t *testing.T
 	}
 }
 
-// TestFirstBootWithReservedRecoveryPrincipalAlreadyPresent is the
-// regression test for the first-boot bug: coordinator.go creates the
-// built-in recovery principal before EnsureBootstrap is ever consulted, so
-// this reproduces that exact order. Before the fix, HasAnyPrincipal counted
-// the reserved principal, EnsureBootstrap treated the deployment as already
-// claimed, and no bootstrap file was ever written.
+// The reserved recovery principal is created before EnsureBootstrap runs and must not count
+// as a claim, so the bootstrap file is still written.
 func TestFirstBootWithReservedRecoveryPrincipalAlreadyPresent(t *testing.T) {
 	clock := &fakeClock{t: mustTime(t, "2026-01-01T00:00:00Z")}
 	svc, _, dataDir := newTestService(t, clock)
@@ -635,16 +623,8 @@ func TestClaimBootstrapCreatesAdminAndInvalidatesCode(t *testing.T) {
 	_ = st // st is used by other tests in this file via the shared helper
 }
 
-// TestClaimBootstrapAuditEntryRecordsCallerSuppliedFormAndDeviceLabel is
-// F6's review finding, reproduced directly: a host-shell claim
-// (cmd/showmesh-coordinator's `bootstrap` subcommand, form FormCLI) and a
-// network claim (POST /api/v1/bootstrap, form FormPassword) used to write
-// byte-identical "bootstrap.claim" audit entries — both hardcoded
-// Form: FormPassword regardless of which credential was actually used,
-// and neither carried the device label at all. ADR-024 decision 11
-// requires the entry to record the credential form and which credential
-// was used; this proves both are now threaded through from the caller
-// rather than assumed.
+// The bootstrap.claim audit entry records the caller's credential form and device label, so
+// host-shell and network claims are distinguishable (ADR-024 decision 11).
 func TestClaimBootstrapAuditEntryRecordsCallerSuppliedFormAndDeviceLabel(t *testing.T) {
 	for _, tt := range []struct {
 		name        string
@@ -762,20 +742,8 @@ func TestAuthenticatePasswordWrongPasswordIsInvalidCredential(t *testing.T) {
 	}
 }
 
-// TestEmptyPasswordPrincipalIsNeverAuthenticatableByPassword closes a
-// review finding: this file (and cmd/showmesh-coordinator's own
-// subcommands_test.go) creates a large number of "empty password"
-// principals purely to skip argon2id's real cost for tests that only need
-// SOME principal to exist (see this file's own newTestService callers
-// passing "" as password, and subcommands_test.go's setupPrincipal doc
-// comment naming the same convention explicitly) — but neither suite ever
-// asserted that an empty-password principal is actually unauthenticatable
-// BY password, which is the one property every one of those speed
-// shortcuts is silently trusting. [Service.CreatePrincipal] stores an
-// empty PasswordHash for password == "" (see that method), and
-// [VerifyPassword] treats an empty string as a malformed PHC hash — this
-// test pins that chain end to end: neither an empty password nor any
-// other guess ever authenticates a principal created this way.
+// A principal created with an empty password can never authenticate by password, with an
+// empty or any other guess. Tests that skip argon2id's cost rely on this.
 func TestEmptyPasswordPrincipalIsNeverAuthenticatableByPassword(t *testing.T) {
 	clock := &fakeClock{t: mustTime(t, "2026-01-01T00:00:00Z")}
 	svc, _, _ := newTestService(t, clock)
@@ -971,19 +939,8 @@ func TestAuthenticateTokenDisabledPrincipalIsInvalidCredential(t *testing.T) {
 	}
 }
 
-// TestAuthenticateTokenStaleGenerationIsInvalidCredential closes review
-// finding 4: AuthenticateToken used to check revocation, expiry, and
-// disabled, but never generation, and tokens carried no generation at
-// all — so a SetRole/SetDisabled(true)/RevokeAllSessions generation bump
-// closed a cookie-backed SSE stream within one revalidation tick and did
-// NOTHING to a token-backed one. ADR-024 decision 12's stale-scope bound
-// ("a role change... increments the generation counter... which closes
-// open streams and forces a re-fetch") therefore did not hold for token
-// clients at all — which includes the UI's own bearer-paste break-glass
-// path (decision 5). migrations.go's schemaV5 doc comment records the
-// fix this test pins: principal_tokens.generation, stamped at issue time
-// exactly like principal_sessions.generation, checked here exactly like
-// checkSession already checks it for a session.
+// A token carries the generation it was issued at, so a role change, disable or revoke-all
+// invalidates it as it does a session (ADR-024 decision 12).
 func TestAuthenticateTokenStaleGenerationIsInvalidCredential(t *testing.T) {
 	clock := &fakeClock{t: mustTime(t, "2026-01-01T00:00:00Z")}
 	svc, _, _ := newTestService(t, clock)
@@ -1016,17 +973,8 @@ func TestAuthenticateTokenStaleGenerationIsInvalidCredential(t *testing.T) {
 	}
 }
 
-// TestRevalidateTokenAndRevalidateSessionNeverTouchLastUsedAt closes
-// review finding 11's third smaller item at this package's own boundary
-// (internal/coordinator/api/stream_auth_test.go's
-// TestStreamRevalidationDoesNotSlideSessionLastUsedAt proves the same
-// property end to end through the API layer): [Service.RevalidateSession]
-// and [Service.RevalidateToken] must perform every check
-// AuthenticateSession/AuthenticateToken do, EXCEPT the final
-// TouchSession/TouchToken write — a periodic SSE revalidation tick is not
-// an operator using the credential, and touching LastUsedAt there would
-// make ADR-024 decision 5's 90-day idle window unenforceable for exactly
-// the abandoned-tab case it exists to catch.
+// [Service.RevalidateSession] and [Service.RevalidateToken] never touch LastUsedAt, or an
+// abandoned stream would defeat ADR-024 decision 5's 90-day idle window.
 func TestRevalidateTokenAndRevalidateSessionNeverTouchLastUsedAt(t *testing.T) {
 	clock := &fakeClock{t: mustTime(t, "2026-01-01T00:00:00Z")}
 	svc, st, _ := newTestService(t, clock)
@@ -1399,14 +1347,8 @@ func TestWriteAndListAuditRoundTripsParams(t *testing.T) {
 	}
 }
 
-// TestWriteAuditHonorsCallerTimestamp is Step 7 seam A review defect 5's
-// identity-level regression test: WriteAudit must pass
-// AuditEntry.Timestamp through to the store rather than dropping it
-// (store.AppendAuditEntry then honors it — see that package's own
-// TestAppendAuditEntryHonorsCallerRecordedAt). The Service's own clock is
-// fixed to a DIFFERENT instant than the one passed in the entry, so a
-// regression to "the store always stamps its own now" fails rather than
-// passing by coincidence.
+// WriteAudit passes AuditEntry.Timestamp through to the store. The service clock differs from
+// the entry's, so stamping "now" fails.
 func TestWriteAuditHonorsCallerTimestamp(t *testing.T) {
 	clock := &fakeClock{t: mustTime(t, "2026-01-01T00:00:00Z")}
 	svc, _, _ := newTestService(t, clock)

@@ -769,16 +769,8 @@ func TestLoadConfigFPPMQTTUnsetIsDisabled(t *testing.T) {
 	}
 }
 
-// TestLoadConfigFPPMQTTBrokerURLWithCredentialsIsRejectedWithoutEchoingThem
-// pins the fix for a review finding: SHOWMESH_FPP_MQTT_PASSWORD was redacted
-// in LogValue while the same secret supplied inside the broker URL was
-// echoed into three validation errors and logged verbatim on every startup.
-//
-// The second case is the one that makes the ordering load-bearing rather
-// than cosmetic. A value that is BOTH malformed AND credentialed reaches
-// url.Parse, whose *url.Error embeds the offending URL in its own message,
-// so a later careful format string cannot help. The userinfo check must run
-// before the parse.
+// A password inside the broker URL is never echoed into errors or logs. The userinfo check
+// runs before url.Parse, whose *url.Error embeds the offending URL.
 func TestLoadConfigFPPMQTTBrokerURLWithCredentialsIsRejectedWithoutEchoingThem(t *testing.T) {
 	const secret = "supersecretpassword"
 

@@ -463,14 +463,10 @@ func TestNightSessionRunsUnchangedWithoutSiteControlOrInterlocks(t *testing.T) {
 	}
 }
 
-// --- interlock count cap: reviewer suspicion, this seam's safety review round ---
+// --- interlock count cap ---
 
-// TestInterlocksRejectsExcessiveCount proves night.session.interlocks is
-// bounded the same way presentationPowerOff.prerequisites already is: a
-// reviewer-constructed 200-rule payload previously decoded successfully,
-// and each rule is dispatched serially at run-readiness with its own
-// deadline of up to 120 seconds, making one HTTP request's own
-// live-dispatch time unbounded in practice.
+// night.session.interlocks is bounded because each rule dispatches serially at run-readiness
+// with a deadline up to 120 seconds, so an unbounded list means an unbounded request.
 func TestInterlocksRejectsExcessiveCount(t *testing.T) {
 	var rules []string
 	for i := 0; i <= nightInterlockMaxCount; i++ {

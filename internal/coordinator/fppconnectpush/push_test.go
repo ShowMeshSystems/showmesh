@@ -242,13 +242,8 @@ func TestToNodeFormattingFailureSkipsRangeButStillPushes(t *testing.T) {
 	}
 }
 
-// TestToNodeFormattingFailureRecordsDroppedStatus proves a formatting
-// failure that used to leave no trace outside the coordinator log (see
-// TestToNodeFormattingFailureSkipsRangeButStillPushes above, which
-// proves the SAME setup's published channelRanges is indistinguishable
-// from TestToNodeNoSurfacesPushesEmptyRanges' legitimate empty case) is
-// now readable back through the statusStore as "dropped", with a reason
-// naming the actual refusal.
+// A formatting failure is readable through the statusStore as "dropped" with its reason, not
+// only in the log, since the published channelRanges looks like the legitimate empty case.
 func TestToNodeFormattingFailureRecordsDroppedStatus(t *testing.T) {
 	cs := newFakeConfigStore()
 	putShow(cs, "front-yard", "Front Yard")
@@ -568,15 +563,8 @@ func TestIdempotencyKeyStableWhenNothingChangedButChangesWhenSomethingDoes(t *te
 	}
 }
 
-// TestIdempotencyKeyNeverRepeatsAcrossARevertToAnEarlierValue proves the
-// regression this seam's review caught: show.active set to A, then B, then
-// back to A must produce three DISTINCT idempotency keys, even though the
-// resolved activeShow content on the first and third push is identical.
-// A key that repeated here would collide with the agent's own
-// capacity-bounded idempotency cache (internal/agent/command.go), which
-// would then silently refuse to re-apply the third push as an exact
-// replay of the first, the node would keep advertising B's active show
-// forever.
+// show.active A, B, A must yield three distinct idempotency keys, or the agent's idempotency
+// cache (internal/agent/command.go) treats the third push as a replay and keeps B active.
 func TestIdempotencyKeyNeverRepeatsAcrossARevertToAnEarlierValue(t *testing.T) {
 	cs := newFakeConfigStore()
 	putShow(cs, "halloween", "Halloween")
@@ -634,16 +622,8 @@ func TestIdempotencyKeyNeverRepeatsAcrossARevertToAnEarlierValue(t *testing.T) {
 	}
 }
 
-// TestIdempotencyKeyNeverRepeatsWhenASurfaceIsMovedOffANode proves the
-// blocking regression this seam's second review round caught: node-1's
-// revision fingerprint used to be filtered to "surfaces currently on
-// node-1", so a surface added to node-1 and then moved to node-2 left
-// node-1 with the SAME (empty) contributing-revision set it had before
-// the surface ever existed, and the SAME (empty) resolved content, a key
-// collision with node-1's very first, surface-less push. The agent's
-// capacity-bounded idempotency cache (internal/agent/command.go) would
-// then treat the vacating push as a replay of that first push and never
-// re-apply it, leaving node-1 advertising a range it no longer owns.
+// A surface added to a node and then moved away must not repeat the node's first key, or the
+// agent treats the vacating push as a replay and keeps advertising the range.
 func TestIdempotencyKeyNeverRepeatsWhenASurfaceIsMovedOffANode(t *testing.T) {
 	cs := newFakeConfigStore()
 	putShow(cs, "halloween", "Halloween")

@@ -778,18 +778,8 @@ func TestActivationIDStableAcrossRepeatedDecideForTheSameEntry(t *testing.T) {
 	}
 }
 
-// TestActivationIDChangesAcrossALoopingEntryOccurrence is defect 1's own
-// regression test: a looping FPP playlist re-activates its Cues. Two ticks
-// carrying the SAME EntryOccurrenceSequence (schemaV18's entry-start
-// identity, computed at ingestion from action/entryKey — see
-// fppobservations.go and TestActivationIDStableAcrossRepeatedDecideForTheSameEntry
-// above for the "one dispatch per occurrence" half) must still dedup to one
-// ActivationID; a THIRD tick reporting a new EntryOccurrenceSequence for the
-// IDENTICAL node/show/generation/catalog/playlist/entry/cue tuple — exactly
-// what a playlist looping E1->E2->E3->E1 produces on its second lap, since
-// every other identity field is unchanged — must mint a different one, or
-// [store.InsertCommand] reports a duplicate and the loop's second lap is
-// silently never dispatched.
+// Ticks with the same EntryOccurrenceSequence share an ActivationID, and a new sequence mints
+// a new one, or a looping playlist's second lap is a duplicate command and never dispatched.
 func TestActivationIDChangesAcrossALoopingEntryOccurrence(t *testing.T) {
 	st := openTestStore(t)
 	now := time.Unix(3000, 0).UTC()
@@ -1076,17 +1066,8 @@ func TestShowPinFreezesActivationIdentityAcrossAMidShowCueEdit(t *testing.T) {
 	})
 }
 
-// TestAuthorizeRefusesASequenceThatWasNeverUploaded proves this coordinator
-// refuses a Cue output naming a sequence with NO asset ever uploaded for it
-// anywhere — not merely missing from this node's own inventory, but absent
-// from the asset store entirely (createAsset is deliberately never called
-// for "never-uploaded-seq") — exactly like any other missing asset, never
-// treated as present. This is what keeps this coordinator's own dispatch
-// gate agreeing with the node's own assetPresent (internal/agent/
-// cueactivationops.go), which has always refused an empty filename: before
-// this fix, this coordinator authorized the activation and the refusal
-// only ever surfaced later, at the node, past the point a readiness check
-// could have told an operator anything.
+// A Cue naming a sequence with no uploaded asset anywhere is refused here, as the node's
+// assetPresent refuses it, so readiness can tell the operator before dispatch.
 func TestAuthorizeRefusesASequenceThatWasNeverUploaded(t *testing.T) {
 	st := openTestStore(t)
 	now := time.Unix(3000, 0).UTC()
@@ -1313,11 +1294,8 @@ func TestCueAssetsPresentNeverConnectedNoOpenEndedAllowance(t *testing.T) {
 	}
 }
 
-// TestCueAssetsPresentReconnectAllowanceGrantsOneIntervalThenExpires is the
-// fix itself: a report received before an outage, now individually stale,
-// is not refused for one inventoryInterval after this coordinator's own
-// reconnect, but the allowance is not permanent immunity, and a node that
-// stays silent past that one interval is refused again.
+// A report from before an outage is accepted for one inventoryInterval after reconnect; a
+// node silent past that interval is refused again.
 func TestCueAssetsPresentReconnectAllowanceGrantsOneIntervalThenExpires(t *testing.T) {
 	st := openTestStore(t)
 	base := time.Unix(10000, 0).UTC()

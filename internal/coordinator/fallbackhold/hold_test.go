@@ -545,10 +545,8 @@ func TestTheReportedPlaylistNameIsComparedWithoutDirectoryOrJSON(t *testing.T) {
 	}
 }
 
-// The reviewer's case. The row says fallback under Main Show. The
-// coordinator is down ten minutes, during which FPP moved on to Second
-// Show with the plugin still running it. The coordinator's own downtime is
-// not the plugin's silence, and the start hold applies to this row too.
+// The coordinator's own downtime is not the plugin's silence: after a restart the start hold
+// applies even to a fallback row whose show FPP may have left while the coordinator was down.
 func TestAfterARestartAFallbackRowIsHeldUntilThePluginReportsOrTheGraceEnds(t *testing.T) {
 	svc, st := newService(t, testStart.Add(-time.Hour))
 	mustRecord(t, svc, report(StateFallback, 1), testStart)
@@ -687,9 +685,8 @@ func TestTheAcknowledgementWaitIsNotHeldForASilentPlugin(t *testing.T) {
 	}
 }
 
-// Review item 6: a clear forgets the report and keeps a floor, so the
-// stored observation from before it is not acted on in the gap before
-// the plugin's next report.
+// A clear forgets the report and keeps a floor, so an older stored observation is not acted
+// on before the plugin's next report.
 func TestAClearKeepsAnObservationFloorAndReadsAsNeverReported(t *testing.T) {
 	svc, st := newService(t, testStart.Add(-time.Hour))
 	mustRecord(t, svc, report(StateFallback, 1), testStart)
@@ -813,10 +810,8 @@ func TestTwoOverReadingsFarApartAreNotOneStandingReading(t *testing.T) {
 	}
 }
 
-// The reviewer's interleaving. An evaluation decides the hold has ended;
-// before its clear runs, the plugin's report under the new playlist
-// arrives. Nothing is cleared, and that same evaluation must answer for
-// the newer report: held.
+// A newer report arriving between an evaluation's decision and its clear survives the clear,
+// and that same evaluation answers for it: held.
 func TestAnEvaluationThatLosesTheRaceToANewerReportAnswersForThatReport(t *testing.T) {
 	svc, st := newService(t, testStart.Add(-time.Hour))
 	audit := &recordingAudit{st: st}

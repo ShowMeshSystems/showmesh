@@ -662,16 +662,8 @@ func TestDecodeShowActionPayloadMQTTExpectValueRulesPerKind(t *testing.T) {
 			t.Fatalf("expected value-invalid error for a non-numeric number value, got %+v", verr)
 		}
 	})
-	// number-value-accepts-numeric-string and
-	// number-value-rejects-bare-json-number-literal are the round-trip
-	// defect this pair exists to lock in (found by review after this file
-	// first shipped): EncodeShowActionPayload always emits value as a
-	// quoted JSON string (ShowActionMQTTExpect.Value is a Go string), so a
-	// decoder that instead required a bare JSON number for kind "number"
-	// rejected its own read output on re-save. value now has exactly one
-	// wire representation for kind "number" — a JSON string that parses
-	// as a number — matching kind "match" and matching what a GET
-	// returns, in both directions.
+	// For kind "number", value has one wire form in both directions: a JSON string that parses
+	// as a number, matching kind "match" and what a GET returns.
 	t.Run("number-value-accepts-numeric-string", func(t *testing.T) {
 		p, verr := DecodeShowActionPayload(mk(`{"kind": "number", "topic": "t2", "value": "42", "deadlineSeconds": 10}`), testEndpoints(), testBrokers(), newFakeFPPPrimitiveRegistry(), newFakeResolumeReferenceResolver(), alwaysTrueShowExists, nil)
 		if verr != nil {
@@ -682,11 +674,7 @@ func TestDecodeShowActionPayloadMQTTExpectValueRulesPerKind(t *testing.T) {
 		}
 	})
 	t.Run("number-value-rejects-bare-json-number-literal", func(t *testing.T) {
-		// Broken and confirmed to fail: before this fix, this exact body
-		// (an unquoted JSON number for kind "number") was the ONLY shape
-		// decodeMQTTExpect accepted, which is what made the read shape
-		// (always a quoted string) unusable as a write body. Restored
-		// afterward — see this builder's report.
+		// An unquoted JSON number is not the wire form.
 		_, verr := DecodeShowActionPayload(mk(`{"kind": "number", "topic": "t2", "value": 42, "deadlineSeconds": 10}`), testEndpoints(), testBrokers(), newFakeFPPPrimitiveRegistry(), newFakeResolumeReferenceResolver(), alwaysTrueShowExists, nil)
 		if verr == nil || verr.Field != "target.expect.value" {
 			t.Fatalf("expected a bare JSON number literal to be rejected for kind \"number\" (value has exactly one wire representation), got %+v", verr)
@@ -694,15 +682,8 @@ func TestDecodeShowActionPayloadMQTTExpectValueRulesPerKind(t *testing.T) {
 	})
 }
 
-// TestDecodeShowActionPayloadMQTTExpectValueRoundTrips is the property the
-// reviewer named directly: a GET followed by an unchanged PUT must
-// succeed. For every expect.kind that can carry a value ("number" and
-// "match"), decode a request, encode the result exactly as a stored
-// revision would, and decode that encoded JSON again unchanged — the
-// second decode must succeed and must produce the identical Value. This
-// is a plain Go-level version of the same property
-// TestPutShowActionGetThenPutRoundTrips (internal/coordinator/api) proves
-// against the real HTTP handler.
+// A GET followed by an unchanged PUT must succeed: for "number" and "match", decode, encode
+// and decode again yields the identical Value.
 func TestDecodeShowActionPayloadMQTTExpectValueRoundTrips(t *testing.T) {
 	mk := func(expect string) string {
 		return `{"show": "halloween-2026", "label": "x", "safetyClass": "none", "target": {
@@ -755,15 +736,7 @@ func TestDecodeShowActionPayloadBodyInvalid(t *testing.T) {
 	}
 }
 
-// TestDecodeShowActionPayloadUnknownTopLevelKeyRejected is the defect a
-// second review found, proved concretely rather than abstractly: before
-// rejectUnknownTopLevelKeys existed, this exact body — "descriptio"
-// (missing the trailing "n") instead of "description" — decoded
-// successfully with description silently left at its default (empty), so
-// the operator's typed description was silently discarded with no error
-// at all. Silent defaulting on a typo is worse than outright rejection or
-// outright ignoring, because the operator has no signal anything is
-// wrong. Now rejected instead.
+// A misspelled top-level key such as "descriptio" is rejected, never silently defaulted.
 func TestDecodeShowActionPayloadUnknownTopLevelKeyRejected(t *testing.T) {
 	raw := `{"show": "halloween-2026", "label": "x", "descriptio": "oops", "safetyClass": "none", "target": {
 		"integration": "fpp", "instanceId": "fpp-main", "primitive": "stopPlaylist"
@@ -789,17 +762,8 @@ func validResolumeLaunchClipJSON() string {
 	}`
 }
 
-// TestDecodeShowActionPayloadResolumeValidRoundTripsForEveryAction is
-// acceptance criterion 1, as a table over all seven actions rather than
-// launchClip alone: each is authored, encoded, and re-decoded from the
-// coordinator's own encoded output (the "action show --output json" into
-// a file, edited, "action put --file" back round trip cmd_action.go's own
-// doc comment promises), with names intact and no object id anywhere.
-//
-// This table is what caught a real bug: with only launchClip covered,
-// blackout's own round trip (an empty ref, dropped on encode by
-// omitempty) was never exercised, and a stored blackout action could not
-// be re-PUT.
+// Every action is authored, encoded and re-decoded from the coordinator's own output, with
+// names intact and no object id. This includes blackout's empty ref, dropped by omitempty.
 func TestDecodeShowActionPayloadResolumeValidRoundTripsForEveryAction(t *testing.T) {
 	cases := []struct {
 		action, safetyClass, refJSON string
@@ -994,14 +958,8 @@ func TestDecodeShowActionPayloadResolumeUnknownRefKeyRejected(t *testing.T) {
 	}
 }
 
-// TestDecodeShowActionPayloadResolumeRefRequiredExceptForBlackout is the
-// review fix for a real bug: ref was unconditionally required, blackout's
-// own vocabulary is empty, and an empty ref map encodes to no "ref" key at
-// all (json:"ref,omitempty"), so a stored blackout action could never be
-// re-decoded from its own encoded output. ref must be required for every
-// action with a non-empty vocabulary, and for blackout it must be absent
-// or an empty object — never required to be a key that can only ever hold
-// nothing.
+// ref is required for every action with a non-empty vocabulary. For blackout it must be
+// absent or empty, because its encoded output omits it.
 func TestDecodeShowActionPayloadResolumeRefRequiredExceptForBlackout(t *testing.T) {
 	t.Run("ref absent on a non-empty-vocabulary action is required", func(t *testing.T) {
 		raw := `{"show": "halloween-2026", "label": "x", "safetyClass": "none",
@@ -1042,8 +1000,7 @@ func TestDecodeShowActionPayloadResolumeRefRequiredExceptForBlackout(t *testing.
 		}
 	})
 
-	// The bug this test exists to catch: what the coordinator itself
-	// encodes for blackout must decode again without error.
+	// What the coordinator encodes for blackout must decode again.
 	t.Run("blackout's own encoded output re-decodes", func(t *testing.T) {
 		raw := `{"show": "halloween-2026", "label": "x", "safetyClass": "blackout",
 			"target": {"integration": "resolume", "action": "blackout", "ref": {}}}`
@@ -1115,16 +1072,8 @@ func TestDecodeShowActionPayloadShowMustExist(t *testing.T) {
 	}
 }
 
-// TestDecodeRequiredIntPreservesValuesOutsideFloat64ExactRange is the
-// shared helper defect the H1 review found and confirmed by reading the
-// code: decodeRequiredInt used to unmarshal into float64 and validate with
-// `f != float64(int(f))`, a guard that cannot detect a JSON integer
-// literal outside float64's exactly-representable range. 9007199254740993
-// (2^53 + 1) decoded to 9007199254740992 and the round trip compared
-// equal, so the mangled value was silently returned and stored instead of
-// the literal the caller actually wrote. This test pins the corrected
-// behavior: the exact literal is preserved (it is a valid int64, so it is
-// not refused — only silent mangling was the defect).
+// An integer outside float64's exact range, such as 2^53 + 1, is a valid int64 and must be
+// preserved exactly, never silently rounded.
 func TestDecodeRequiredIntPreservesValuesOutsideFloat64ExactRange(t *testing.T) {
 	top := map[string]json.RawMessage{"n": json.RawMessage("9007199254740993")}
 	v, verr := decodeRequiredInt64(top, "n", "n")
@@ -1157,9 +1106,7 @@ func TestDecodeRequiredInt64Limits(t *testing.T) {
 	}
 }
 
-// TestDecodeRequiredIntRefusesValuesAboveMaxInt64 pins the other half of
-// the same defect: a literal above math.MaxInt64 used to saturate through
-// the float64 conversion instead of being refused.
+// A literal above math.MaxInt64 is refused, never saturated.
 func TestDecodeRequiredIntRefusesValuesAboveMaxInt64(t *testing.T) {
 	top := map[string]json.RawMessage{"n": json.RawMessage("9223372036854775808")}
 	_, verr := decodeRequiredInt(top, "n", "n")
@@ -1168,8 +1115,7 @@ func TestDecodeRequiredIntRefusesValuesAboveMaxInt64(t *testing.T) {
 	}
 }
 
-// TestDecodeRequiredIntAcceptsOrdinaryWholeNumber proves the fix did not
-// disturb the ordinary case decodeRequiredInt exists for.
+// Ordinary whole numbers are accepted.
 func TestDecodeRequiredIntAcceptsOrdinaryWholeNumber(t *testing.T) {
 	top := map[string]json.RawMessage{"n": json.RawMessage("42")}
 	v, verr := decodeRequiredInt(top, "n", "n")

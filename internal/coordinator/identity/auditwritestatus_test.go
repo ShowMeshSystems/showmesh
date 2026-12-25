@@ -18,12 +18,8 @@ import (
 // right now" without any caller having invoked an action at all, and
 // answerable even when no action has ever been invoked.
 
-// TestAuditWriteStatusProbesFreshWithNoPriorTraffic is the direct proof a
-// review finding on this task's own change asked for: an audit store that
-// fails with NO real command traffic having happened yet (the "store
-// fails at 02:00 on an idle coordinator" case) must still be reported
-// correctly, because this reads live off a real probe write, never off a
-// latch that only real traffic would have updated.
+// A failing audit store is reported even with no command traffic, because the status comes
+// from a live probe write and not a latch that only traffic updates.
 func TestAuditWriteStatusProbesFreshWithNoPriorTraffic(t *testing.T) {
 	svc, storeDir, _ := newServiceWithOwnStoreDir(t, nil)
 
@@ -103,27 +99,8 @@ func TestAuditWriteStatusTracksAuditedWrite(t *testing.T) {
 	}
 }
 
-// TestClassifyAuditedWriteResultTreatsCommitFailureAsAuditWriteFailure
-// proves the OTHER real failure mode this task's review found: an
-// unwritable audit_log is not the only way a caller's
-// errors.Is(err, identity.ErrAuditWrite) check must fire. A commit
-// failure after fn AND the append both already succeeded inside the
-// transaction (store.ErrCommitFailed, e.g. a disk that fills between the
-// last write and the fsync COMMIT performs) is decision 11's identical
-// "could not be attributed durably" fact, caught one step later, and
-// every one of ADR-024 decision 11's own callers (actioninvoke.go and
-// its siblings) checks for ErrAuditWrite specifically, not for
-// store.ErrCommitFailed, which they have no reason to import.
-// store.InTx's own TestInTxCommitFailureIsWrappedInErrCommitFailed
-// (store package) proves ErrCommitFailed is what a REAL commit failure
-// produces; this test proves classifyAuditedWriteResult's own mapping of
-// that real sentinel is correct, without needing to reproduce the
-// deferred-foreign-key mechanics that store package test already owns
-// (store.Tx exposes no raw SQL access outside its own package for a
-// second real reproduction here to use). Checked against the LATCH's own
-// fields directly, not through AuditWriteStatus: that method now always
-// re-probes a real (here, healthy) store, which would immediately
-// overwrite whatever this synthetic error latched.
+// A commit failure (store.ErrCommitFailed) must satisfy errors.Is(err, ErrAuditWrite). The
+// latch is read directly, since AuditWriteStatus re-probes and would overwrite it.
 func TestClassifyAuditedWriteResultTreatsCommitFailureAsAuditWriteFailure(t *testing.T) {
 	iface, _, _ := newServiceWithOwnStoreDir(t, nil)
 	s := iface.(*svc)
