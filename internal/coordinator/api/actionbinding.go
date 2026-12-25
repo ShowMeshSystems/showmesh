@@ -300,11 +300,15 @@ func checkFPPActionBinding(target config.ShowActionTarget, endpoints []config.FP
 	return v1.ActionBindingStateOK, fmt.Sprintf("FPP instance %q is configured and action %q is supported.", target.InstanceID, target.Primitive)
 }
 
-// checkMQTTActionBinding checks only that the named broker still exists,
-// never whether it is reachable right now, which is a transport condition.
+// checkMQTTActionBinding checks that the named broker still exists and allows
+// the target's topics, never whether it is reachable right now, which is a
+// transport condition.
 func checkMQTTActionBinding(target config.ShowActionTarget, brokers []config.IntegrationBroker) (state, reason string) {
 	for _, b := range brokers {
 		if b.ID == target.Broker {
+			if msg := config.IntegrationTargetProblem(b, target); msg != "" {
+				return v1.ActionBindingStateBroken, msg
+			}
 			return v1.ActionBindingStateOK, fmt.Sprintf("MQTT broker %q is configured.", target.Broker)
 		}
 	}

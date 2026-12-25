@@ -3223,7 +3223,9 @@ paths:
         cancelled codes) are limited to 5 a minute from one client address
         and 30 an hour overall, then refused with `429`; a successful
         redemption is not counted. When any step fails the coordinator
-        undoes what it did and the code stays pending.
+        undoes what it did and the code stays pending. A code that would
+        set the last administrator's account to the node role is refused
+        with `409` and stays pending.
       security: []
       requestBody:
         required: true
@@ -3486,8 +3488,10 @@ paths:
         When the principal is an enrolled node's account, the node's built-in
         broker login is removed too, or the delete is refused with `503`. An
         external broker's shared node login is not changed. Open FPP pairings
-        for the principal are dropped, and the status of every companion that
-        reported with it is removed.
+        for the principal, or opened by it, are dropped, and the status of
+        every companion that reported with it is removed. Unused node enrollment
+        codes it created, or for the node enrolled as it, are cancelled, and
+        the audit outcome lists their ids.
         The name can be used again by a new principal with a new id. Refused
         with `409` for the caller's own principal and for the last
         administrator who can sign in, and with `400` for the built-in
@@ -6929,8 +6933,12 @@ paths:
         sequence file runs the mapped Cue in full, and nodes receive the
         file name as a trigger of that Cue. Every Cue must belong to the
         show. A file name already played by a different Cue, from a
-        playlist entry of the show or another row, is refused. Optionally
-        carries `If-Match`/`If-None-Match`.
+        playlist entry of the show or another row, is refused. So is a
+        file name that is the render output of a different Cue the show
+        can run: one a playlist references, an announcement, or one in
+        this list. Send `If-Match` with the revision read, or
+        `If-None-Match: *` for the first save, so a newer save is not
+        overwritten.
       parameters:
         - $ref: "#/components/parameters/ConfigRevisionIfMatch"
         - $ref: "#/components/parameters/ConfigRevisionIfNoneMatch"
@@ -11815,7 +11823,10 @@ paths:
         its actions must use topics that start with `topicPrefix`. The
         stored brokers follow, sorted by id. Passwords are never returned.
         `editsBlocked` is empty when brokers can be edited, and otherwise
-        says why they cannot.
+        says why they cannot. `notices` holds a message for each broker
+        problem an operator must act on. While a node or
+        `SHOWMESH_INTEGRATION_BROKERS` claims the built-in broker's login
+        or id, the built-in broker is not listed and a notice says why.
       responses:
         "200":
           description: OK
@@ -15631,11 +15642,10 @@ components:
             other run. `state` alone does not decide this: a
             showmesh-audio run's own, unrelated playlist-revision check can
             independently report `state` = `stale-import`, and that run
-            never carries this field, since "restart FPP" would be
-            fabricated advice for it. A one-sentence, operator-facing
-            notice naming both remedies (restart FPP, or re-import the
-            playlist so the coordinator's binding and FPP agree) when
-            present. Reported additively, the collapsed form of
+            never carries this field, since advice about FPP would be
+            fabricated for it. A one-sentence, operator-facing
+            notice saying what to do about this outcome when present.
+            Reported additively, the collapsed form of
             FPPPlaylistEntryReconciliationResponse's own
             `operatorInstruction`. A notice only: it never changes the
             configured mismatch policy's own dispatch effect.
@@ -16709,7 +16719,7 @@ components:
     IntegrationBrokersListResponse:
       type: object
       description: The body of GET /config/integration.broker.
-      required: [serverTime, brokers, editsBlocked]
+      required: [serverTime, brokers, editsBlocked, notices]
       properties:
         serverTime:
           type: string
@@ -16721,6 +16731,11 @@ components:
         editsBlocked:
           type: string
           description: Empty when brokers can be edited, and otherwise the reason they cannot.
+        notices:
+          type: array
+          description: Messages about brokers that need attention, to show as written. Empty when none do.
+          items:
+            type: string
     IntegrationBrokerResponse:
       type: object
       description: The body of GET and PUT /config/integration.broker/{id}.
@@ -18257,7 +18272,9 @@ components:
         sequenceFilename:
           type: string
           maxLength: 255
-          description: The FPP sequence file name, without a directory.
+          description: >-
+            The FPP sequence file name, without a directory. A name with a
+            slash or backslash is refused.
         cue:
           type: string
           description: A show.cue id of the same show.
@@ -22030,9 +22047,8 @@ components:
           description: >-
             Absent unless `outcome` is one of `stale-import`,
             `unknown-entry`, `evidence-mismatch`, or `cross-show`; a
-            one-sentence, operator-facing notice naming both remedies
-            (restart FPP, or re-import the playlist so the coordinator's
-            binding and FPP agree) otherwise. Reported additively
+            one-sentence, operator-facing notice saying what to do about
+            this outcome otherwise. Reported additively
             alongside outcome/reason, following `evidenceBrokenAt`'s own
             precedent above: a notice only, never a change to which
             mismatch policy applies or what that policy dispatches. GET
@@ -24187,6 +24203,16 @@ components:
         decide where background audio plays,
         `resting:background-audio-item-targets` warns about each item
         whose own target node is not among them.
+
+        Each node that plays more than one background audio track gets
+        `resting:background-audio-track-length:<node>`. It is
+        `degraded`, never `failed`, when the node cannot play a track,
+        or cannot read its length and so cannot prepare the change to
+        the next one. `run-readiness` asks the nodes and waits a few
+        seconds in total. The rerun inside `start-night` asks nothing
+        and uses each node's last answer. It is `not_verifiable` when a
+        node has not answered, does not know the question, does not hold
+        the file, or has no GStreamer to read it with.
 
         Each show playlist of this session's show gets
         `show:cue-audio-targets:<playlistId>`, the same audio routing

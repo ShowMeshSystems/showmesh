@@ -89,9 +89,22 @@ func (b *BrokerFiles) HasUser(username string) (bool, error) {
 	return passwdHasUser(passwd, username), nil
 }
 
+// PasswordMatches reports whether the password file gives username exactly
+// password. It is false when username has no login.
+func (b *BrokerFiles) PasswordMatches(username, password string) (bool, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	passwd, err := os.ReadFile(b.path(passwdFileName))
+	if err != nil {
+		return false, unavailable("The coordinator cannot read %s. Check the directory's owner and mode, then try again.", b.path(passwdFileName))
+	}
+	return passwdAccepts(passwd, username, password), nil
+}
+
 // Provision gives username a fresh password, rebuilds the generated access
 // list, and returns the password and a function that puts both files back
-// the way they were.
+// the way they were. Provisioning integration makes that login the
+// coordinator's own, so a node's block under that name is dropped.
 func (b *BrokerFiles) Provision(username string) (password string, undo func() error, err error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -122,7 +135,7 @@ func (b *BrokerFiles) Provision(username string) (password string, undo func() e
 		return "", nil, err
 	}
 	newPasswd := upsertPasswdEntry(oldPasswd, username, entry)
-	newACL, err := renderACL(base, newPasswd)
+	newACL, err := renderACL(base, newPasswd, username != integrationUsername && hasIntegrationNodeBlock(oldACL))
 	if err != nil {
 		return "", nil, err
 	}
@@ -182,7 +195,7 @@ func (b *BrokerFiles) Remove(username string) (undo func() error, err error) {
 		return nil, err
 	}
 	newPasswd := removePasswdEntry(oldPasswd, username)
-	newACL, err := renderACL(base, newPasswd)
+	newACL, err := renderACL(base, newPasswd, hasIntegrationNodeBlock(oldACL))
 	if err != nil {
 		return nil, err
 	}

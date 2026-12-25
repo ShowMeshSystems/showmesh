@@ -116,6 +116,10 @@ func (e *Executor) publishAndAwait(ctx context.Context, target config.ShowAction
 		}
 	}
 
+	if refusal, refused := api.MQTTTopicRefusal(e.integrationBrokers, target, e.now); refused {
+		return stepResult{outcome: outcomeFailed, outcomeState: refusal.OutcomeState, outcomeReason: refusal.OutcomeReason}
+	}
+
 	qos := byte(target.Publish.QoS)
 
 	if target.Expect.Kind == config.MQTTExpectKindNone {

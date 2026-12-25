@@ -24,11 +24,6 @@ import (
 
 const maxFPPConnectSettingsConfigRequestBodyBytes = 4 * 1024
 
-// fppConnectConfigPushTimeout bounds a single node's best-effort
-// fppconnect.configure push, matching audioConfigPushTimeout's identical
-// reasoning one kind over.
-const fppConnectConfigPushTimeout = 5 * time.Second
-
 // resolveFPPConnectSettings reads the fppconnect.settings configuration
 // kind's current value, mirroring resolveAudioSettings exactly.
 func resolveFPPConnectSettings(ctx context.Context, cs ConfigStore) (payload config.FPPConnectSettingsPayload, configured bool, err error) {
@@ -218,7 +213,7 @@ func (h *handlers) handlePutFPPConnectSettingsConfig(w http.ResponseWriter, r *h
 // pushFPPConnectToAllNodes best-effort pushes the current
 // fppconnect.configure state to every node currently in inventory,
 // mirroring pushAudioSettingsToAllNodes's identical fan-out (one goroutine
-// per node, detached context, individually bounded) one kind over. Shared
+// per node, detached context, bounded by fppconnectpush) one kind over. Shared
 // by every write hook in this package whose kind affects every node
 // (fppconnect.settings, show, show.active) rather than one node in
 // particular (show.surface's own write pushes only the affected node(s);
@@ -236,16 +231,14 @@ func (h *handlers) pushFPPConnectToAllNodes(ctx context.Context, now time.Time) 
 	for _, nv := range views {
 		nodeID := nv.NodeID
 		go func() {
-			pushCtx, cancel := context.WithTimeout(detached, fppConnectConfigPushTimeout)
-			defer cancel()
-			fppconnectpush.BestEffort(pushCtx, h.deps.Config, h.deps.RenderPublisher, h.now, nodeID, h.logger, h.deps.FPPConnectStatus)
+			fppconnectpush.BestEffort(detached, h.deps.Config, h.deps.RenderPublisher, h.now, nodeID, h.logger, h.deps.FPPConnectStatus)
 		}()
 	}
 }
 
 // pushFPPConnectToNode best-effort pushes the current fppconnect.configure
-// state to a single node, detached from the request context and on its
-// own bounded timeout, matching handlePutAudioNode's identical
+// state to a single node, detached from the request context and bounded by
+// fppconnectpush's own timeout, matching handlePutAudioNode's identical
 // single-node push one kind over. Used by show.surface's write hook
 // (showobjects.go) for the one or two nodes a surface write actually
 // affects.
@@ -253,9 +246,7 @@ func (h *handlers) pushFPPConnectToNode(ctx context.Context, nodeID string) {
 	h.fppConnectPushWG.Add(1)
 	go func() {
 		defer h.fppConnectPushWG.Done()
-		pushCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), fppConnectConfigPushTimeout)
-		defer cancel()
-		fppconnectpush.BestEffort(pushCtx, h.deps.Config, h.deps.RenderPublisher, h.now, nodeID, h.logger, h.deps.FPPConnectStatus)
+		fppconnectpush.BestEffort(context.WithoutCancel(ctx), h.deps.Config, h.deps.RenderPublisher, h.now, nodeID, h.logger, h.deps.FPPConnectStatus)
 	}()
 }
 

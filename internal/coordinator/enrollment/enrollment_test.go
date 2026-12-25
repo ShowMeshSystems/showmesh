@@ -144,7 +144,7 @@ func TestRenderACLMatchesScriptByteForByte(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fromGo, err := renderACL(base, []byte(passwd))
+	fromGo, err := renderACL(base, []byte(passwd), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +165,7 @@ func TestRenderACLRefusesInvalidUsernameLikeScript(t *testing.T) {
 	if err := runRenderACL(t, dir); err == nil {
 		t.Fatal("script accepted an invalid username; the fixture no longer tests the refusal")
 	}
-	if _, err := renderACL(nil, []byte(passwd)); !errors.Is(err, ErrBrokerFilesUnavailable) {
+	if _, err := renderACL(nil, []byte(passwd), false); !errors.Is(err, ErrBrokerFilesUnavailable) {
 		t.Fatalf("renderACL error = %v, want a refusal", err)
 	}
 }
@@ -264,6 +264,105 @@ func TestTrimFieldDropsNonPrintableAndCutsOnARuneBoundary(t *testing.T) {
 	got := trimField(long)
 	if !utf8.ValidString(got) || len(got) > 128 || got != strings.Repeat("a", 127) {
 		t.Fatalf("trimField(%d bytes) = %q (%d bytes), want 127 a's cut before the two-byte rune", len(long), got, len(got))
+	}
+}
+
+func TestPasswordMatches(t *testing.T) {
+	good, err := passwdEntry("integration", "right")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := passwdEntry("integration", "other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		passwd string
+		want   bool
+	}{
+		"same password":     {"coordinator:x\n" + good + "\n", true},
+		"another password":  {other + "\n", false},
+		"no login":          {"coordinator:x\n", false},
+		"conflicting lines": {good + "\n" + other + "\n", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "passwd"), []byte(tc.passwd), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := NewBrokerFiles(dir).PasswordMatches("integration", "right"); err != nil || got != tc.want {
+				t.Fatalf("PasswordMatches = %v, %v, want %v", got, err, tc.want)
+			}
+		})
+	}
+	if _, err := NewBrokerFiles(t.TempDir()).PasswordMatches("integration", "right"); !errors.Is(err, ErrBrokerFilesUnavailable) {
+		t.Fatalf("missing password file: err = %v", err)
+	}
+}
+
+func TestIntegrationNodeKeepsItsTopicsUntilTheCoordinatorTakesTheLogin(t *testing.T) {
+	const block = "topic write showmesh/nodes/integration/hello\n"
+	const login = "integration:$7$101$a$b\n"
+	for name, tc := range map[string]struct {
+		passwd   string
+		hadBlock bool
+		want     bool
+	}{
+		"existing block, login present": {login, true, true},
+		"existing block, login removed": {"", true, false},
+		"no existing block":             {login, false, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := scriptSandbox(t, "coordinator:$7$101$a$b\n"+tc.passwd)
+			base, err := os.ReadFile(filepath.Join(dir, aclBaseFileName))
+			if err != nil {
+				t.Fatal(err)
+			}
+			old, err := renderACL(base, []byte(login), tc.hadBlock)
+			if err != nil {
+				t.Fatal(err)
+			}
+			aclPath := filepath.Join(dir, aclGeneratedFileName)
+			if err := os.WriteFile(aclPath, old, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := runRenderACL(t, dir); err != nil {
+				t.Fatal(err)
+			}
+			script, _ := os.ReadFile(aclPath)
+			if got := bytes.Contains(script, []byte(block)); got != tc.want {
+				t.Fatalf("script kept the node block = %v, want %v", got, tc.want)
+			}
+
+			files := NewBrokerFiles(dir)
+			if _, _, err := files.Provision("render-01"); err != nil {
+				t.Fatal(err)
+			}
+			enrolled, _ := os.ReadFile(aclPath)
+			if err := runRenderACL(t, dir); err != nil {
+				t.Fatal(err)
+			}
+			script, _ = os.ReadFile(aclPath)
+			if got := bytes.Contains(enrolled, []byte(block)); got != tc.want || !bytes.Equal(enrolled, script) {
+				t.Fatalf("enrolling another node kept the block = %v, want %v, and must match the script", got, tc.want)
+			}
+			if _, err := files.Remove("render-01"); err != nil {
+				t.Fatal(err)
+			}
+			if removed, _ := os.ReadFile(aclPath); bytes.Contains(removed, []byte(block)) != tc.want {
+				t.Fatalf("deleting another node's account must leave the node block as it was, want kept = %v", tc.want)
+			}
+
+			if _, _, err := files.Provision("integration"); err != nil {
+				t.Fatal(err)
+			}
+			if err := runRenderACL(t, dir); err != nil {
+				t.Fatal(err)
+			}
+			if own, _ := os.ReadFile(aclPath); bytes.Contains(own, []byte(block)) {
+				t.Fatal("the coordinator's own login kept the node's topics")
+			}
+		})
 	}
 }
 

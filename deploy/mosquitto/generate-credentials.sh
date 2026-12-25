@@ -95,10 +95,17 @@ render_acl() {
 	fi
 	if [ ! -f "$ACL_MIGRATION_MARKER" ] && [ "$allow_first_migration" != "true" ]; then
 		echo "generate-credentials: refusing to infer fixed-role ownership while creating $ACL_FILE for the first time." >&2
-		echo "generate-credentials: older tooling allowed agent node IDs named coordinator, fpp, or healthcheck; those names are now reserved and are indistinguishable from the fixed accounts in passwd." >&2
-		echo "generate-credentials: confirm those three usernames are fixed roles (rename any legacy agent using one first), then run: $0 --migrate-existing" >&2
+		echo "generate-credentials: older tooling allowed agent node IDs named coordinator, fpp, healthcheck, observer, or integration; those names are now reserved and are indistinguishable from the fixed accounts in passwd." >&2
+		echo "generate-credentials: confirm that each of those usernames in passwd is a fixed role (rename any legacy agent using one first), then run: $0 --migrate-existing" >&2
 		return 1
 	fi
+
+  # A node enrolled as integration before that name was reserved keeps its
+  # block until the coordinator takes the login over and rebuilds without it.
+  local keep_integration_node=false
+  if [ -f "$ACL_FILE" ] && [[ "$(cat "$ACL_FILE")" == *$'\n# Provisioned ShowMesh agent: integration\n'* ]]; then
+    keep_integration_node=true
+  fi
 
   local tmp username _hash
   tmp="$(mktemp "$SCRIPT_DIR/.acl.generated.XXXXXX")"
@@ -107,7 +114,7 @@ render_acl() {
 
   while IFS=: read -r username _hash; do
     [ -n "$username" ] || continue
-    if is_fixed_role "$username"; then
+    if is_fixed_role "$username" && ! { [ "$username" = integration ] && [ "$keep_integration_node" = true ]; }; then
       continue
     fi
     if ! is_valid_node_id "$username"; then

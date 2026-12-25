@@ -168,7 +168,7 @@ func (h *handlers) nightEvaluateInterlockRuleLive(ctx context.Context, rule conf
 			Reason:   "The coordinator could not read the action for this safety check. Run readiness again.",
 		}
 	}
-	res := DispatchMQTTAction(ctx, h.deps.MQTTBrokers, action.Target, h.now)
+	res := h.dispatchCheckedMQTT(ctx, action.Target, h.now)
 	return evaluateNightInterlockRule(rule, classifyMQTTActionResult(res))
 }
 

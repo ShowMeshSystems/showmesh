@@ -23,7 +23,7 @@ type NodeEnrollmentService interface {
 	Cancel(ctx context.Context, actor identity.Authenticated, clientAddr, id string, now time.Time) (enrollment.Code, error)
 	Redeem(ctx context.Context, req enrollment.RedeemRequest, now time.Time) (enrollment.Redeemed, error)
 	PublicURL() string
-	DeletePrincipal(ctx context.Context, principalID string) error
+	DeletePrincipal(ctx context.Context, principalID string, now time.Time) ([]string, error)
 }
 
 var _ NodeEnrollmentService = (*enrollment.Service)(nil)
@@ -170,7 +170,7 @@ func (h *handlers) writeEnrollmentError(w http.ResponseWriter, now time.Time, ac
 		writeProblem(w, h.logger, now, resourceNotFoundProblem(detail))
 		return
 	case errors.Is(err, enrollment.ErrAlreadyEnrolled), errors.Is(err, enrollment.ErrCodeNotPending),
-		errors.Is(err, enrollment.ErrPrincipalConflict):
+		errors.Is(err, enrollment.ErrPrincipalConflict), errors.Is(err, enrollment.ErrLastAdministrator):
 		status = http.StatusConflict
 	case errors.Is(err, enrollment.ErrCodeExpired), errors.Is(err, enrollment.ErrCodeUsed), errors.Is(err, enrollment.ErrCodeCancelled):
 		status, typ, title = http.StatusGone, ProblemTypeEnrollmentCodeGone, "Enrollment code no longer valid"
@@ -205,6 +205,11 @@ func (h *handlers) handleCreateNodeEnrollment(w http.ResponseWriter, r *http.Req
 			return
 		}
 	}
+	unlock, ok := h.lockCallerAccount(w, r, now)
+	if !ok {
+		return
+	}
+	defer unlock()
 	ac := authFromContext(r.Context())
 	minted, err := h.deps.NodeEnrollment.Mint(r.Context(), ac.result, h.clientAddr(r), req.NodeID, req.Reenroll, expiresIn, now)
 	if err != nil {
@@ -276,7 +281,16 @@ func (h *handlers) handleRedeemNodeEnrollment(w http.ResponseWriter, r *http.Req
 			"The request body must be JSON like {\"code\":\"ABCD-2345\"}. Fix the body and try again."))
 		return
 	}
+	// A redeem sets the node's account back to the node role, so it takes the
+	// account lock first, in the same order as every other account write.
+	h.principalAdminMu.Lock()
+	defer h.principalAdminMu.Unlock()
+	// Read again: a code can expire while the body arrives or the lock is held.
+	now = h.now()
 	res, err := h.deps.NodeEnrollment.Redeem(r.Context(), enrollment.RedeemRequest{
+		LastAdministrator: func(ctx context.Context, id string) (bool, error) {
+			return h.wouldLockOutAdministration(ctx, now, id, "")
+		},
 		Code: req.Code, Hostname: req.Hostname, Arch: req.Arch, ClientAddr: h.clientAddr(r),
 		RequestHost: r.Host, RequestScheme: requestScheme(r),
 	}, now)

@@ -458,6 +458,18 @@ func (e *Engine) markBroken(reason string) {
 	e.brokenMu.Unlock()
 }
 
+// breakOnBusError records an output error as the standing reason. It may
+// replace mixerEndedReason, since a mixer also ends when the output after
+// it fails and the two race, but never any other reason.
+func (e *Engine) breakOnBusError(source, text string, gerr error) {
+	slog.Error("gstengine: output pipeline error", "source", source, "error", warningText(text, gerr))
+	e.brokenMu.Lock()
+	if e.brokenReason == "" || e.brokenReason == mixerEndedReason {
+		e.brokenReason = fmt.Sprintf("output pipeline error: %s", text)
+	}
+	e.brokenMu.Unlock()
+}
+
 // buildPipeline assembles the fixed topology: one audiomixer per program
 // channel, an interleave stage with one sink pad requested per output
 // channel in ascending 1-based order (request order is what places
@@ -534,11 +546,18 @@ func (e *Engine) buildPipeline() error {
 			maskBit = positionBits[ch-1]
 		}
 		if pos, isProgram := programSet[ch]; isProgram {
-			mixer := gst.ElementFactoryMake("audiomixer", fmt.Sprintf("mixer-ch%d", ch))
+			// force-live: with ignore-inactive-pads alone, a mixer whose first
+			// deadline passes before the keep-alive delivers skips every pad
+			// and ends its stream for good. force-live is construct-only.
+			mixer := gst.ElementFactoryMakeWithProperties("audiomixer", map[string]any{
+				"name":                 fmt.Sprintf("mixer-ch%d", ch),
+				"ignore-inactive-pads": true,
+				"force-live":           true,
+			})
 			if mixer == nil {
 				return fmt.Errorf("could not create audiomixer for channel %d", ch)
 			}
-			mixer.SetObjectProperty("ignore-inactive-pads", true)
+			e.breakOnMixerEOS(mixer)
 			if !bin.Add(mixer) {
 				return fmt.Errorf("could not add audiomixer for channel %d", ch)
 			}
@@ -952,13 +971,38 @@ func dropLeakedQosEvents(interleave gst.Element) {
 		})
 }
 
+// mixerEndedReason is the standing reason once a mixer has ended its stream.
+const mixerEndedReason = "This node's audio output stopped and nothing is playing. Check the audio output, then start the audio again."
+
+// breakOnMixerEOS makes the engine report itself unavailable once mixer
+// ends its stream. Its keep-alive never ends, so that is always a fault,
+// and only a rebuilt engine plays again.
+func (e *Engine) breakOnMixerEOS(mixer gst.Element) {
+	mixer.GetStaticPad("src").AddProbe(gst.PadProbeTypeEventDownstream, func(_ gst.Pad, info *gst.PadProbeInfo) gst.PadProbeReturn {
+		if ev := info.GetEvent(); ev != nil {
+			if ev.GetType() == gst.EventEOS {
+				slog.Error("gstengine: an output mixer ended its stream", "mixer", mixer.GetName())
+				e.markBroken(mixerEndedReason)
+			}
+			gst.UnsafeEventUnref(ev)
+		}
+		return gst.PadProbeOK
+	})
+}
+
+// newKeepAliveSource constructs one channel's keep-alive source. A package
+// var, like [newSinkFactoryElement], so a test can delay its first buffer.
+var newKeepAliveSource = func(ch int) gst.Element {
+	return gst.ElementFactoryMake("audiotestsrc", fmt.Sprintf("keepalive-ch%d", ch))
+}
+
 // addMixerKeepAlive gives mixer one permanently connected silent sink pad,
 // so a GstAggregator-based mixer with no branch loaded still produces
 // output instead of stalling the whole interleave chain downstream of it.
 // ignore-inactive-pads, already set on mixer, is what lets a branch's own
 // pad go quiet without stalling this one.
 func addMixerKeepAlive(bin gst.Bin, mixer gst.Element, ch int, sampleRate int) error {
-	src := gst.ElementFactoryMake("audiotestsrc", fmt.Sprintf("keepalive-ch%d", ch))
+	src := newKeepAliveSource(ch)
 	conv := gst.ElementFactoryMake("audioconvert", fmt.Sprintf("keepalive-conv-ch%d", ch))
 	resample := gst.ElementFactoryMake("audioresample", fmt.Sprintf("keepalive-resample-ch%d", ch))
 	caps := gst.ElementFactoryMake("capsfilter", fmt.Sprintf("keepalive-caps-ch%d", ch))
@@ -1039,7 +1083,11 @@ func (e *Engine) watchBus() {
 				gst.UnsafeMessageUnref(msg)
 				continue
 			}
-			e.markBroken(fmt.Sprintf("output pipeline error: %s", text))
+			source := ""
+			if src := msg.Source(); src != nil {
+				source = src.GetName()
+			}
+			e.breakOnBusError(source, text, gerr)
 		case gst.MessageWarning:
 			// Counts unconditionally; classifyWarningDomain and
 			// maybeLogWarning explain the split and the log's rate limit.

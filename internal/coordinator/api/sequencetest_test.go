@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -8,7 +9,9 @@ import (
 	"testing"
 
 	v1 "github.com/showmeshsystems/showmesh/internal/coordinator/api/v1"
+	"github.com/showmeshsystems/showmesh/internal/coordinator/config"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/identity"
+	"github.com/showmeshsystems/showmesh/internal/coordinator/store"
 )
 
 func TestSequenceTestSaveRefusesAFilenameAPlaylistPlaysForAnotherCue(t *testing.T) {
@@ -84,5 +87,68 @@ func TestFPPSequencesListsTheUnionAndNamesAnUnreachableFPP(t *testing.T) {
 	}
 	if len(got.Instances) != 2 || got.Instances[0].Error != "" || got.Instances[1].Error == "" {
 		t.Fatalf("instances = %+v, want player-02 to carry an error", got.Instances)
+	}
+}
+
+func TestSequenceTestSaveRefusesAnotherCuesRenderFileAndAStaleSave(t *testing.T) {
+	svc, st, _ := newTestIdentityServiceWithStore(t, fixedClock(testNow))
+	admin := mustCreatePrincipal(t, svc, "admin-1", identity.RoleAdmin)
+	token := mustIssueToken(t, svc, admin.ID)
+	api := New(assetManifestTestDeps(t, svc, st), Options{Clock: fixedClock(testNow), Logger: testLogger()})
+	mustPutShow(t, api, token, "halloween-2026", `{"name":"Halloween 2026"}`)
+	mustPutCue(t, api, token, "thriller", validCueBody)
+	mustPutCue(t, api, token, "other", `{"show":"halloween-2026","name":"Other","outputs":{"render":{"sequence":"other"}}}`)
+	if _, err := st.DeclareNode(context.Background(), store.NodeDeclarationRecord{NodeID: "render-01", Label: "render-01"}); err != nil {
+		t.Fatal(err)
+	}
+	surface, err := config.EncodeShowSurfacePayload(config.ShowSurfacePayload{
+		Show: "halloween-2026", Name: "roof", Node: "render-01",
+		ChannelRange: config.ShowSurfaceChannelRange{StartChannel: 1, ChannelCount: 12},
+		Geometry:     config.ShowSurfaceGeometry{Width: 2, Height: 2, PixelFormat: config.ShowSurfacePixelFormatRGB},
+		FrameRate:    40,
+		Output:       config.ShowSurfaceOutput{Transport: config.ShowSurfaceTransportNDI, NDI: &config.ShowSurfaceNDIOutput{SourceName: "test"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp, body := doRawRequest(t, api.Handler, newJSONRequest(t, http.MethodPut, "/api/v1/config/show.surface/roof", surface, map[string]string{"Authorization": "Bearer " + token})); resp.StatusCode != http.StatusOK {
+		t.Fatalf("seed surface: status = %d; body: %s", resp.StatusCode, body)
+	}
+	if _, _, err := st.CreateAsset(context.Background(), store.AssetRecord{
+		ID: "a1", ShowID: "halloween-2026", SequenceID: "other", TargetKind: store.AssetTargetKindNode, TargetID: "render-01",
+		MediaType: "fseq", ContentHash: "h1", RuntimeFilename: "Other.fseq", SizeBytes: 1, Backend: "volume", StorageKey: "h1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	put := func(body string, header, value string) (int, string) {
+		headers := map[string]string{"Authorization": "Bearer " + token}
+		if header != "" {
+			headers[header] = value
+		}
+		resp, b := doRawRequest(t, api.Handler, newJSONRequest(t, http.MethodPut, "/api/v1/config/show.sequencetest/halloween-2026", body, headers))
+		return resp.StatusCode, string(b)
+	}
+	// "other" reaches a node through its own row, so its render file is its own.
+	code, body := put(`{"entries":[{"sequenceFilename":"Alt.fseq","cue":"other"},{"sequenceFilename":"Other.fseq","cue":"thriller"}]}`, "If-None-Match", "*")
+	if code != http.StatusBadRequest || !strings.Contains(body, "Other.fseq is the render file of cue other") {
+		t.Fatalf("another cue's render file: status = %d; body: %s", code, body)
+	}
+	same := `{"entries":[{"sequenceFilename":"Other.fseq","cue":"other"}]}`
+	if code, body := put(same, "If-None-Match", "*"); code != http.StatusOK {
+		t.Fatalf("same cue: status = %d; body: %s", code, body)
+	}
+	if code, body := put(`{"entries":[]}`, "If-None-Match", "*"); code != http.StatusConflict {
+		t.Fatalf("second first save: status = %d; body: %s", code, body)
+	}
+	if code, body := put(same, "If-Match", `"1"`); code != http.StatusOK {
+		t.Fatalf("current revision: status = %d; body: %s", code, body)
+	}
+	if code, body := put(`{"entries":[]}`, "If-Match", `"1"`); code != http.StatusConflict {
+		t.Fatalf("stale revision: status = %d; body: %s", code, body)
+	}
+	_, got := doRequest(t, api.Handler, "GET", "/api/v1/config/show.sequencetest/halloween-2026", map[string]string{"Authorization": "Bearer " + token})
+	if !strings.Contains(string(got), `"revision":2`) || !strings.Contains(string(got), "Other.fseq") {
+		t.Fatalf("refused saves changed the list: %s", got)
 	}
 }

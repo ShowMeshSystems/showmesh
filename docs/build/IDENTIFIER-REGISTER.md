@@ -580,7 +580,7 @@ after shipping a breaking change to stored history.
 | `cuecatalog.deploy` | shipped | Track H seam H3: the coordinator pushing a resolved Cue catalog onto a node over the existing MQTT command path (build ruling: the agent has no configured coordinator base URL to fetch one from) |
 | `fppconnect.configure` | shipped | Track E phase 2 seam FC1a: the coordinator pushing the node's `channelRanges` string, active show, show name list and `fppconnect.settings` over the existing MQTT command path. Payload schema string `showmesh.node.fppconnect.config/v1` (ADR-044) |
 | `cue.activate` | shipped | Track H seam H4: a runner-neutral Cue activation envelope carried over the existing MQTT command path, authorized against the node's held Cue catalog and applied to rendering, audio, and LTC |
-| `night.state.set` | shipped | ADR-067 sequence testing: node-scoped, params `{"open": bool}`. The coordinator sends whether a night session is open on change, on node hello, and once a minute. The node persists it and honors catalog `testTriggers` only while it is false; a node that never received it treats the night as open. Result signal `node.night.open` falls under the `node.*` observation namespace |
+| `night.state.set` | shipped | ADR-067 sequence testing: node-scoped, params `{"open": bool}`. The coordinator sends whether a night session is open on change, on node hello, and once a minute. The node persists it and honors catalog `testTriggers` only while it is false; a node that never received it treats the night as open. Result signal `node.night.open` falls under the `node.*` observation namespace. Resends of one state reuse one idempotency key for 10 minutes (`keyBucket` in `internal/coordinator/nightstatepush`), and a node answers a known key from its cache without applying it, so a node left wrong by pushes that landed out of order is corrected by the first resend in the next 10 minute window |
 | `fallback.program.deploy` | released | Track J seam J1 landed WITHOUT it, which is the condition its own reservation named. The plugin fetches over the HTTP paths under `/api/v1/fallback-programs`; the coordinator never pushes. Free to reuse |
 
 **AUDIO-ENGINE §14's `select_media`, `select_playlist`, `set_loop`,
@@ -628,6 +628,7 @@ register entry comes from the code and never from a plan.
 | `principal.disable` | shipped | Track G seam G-5 |
 | `principal.set_role` | shipped | Track G seam G-5 |
 | `principal.reset_password` | shipped | Track G seam G-5 |
+| `principal.delete` | reserved | an account was deleted together with its sessions and tokens; the dispatch row is written before the delete and the outcome row after it |
 | `config.write` | shipped | Step 7 |
 | `config.migrate` | shipped | Step 7 |
 | `node.declare` | shipped | Step 7 |
@@ -1638,7 +1639,7 @@ strings are registered here.
 
 | Warning message | Status | Owner |
 |---|---|---|
-| the coordinator's operator mismatch instruction (`fppreconcile.OperatorMismatchInstruction`, one constant shared by the raise and the clear) | reserved | pre-release notice: the bound playlist's on-disk content changed after it started; raised under id `0`, plugin name constant, C++ constant `ShowMesh_PlaylistMismatch` names the id in the plugin source |
+| the coordinator's operator mismatch instruction (`fppreconcile.Result.OperatorInstruction()`, one text per outcome, some naming the playlist; the plugin clears with the exact text it last raised) | reserved | pre-release notice: what FPP is playing does not match the ShowMesh playlist; raised under id `0`, plugin name constant, C++ constant `ShowMesh_PlaylistMismatch` names the id in the plugin source |
 | `ShowMesh_ReportsRefused`: the coordinator's refusal reason followed by the sentence "Clear the playlist observation on the coordinator's Monitor screen, or run showmeshctl fpp reset-observation-sequence" | reserved | pre-release notice: the coordinator refused the plugin's last playlist entry report; raised under id `0`, cleared by the next accepted report |
 
 ## Change stream event kinds

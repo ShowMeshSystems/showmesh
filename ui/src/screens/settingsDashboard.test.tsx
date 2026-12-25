@@ -120,6 +120,7 @@ describe('Settings › Dashboard: preview gateway', () => {
     fireEvent.change(await screen.findByLabelText('Gateway address'), { target: { value: 'http://10.0.0.10:8095' } })
     fireEvent.click(screen.getByRole('button', { name: SAVE }))
     await waitFor(() => expect(stubs.putPreviewGatewayConfig).toHaveBeenCalledWith({ url: 'http://10.0.0.10:8095' }))
+    await screen.findByRole('button', { name: SAVE })
     expect(stubs.putPreviewCamera).not.toHaveBeenCalled()
   })
 
@@ -178,7 +179,7 @@ describe('Settings › Dashboard: cameras', () => {
       return cameraResponse()
     })
     renderSettings()
-    await screen.findByText('Stored address rtsp://192.168.1.20:37379')
+    await screen.findByDisplayValue('Driveway')
     fireEvent.click(screen.getByRole('button', { name: 'Add a camera' }))
     const ids = screen.getAllByLabelText('Camera id')
     fireEvent.change(ids[1]!, { target: { value: 'porch' } })
@@ -191,7 +192,7 @@ describe('Settings › Dashboard: cameras', () => {
 
   it('refuses a new camera without an rtsp address', async () => {
     renderSettings()
-    await screen.findByText('Stored address rtsp://192.168.1.20:37379')
+    await screen.findByDisplayValue('Driveway')
     fireEvent.click(screen.getByRole('button', { name: 'Add a camera' }))
     fireEvent.change(screen.getAllByLabelText('Camera id')[1]!, { target: { value: 'porch' } })
     fireEvent.change(screen.getAllByLabelText('Name')[1]!, { target: { value: 'Porch' } })

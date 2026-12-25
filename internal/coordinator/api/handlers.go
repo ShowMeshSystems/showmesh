@@ -152,6 +152,10 @@ type handlers struct {
 	// value is a no-op; only a test ever sets it.
 	nightCueHooks nightCueDispatchHooks
 
+	// nightTrackLengths holds what each node last said about the length of
+	// each background audio file.
+	nightTrackLengths nightTrackLengths
+
 	// nightGainWriter substitutes the night lighting cue's transition-gain
 	// write - see [nightTransitionGainWriter] (nightlightinggain.go). Nil
 	// in production; only a test ever sets it.
@@ -186,7 +190,7 @@ type handlers struct {
 	fppPairingClaims *fppPairingClaimLimiter
 
 	// principalAdminMu is held from an administrator lockout check through its
-	// write, and while a pairing binds to an account.
+	// write, and by every write that leaves a credential or access behind.
 	principalAdminMu sync.Mutex
 
 	// emergencyStopArms is the emergency-stop feature's own hard-stop arm/fire deliberate-
