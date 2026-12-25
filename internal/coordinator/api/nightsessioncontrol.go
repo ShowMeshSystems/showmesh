@@ -592,7 +592,7 @@ func (h *handlers) nightRunExempt(ctx context.Context, now time.Time, cmd string
 	return out, nil, nil
 }
 
-// nightCycleCloseTimeout is how long one close may hold the store's only connection.
+// nightCycleCloseTimeout is how long one close or reopen may hold the store's only connection.
 const nightCycleCloseTimeout = 2 * time.Second
 
 // nightCloseCommandCycle records how a stopped show ended and reports whether that
@@ -2715,7 +2715,7 @@ func ReconcileNightSessionOnStartup(ctx context.Context, deps Dependencies, now 
 	case readErr != nil:
 		restart.SessionUnread = true
 	case ok:
-		restart.SessionID, restart.StateEnteredAt = rec.ID, rec.StateEnteredAt
+		restart = restart.leaving(rec)
 	}
 
 	if err := reconcileOpenNightCycleOutcomesOnStartup(ctx, deps, at, logger); err != nil {

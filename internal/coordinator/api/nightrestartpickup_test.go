@@ -510,6 +510,7 @@ func TestNightRestart_InterruptedCueTheShowWaitsForDegradesAndIsNamed(t *testing
 	n.restart(10 * time.Second)
 	n.runFor(3*time.Second, func() { n.host.setPlaying("halloween-resting", 0) })
 	n.mustDegraded("while cue quiet was running")
+	assertNightSummaries(t, n.st, eventCategoryNightResumed, nil)
 	n.mustStarts("halloween-show", 0)
 	if landed := n.landings(); landed[len(landed)-1] != "100" {
 		t.Fatalf("gains = %v, want the lights back at 100", landed)
@@ -840,5 +841,31 @@ func TestNightRestart_ActivityHasOneEntryForTheDecision(t *testing.T) {
 			assertNightSummaries(t, n.st, eventCategoryNightResumed, tc.pickedUp)
 			assertNightSummaries(t, n.st, eventCategoryNightDegraded, tc.reason)
 		})
+	}
+}
+
+// The store has one connection, so a stuck reopen may not keep it from a stop.
+func TestNightRestart_AStuckOutcomeReopenGivesTheStoreBack(t *testing.T) {
+	r := newResumeHarness(t)
+	r.createLiveSession()
+	ctx := context.Background()
+	if err := r.st.CloseNightCycleOutcome(ctx, "sess-1", 3, r.now, store.NightCycleOutcomeInterrupted, nightCycleRestartedReason); err != nil {
+		t.Fatal(err)
+	}
+	execRawSQL(t, r.storeDir, slowRowsSQL+`
+		CREATE TRIGGER slow_reopen BEFORE UPDATE ON night_cycle_outcomes WHEN NEW.ended_at IS NULL
+		BEGIN SELECT count(*) FROM slow_rows a, slow_rows b, slow_rows c, slow_rows d WHERE a.n + b.n + c.n + d.n = NEW.cycle; END;
+	`)
+	bounded, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	began := time.Now()
+	r.h.nightReopenShowOutcome(bounded, mustGetCurrentSession(t, r.st))
+	if took := time.Since(began); took < nightCycleCloseTimeout/2 || took > 5*nightCycleCloseTimeout {
+		t.Fatalf("the stuck reopen held the store for %s, want about %s", took, nightCycleCloseTimeout)
+	}
+	r.fireEmergencyStop("stop", nil)
+	rows, err := r.st.ListNightCycleOutcomes(ctx, "sess-1")
+	if err != nil || len(rows) != 1 || rows[0].Reason != nightCycleRestartedReason {
+		t.Fatalf("outcomes = %+v (err %v), want the startup outcome kept", rows, err)
 	}
 }
