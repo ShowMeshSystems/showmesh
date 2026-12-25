@@ -12,7 +12,6 @@ import (
 
 	"github.com/showmeshsystems/showmesh/internal/agent/audio"
 	"github.com/showmeshsystems/showmesh/internal/agent/heldcatalog"
-	"github.com/showmeshsystems/showmesh/internal/agent/receipt"
 	pkgaudio "github.com/showmeshsystems/showmesh/pkg/audio"
 	"github.com/showmeshsystems/showmesh/pkg/cueactivation"
 	"github.com/showmeshsystems/showmesh/pkg/cueauth"
@@ -343,8 +342,8 @@ func (o *cueActivationOperation) activate(ctx context.Context, params map[string
 		} else if reason, trigger, err := activateAudio(ctx, o.audioMgr, o.assetDir, act, *entry.Outputs.Audio, entry.Outputs.LTC, entry.Outputs.Announcement, now); err != nil {
 			o.logOutputFailure("audio", act.CueID, err)
 			reason := operatorReason("cue.activate", err)
-			if o.audioMgr.StoppedSinceReceived(ctx) {
-				reason = receipt.StoppedReason
+			if stoppedReason, stopped := o.audioMgr.StoppedSinceReceived(ctx, cueAudioSessionID(entry.Outputs.Announcement)); stopped {
+				reason = stoppedReason
 			}
 			if !slices.Contains(applyErrs, reason) {
 				applyErrs = append(applyErrs, reason)

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/showmeshsystems/showmesh/internal/agent/receipt"
 	"github.com/showmeshsystems/showmesh/pkg/weatherdelay"
 )
 
@@ -118,7 +119,8 @@ func (s *fppConnectServer) handleWeatherDelayStart(w http.ResponseWriter, r *htt
 	}
 
 	// Detached so a caller that hangs up cannot cancel the alert mid-start.
-	heldKind, alertPlaying, _, publicReason, _ := s.weatherDelay.ops.startHeld(context.WithoutCancel(r.Context()), signed.Request.Kind, now())
+	ctx := receipt.With(context.WithoutCancel(r.Context()), nowVal)
+	heldKind, alertPlaying, _, publicReason, _ := s.weatherDelay.ops.startHeld(ctx, signed.Request.Kind, now())
 
 	// A caller here may be replaying a captured request, so the body says
 	// only what the coordinator needs and names no file, session or path.

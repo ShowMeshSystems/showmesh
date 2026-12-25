@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/showmeshsystems/showmesh/internal/agent/audio"
+	"github.com/showmeshsystems/showmesh/internal/agent/receipt"
 	pkgaudio "github.com/showmeshsystems/showmesh/pkg/audio"
 	"github.com/showmeshsystems/showmesh/pkg/mqttproto"
 	"github.com/showmeshsystems/showmesh/pkg/weatherdelay"
@@ -207,6 +208,11 @@ func weatherDelayOtherKind(kind string) string {
 // because it outlives the lock and must never be able to stop an alert a
 // newer start has since begun.
 func (o *weatherDelayOperations) runStartSequence(ctx context.Context, kind string) (alertPlaying bool, alertReason, publicReason string, unsilenced []string) {
+	if o.audioMgr != nil {
+		// First: the steps below can wait on a session still loading a cue.
+		o.audioMgr.RefuseEarlierStartsExcept(ctx,
+			weatherDelayAlertSessionIDForKind(weatherdelay.KindDelay), weatherDelayAlertSessionIDForKind(weatherdelay.KindCancelNight))
+	}
 	o.holder.alertStartMu.Lock()
 	defer o.holder.alertStartMu.Unlock()
 
@@ -228,10 +234,18 @@ func (o *weatherDelayOperations) runStartSequence(ctx context.Context, kind stri
 		weatherDelayBackground.Add(1)
 		go func() {
 			defer weatherDelayBackground.Done()
-			o.audioMgr.SilenceAllExcept(context.Background(), own, other)
+			o.audioMgr.SilenceAllExcept(context.WithoutCancel(ctx), own, other)
 		}()
 	}
 	return alertPlaying, alertReason, publicReason, unsilenced
+}
+
+// receiveState applies a state message received at receivedAt and runs its
+// audio side on its own goroutine.
+func (o *weatherDelayOperations) receiveState(ctx context.Context, msg mqttproto.WeatherDelayMessage, receivedAt time.Time) {
+	ctx = receipt.With(context.WithoutCancel(ctx), receivedAt)
+	transition := o.holder.SetFromMessage(msg)
+	go o.react(ctx, transition, msg.Kind)
 }
 
 // react runs the audio side of a state message: a start runs the start

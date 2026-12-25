@@ -150,6 +150,9 @@ type Manager struct {
 	// silenceReceivedAt is when the newest node silence was received. A
 	// start received before it does not play. Guarded by mu.
 	silenceReceivedAt time.Time
+
+	// weatherSilence is the newest weather delay silence. Guarded by mu.
+	weatherSilence exceptSilence
 }
 
 // NewManager builds a Manager. decoder is [RealDecoder]{} in production
@@ -515,7 +518,7 @@ func (m *Manager) Prepare(ctx context.Context, id pkgaudio.SessionID, invocation
 	defer s.mu.Unlock()
 
 	res := s.dispatch(invocation, revision, func() pkgaudio.OutcomeResult {
-		if refused, stopped := m.refuseStopped(ctx); stopped {
+		if refused, stopped := m.refuseStopped(ctx, id); stopped {
 			return refused
 		}
 		dispatchedAt := m.now()
@@ -609,7 +612,7 @@ func (m *Manager) start(ctx context.Context, id pkgaudio.SessionID, invocation p
 
 	res := s.dispatch(invocation, revision, func() pkgaudio.OutcomeResult {
 		timing.queued = lap()
-		if refused, stopped := m.refuseStopped(ctx); stopped {
+		if refused, stopped := m.refuseStopped(ctx, id); stopped {
 			return refused
 		}
 		if startPoint != nil {
@@ -937,7 +940,7 @@ func (m *Manager) promote(ctx context.Context, fromID, toID pkgaudio.SessionID, 
 			relCancel()
 			return pkgaudio.OutcomeResult{Outcome: pkgaudio.OutcomeRefused, Reason: "The audio changed during the switch. Prepare and start it again."}
 		}
-		if refused, stopped := m.refuseStopped(ctx); stopped {
+		if refused, stopped := m.refuseStopped(ctx, toID); stopped {
 			relCtx, relCancel := boundedObserveContext(ctx)
 			if err := m.engine.Release(relCtx, handle); err != nil {
 				m.logf("audio session %s: engine release of a stopped promoted handle failed: %v", toID, err)
@@ -1382,7 +1385,7 @@ func (m *Manager) Advance(ctx context.Context, id pkgaudio.SessionID, invocation
 	defer s.mu.Unlock()
 
 	res := s.dispatch(invocation, revision, func() pkgaudio.OutcomeResult {
-		if refused, stopped := m.refuseStopped(ctx); stopped {
+		if refused, stopped := m.refuseStopped(ctx, id); stopped {
 			return refused
 		}
 		return m.gateAvailability(s.advanceLocked(ctx, true, time.Time{}))

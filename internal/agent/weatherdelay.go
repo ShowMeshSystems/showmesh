@@ -321,14 +321,14 @@ func registerWeatherDelay(ctx context.Context, cm *autopaho.ConnectionManager, o
 		if pr.Packet == nil || pr.Packet.Topic != topic {
 			return false, nil
 		}
+		receivedAt := time.Now()
 		msg, err := mqttproto.DecodeWeatherDelayMessage(pr.Packet.Payload)
 		if err != nil {
 			logger.Warn("ignoring a malformed weather delay message; keeping the state already held",
 				"topic", topic, "error", err)
 			return true, nil
 		}
-		transition := ops.holder.SetFromMessage(msg)
-		go ops.react(context.WithoutCancel(ctx), transition, msg.Kind)
+		ops.receiveState(ctx, msg, receivedAt)
 		return true, nil
 	})
 

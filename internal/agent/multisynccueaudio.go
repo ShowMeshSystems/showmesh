@@ -552,11 +552,12 @@ func (c *multiSyncCueAudioTrigger) applyAndPrepare(ctx context.Context, mgr *aud
 // as position, never a Start-then-Seek pair.
 func (c *multiSyncCueAudioTrigger) handleStart(ctx context.Context, mgr *audio.Manager, assetDir string, registry *audioStartTriggerRegistry, entry cueAudioTriggerEntry, filename string, arrival agentclock.MediaTime, sequenceAt time.Duration) {
 	stopped := func() bool {
-		if !mgr.StoppedSinceReceived(ctx) {
+		reason, stopped := mgr.StoppedSinceReceived(ctx, cueActivationAudioSessionID)
+		if !stopped {
 			return false
 		}
 		c.logger.Info("multisync: ignoring a START packet received before this node was silenced",
-			"cue_id", entry.CueID, "sequence_filename", filename)
+			"cue_id", entry.CueID, "sequence_filename", filename, "reason", reason)
 		return true
 	}
 	// Before the cut: a bed playing now may have begun after the stop.

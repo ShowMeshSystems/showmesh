@@ -103,3 +103,24 @@ func TestAdvanceReceivedAfterTheStopIsNotBlocked(t *testing.T) {
 	}
 	r.wantState(t, id, pkgaudio.StatePlaying)
 }
+
+func TestSilenceAllExceptRefusesEarlierStartsButNotTheExcludedSession(t *testing.T) {
+	const alert, bed = pkgaudio.SessionID("alert"), pkgaudio.SessionID("bed")
+	r := newStopRace(t)
+	song := pkgaudio.ApplyRequest{Media: pkgaudio.SetField(writeTestAsset(t, r.dir, "b.wav", "asset-b", []byte("bbb")))}
+	r.m.Apply(r.earlier, alert, "apply-alert", 1, song)
+	r.m.Apply(r.earlier, bed, "apply-bed", 1, song)
+	r.m.SilenceAllExcept(r.silenced, alert)
+
+	got := r.m.Start(r.earlier, bed, "start-bed", 2)
+	if got.Outcome != pkgaudio.OutcomeRefused || got.Reason != receipt.WeatherDelayReason {
+		t.Fatalf("outcome = %+v, want refused because a weather delay started", got)
+	}
+	r.m.Start(r.earlier, alert, "start-alert", 2)
+	r.wantState(t, alert, pkgaudio.StatePlaying)
+	r.m.Start(r.later, bed, "start-bed-later", 3)
+	r.wantState(t, bed, pkgaudio.StatePlaying)
+
+	r.m.SilenceAll(r.later)
+	wantStopped(t, r.m.Start(r.silenced, alert, "start-alert-again", 4))
+}
