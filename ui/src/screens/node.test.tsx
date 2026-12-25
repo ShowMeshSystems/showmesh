@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '../api'
@@ -167,10 +167,6 @@ function manifest(overrides: Partial<NodeAssetManifest> = {}): NodeAssetManifest
   } as unknown as NodeAssetManifest
 }
 
-function renderScreen(nodes: Node[], model: Partial<Model> = {}) {
-  return render(screenTree(nodes, model))
-}
-
 function screenTree(nodes: Node[], model: Partial<Model> = {}) {
   return (
     <ModelContext.Provider
@@ -190,6 +186,10 @@ function screenTree(nodes: Node[], model: Partial<Model> = {}) {
       </MemoryRouter>
     </ModelContext.Provider>
   )
+}
+
+function renderScreen(nodes: Node[], model: Partial<Model> = {}) {
+  return render(screenTree(nodes, model))
 }
 
 describe('Node detail', () => {
@@ -1573,7 +1573,9 @@ describe('Node detail · Audio test', () => {
     const root = await section()
 
     const select = await within(root).findByLabelText('File to play')
-    expect(within(root).getByRole('option', { name: /winter \/ opener/ })).toBeInTheDocument()
+    expect(await within(root).findByRole('option', { name: /winter \/ opener/ })).toBeInTheDocument()
+    expect(select).toHaveValue('')
+    expect(button(root, 'Play')).toBeDisabled()
     fireEvent.change(select, { target: { value: 'sha256:bbbbbbbbbbbb2222' } })
     fireEvent.click(button(root, 'Play'))
     fireEvent.click(button(root, 'Starting…'))
@@ -1581,8 +1583,10 @@ describe('Node detail · Audio test', () => {
     expect(play).toHaveBeenCalledTimes(1)
     expect(play).toHaveBeenCalledWith('media-garage', 'sha256:bbbbbbbbbbbb2222')
     expect(button(root, 'Stop')).toBeEnabled()
-    // Nothing the node has not reported is shown as playing.
-    expect(within(root).getByText('No audio test is playing on this node.')).toBeInTheDocument()
+    // With no report at all, the page claims neither playing nor idle.
+    expect(within(root).getByText('Not known yet')).toBeInTheDocument()
+    expect(within(root).queryByText('No audio test is playing on this node.')).not.toBeInTheDocument()
+    expect(button(root, 'Pause')).toBeEnabled()
   })
 
   it('pauses a playing test, then stops it', async () => {
@@ -1634,10 +1638,12 @@ describe('Node detail · Audio test', () => {
   })
 
   it.each([
-    ['a refusal', () => command('refused', 'The node does not hold that file.'), 'The node does not hold that file.'],
-    ['no reply from the node', () => command('unconfirmable', 'The node did not answer in time.'), 'The node did not answer in time.'],
-    ['a failed request', () => Promise.reject(new ApiError('Other audio is active.', 409, 'x')), 'Other audio is active.'],
-  ])('shows the message for %s and keeps the chosen file', async (_case, outcome, message) => {
+    ['a refusal', () => command('refused', 'The node does not hold that file.'), 'Not done', 'The node does not hold that file.'],
+    ['a refused request', () => Promise.reject(new ApiError('Other audio is active.', 409, 'x')), 'Not done', 'Other audio is active.'],
+    ['no reply from the node', () => command('unconfirmable', 'The node did not answer in time.'), 'Not confirmed', 'The node did not answer in time. The test may be playing.'],
+    ['a request timeout', () => Promise.reject(new ApiError('The request timed out.')), 'Not confirmed', 'The request timed out. The test may be playing.'],
+    ['a server error', () => Promise.reject(new ApiError('Something broke.', 500, 'x')), 'Not confirmed', 'Something broke. The test may be playing.'],
+  ])('shows the message for %s and keeps the chosen file', async (_case, outcome, label, message) => {
     ready()
     stubs.playNodeAudioTest = outcome
     renderScreen([audioNode()], audio)
@@ -1648,12 +1654,13 @@ describe('Node detail · Audio test', () => {
     fireEvent.click(button(root, 'Play'))
 
     expect(await within(root).findByText(message)).toBeInTheDocument()
+    expect(within(root).getByText(label)).toBeInTheDocument()
     expect(select).toHaveValue('sha256:bbbbbbbbbbbb2222')
   })
 
   it.each(['completed', 'stopped'])('reads as idle once the node reports the test %s', async (state) => {
     ready()
-    renderScreen([testing(state)], audio)
+    renderScreen([reported(state)], audio)
     const root = await section()
 
     expect(within(root).getByText('No audio test is playing on this node.')).toBeInTheDocument()
@@ -1664,12 +1671,12 @@ describe('Node detail · Audio test', () => {
     renderScreen([testing('playing', '2026-08-30T21:05:00Z')], audio)
     const root = await section()
 
-    expect(within(root).getByText('Last reported playing')).toBeInTheDocument()
-    expect(within(root).getByText(/^Last reported .+ ago\.$/)).toBeInTheDocument()
+    expect(within(root).getByText('Last reported playing. A test may be playing.')).toBeInTheDocument()
+    expect(button(root, 'Pause')).toBeEnabled()
   })
 
   it('says this coordinator does not support the test on a 404', async () => {
-    stubs.getNodeAudioTest = () => Promise.reject(new ApiError('not found', 404, undefined))
+    stubs.getNodeAudioTest = () => Promise.reject(new ApiError('no route matches "/api/v1/nodes/media-garage/audio/test"', 404, undefined))
     renderScreen([audioNode()], audio)
     const root = await section()
 
@@ -1719,7 +1726,7 @@ describe('Node detail · Audio test', () => {
     const row = screen.getByText(warning).closest<HTMLElement>('.sm-attn')!
     fireEvent.click(button(row, 'Stop'))
     fireEvent.click(button(row, 'Silence'))
-    expect(await within(row).findByText('The node answered: confirmed.')).toBeInTheDocument()
+    expect(await within(row).findByText('The node says its audio is silenced.')).toBeInTheDocument()
     expect(stop).toHaveBeenCalledWith('media-garage')
     expect(silence).toHaveBeenCalledWith('media-garage')
   })
@@ -1739,5 +1746,177 @@ describe('Node detail · Audio test', () => {
     renderScreen([audioNode([engine, reading('audio_session.state', state, observedAt)])], { events: [event(1, 'audio.test.stop_unconfirmed')] })
 
     expect(screen.queryByText(warning) !== null).toBe(shown)
+  })
+
+  const engine = (observedAt = '2026-08-30T21:06:55Z'): ObservationEntry => ({
+    ...reading('node.audio.engine.state', 'ready', observedAt),
+    resource: { kind: 'node', id: 'media-garage' },
+  })
+
+  function reported(state: string, observedAt?: string) {
+    return audioNode([engine(observedAt), reading('audio_session.state', state, observedAt), reading('audio_session.position_ms', 0, observedAt)])
+  }
+
+  it('shows idle after a command only once the node has reported since', async () => {
+    ready()
+    stubs.playNodeAudioTest = () => command('started')
+    const view = renderScreen([reported('completed')], audio)
+    const root = await section()
+    expect(within(root).getByText('No audio test is playing on this node.')).toBeInTheDocument()
+
+    fireEvent.change(await within(root).findByLabelText('File to play'), { target: { value: 'sha256:aaaaaaaaaaaa1111' } })
+    fireEvent.click(button(root, 'Play'))
+    await waitFor(() => expect(button(root, 'Play')).toBeEnabled())
+    expect(within(root).getByText('Not known yet')).toBeInTheDocument()
+    expect(button(root, 'Pause')).toBeEnabled()
+    expect(button(root, 'Stop')).toBeEnabled()
+
+    view.rerender(screenTree([reported('completed', '2026-08-30T21:07:05Z')], audio))
+    expect(within(root).getByText('No audio test is playing on this node.')).toBeInTheDocument()
+  })
+
+  it('offers Silence beside Stop and holds Play while either is in flight', async () => {
+    ready()
+    const silence = vi.fn(() => new Promise(() => {}))
+    stubs.silenceAudioNode = silence
+    renderScreen([audioNode()], audio)
+    const root = await section()
+    fireEvent.change(await within(root).findByLabelText('File to play'), { target: { value: 'sha256:aaaaaaaaaaaa1111' } })
+    expect(button(root, 'Play')).toBeEnabled()
+
+    fireEvent.click(button(root, 'Silence'))
+
+    expect(silence).toHaveBeenCalledWith('media-garage')
+    expect(button(root, 'Play')).toBeDisabled()
+    expect(button(root, 'Stop')).toBeEnabled()
+  })
+
+  it('holds Play while a Stop is in flight', async () => {
+    ready()
+    renderScreen([audioNode()], audio)
+    const root = await section()
+    fireEvent.change(await within(root).findByLabelText('File to play'), { target: { value: 'sha256:aaaaaaaaaaaa1111' } })
+
+    fireEvent.click(button(root, 'Stop'))
+
+    expect(button(root, 'Play')).toBeDisabled()
+  })
+
+  it('will not silence without audio:command, in the section or on the standing row', async () => {
+    renderScreen([audioNode()], { session: signedIn(['config:write']), events: [event(1, 'audio.test.stop_unconfirmed')] })
+    const root = await section()
+
+    expect(button(root, 'Silence')).toBeDisabled()
+    expect(button(screen.getByText(warning).closest<HTMLElement>('.sm-attn')!, 'Silence')).toBeDisabled()
+  })
+
+  it('keeps Stop and Silence when a 404 is about the node, not the route', async () => {
+    stubs.getNodeAudioTest = () => Promise.reject(new ApiError('Node media-garage is not known to this coordinator.', 404, 'x'))
+    renderScreen([audioNode()], audio)
+    const root = await section()
+
+    expect(await within(root).findByText('Node media-garage is not known to this coordinator.')).toBeInTheDocument()
+    expect(button(root, 'Stop')).toBeEnabled()
+    expect(button(root, 'Silence')).toBeEnabled()
+  })
+
+  const changes: [string, Node, Partial<Model>][] = [
+    ['the night session', audioNode(), { nightSession: { id: 'night-1', state: 'live' } as unknown as Model['nightSession'] }],
+    ['the weather delay', audioNode(), { weatherDelayFrames: 1 }],
+    ['the node going offline', { ...audioNode(), controlPlane: { state: 'offline', reason: null } }, {}],
+    ['a session the node reports', audioNode([reading('audio_session.state', 'playing')]), {}],
+    ['a new event for the node', audioNode(), { events: [event(9, 'asset_sync')] }],
+  ]
+
+  it.each(changes)('rereads the list when %s changes', async (_name, changed, model) => {
+    const read = vi.fn(() => Promise.resolve(response()))
+    stubs.getNodeAudioTest = read
+    const view = renderScreen([audioNode()], audio)
+    await within(await section()).findByLabelText('File to play')
+
+    view.rerender(screenTree([changed], { ...audio, ...model }))
+
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2))
+  })
+
+  it('clears the choice when the chosen file leaves the list', async () => {
+    ready()
+    const view = renderScreen([audioNode()], audio)
+    const root = await section()
+    const select = await within(root).findByLabelText('File to play')
+    fireEvent.change(select, { target: { value: 'sha256:bbbbbbbbbbbb2222' } })
+
+    ready({ files: [{ contentHash: 'sha256:cccccccccccc3333', name: 'a-new.wav', filename: 'a-new.wav', sizeBytes: 1 }] })
+    view.rerender(screenTree([audioNode()], { ...audio, weatherDelayFrames: 1 }))
+
+    await within(root).findByRole('option', { name: /a-new/ })
+    expect(select).toHaveValue('')
+    expect(button(root, 'Play')).toBeDisabled()
+  })
+
+  it('ignores an older read that answers after a newer one', async () => {
+    let answerFirst: (value: unknown) => void = () => {}
+    stubs.getNodeAudioTest = () => new Promise((resolve) => (answerFirst = resolve))
+    const view = renderScreen([audioNode()], audio)
+    const root = await section()
+
+    stubs.getNodeAudioTest = () => Promise.resolve(response({ allowed: false, notAllowedReason: 'Show mode is on.' }))
+    view.rerender(screenTree([audioNode()], { ...audio, weatherDelayFrames: 1 }))
+    await within(root).findByText('Show mode is on.')
+    await act(async () => answerFirst(response()))
+
+    expect(within(root).getByText('Show mode is on.')).toBeInTheDocument()
+  })
+
+  it('keeps the last list and says why when a reread fails', async () => {
+    ready()
+    const view = renderScreen([audioNode()], audio)
+    const root = await section()
+    await within(root).findByLabelText('File to play')
+
+    stubs.getNodeAudioTest = () => Promise.reject(new Error('coordinator unreachable'))
+    view.rerender(screenTree([audioNode()], { ...audio, weatherDelayFrames: 1 }))
+
+    expect(await within(root).findByText('coordinator unreachable')).toBeInTheDocument()
+    expect(within(root).getByLabelText('File to play')).toBeInTheDocument()
+  })
+
+  it('rereads every 30 seconds while the page is visible, without rereading the asset list', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    vi.setSystemTime(new Date('2026-08-30T21:07:00Z'))
+    const read = vi.fn(() => Promise.resolve(response()))
+    const assets = vi.fn(() => Promise.resolve({ assets: [] }))
+    stubs.getNodeAudioTest = read
+    stubs.listAssets = assets
+    renderScreen([audioNode()], audio)
+    await act(async () => {})
+    const assetReads = assets.mock.calls.length
+
+    await act(async () => void vi.advanceTimersByTime(30_000))
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(assets).toHaveBeenCalledTimes(assetReads)
+
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+    await act(async () => void vi.advanceTimersByTime(60_000))
+    expect(read).toHaveBeenCalledTimes(2)
+    hidden.mockRestore()
+  })
+
+  it.each([
+    ['lists a node whose last report had the test on and is now old', 'playing', 'stale', [], true],
+    ['does not list an old report of a stopped test', 'stopped', 'stale', [], false],
+    ['does not list a current report of a playing test', 'playing', 'current', [], false],
+    ['does not list an old report followed by a confirmed stop', 'playing', 'stale', ['audio.test.stopped'], false],
+  ] as const)('%s', (_name, state, evidence, categories, shown) => {
+    const entry: ObservationEntry = { ...reading('audio_session.state', state, '2026-08-30T20:59:00Z'), state: evidence, validForSeconds: null }
+    renderScreen([audioNode([entry])], { events: categories.map((category) => event(1, category)) })
+
+    expect(screen.queryByText(warning) !== null).toBe(shown)
+  })
+
+  it('keeps the warning for an offline node even when its last report showed the test stopped', () => {
+    renderScreen([{ ...reported('stopped'), controlPlane: { state: 'offline', reason: null } }], { events: [event(1, 'audio.test.stop_unconfirmed')] })
+
+    expect(screen.getByText(warning)).toBeInTheDocument()
   })
 })

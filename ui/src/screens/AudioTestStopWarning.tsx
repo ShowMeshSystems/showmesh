@@ -1,21 +1,23 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { silenceAudioNode, stopNodeAudioTest, type Node } from '../api'
-import { describeApiError, type ScopeGateResult } from '../domain/session'
-import { AttentionRow, Button, ButtonRow } from '../kit'
+import type { ScopeGateResult } from '../domain/session'
+import { AttentionRow, Button, ButtonRow, ButtonRule } from '../kit'
+import { errorNote, outcomeNote, type CommandNote } from './audioTestOutcome'
+import { TEST_STOP_WARNING_DETAIL, type TestStopWarning } from './nodeAudioTestModel'
 
-/** The standing row for a node that did not confirm its audio test stopped, with the two ways to quiet it. */
-export function AudioTestStopWarning({ node, gate, link }: { node: Node; gate: ScopeGateResult; link: boolean }) {
+/** The standing row for a node whose audio test may still be playing, with the two ways to quiet it. */
+export function AudioTestStopWarning({ node, cause, gate, link }: { node: Node; cause: TestStopWarning['cause']; gate: ScopeGateResult; link: boolean }) {
   const [busy, setBusy] = useState<{ stop: boolean; silence: boolean }>({ stop: false, silence: false })
-  const [message, setMessage] = useState<string | null>(null)
+  const [message, setMessage] = useState<CommandNote | string | null>(null)
   const name = `Node ${node.label ?? node.nodeId}`
 
   const run = (which: 'stop' | 'silence', command: () => Promise<{ outcome: string; reason: string }>) => {
     setBusy((prev) => ({ ...prev, [which]: true }))
     setMessage(null)
     command()
-      .then((result) => setMessage(result.reason !== '' ? result.reason : `The node answered: ${result.outcome}.`))
-      .catch((err: unknown) => setMessage(describeApiError(err)))
+      .then((result) => setMessage(outcomeNote(result) ?? (which === 'stop' ? 'The node says the test is stopped.' : 'The node says its audio is silenced.')))
+      .catch((err: unknown) => setMessage(errorNote(err)))
       .finally(() => setBusy((prev) => ({ ...prev, [which]: false })))
   }
 
@@ -28,13 +30,14 @@ export function AudioTestStopWarning({ node, gate, link }: { node: Node; gate: S
           {link ? <Link to={`/monitor/fleet/node/${node.nodeId}`}>{name}</Link> : name} may still be playing an audio test
         </>
       }
-      detail="It did not confirm that the test stopped. Stop the test, or silence the node to stop all of its audio."
+      detail={`${TEST_STOP_WARNING_DETAIL[cause]} Stop the test, or silence the node to stop all of its audio.`}
       actions={
         <>
           <ButtonRow>
             <Button disabled={!gate.allowed || busy.stop} title={gate.allowed ? undefined : gate.reason} onClick={() => run('stop', () => stopNodeAudioTest(node.nodeId))}>
               {busy.stop ? 'Stopping…' : 'Stop'}
             </Button>
+            <ButtonRule />
             <Button variant="danger" disabled={!gate.allowed || busy.silence} title={gate.allowed ? undefined : gate.reason} onClick={() => run('silence', () => silenceAudioNode(node.nodeId))}>
               {busy.silence ? 'Silencing…' : 'Silence'}
             </Button>
@@ -42,7 +45,7 @@ export function AudioTestStopWarning({ node, gate, link }: { node: Node; gate: S
           {!gate.allowed && <p className="sm-small sm-muted">{gate.reason}</p>}
           {message !== null && (
             <p className="sm-small" role="status">
-              {message}
+              {typeof message === 'string' ? message : `${message.label}: ${message.fact}`}
             </p>
           )}
         </>

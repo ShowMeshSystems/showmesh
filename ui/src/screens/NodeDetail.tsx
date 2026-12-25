@@ -864,7 +864,7 @@ export function NodeDetail() {
   const hasAudioCapability = node.capabilities.some((capability) => capability.id.startsWith('audio.'))
   const countNotNamesCapability = node.capabilities.find(reportsCountNotNames)
   const missingRoutes = missingRouteNames(node)
-  const testStopUnconfirmed = nodesWithUnconfirmedTestStop(model).some((candidate) => candidate.nodeId === node.nodeId)
+  const testStopWarning = nodesWithUnconfirmedTestStop(model, nowIso).find((warning) => warning.node.nodeId === node.nodeId)
 
   const saveLabel = () => {
     setSavingLabel(true)
@@ -970,7 +970,7 @@ export function NodeDetail() {
         />
       )}
 
-      {testStopUnconfirmed && <AudioTestStopWarning key={`stop-${node.nodeId}`} node={node} gate={audioGate} link={false} />}
+      {testStopWarning && <AudioTestStopWarning key={`stop-${node.nodeId}`} node={node} cause={testStopWarning.cause} gate={audioGate} link={false} />}
 
       <Section id="nd-ident" title="Identity">
         <DefinitionStrip
