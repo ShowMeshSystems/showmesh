@@ -45,7 +45,7 @@ const (
 	builtInLoginOwnerUnknownNotice = "The coordinator could not check whether a node uses the integration broker login, so the built-in broker is not available to actions. " +
 		"Check the coordinator log for the cause."
 	builtInLoginNotSetUpNotice = "The coordinator could not set up its integration login on the built-in broker, so that broker is not available to actions. " +
-		"Fix the cause named in the coordinator log; ShowMesh tries again every minute."
+		"Fix the cause named in the coordinator log, or set SHOWMESH_BROKER_MODE=external and restart the coordinator if you use your own broker."
 	builtInLoginRefusedNotice = "The built-in broker refuses the integration login although its passwd file holds the right password, so actions on it fail. " +
 		"Restart the built-in broker; ShowMesh reconnects within about a minute."
 	builtInLoginReplacedNotice = "The integration login in the built-in broker's passwd file was changed again, so actions on that broker fail. " +
@@ -53,6 +53,11 @@ const (
 	builtInLoginWriteFailedNotice = "The built-in broker refuses the integration login and ShowMesh could not recreate it, so actions on that broker fail. " +
 		"Fix the cause named in the coordinator log; ShowMesh tries again every minute."
 )
+
+// builtInLoginRefusedLog replaces the connection's own message, which names
+// the settings of the coordinator's login instead of this one.
+const builtInLoginRefusedLog = "the built-in broker refused the integration login used for MQTT actions; " +
+	"ShowMesh keeps trying, and Settings, MQTT brokers says if you need to act"
 
 // disconnectIntegrationBroker bounds a disconnect, which otherwise waits
 // forever on a connection that never came up.
@@ -137,7 +142,7 @@ func (s *integrationBrokerSet) nextClientID(id string) string {
 func (s *integrationBrokerSet) connectBroker(ctx context.Context, b config.IntegrationBroker, clientID string) (*broker.BrokerManager, error) {
 	var opts []broker.Option
 	if b.ID == config.BuiltInIntegrationBrokerID {
-		opts = append(opts, broker.WithMaxReconnectDelay(s.reconnectLimit))
+		opts = append(opts, broker.WithMaxReconnectDelay(s.reconnectLimit), broker.WithRefusedMessage(builtInLoginRefusedLog))
 	}
 	return broker.NewBrokerManager(ctx, config.Config{
 		MQTTBroker:   b.URL,

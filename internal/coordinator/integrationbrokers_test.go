@@ -128,6 +128,7 @@ type fakeMQTTBroker struct {
 	mu        sync.Mutex
 	refuseAll bool
 	conns     map[string]net.Conn
+	attempts  map[string]int
 	evicted   int
 	published int
 }
@@ -138,7 +139,7 @@ func startFakeMQTTBroker(t *testing.T, files *fakeLoginFiles) *fakeMQTTBroker {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &fakeMQTTBroker{url: "tcp://" + ln.Addr().String(), files: files, conns: map[string]net.Conn{}}
+	f := &fakeMQTTBroker{url: "tcp://" + ln.Addr().String(), files: files, conns: map[string]net.Conn{}, attempts: map[string]int{}}
 	t.Cleanup(func() { _ = ln.Close() })
 	go func() {
 		for {
@@ -164,6 +165,7 @@ func (f *fakeMQTTBroker) serve(c net.Conn) {
 			ack := packets.NewControlPacket(packets.CONNACK)
 			ok, _ := f.files.PasswordMatches(m.Username, string(m.Password))
 			f.mu.Lock()
+			f.attempts[m.ClientID]++
 			if !ok || f.refuseAll {
 				ack.Content.(*packets.Connack).ReasonCode = packets.ConnackNotAuthorized
 			} else {
@@ -214,6 +216,12 @@ func (f *fakeMQTTBroker) publishCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.published
+}
+
+func (f *fakeMQTTBroker) attemptsBy(clientID string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.attempts[clientID]
 }
 
 func (f *fakeMQTTBroker) accepted() (clientIDs []string, evicted int) {
@@ -465,6 +473,22 @@ func TestRejectedBuiltInConnectionRecoversSoonAfterTheBrokerAccepts(t *testing.T
 	}
 }
 
+func TestOnlyTheBuiltInBrokerIsRetriedEveryMinute(t *testing.T) {
+	files := newFakeLoginFiles(map[string]string{"integration": "stored"})
+	mqtt := startFakeMQTTBroker(t, files)
+	mqtt.refuseAll = true
+	s, st, _ := newTestBrokerSet(t, builtInCfgAt(mqtt.url), files, newMemLoginStore("stored"), nil)
+	s.reconnectLimit = 20 * time.Millisecond
+	putStoredBroker(t, st, "ha", mqtt.url, 1)
+	s.reconcile(context.Background())
+	waitForBroker(t, "both are tried and built-in is tried again", func() bool {
+		return mqtt.attemptsBy("test-integration-ha") > 0 && mqtt.attemptsBy("test-integration-built-in") >= 5
+	})
+	if n := mqtt.attemptsBy("test-integration-ha"); n != 1 {
+		t.Fatalf("the other broker was tried %d times at the built-in broker's pace, want once", n)
+	}
+}
+
 func TestFailedLoginSetupAtStartupIsReportedAndRetried(t *testing.T) {
 	broken := errors.New("broken")
 	for name, tc := range map[string]struct {
@@ -521,6 +545,13 @@ func TestRepeatedLoginSetupFailureIsLoggedOnce(t *testing.T) {
 	login.ensure(context.Background())
 	if one, two := strings.Count(log.String(), "cause one"), strings.Count(log.String(), "cause two"); one != 1 || two != 1 {
 		t.Fatalf("logged the first cause %d times and the second %d times, want once each", one, two)
+	}
+	files.checkErr = nil
+	login.ensure(context.Background())
+	files.checkErr = errors.New("cause two")
+	login.ensure(context.Background())
+	if two := strings.Count(log.String(), "cause two"); two != 2 {
+		t.Fatalf("logged a cause that came back after a recovery %d times, want twice", two)
 	}
 }
 
