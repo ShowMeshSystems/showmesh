@@ -425,6 +425,22 @@ func (h *handlers) nightBarrierSatisfied(ctx context.Context, now, referenceE ti
 	return true, "", nil
 }
 
+// nightInterruptedBarrierCue names a cue the show waits for that a restart
+// left without a known result. It never counts as done and is never resent,
+// so the show can no longer start.
+func (h *handlers) nightInterruptedBarrierCue(ctx context.Context, rec store.NightSessionRecord, phase string, cues []config.NightSessionCue) (string, bool) {
+	for _, cue := range cues {
+		if !cue.Barrier {
+			continue
+		}
+		row, err := h.deps.NightSessions.GetNightCueOutboxRow(ctx, rec.ID, rec.Cycle, phase, cue.Name)
+		if err == nil && row.State == nightCueStateAmbiguous {
+			return cue.Name, true
+		}
+	}
+	return "", false
+}
+
 // sortedNightCues returns cues sorted by OffsetMs (stable): the first
 // outward-facing cue is the earliest offset, not array position.
 func sortedNightCues(cues []config.NightSessionCue) []config.NightSessionCue {

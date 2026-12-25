@@ -287,3 +287,20 @@ func TestUpdateCommandOutcomeOnlyTouchesGivenFields(t *testing.T) {
 		t.Errorf("ResolvedAt = %v, want nil (not part of this update)", got.ResolvedAt)
 	}
 }
+
+func TestGetLatestCommandByIdempotencyKeyPrefix(t *testing.T) {
+	st := openTestStore(t, nil)
+	ctx := context.Background()
+	base := time.Date(2026, 10, 31, 20, 0, 0, 0, time.UTC)
+	for i, key := range []string{"night:a:1:show:1", "night:a:1:show:2", "night:a:1:resting:3", "night:a:10:show:4", "operator"} {
+		if _, err := st.InsertCommand(ctx, CommandRecord{ID: key, IdempotencyKey: key, Action: "start_playlist", State: "dispatched", CreatedAt: base.Add(time.Duration(i) * time.Second)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := st.GetLatestCommandByIdempotencyKeyPrefix(ctx, "night:a:1:show:"); err != nil || got.ID != "night:a:1:show:2" {
+		t.Fatalf("latest = %q (err %v), want the newest show start of cycle 1", got.ID, err)
+	}
+	if _, err := st.GetLatestCommandByIdempotencyKeyPrefix(ctx, "night:a:2:show:"); !errors.Is(err, ErrCommandNotFound) {
+		t.Fatalf("error = %v, want ErrCommandNotFound", err)
+	}
+}
