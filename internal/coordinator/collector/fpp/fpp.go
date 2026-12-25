@@ -28,23 +28,9 @@ var _ collector.Collector = (*Collector)(nil)
 // package produces.
 const sourceName = "fpp-rest"
 
-// Signal IDs this collector produces. Namespaced "fpp.*" per the Step 3
-// contract section 7. Nothing here is sourced from a field that was not
-// actually observed in a captured response (see testdata).
-//
-// SignalPositionRemaining and SignalUptimeSeconds were originally
-// "fpp.position.remainingSeconds" and "fpp.uptimeSeconds" — camelCase
-// segments that violated contract section 7's "lowercase, dot-separated"
-// rule (an artifact of the task spec that handed this package a camelCase
-// example; the Task F wiring pass's own report explains the mistake). Task
-// D's API test fixtures separately guessed at "fpp.status.player_state"
-// and "fpp.status.uptime_seconds" for what this package actually calls
-// SignalStatus ("fpp.status") and SignalUptimeSeconds — two different
-// signals conflated into one guessed name. Both were fixed at the wiring
-// pass in favor of THIS package's names, normalized to dotted lowercase,
-// since this collector is the producer and Task D's fixtures were the
-// guess: renaming a signal the collector actually emits to satisfy a test
-// fixture would have been backwards.
+// Signal IDs are namespaced "fpp.*", lowercase and dot-separated (contract section 7).
+// Each comes from a field observed in a captured response (see testdata), and consumers
+// use the names this collector emits.
 const (
 	SignalReachable         observation.SignalID = "fpp.reachable"
 	SignalVersion           observation.SignalID = "fpp.version"
@@ -285,45 +271,9 @@ const (
 // replaced by the matching Default* constant; see each constant's doc
 // comment for provenance.
 type Options struct {
-	// HTTPClient is shared across every request this Collector makes.
-	// Callers SHOULD construct one *http.Client and pass it to every
-	// fpp.New call for every configured instance (Step 3 contract /
-	// OBSERVABILITY section 5: "use one http.Client with a sane
-	// transport"); leaving this nil constructs a private client, which is
-	// fine for a single instance or a test but wastes a connection pool
-	// once more than a few FPP instances are configured. The client's own
-	// Timeout is deliberately left unset by the default: RequestTimeout is
-	// enforced per request via context, not via http.Client.Timeout, so
-	// one shared client can serve Collectors with different
-	// RequestTimeout values correctly.
-	//
-	// GET-ONLY MEANS NO REDIRECT EITHER (Step 5 review finding 1): FPP
-	// invokes commands over GET at /api/command/... , so a coordinator
-	// that follows an arbitrary redirect is a confused deputy that can be
-	// made to start a playlist, or worse, on the operator's live display —
-	// reproduced with a real FPP answering /api/fppd/status with a 302 to
-	// another host's /api/command/Start%20Playlist/... . Go's zero-value
-	// http.Client follows up to 10 redirects to ANY host and ANY path by
-	// default, which this package's own guarantee cannot depend on a
-	// caller happening to configure correctly: whatever *http.Client is
-	// supplied here — including the nil default, and including one whose
-	// own CheckRedirect is already set to something permissive —
-	// withDefaults takes a shallow copy of it (preserving the Transport
-	// pointer, so connection pooling across fpp.New calls still works) and
-	// forces CheckRedirect to refuse every redirect, unconditionally. This
-	// is the "wrap/copy the supplied client" choice named in the Step 5
-	// review, picked over the alternatives: refusing a client with a nil
-	// CheckRedirect would still let a caller supply a permissive non-nil
-	// one through, and "treat any 3xx as collection_failed" (which fetch
-	// already does, via httpStatusError) only ever gets a chance to run if
-	// something first stops the client from silently following the
-	// redirect before fetch ever sees a status code. The one thing this
-	// cannot defend against — no client-level guarantee can — is a
-	// caller-supplied Transport whose RoundTrip method itself performs an
-	// entirely different request instead of returning the 3xx it received;
-	// that requires the caller to hand this package a hostile
-	// RoundTripper, which is a different threat model than an FPP
-	// responding with a redirect.
+	// HTTPClient is shared by every request (pass one to every New to pool connections). A copy,
+	// leaving the caller's untouched, refuses every redirect because FPP runs commands over GET.
+	// RequestTimeout applies per request, so leave Timeout unset.
 	HTTPClient *http.Client
 
 	// RequestTimeout bounds a single GET, via a context deadline applied
@@ -459,16 +409,9 @@ func New(id, baseURL string, opts Options) (*Collector, error) {
 	if parsed.User != nil {
 		return nil, fmt.Errorf("fpp collector %q: URL must not include userinfo/credentials", id)
 	}
-	// Step 5 review finding 9: paths are string-concatenated in fetch
-	// (c.baseURL+path), so a configured base URL carrying its own path or
-	// query — SHOWMESH_FPP_ENDPOINTS=http://host/api/command/Start%20Playlist?arg=
-	// — turns into GET /api/command/Start Playlist?arg=/api/fppd/status
-	// for every request this Collector ever makes. Lower severity than
-	// finding 1 (this requires a config-file typo or a malicious
-	// SHOWMESH_FPP_ENDPOINTS value, not merely an FPP's own response), but
-	// worth closing for the same reason: this package's GET-only guarantee
-	// should not depend on every path this Collector requests happening to
-	// still land under /api/ by coincidence.
+	// fetch appends each path to the base URL as a string, so a base URL with its own path or
+	// query (say /api/command/...) would turn every GET into something else. Only a bare
+	// scheme and host, with an optional trailing slash, is accepted.
 	if parsed.Path != "" && parsed.Path != "/" {
 		return nil, fmt.Errorf("fpp collector %q: URL %q must not include a path", id, baseURL)
 	}
@@ -497,48 +440,9 @@ func New(id, baseURL string, opts Options) (*Collector, error) {
 // ID returns this instance's identifier.
 func (c *Collector) ID() string { return c.id }
 
-// Poll performs one collection cycle: a GET each of /api/fppd/status,
-// /api/fppd/multiSyncSystems, /api/fppd/ports, and /api/system/info, and
-// builds an observation for every signal this package knows about from
-// whatever was actually obtained. It never issues a request to
-// /api/settings/MultiSyncEnabled, or anything else under /api/settings —
-// see this package's doc comment for why that family is a trap rather
-// than a shortcut.
-//
-// Each of the four requests is independent (contract section 3): only
-// /api/fppd/status drives SignalReachable and this instance's backoff
-// timing (see recordAttempt). A failure fetching or decoding
-// /api/fppd/ports or /api/system/info degrades only that endpoint's own
-// signals — SignalReachable, the status-derived signals, and the other
-// endpoint's signals are entirely unaffected, exactly as
-// /api/fppd/multiSyncSystems already worked before Step 5.
-//
-// If this instance is currently backed off following consecutive failures
-// (see recordAttempt), Poll makes no request at all this cycle and returns
-// an empty slice with complete=false: the store's last-recorded
-// observations (already a collection_failed absence, from the failure that
-// triggered the backoff) remain the coordinator's answer until the next
-// real attempt, which is honest — nothing changed because nothing was
-// checked — rather than re-asserting the same failure on a timer for no
-// evidentiary reason. complete=false here is load-bearing, not incidental:
-// a Sink that prunes stale rows on complete=true must never read a
-// backed-off cycle's empty slice as "this instance now owns zero signals"
-// (see collector.Collector.Poll's doc comment).
-//
-// Every other path returns complete=true, including a poll where every one
-// of the four requests below fails: each endpoint independently reports
-// collection_failed for every signal it owns when its own request fails
-// (see allStatusSignals/portsFailureSignals/systemInfoStaticSignals below),
-// so a totally-unreachable instance's Poll result is still the complete,
-// honest answer for this cycle — "unreachable" is itself a real attempt's
-// outcome, not a skipped one. One consequence worth stating plainly: this
-// means a dynamic per-port or per-sensor signal from a PRIOR successful
-// poll is not re-asserted by a failed one (the failed ports/status fetch
-// cannot know whether that port or sensor still exists), so a Sink pruning
-// on complete=true will remove it rather than leave it stale forever —
-// exactly the behavior this collector's Step 5 successor was built to fix
-// for the common case (a port count dropping between polls) and not a
-// special case carved out only for a totally-unreachable instance.
+// Poll GETs four endpoints, never /api/settings; only status drives SignalReachable and backoff.
+// Backed off, it returns nothing with complete=false, so a Sink must not prune. Otherwise
+// complete=true even on total failure, so a Sink prunes port and sensor signals not re-reported.
 func (c *Collector) Poll(ctx context.Context) ([]observation.Observation, bool) {
 	now := c.now()
 
@@ -572,8 +476,7 @@ func (c *Collector) Poll(ctx context.Context) ([]observation.Observation, bool) 
 		}
 	}
 
-	// multiSyncSystems: an independent request and an independent signal
-	// (unchanged from before Step 5).
+	// multiSyncSystems is an independent request and an independent signal.
 	msBody, msErr := c.fetch(ctx, "/api/fppd/multiSyncSystems")
 	if msErr != nil {
 		reason := classifyFetchError(msErr)
@@ -793,18 +696,8 @@ func (e *httpStatusError) Error() string {
 	return fmt.Sprintf("http status %d", e.StatusCode)
 }
 
-// refuseRedirects is installed as every request client's CheckRedirect by
-// withDefaults (Step 5 review finding 1): returning
-// [http.ErrUseLastResponse] tells the standard library's Client.Do to stop
-// after the first hop and hand back the redirect response itself — the 3xx,
-// with its Location header, from the FPP this Collector actually asked —
-// rather than silently following it (Go's zero-value behavior: up to 10
-// redirects to whatever host and path the response names). fetch below
-// already treats any non-2xx status, 3xx included, as an httpStatusError,
-// so refusing the follow is the whole fix: once Do stops early, the
-// existing status-code check does the rest, turning a would-be confused
-// deputy into an ordinary collection_failed observation naming the HTTP
-// status.
+// refuseRedirects stops Client.Do at the first 3xx, which fetch then reports as a failure.
+// Following it could reach any host and path, and FPP runs commands over GET.
 func refuseRedirects(*http.Request, []*http.Request) error {
 	return http.ErrUseLastResponse
 }

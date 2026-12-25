@@ -35,18 +35,9 @@ func decodeRawDoc(body []byte) (rawDoc, error) {
 	return doc, nil
 }
 
-// fieldAbsentError is returned by a rawDoc field extractor SPECIFICALLY
-// when the JSON key itself is not present in the document — never for a
-// key that is present but carries a value this package could not decode
-// (wrong type, explicit JSON null, a non-integral number where an integer
-// was expected, and so on). The distinction matters beyond error-message
-// wording: contract section 3.3's mode-governed absence
-// (modeAbsenceReason) must apply only to a field that is genuinely
-// missing, never to one that arrived and failed to decode — see that
-// function's doc comment for the review finding this type exists to fix
-// (a present-but-malformed field on a remote-mode host was previously
-// misreported as "unsupported because this host does not report that
-// field," which is false: the field WAS reported, just not decodably).
+// fieldAbsentError means the JSON key is missing, never that a present value failed to decode.
+// Mode-governed absence (modeAbsenceReason) applies only to it: a present but malformed field
+// was reported by the host and must be collection_failed, not unsupported.
 type fieldAbsentError struct {
 	key string
 }
@@ -67,18 +58,9 @@ func isFieldAbsent(err error) bool {
 	return errors.As(err, &e)
 }
 
-// isJSONNull reports whether raw is the JSON literal null, ignoring
-// surrounding whitespace. Every field extractor below checks this
-// explicitly and rejects it as a decode error, distinct from the key
-// being absent: encoding/json treats null as a valid value for almost any
-// Go type (a string, bool, or float64 destination is simply left at its
-// zero value with NO error returned), which silently manufactures a
-// plausible-looking measured value — 0 mA, false, an empty summary — for
-// a field FPP (or, reaching the same decoders via the MQTT source, any
-// publisher with rights on that topic) reported as explicitly unknown.
-// Contract section 3.2's whole point is that a missing "ma" must never
-// decode to a plausible 0; a present-but-null "ma" is the same hazard
-// through a door the original per-key `ok` check alone does not close.
+// isJSONNull reports whether raw is the literal null. Every extractor rejects null as a decode
+// error: encoding/json leaves the zero value with no error, which would pass an unknown value
+// off as a measured one (0 mA, false, empty), from REST or from any MQTT publisher.
 func isJSONNull(raw json.RawMessage) bool {
 	return bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
 }

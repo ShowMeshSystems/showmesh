@@ -104,32 +104,9 @@ func TestPollMultiSyncDisabledIsPositiveFactNotFailure(t *testing.T) {
 	}
 }
 
-// TestMultiSyncEnabledNeverReadsTheSettingsEndpoint is the test the Task C
-// spec calls "worth more than all the others": it proves the collector
-// never even requests anything under /api/settings, regardless of what
-// such an endpoint would return. This is stronger than asserting the
-// decoded value, because it holds even if a future FPP version changes the
-// settings endpoint's shape yet again — the collector simply never asks it
-// the question.
-//
-// Step 3 review finding 4.3: an earlier version of this test trapped only
-// the one exact path "/api/settings/MultiSyncEnabled". Confirmed by
-// mutation, that version does fail correctly if the collector is changed to
-// call that exact path again — but a plausible refactor calling a
-// different path in the same family instead (e.g. "/api/settings", a
-// hypothetical "read every setting at once" endpoint) is a different string
-// and sailed straight through untrapped, leaving the whole package green.
-// Nothing pinned the *set* of endpoints polled either, so an extra request
-// added anywhere in Poll — to any path, settings-related or not — was
-// invisible to this test.
-//
-// The fix is two assertions, not one: trapPrefix("/api/settings") panics on
-// ANY request under that whole family, not only the one leaf this test used
-// to know about by name; and assertExactPathSet pins the complete,
-// literal set of paths a single Poll call is allowed to touch, so a request
-// added anywhere — under /api/settings or anywhere else — makes this test
-// fail even if nobody remembered to write a trap for that specific new
-// path.
+// TestMultiSyncEnabledNeverReadsTheSettingsEndpoint traps the whole /api/settings family and
+// pins the exact set of paths one Poll may request, so no added request goes unnoticed,
+// whatever shape a settings endpoint returns.
 func TestMultiSyncEnabledNeverReadsTheSettingsEndpoint(t *testing.T) {
 	srv := newFPPServer()
 	srv.serveBody("/api/fppd/status", loadTestdata(t, "status_multisync_disabled.json"))
@@ -141,12 +118,8 @@ func TestMultiSyncEnabledNeverReadsTheSettingsEndpoint(t *testing.T) {
 	c := newTestCollector(t, ts.URL, Options{Now: fixedClock(&now)})
 	obs, _ := c.Poll(context.Background())
 
-	// Pin the exact, complete set of endpoints one Poll call is allowed to
-	// touch — not merely that one forbidden path was avoided. Step 5 added
-	// /api/fppd/ports and /api/system/info to this set (contract section
-	// 3); both are unregistered on this test server and so 404, which is
-	// fine — this assertion only cares which paths were requested, not
-	// what they returned.
+	// Pin the complete set of endpoints one Poll may request. The unregistered ones 404,
+	// which is fine: only the requested paths matter here.
 	srv.assertExactPathSet(t, "/api/fppd/status", "/api/fppd/multiSyncSystems", "/api/fppd/ports", "/api/system/info")
 
 	// The multisync.enabled signal must still be correctly derived from

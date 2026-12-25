@@ -11,7 +11,7 @@ import (
 	"github.com/showmeshsystems/showmesh/pkg/observation"
 )
 
-// --- Step 5 review finding 1: GET-only is not read-only ---------------------
+// --- GET-only is not read-only ---------------------------------------------
 
 // redirectRecorder is a throwaway server that stands in for "the confused
 // deputy's target" — a completely different host this Collector must never
@@ -43,18 +43,8 @@ func newRedirectRecorder(t *testing.T) *redirectRecorder {
 // redirected host.
 const redirectTargetPath = "/api/command/Start%20Playlist/Christmas?repeat=1"
 
-// TestRedirectsNeverFollowedOnAnyPolledEndpoint is the tripwire test the
-// Step 5 review asked for by name: every endpoint Poll fetches
-// (/api/fppd/status, /api/fppd/multiSyncSystems, /api/fppd/ports,
-// /api/system/info) is made to 302 to redirectRecorder's URL, and the
-// recorder must never be touched — not once, across a full Poll call — no
-// matter which of the four endpoints the redirect came from.
-//
-// Before trusting this test, fpp.go's withDefaults was reverted to not
-// force CheckRedirect at all (i.e. Go's default "follow up to 10
-// redirects") and confirmed to make this test fail with the recorder
-// actually hit once per redirected endpoint; see this package's Step 5
-// review-fix report for that verification.
+// TestRedirectsNeverFollowedOnAnyPolledEndpoint: each endpoint Poll fetches answers 302 to
+// redirectRecorder, which a full Poll must never contact.
 func TestRedirectsNeverFollowedOnAnyPolledEndpoint(t *testing.T) {
 	recorder := newRedirectRecorder(t)
 	target := recorder.srv.URL + redirectTargetPath
@@ -75,9 +65,7 @@ func TestRedirectsNeverFollowedOnAnyPolledEndpoint(t *testing.T) {
 		t.Fatalf("redirect target was contacted %d time(s); this Collector must NEVER follow a redirect, to any host, for any endpoint", got)
 	}
 
-	// The 3xx must surface as an honest collection_failed, not a silent
-	// retry and not a fabricated success — contract section 3's "read-only
-	// means read-only" and Step 5 review finding 1's explicit requirement.
+	// The 3xx must surface as collection_failed, not a silent retry or a fabricated success.
 	reachable := findSignal(t, obs, SignalReachable)
 	if reachable.Absence != observation.StateCollectionFailed {
 		t.Errorf("fpp.reachable Absence = %q, want collection_failed for a 3xx response that was correctly not followed", reachable.Absence)
@@ -104,17 +92,8 @@ func TestRedirectsNeverFollowedOnAnyPolledEndpoint(t *testing.T) {
 	}
 }
 
-// TestRedirectsNeverFollowedWithCallerSuppliedPermissiveClient is the
-// "caller-supplied client" half the review demanded: Options.HTTPClient
-// lets a caller hand this package their own *http.Client, and this proves
-// the guarantee holds even when that client's own CheckRedirect is
-// explicitly permissive (the shape a client shared for some other purpose
-// might already have) — not merely when Options.HTTPClient is left nil.
-//
-// Before trusting this test, withDefaults was changed to only force
-// CheckRedirect when o.HTTPClient == nil (i.e. leaving a caller-supplied
-// client's own CheckRedirect untouched) and confirmed to make this test
-// fail, with the recorder actually hit; see the Step 5 review-fix report.
+// The redirect refusal must hold for a caller-supplied client whose own CheckRedirect is
+// permissive, not only when Options.HTTPClient is nil.
 func TestRedirectsNeverFollowedWithCallerSuppliedPermissiveClient(t *testing.T) {
 	recorder := newRedirectRecorder(t)
 	target := recorder.srv.URL + redirectTargetPath
@@ -183,18 +162,10 @@ func TestRedirectsNeverFollowedWithCallerSuppliedNilCheckRedirectClient(t *testi
 	}
 }
 
-// --- Step 5 review finding 9: base URL path/query/fragment are unvalidated -
+// --- Base URL path, query and fragment are rejected -----------------------
 
-// TestNewRejectsBaseURLWithPath, ...WithQuery, ...WithFragment prove
-// fpp.New refuses a configured base URL carrying anything beyond
-// scheme+host: fetch builds every request path via plain string
-// concatenation (c.baseURL+path), so a base URL like
-// http://host/api/command/Start%20Playlist?arg= turns into
-// "GET /api/command/Start Playlist?arg=/api/fppd/status" for every request
-// this Collector ever makes — lower severity than finding 1 (this needs a
-// config-file mistake, not merely a malicious FPP response), but closing
-// it means this package's GET-only guarantee no longer depends on every
-// requested path happening to still land under /api/ by coincidence.
+// fpp.New refuses a base URL with anything beyond scheme and host: fetch concatenates paths,
+// so http://host/api/command/Start%20Playlist?arg= would turn every GET into a command.
 func TestNewRejectsBaseURLWithPath(t *testing.T) {
 	if _, err := New("player-01", "http://10.0.1.20/api/command/Start%20Playlist", Options{}); err == nil {
 		t.Fatalf("New() error = nil, want an error for a base URL carrying a path")
@@ -213,10 +184,7 @@ func TestNewRejectsBaseURLWithFragment(t *testing.T) {
 	}
 }
 
-// TestNewAcceptsBaseURLWithBareTrailingSlash is the non-regression check:
-// a base URL of exactly "http://host/" (Path == "/", the ordinary shape a
-// browser address bar or a careless copy-paste produces) must still be
-// accepted — only a REAL path beyond that bare slash is rejected.
+// A base URL of exactly "http://host/" is accepted; only a path beyond the bare slash is rejected.
 func TestNewAcceptsBaseURLWithBareTrailingSlash(t *testing.T) {
 	if _, err := New("player-01", "http://10.0.1.20/", Options{}); err != nil {
 		t.Fatalf("New() error = %v, want a bare trailing slash to be accepted", err)
