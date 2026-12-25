@@ -1244,22 +1244,30 @@ const (
 	fppMultiSyncSystemHostnamesSignal observation.SignalID = "fpp.multisync.system_hostnames"
 )
 
-// latestFPPObservation returns the one observation st holds for the bound
-// FPP instance's own resource and sig, or ok=false when no evidence has
-// ever been collected for it. p.FPP.InstanceUUID is the resource ID this
-// package's own collector (internal/coordinator/collector/fpp) stamps on
-// every observation it produces (that package's Poll doc comment).
+// latestFPPObservation returns the newest reading of sig for the bound FPP
+// instance. The collectors store readings under the endpoint id, so the
+// instance uuid is first resolved to every endpoint recorded as reporting it.
 func latestFPPObservation(ctx context.Context, st *store.Store, instanceUUID string, sig observation.SignalID) (observation.Observation, bool, error) {
-	obs, err := st.ListObservations(ctx, store.ObservationFilter{
-		ResourceKind: observation.ResourceFPP, ResourceID: instanceUUID, Signal: sig,
-	})
+	endpoints, err := st.GetFPPInstanceUUIDByUUID(ctx, instanceUUID)
 	if err != nil {
-		return observation.Observation{}, false, fmt.Errorf("fppreconcile: list %s observations for instance %q: %w", sig, instanceUUID, err)
+		return observation.Observation{}, false, fmt.Errorf("fppreconcile: find the endpoint for instance %q: %w", instanceUUID, err)
 	}
-	if len(obs) == 0 {
-		return observation.Observation{}, false, nil
+	var latest observation.Observation
+	found := false
+	for _, ep := range endpoints {
+		obs, err := st.ListObservations(ctx, store.ObservationFilter{
+			ResourceKind: observation.ResourceFPP, ResourceID: ep.EndpointID, Signal: sig,
+		})
+		if err != nil {
+			return observation.Observation{}, false, fmt.Errorf("fppreconcile: list %s observations for endpoint %q: %w", sig, ep.EndpointID, err)
+		}
+		for _, o := range obs {
+			if !found || o.CollectedAt.After(latest.CollectedAt) {
+				latest, found = o, true
+			}
+		}
 	}
-	return obs[0], true, nil
+	return latest, found, nil
 }
 
 // fppMultisyncDisabledReadiness implements condition 14 (see
