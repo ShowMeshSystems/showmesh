@@ -175,11 +175,16 @@ func ResolveCueCatalog(ctx context.Context, st *store.Store, active ActiveShow, 
 
 		outputs := resolveCueOutputs(payload, nodeHasSurface, nodeHasAudioNode, nodeHasLTC, targets, showAudioNodes, assetsBySequence)
 
+		// Nodes honor Triggers during a night, so a test-only Cue has none.
+		triggers := []string{}
+		if !testOnly {
+			triggers = resolveCueTriggers(triggerSeeds[obj.ID], outputs)
+		}
 		entries = append(entries, cuecatalog.Entry{
 			CueID:        obj.ID,
 			CueRevision:  obj.CurrentRevision,
 			Outputs:      outputs,
-			Triggers:     resolveCueTriggers(triggerSeeds[obj.ID], outputs),
+			Triggers:     triggers,
 			TestTriggers: sortedTestTriggers(testTriggers[obj.ID]),
 		})
 

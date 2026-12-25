@@ -2,6 +2,7 @@ package assetsync
 
 import (
 	"context"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -223,6 +224,55 @@ func TestCueCatalogRestingEntryByTheKindOfCueThatRendersTheSequence(t *testing.T
 			}
 			if tc.wantRevision != "" && catalog.Revision != tc.wantRevision {
 				t.Fatalf("Revision = %s, want %s", catalog.Revision, tc.wantRevision)
+			}
+			assertRoundTripRevisionAgrees(t, catalog)
+		})
+	}
+}
+
+func TestCueCatalogGivesATestOnlyCueNoShowTriggers(t *testing.T) {
+	cases := []struct {
+		name             string
+		cue, sequence    string
+		inPlaylist       bool
+		wantTriggers     []string
+		wantTestTriggers []string
+	}{
+		{name: "test-only cue rendering the resting sequence", cue: "resting-test", sequence: "resting-loop",
+			wantTriggers: []string{}, wantTestTriggers: []string{"resting-test.fseq"}},
+		{name: "test-only cue rendering a show cue's sequence", cue: "z-test-opener", sequence: "opener",
+			wantTriggers: []string{}, wantTestTriggers: []string{"z-test-opener.fseq"}},
+		{name: "show cue also mapped for testing", cue: "resting-show", sequence: "resting-loop", inPlaylist: true,
+			wantTriggers: []string{"RestingLoop.fseq"}, wantTestTriggers: []string{"resting-show.fseq"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st := restingRenderFixture(t)
+			createAssetWithMediaType(t, st, "halloween-2026", "opener", store.AssetTargetKindNode, "media-01", "fseq",
+				"sha256:"+strings.Repeat("d", 64), "Opener.fseq")
+			putCue(t, st, tc.cue, "halloween-2026", config.ShowCuePayload{
+				Name:    tc.cue,
+				Outputs: config.ShowCueOutputs{Render: &config.ShowCueRenderOutput{Sequence: tc.sequence}},
+			})
+			if tc.inPlaylist {
+				putConfigRev(t, st, config.ShowPlaylistConfigKind, "main", 2, mustEncodePlaylist(t, simplePlaylist("halloween-2026", "opener-cue", tc.cue)))
+			}
+			mapCuesForTesting(t, st, tc.cue)
+
+			catalog := resolveRestingCatalog(t, st, "media-01")
+			got := map[string]cuecatalog.Entry{}
+			for _, e := range catalog.Entries {
+				got[e.CueID] = e
+			}
+			e := got[tc.cue]
+			if e.Outputs.Render == nil || e.Outputs.Render.Filename == "" {
+				t.Fatalf("%s = %+v, want a render file", tc.cue, e)
+			}
+			if !reflect.DeepEqual(e.Triggers, tc.wantTriggers) || !reflect.DeepEqual(e.TestTriggers, tc.wantTestTriggers) {
+				t.Errorf("%s triggers = %#v test triggers = %#v, want %#v and %#v", tc.cue, e.Triggers, e.TestTriggers, tc.wantTriggers, tc.wantTestTriggers)
+			}
+			if opener := got["opener-cue"]; !reflect.DeepEqual(opener.Triggers, []string{"Opener.fseq"}) {
+				t.Errorf("opener-cue triggers = %#v, want its own file", opener.Triggers)
 			}
 			assertRoundTripRevisionAgrees(t, catalog)
 		})
