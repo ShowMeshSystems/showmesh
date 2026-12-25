@@ -110,7 +110,7 @@ func nightPowerDownNotBegun(rec store.NightSessionRecord, rows []store.NightCueO
 	if !rec.Degraded || !nightPowerDownWaiting(rec) {
 		return false
 	}
-	if b, ok := decodeNightBoundary(rec.BoundaryJSON); ok && b.Kind == nightBoundaryKindStopUnconfirmed {
+	if b, ok := decodeNightBoundary(rec.BoundaryJSON); ok && b.Kind == nightBoundaryKindStopUnconfirmed && !b.PowerDownWaits {
 		return false
 	}
 	for _, row := range rows {
@@ -144,7 +144,7 @@ func nightAskPowerDownAgainTx(ctx context.Context, tx *store.Tx, now time.Time, 
 
 const nightPowerDownParkedReason = "Power down did not run because the coordinator restarted. Press Power down presentation to run it, or Prepare site to start a new night."
 
-const nightHardStopPowerReason = "Hard stop ran the power down. Check by hand that the power is off."
+const nightHardStopPowerReason = "Hard stop sent its power off actions. Check by hand that the power is off."
 
 // nightParkedPowerDowns names, per night store, the session whose power down
 // the loop leaves alone, so the API can say so without a stored change.
@@ -170,26 +170,78 @@ func nightPowerDownIsParked(deps Dependencies, rec store.NightSessionRecord) boo
 	return ok && v == nightParkedPowerDown{rec.ID, rec.StateEnteredAt.UnixNano()}
 }
 
+// nightPowerDownsAskedBefore names, per night store, the session whose power
+// down was asked for before this process started and not asked for since.
+var nightPowerDownsAskedBefore sync.Map
+
+func nightNotePowerDownAskedBefore(deps Dependencies, left NightRestart) {
+	k := deps.NightSessions
+	if k == nil || !reflect.TypeOf(k).Comparable() {
+		return
+	}
+	if left.SessionID == "" || !left.PowerDownAsked {
+		nightPowerDownsAskedBefore.Delete(k)
+		return
+	}
+	nightPowerDownsAskedBefore.Store(k, left.SessionID)
+}
+
+func nightForgetPowerDownAskedBefore(deps Dependencies, sessionID string) {
+	if k := deps.NightSessions; k != nil && reflect.TypeOf(k).Comparable() {
+		nightPowerDownsAskedBefore.CompareAndDelete(k, sessionID)
+	}
+}
+
+func nightPowerDownAskedBefore(deps Dependencies, sessionID string) bool {
+	k := deps.NightSessions
+	if k == nil || !reflect.TypeOf(k).Comparable() {
+		return false
+	}
+	v, ok := nightPowerDownsAskedBefore.Load(k)
+	return ok && v == sessionID
+}
+
+const (
+	nightPowerDownFinishedReason = "Power down finished."
+
+	nightNothingRanFinishedReason  = "The power down already finished, so no power off actions ran. Turn power off by hand if it is back on."
+	nightNothingRanEndedReason     = "The power down already ended, so no power off actions ran. Check by hand that the power is off."
+	nightNothingToRunReason        = "This night has no power off actions to run. Turn power off by hand if it is on."
+	nightNothingToRunUnsavedReason = "No power off actions ran, and the history does not show how this show ended. Turn power off by hand, and check the coordinator's disk space."
+	nightSequencesUnreadReason     = "The power off actions could not be read, so it is not known which will run. Check by hand that the power is off."
+)
+
 // nightPowerDownSequenceIDs names the sequences the open night's power down
-// runs, or none when it has already finished or was never asked for.
-func (h *handlers) nightPowerDownSequenceIDs(ctx context.Context) []string {
+// runs. With none, reason says why.
+func (h *handlers) nightPowerDownSequenceIDs(ctx context.Context) (ids []string, reason string) {
 	rec, ok, err := h.deps.NightSessions.GetCurrentNightSession(ctx)
-	if err != nil || !ok || rec.ShutdownIntent != "power-down" || (rec.State == nightStateStopped && !nightPowerDownWaiting(rec)) {
-		return nil
+	if err != nil || !ok {
+		return nil, nightSequencesUnreadReason
+	}
+	if rec.State == nightStateStopped && !nightPowerDownWaiting(rec) {
+		switch rec.PowerPhase {
+		case nightShutdownPowerPhaseNotConfigured:
+			return nil, nightNothingToRunReason
+		case nightPowerDownFinishedReason:
+			return nil, nightNothingRanFinishedReason
+		}
+		return nil, nightNothingRanEndedReason
 	}
 	payload, err := h.getPinnedNightSessionPayload(ctx, rec)
 	if err != nil {
-		return nil
+		return nil, nightSequencesUnreadReason
 	}
 	seqs, err := h.nightPowerDownSequences(ctx, rec, payload)
 	if err != nil {
-		return nil
+		return nil, nightSequencesUnreadReason
 	}
-	var ids []string
+	if len(seqs) == 0 {
+		return nil, nightNothingToRunReason
+	}
 	for _, s := range seqs {
 		ids = append(ids, s.seq.ID)
 	}
-	return ids
+	return ids, ""
 }
 
 // nightRecordHardStopPowerDown settles a power down that had not begun when a
@@ -249,7 +301,7 @@ func (h *handlers) nightAdvancePowerOff(ctx context.Context, now time.Time, rec 
 		return
 	}
 	if len(stopped) == 0 {
-		h.nightCompletePowerPhase(ctx, now, rec, "Power down finished.")
+		h.nightCompletePowerPhase(ctx, now, rec, nightPowerDownFinishedReason)
 		return
 	}
 	h.nightCompletePowerPhase(ctx, now, rec, fmt.Sprintf("Power down stopped early in %s, so some power may still be on. Check it by hand.", strings.Join(stopped, ", ")))

@@ -12,6 +12,8 @@ import (
 	v1 "github.com/showmeshsystems/showmesh/internal/coordinator/api/v1"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/broker"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/store"
+	"github.com/showmeshsystems/showmesh/pkg/mqttproto"
+	"github.com/showmeshsystems/showmesh/pkg/weatherdelay"
 )
 
 // A power down that a restart left waiting runs only when an operator asks for
@@ -119,8 +121,9 @@ func TestParkedPowerDown_AnOperatorRequestRunsIt(t *testing.T) {
 			// Finished work is not repeated, and nothing claims that it will be.
 			n.mustCommandOutcome(nightCommandPowerDownPresentation, `{}`, nightOutcomeIdempotentNoOp)
 			n.mustCommandOutcome(nightCommandEndSession, `{}`, nightOutcomeIdempotentNoOp)
-			if got := n.emergencyLevel("stop-power-down", "stop-2").ShutdownSequences; got == nil || len(got) != 0 {
-				t.Fatalf("shutdownSequences after the power down finished = %v, want an empty list", got)
+			got := n.emergencyLevel("stop-power-down", "stop-2")
+			if got.ShutdownSequences == nil || len(got.ShutdownSequences) != 0 || got.NightSession.Reason != nightNothingRanFinishedReason {
+				t.Fatalf("after the power down finished: shutdownSequences = %v, night = %+v; want an empty list and why", got.ShutdownSequences, got.NightSession)
 			}
 		})
 	}
@@ -259,5 +262,130 @@ func TestParkedPowerDown_AskingAgainStillObeysInterlocks(t *testing.T) {
 	brokers.msg = broker.Message{Payload: []byte("true")}
 	if got := mustNightCommand(t, api, token, nightCommandPowerDownPresentation); got.Command.Outcome != nightOutcomeApplied {
 		t.Fatalf("outcome = %q, want applied", got.Command.Outcome)
+	}
+}
+
+// A weather cancel is about the weather, so on every route it leaves site power
+// to an operator's own request.
+func TestParkedPowerDown_AWeatherCancelLeavesItParked(t *testing.T) {
+	for name, cancel := range map[string]func(n *lightsNight){
+		"stored before the restart": func(n *lightsNight) {
+			if err := n.st.SetWeatherDelayState(context.Background(), store.WeatherDelayStateRecord{
+				Active: true, Kind: weatherdelay.KindCancelNight, StartedAt: n.now.Add(-time.Hour), StartedBy: "p1", Revision: 4,
+			}); err != nil {
+				n.t.Fatal(err)
+			}
+			deps := n.h.deps
+			deps.WeatherDelay = n.st
+			ResumeWeatherDelayCancelNightShutdown(context.Background(), deps, Options{Clock: n.h.clock, Logger: testLogger()})
+		},
+		"reported by a node": func(n *lightsNight) {
+			NewWeatherDelayAdopter(n.h.deps, Options{Clock: n.h.clock, Logger: testLogger()}).
+				adoptLocked(context.Background(), "render-01", mqttproto.HealthWeatherDelay{Active: true, Kind: weatherdelay.KindCancelNight})
+		},
+		"pressed after the restart": func(n *lightsNight) {
+			resp, body := doRawRequest(n.t, n.api.Handler, newJSONRequest(n.t, http.MethodPost, "/api/v1/weather-delay/cancel-night", `{"idempotencyKey":"cancel-1"}`, map[string]string{"Authorization": "Bearer " + n.token}))
+			if resp.StatusCode != http.StatusOK {
+				n.t.Fatalf("cancel-night: %d %s", resp.StatusCode, body)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fastCancelShutdownPoll(t)
+			n := newParkedPowerDown(t)
+			before := n.session()
+			cancel(n)
+			weatherDelayCancelShutdownBackground.Wait()
+			if got := countCancelNightShutdownAudits(t, n.st); got != 1 {
+				t.Fatalf("weather cancel shutdowns = %d, want 1, or this test proves nothing", got)
+			}
+			n.mustStayParked()
+			if got := n.session(); !got.StateEnteredAt.Equal(before.StateEnteredAt) {
+				t.Fatalf("state entered at %v, want it unchanged at %v", got.StateEnteredAt, before.StateEnteredAt)
+			}
+			if rows, err := n.st.ListNightCueOutboxRowsForPhase(context.Background(), before.ID, nightPhaseShutdownStep); err != nil || len(rows) != 0 {
+				t.Fatalf("power rows = %+v, err %v; want none", rows, err)
+			}
+			n.mustCommandOutcome(nightCommandPowerDownPresentation, `{}`, nightOutcomeApplied)
+			n.mustFinishPowerDown()
+		})
+	}
+}
+
+// newUnstoppedPowerDown is a degraded night, playing its show or resting, whose
+// power down was asked for before a restart.
+func newUnstoppedPowerDown(t *testing.T, state string) *lightsNight {
+	t.Helper()
+	n := newLightsNight(t, parkedPowerDownActions)
+	n.api.h.fppCommandConfirmDeadline, n.api.h.fppCommandPollInterval = 50*time.Millisecond, 10*time.Millisecond
+	n.openToFirstShow()
+	n.update(func(r *store.NightSessionRecord) {
+		r.State, r.ShutdownIntent, r.AdmissionClosed = state, "power-down", true
+		r.Degraded, r.DegradedReason = true, nightDegradedReason(nightDegradedNoReasonFact)
+	})
+	return n
+}
+
+func TestParkedPowerDown_EndSessionOnANightNotStoppedYet(t *testing.T) {
+	for _, state := range []string{nightStateLive, nightStateRestingIntershow} {
+		t.Run(state, func(t *testing.T) {
+			n := newUnstoppedPowerDown(t, state)
+			n.restart(time.Minute)
+			stops := n.count("stop")
+			n.mustCommandOutcome(nightCommandEndSession, `{}`, nightOutcomeApplied)
+			if got := n.powerReason(); got != nightPowerDownParkedReason {
+				t.Fatalf("reason right after End session = %q, want that the power down did not run", got)
+			}
+			if state == nightStateLive {
+				n.tick()
+				if n.count("stop") == stops || n.powerDownBegan() {
+					t.Fatalf("stops %d to %d, power down began=%v; want the show stopped and power left on", stops, n.count("stop"), n.powerDownBegan())
+				}
+			}
+			n.mustStayParked()
+			n.restart(time.Minute)
+			n.mustStayParked()
+			n.mustCommandOutcome(nightCommandPowerDownPresentation, `{}`, nightOutcomeApplied)
+			n.mustFinishPowerDown()
+		})
+	}
+	t.Run("restarted before the stop was sent", func(t *testing.T) {
+		n := newUnstoppedPowerDown(t, nightStateLive)
+		n.restart(time.Minute)
+		n.mustCommandOutcome(nightCommandEndSession, `{}`, nightOutcomeApplied)
+		stops := n.count("stop")
+		n.restart(time.Minute)
+		n.mustStayParked()
+		if n.count("stop") == stops {
+			t.Fatal("the show was never stopped")
+		}
+	})
+	t.Run("power down asked for again since", func(t *testing.T) {
+		n := newUnstoppedPowerDown(t, nightStateLive)
+		n.restart(time.Minute)
+		n.emergencyLevel("stop-power-down", "stop-1")
+		n.mustCommandOutcome(nightCommandEndSession, `{}`, nightOutcomeApplied)
+		n.mustFinishPowerDown()
+	})
+	t.Run("no restart", func(t *testing.T) {
+		n := newUnstoppedPowerDown(t, nightStateLive)
+		n.mustCommandOutcome(nightCommandEndSession, `{}`, nightOutcomeApplied)
+		n.mustFinishPowerDown()
+	})
+}
+
+func TestEmergencyStopPowerDown_SaysWhyNoSequenceRan(t *testing.T) {
+	for name, c := range map[string]struct{ phase, want string }{
+		"none set up":   {nightShutdownPowerPhaseNotConfigured, nightNothingToRunReason},
+		"stopped early": {"Power down stopped early in FM, so some power may still be on. Check it by hand.", nightNothingRanEndedReason},
+	} {
+		t.Run(name, func(t *testing.T) {
+			n := newParkedPowerDown(t)
+			n.update(func(r *store.NightSessionRecord) { r.PowerPhase = c.phase })
+			got := n.emergencyLevel("stop-power-down", "stop-1")
+			if len(got.ShutdownSequences) != 0 || got.NightSession.Reason != c.want {
+				t.Fatalf("sequences %v, night %+v; want none and %q", got.ShutdownSequences, got.NightSession, c.want)
+			}
+		})
 	}
 }

@@ -103,6 +103,9 @@ type nightBoundary struct {
 	FPPInstanceID   string     `json:"fppInstanceId,omitempty"`
 	StopSentAt      *time.Time `json:"stopSentAt,omitempty"`
 	StopAttemptedAt *time.Time `json:"stopAttemptedAt,omitempty"`
+	// PowerDownWaits reports that only the stop goes on: the power down has not
+	// begun and waits for an operator to ask for it.
+	PowerDownWaits bool `json:"powerDownWaits,omitempty"`
 }
 
 const (

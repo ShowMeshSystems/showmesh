@@ -508,6 +508,26 @@ describe('Live Control', () => {
     expect(screen.getByRole('button', { name: 'Fire hard stop' })).toBeDisabled()
   })
 
+  it('says why Stop and power down ran no power off actions', async () => {
+    const reason = 'The power down already finished, so no power off actions ran. Turn power off by hand if it is back on.'
+    stubs.emergencyStopPowerDown = vi.fn(() =>
+      Promise.resolve({
+        level: 'stop-power-down',
+        idempotencyKey: 'k4',
+        stopOutcomes: [],
+        noInstancesConfigured: true,
+        nightSession: { present: true, sessionId: 'sess-1', outcome: 'idempotent_no_op', reason },
+        followUps: [],
+        shutdownSequences: [],
+      }),
+    )
+    renderScreen({ session: emergencyAllowedSession })
+    fireEvent.click(screen.getByRole('button', { name: 'Stop and power down' }))
+    const dialog = within(await screen.findByRole('dialog'))
+    fireEvent.click(dialog.getByRole('button', { name: 'Stop and power down' }))
+    expect(await screen.findByText(reason)).toBeInTheDocument()
+  })
+
   it('lets a live arm token be replaced by re-arming, and fires with the newest token', async () => {
     let armCount = 0
     stubs.armEmergencyStopHardStop = vi.fn(() => {

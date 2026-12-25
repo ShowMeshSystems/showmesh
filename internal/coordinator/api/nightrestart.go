@@ -47,12 +47,16 @@ type NightRestart struct {
 	// PowerDownWaiting reports a stopped session whose power down had been
 	// asked for but not finished.
 	PowerDownWaiting bool
+	// PowerDownAsked reports a session whose power down had been asked for,
+	// whatever state it was in.
+	PowerDownAsked bool
 }
 
 // leaving returns r naming rec as the session the previous process left.
 func (r NightRestart) leaving(rec store.NightSessionRecord) NightRestart {
 	r.SessionID, r.StateEnteredAt, r.SessionUnread = rec.ID, rec.StateEnteredAt, false
 	r.PowerDownWaiting = nightPowerDownWaiting(rec)
+	r.PowerDownAsked = rec.ShutdownIntent == "power-down"
 	return r
 }
 
@@ -82,6 +86,7 @@ func (h *handlers) nightRecordPickedUp(ctx context.Context, now time.Time, rec s
 func (l *NightLoop) CheckRestart(r NightRestart) {
 	l.h.nightRestart = &nightRestartCheck{lastAliveAt: r.LastAliveAt}
 	l.h.nightLeftBefore = r
+	nightNotePowerDownAskedBefore(l.h.deps, r)
 }
 
 // nightLastAliveAt is the newest stored FPP report. Zero means none.

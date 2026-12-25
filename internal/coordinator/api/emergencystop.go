@@ -604,9 +604,12 @@ func emergencyStopFollowUpCommandID(idempotencyKey, actionID string) string {
 // method's caller would have to decide whether to abort on. The stop
 // itself does not need this component to have succeeded.
 //
+// release is true only for an operator's own request for power down; see
+// [nightPowerDownKeepParked].
+//
 // After its last stop, follow-up and audit entry, the caller saves the returned
 // cycle close and then the returned events with recordNightEvents.
-func (h *handlers) nightEmergencyPowerDown(ctx context.Context, now time.Time, issuer identity.AuditEntry) (v1.EmergencyStopNightSessionOutcome, []store.EventRecord, *nightCloseCycleOutcome) {
+func (h *handlers) nightEmergencyPowerDown(ctx context.Context, now time.Time, issuer identity.AuditEntry, release bool) (v1.EmergencyStopNightSessionOutcome, []store.EventRecord, *nightCloseCycleOutcome) {
 	current, hasCurrent, err := h.deps.NightSessions.GetCurrentNightSession(ctx)
 	if err != nil {
 		h.logWarn("emergency stop: could not read the current night session; the stop still proceeded", "error", err)
@@ -616,7 +619,10 @@ func (h *handlers) nightEmergencyPowerDown(ctx context.Context, now time.Time, i
 		return v1.EmergencyStopNightSessionOutcome{Present: false}, nil, nil
 	}
 
-	if err := h.nightMarkEmergencySelection(ctx, now, current); err != nil {
+	// A power down this call leaves alone keeps the night's own sequences.
+	if !release && current.Degraded && nightPowerDownWaiting(current) {
+		h.logInfo("night power down left waiting for an operator's own request", "sessionId", current.ID)
+	} else if err := h.nightMarkEmergencySelection(ctx, now, current); err != nil {
 		h.logWarn("emergency stop: could not mark the power down as forced by emergency stop", "sessionId", current.ID, "error", err)
 	}
 	var attributionDegraded bool
@@ -625,7 +631,7 @@ func (h *handlers) nightEmergencyPowerDown(ctx context.Context, now time.Time, i
 		if cur != nil {
 			before = *cur
 		}
-		return h.nightPowerDownPresentationApply(ctx, tx, cur, now, nil, nightShutdownForced)
+		return h.nightPowerDownPresentationApplyWith(ctx, tx, cur, now, nil, nightShutdownForced, nightPowerDownFade, release)
 	})
 	if err != nil {
 		h.logWarn("emergency stop: night session power-down step failed; the stop still proceeded", "sessionId", current.ID, "error", err)
@@ -697,7 +703,12 @@ func (h *handlers) nightEmergencyEndSession(ctx context.Context, now time.Time, 
 // sequences and follow-ups, because the write can hold the store for a while.
 func (h *handlers) nightCloseEmergencyCycle(ctx context.Context, out *v1.EmergencyStopNightSessionOutcome, c *nightCloseCycleOutcome) {
 	if !h.nightCloseCommandCycle(ctx, c) {
-		out.Reason = nightCycleUnsavedReason
+		switch out.Reason {
+		case "":
+			out.Reason = nightCycleUnsavedReason
+		case nightNothingToRunReason:
+			out.Reason = nightNothingToRunUnsavedReason
+		}
 	}
 }
 
@@ -878,14 +889,14 @@ func (h *handlers) handleEmergencyStopPowerDown(w http.ResponseWriter, r *http.R
 
 	// The night session changes first so the night loop cannot see the
 	// stopped player as a finished show and start the next thing.
-	nightOutcome, nightEvents, cycleClose := h.nightEmergencyPowerDown(ctx, now, issuer)
+	nightOutcome, nightEvents, cycleClose := h.nightEmergencyPowerDown(ctx, now, issuer, nightPowerDownRelease)
 	stopOutcomes, noInstancesConfigured := h.emergencyStopDispatchAllTargets(ctx, now, idempotencyKey, ac, clientAddr)
 	payload, configErr := h.resolveEmergencyStopPayloadDegrading(ctx)
 	// With a night open, its own power down runs the sequences level 2
 	// picked (nightPowerDownSequences). Without one, they run from here.
 	var sequences []string
 	if nightOutcome.Present && nightOutcome.Error == "" {
-		sequences = h.nightPowerDownSequenceIDs(ctx)
+		sequences, nightOutcome.Reason = h.nightPowerDownSequenceIDs(ctx)
 	} else {
 		sequences = h.startShutdownSequencesBackground(ctx, h.emergencyStopSequences(ctx, payload.StopPowerDown.SkipSequences, nil), false, "emergencystop:"+idempotencyKey, emergencyStopLevelStopPowerDown, ac, clientAddr, issuer)
 	}

@@ -85,7 +85,7 @@ func TestNightTick_DegradedPowerDownAskedForAfterStartupRuns(t *testing.T) {
 					if err != nil {
 						return err
 					}
-					out, _, err := f.h.nightPowerDownPresentationApply(ctx, tx, &cur, now, nil, nightShutdownOrdinary)
+					out, _, err := f.h.nightPowerDownPresentationApply(ctx, tx, &cur, now, nil, nightShutdownOrdinary, nightPowerDownRelease)
 					if err != nil {
 						return err
 					}

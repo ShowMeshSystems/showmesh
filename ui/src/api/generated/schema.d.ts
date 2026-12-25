@@ -7301,7 +7301,7 @@ export interface components {
             present: boolean;
             sessionId?: string;
             outcome?: string;
-            /** @description Present when this component completed but part of its history was not saved, such as how the stopped show ended. It is not a failure of the stop. */
+            /** @description Present when this component completed but the operator should know more: why stop and power down ran no power off actions, or that how the stopped show ended was not saved. It is not a failure of the stop. */
             reason?: string;
             error?: string;
         };
