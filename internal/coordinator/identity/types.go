@@ -252,9 +252,10 @@ const (
 	// enrollment codes (ADR-055 decision 4). Admin only.
 	ScopeNodeEnroll Scope = "node:enroll"
 
-	// ScopeCompanionReport gates POST /api/v1/companion-reports: a
-	// companion uploading evidence it collected on its own machine, such
-	// as an application crash report. It grants no read and no control.
+	// ScopeCompanionReport gates POST /api/v1/companion-status and
+	// POST /api/v1/companion-reports: a companion sending its own status
+	// and evidence it collected on its own machine, such as an application
+	// crash report. It grants no read and no control.
 	ScopeCompanionReport Scope = "companion:report"
 )
 

@@ -102,6 +102,8 @@ func run(args []string, stdout, stderr io.Writer, clock func() time.Time) int {
 		return cmdCueCatalog(rest, stdout, stderr, clock)
 	case "fallback":
 		return cmdFallback(rest, stdout, stderr, clock)
+	case "companion":
+		return cmdCompanion(rest, stdout, stderr, clock)
 	case "companion-reports":
 		return cmdCompanionReports(rest, stdout, stderr, clock)
 	case "principal":
@@ -436,6 +438,9 @@ Commands:
   fallback clear --confirm <fpp-instance-uuid>
                                         forget one player's stored fallback state (write,
                                         requires fpp:command)
+  companion list                       every ShowMesh Companion, whether it is reporting, and
+                                        what it says about its own computer
+  companion show <companion-id>        one companion in full
   companion-reports list               files companions uploaded, such as Resolume crash
                                         reports, newest first
   companion-reports get <report-id>    print one uploaded report's content
