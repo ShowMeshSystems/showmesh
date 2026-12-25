@@ -460,12 +460,8 @@ func (h *handlers) updateCommandOutcomeBounded(parent context.Context, id string
 // primitive's own post-dispatch outcome).
 const (
 	// degradedAttributionReasonSafetyClassExemption is
-	// [handlers.dispatchFPPCommand]'s dispatch-side (PRE-dispatch) fallback
-	// (fppcommand_dispatch.go): primitive.SafetyClass == fppSafetyClassExempt, so ADR-024 decision
-	// 11's own named safety class (stopPlaylist, stopPlaylistGracefully)
-	// proceeds regardless of the audit-write failure. This is the ONLY
-	// call site where "degraded because of the safety-class exemption" is
-	// literally true.
+	// the fallback of a blackout, stop or power-off that writes its audit entry
+	// before it is sent (ADR-024 decision 11). An FPP stop is sent first instead.
 	degradedAttributionReasonSafetyClassExemption = "Audit logging failed before blackout, stop, or power-off, but dispatch will still be attempted. Check the coordinator log."
 
 	// degradedAttributionReasonPostDispatch covers every OTHER

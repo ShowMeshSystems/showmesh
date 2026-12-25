@@ -3,6 +3,7 @@ package macro
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -458,6 +459,39 @@ func TestReconcileDoesNotRecordADispatchedStepAsSkipped(t *testing.T) {
 		s := gotSteps[idx]
 		if s.Outcome != outcomeSkipped {
 			t.Fatalf("step %d Outcome = %q, want %q (no command row exists for it)", idx, s.Outcome, outcomeSkipped)
+		}
+	}
+}
+
+// A stop is sent before its command row is written, so a stop step with no row may
+// have reached FPP. A start step with no row never did.
+func TestReconcileAStopStepWithNoCommandIsNotCalledUnsent(t *testing.T) {
+	st, svc, _ := newTestStoreAndIdentity(t, time.Now)
+	e, _ := newTestExecutor(t, st, svc, &fakeDispatcher{}, &fakeBrokers{})
+	putAction(t, st, "a1", fppAction("fpp-main", "stopPlaylist", "none", map[string]any{}))
+	putAction(t, st, "a2", fppAction("fpp-main", "startPlaylist", "none", map[string]any{"playlist": "Main"}))
+	putMacro(t, st, "m1", testMacroPayload(testStep("s1", "a1"), testStep("s2", "a2"), testStep("s3", "a1")))
+	rm, err := e.resolveMacro(context.Background(), "m1")
+	if err != nil {
+		t.Fatalf("resolveMacro: %v", err)
+	}
+	run, _, err := e.store.CreateMacroRun(context.Background(), storeRunRecord("stranded-stop", "m1", rm.Revision), buildStepRecords(rm))
+	if err != nil {
+		t.Fatalf("create stranded run: %v", err)
+	}
+	if err := e.Reconcile(context.Background()); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	_, steps, err := e.store.GetMacroRun(context.Background(), run.ID)
+	if err != nil {
+		t.Fatalf("get reconciled run: %v", err)
+	}
+	if steps[0].Outcome != outcomeUnconfirmed || !strings.Contains(steps[0].OutcomeReason, "not known whether this stop was sent") {
+		t.Fatalf("stop step = %q %q, want unconfirmed and not known", steps[0].Outcome, steps[0].OutcomeReason)
+	}
+	for _, step := range steps[1:] {
+		if step.Outcome != outcomeSkipped || !strings.Contains(step.OutcomeReason, "before this step was sent") {
+			t.Fatalf("step %d = %q %q, want skipped, because it had not begun", step.StepIndex, step.Outcome, step.OutcomeReason)
 		}
 	}
 }

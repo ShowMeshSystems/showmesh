@@ -27,6 +27,7 @@ var errFakeResolumeDispatch = errors.New("emergencystop_test: injected resolume 
 // itself.
 
 type emergencyStopFixture struct {
+	storeDir    string
 	api         *API
 	st          *store.Store
 	svc         identity.Service
@@ -85,7 +86,8 @@ func newEmergencyStopFixtureWithDeps(t *testing.T, now time.Time, fpp FPPLister,
 	}))
 	t.Cleanup(srv.Close)
 
-	svc, st, _ := newTestIdentityServiceWithStore(t, fixedClock(now))
+	svc, st, storeDir := newTestIdentityServiceWithStore(t, fixedClock(now))
+	f.storeDir = storeDir
 	admin := mustCreatePrincipal(t, svc, "admin-1", identity.RoleAdmin)
 	f.adminToken = mustIssueToken(t, svc, admin.ID)
 	f.viewer = mustCreatePrincipal(t, svc, "viewer-1", identity.RoleViewer)

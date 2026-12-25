@@ -85,14 +85,17 @@ export function EmergencyStopOutcome({ outcome }: { outcome: EmergencyOutcomeSta
             </TableWrap>
           ),
       )}
-      {result.nightSession !== undefined && (
-        <p className="sm-small sm-muted">
-          {result.nightSession.present
-            ? `Night session: ${result.nightSession.outcome ?? 'no outcome reported'}${
-                result.nightSession.error === undefined ? '' : ` (${result.nightSession.error})`
-              }.`
-            : 'No night session was active.'}
-        </p>
+      {/* A step that failed before it read the session reports present: false with its error. */}
+      {result.nightSession?.error ? (
+        <Notice tone="bad" headline={result.nightSession.error} />
+      ) : (
+        result.nightSession !== undefined && (
+          <p className="sm-small sm-muted">
+            {result.nightSession.present
+              ? `Night session: ${result.nightSession.outcome ?? 'no outcome reported'}.`
+              : 'No night session was active.'}
+          </p>
+        )
       )}
       {result.nightSession?.reason !== undefined && <Notice tone="warn" live="status" headline={result.nightSession.reason} />}
       {result.followUpConfigError !== undefined && result.followUpConfigError !== '' && (

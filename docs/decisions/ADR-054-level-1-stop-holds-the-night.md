@@ -37,6 +37,17 @@ the first entry.
    never stops the stop from proceeding. A live cycle is closed as stopped by
    the operator once the targets have been stopped.
 
+   **AMENDED 2026-12-25: the stop waits at most 250 ms for the hold.** A hold
+   that hangs, rather than fails, would otherwise keep the stop from being
+   sent. If the hold is not saved in time the stops go out first, and the hold
+   is tried again once every target's stop has been sent, or after 2 s, and
+   once more before the answer. Until it is saved or given up, the night loop
+   and the cue activation loop start nothing. Levels 2 and 3 change the session
+   under the same limit. If the coordinator dies in that time, the session is
+   left without the hold. The limit works by interrupting the write. A disk
+   stall that the database cannot be interrupted out of still blocks the stop's
+   own reads, and so the stop.
+
 2. **While held, nothing starts.** The night loop runs a reduced tick that
    starts no playlist, background audio bed, cue or announcement, on the same
    model as the weather delay tick in [ADR-053](ADR-053-weather-delay.md). It
@@ -61,6 +72,11 @@ the first entry.
    operator is told "The night has not started yet. Press Start Night to start
    the show." In `preshow`, `start-night` clears the hold when it runs, after
    those checks pass. The hold stays in place after any refusal.
+
+   **AMENDED 2026-12-25: a stop pressed after a `resume-show` wins.** The
+   resume is refused, or the stop holds the night again if the resume was already
+   saved. This covers `resume-show` only, not `start-night` or a weather delay
+   resume.
 
 5. **Precedence.** A weather delay that starts while the night is held takes
    precedence: the loop runs the weather delay tick. When the weather delay

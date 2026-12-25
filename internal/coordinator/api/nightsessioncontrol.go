@@ -318,6 +318,10 @@ func (h *handlers) handleNightCommand(w http.ResponseWriter, r *http.Request) {
 	_ = http.NewResponseController(w).SetWriteDeadline(now.Add(h.nightCommandHTTPWriteDeadline()))
 	ctx := r.Context()
 	cmd := r.PathValue("command")
+	var resumeStarted int64
+	if cmd == nightCommandResumeShow {
+		resumeStarted = h.nightStops().startResume()
+	}
 	if !validNightCommands[cmd] {
 		writeProblem(w, h.logger, now, invalidParameterProblem("That is not a night command. Check its spelling against the night command list."))
 		return
@@ -397,8 +401,11 @@ func (h *handlers) handleNightCommand(w http.ResponseWriter, r *http.Request) {
 		out, problem, opErr = h.nightStartNightCommand(ctx, now, issuer, interlockOverrides, callerHasOverrideScope, skipEnterShowLead)
 	case cmd == nightCommandResumeShow:
 		out, problem, opErr = h.nightRunGated(ctx, now, cmd, issuer, nightRecordApplied, func(ctx context.Context, tx *store.Tx, current *store.NightSessionRecord) (nightCommandOutcome, *v1.Problem, error) {
-			return h.nightResumeShowTx(ctx, tx, now, current)
+			return h.nightResumeShowTx(ctx, tx, now, resumeStarted, current)
 		})
+		if opErr == nil && problem == nil {
+			h.nightStops().resumed(resumeStarted)
+		}
 	case cmd == nightCommandPowerDownPresentation:
 		// Its own phase="power-down-presentation" interlock evidence is
 		// dispatched live, outside any transaction; see
@@ -499,15 +506,11 @@ func (h *handlers) nightDecideGatedCommand(ctx context.Context, tx *store.Tx, cm
 	return nightCommandOutcome{}, nil, fmt.Errorf("api: no gated decide function for %q", cmd)
 }
 
-// nightRunExempt wraps decide in one store transaction and, on success,
-// a best-effort (never-blocking) audit write (ADR-024 decision 11's
-// exemption, extended here to fade-out-night, power-down-presentation,
-// request-final-show, and end-session). *attributionDegraded reports
-// whether that audit write failed. The caller must hand a returned
-// closeCycleOutcome to nightCloseCommandCycle.
-func (h *handlers) nightRunExempt(ctx context.Context, now time.Time, cmd string, issuer identity.AuditEntry, attributionDegraded *bool, applied nightAppliedEvent,
+// nightApplyExempt is nightRunExempt without its audit write: it returns the entry
+// for a caller that has a stop to send first, or nil when nothing was applied.
+func (h *handlers) nightApplyExempt(ctx context.Context, now time.Time, cmd string, issuer identity.AuditEntry, applied nightAppliedEvent,
 	decide func(ctx context.Context, tx *store.Tx, current *store.NightSessionRecord) (nightCommandOutcome, *v1.Problem, error),
-) (nightCommandOutcome, *v1.Problem, error) {
+) (nightCommandOutcome, *identity.AuditEntry, *v1.Problem, error) {
 	var out nightCommandOutcome
 	var problem *v1.Problem
 	eventFailed := false
@@ -558,15 +561,15 @@ func (h *handlers) nightRunExempt(ctx context.Context, now time.Time, cmd string
 	})
 	if applied != nightOmitEvents && (errors.Is(txErr, errNightEventUnsaved) || errors.Is(txErr, store.ErrCommitFailed)) {
 		// An event may be what broke the transaction, and it must never fail the command. Run once more without events.
-		out, problem, err := h.nightRunExempt(ctx, now, cmd, issuer, attributionDegraded, nightOmitEvents, decide)
+		out, entry, problem, err := h.nightApplyExempt(ctx, now, cmd, issuer, nightOmitEvents, decide)
 		out.eventUnsaved = err == nil && problem == nil
-		return out, problem, err
+		return out, entry, problem, err
 	}
 	if txErr != nil {
-		return nightCommandOutcome{}, nil, txErr
+		return nightCommandOutcome{}, nil, nil, txErr
 	}
 	if problem != nil {
-		return nightCommandOutcome{}, problem, nil
+		return nightCommandOutcome{}, nil, problem, nil
 	}
 	out.eventUnsaved = eventFailed
 
@@ -587,15 +590,36 @@ func (h *handlers) nightRunExempt(ctx context.Context, now time.Time, cmd string
 		// bounded scope in the audit log).
 		issuer.Params = out.auditParams
 	}
-	if h.writeBestEffortAuditBounded(ctx, now, degradedAttributionReasonPostDispatch, issuer) {
+	return out, &issuer, nil, nil
+}
+
+// nightRunExempt wraps decide in one store transaction and, on success,
+// a best-effort (never-blocking) audit write (ADR-024 decision 11's
+// exemption, extended here to fade-out-night, power-down-presentation,
+// request-final-show, and end-session). *attributionDegraded reports
+// whether that audit write failed. The caller must hand a returned
+// closeCycleOutcome to nightCloseCommandCycle.
+func (h *handlers) nightRunExempt(ctx context.Context, now time.Time, cmd string, issuer identity.AuditEntry, attributionDegraded *bool, applied nightAppliedEvent,
+	decide func(ctx context.Context, tx *store.Tx, current *store.NightSessionRecord) (nightCommandOutcome, *v1.Problem, error),
+) (nightCommandOutcome, *v1.Problem, error) {
+	out, entry, problem, err := h.nightApplyExempt(ctx, now, cmd, issuer, applied, decide)
+	if err != nil || problem != nil {
+		return out, problem, err
+	}
+	if h.writeBestEffortAuditBounded(ctx, now, degradedAttributionReasonPostDispatch, *entry) {
 		*attributionDegraded = true
 		out.result.AttributionDegraded = true
-		// Only the flag: another request may have changed the session since the commit above.
-		if uerr := h.deps.NightSessions.MarkNightSessionAttributionDegraded(ctx, out.result.ID); uerr != nil {
-			h.logWarn("failed to persist attributionDegraded on night session", "sessionId", out.result.ID, "error", uerr)
-		}
+		h.nightMarkAuditLost(ctx, out.result.ID)
 	}
 	return out, nil, nil
+}
+
+// nightMarkAuditLost sets only the flag: another request may have changed the
+// session since the command's own commit.
+func (h *handlers) nightMarkAuditLost(ctx context.Context, sessionID string) {
+	if err := h.deps.NightSessions.MarkNightSessionAttributionDegraded(ctx, sessionID); err != nil {
+		h.logWarn("failed to persist attributionDegraded on night session", "sessionId", sessionID, "error", err)
+	}
 }
 
 // nightCycleCloseTimeout is how long one close or reopen may hold the store's only connection.
@@ -2656,9 +2680,6 @@ func reconcileOpenNightCycleOutcomesOnStartup(ctx context.Context, deps Dependen
 			if next.Cycle > rec.Cycle && next.ShowStartedAt.Before(endedAt) {
 				endedAt = next.ShowStartedAt
 			}
-		}
-		if endedAt.Before(rec.ShowStartedAt) {
-			endedAt = rec.ShowStartedAt
 		}
 		if err := deps.NightSessions.CloseNightCycleOutcome(ctx, rec.SessionID, rec.Cycle, endedAt, outcome, reason); err != nil && err != store.ErrNightCycleOutcomeNotFound {
 			return fmt.Errorf("close night cycle outcome %s/%d: %w", rec.SessionID, rec.Cycle, err)

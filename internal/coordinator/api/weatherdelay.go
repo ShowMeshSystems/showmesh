@@ -455,22 +455,25 @@ func (h *handlers) weatherDelayRunStartOrChange(ctx context.Context, now time.Ti
 		wg                                                                        sync.WaitGroup
 		fppOutcomes, resolumeOutcomes, renderOutcomes, nodeOutcomes, gateOutcomes []v1.WeatherDelayTargetOutcome
 	)
+	gate := newStopReadGate()
 	wg.Add(5)
 	go func() {
 		defer wg.Done()
-		outcomes, _ := h.emergencyStopAllInstances(ctx, now, idempotencyKey, ac, clientAddr)
+		outcomes, _, _ := h.emergencyStopAllInstances(ctx, now, idempotencyKey, ac, clientAddr, gate)
 		fppOutcomes = weatherDelayWireOutcomes(outcomes)
 	}()
 	go func() {
 		defer wg.Done()
-		resolumeOutcomes = weatherDelayWireOutcomes(h.emergencyStopAllResolumeInstances(ctx, now))
+		resolumeOutcomes = weatherDelayWireOutcomes(h.emergencyStopAllResolumeInstances(ctx, now, gate))
 	}()
 	go func() {
 		defer wg.Done()
-		renderOutcomes = weatherDelayWireOutcomes(h.blackoutAllRenderSurfaces(ctx, now, idempotencyKey, issuerID, ac.result.Principal.Name, ac.result.Form, ac.result.CredentialID, clientAddr))
+		gate.wait()
+		renderOutcomes = weatherDelayWireOutcomes(h.blackoutAllRenderSurfaces(ctx, now, idempotencyKey, issuerID, ac.result.Principal.Name, ac.result.Form, ac.result.CredentialID, clientAddr, gate))
 	}()
 	go func() {
 		defer wg.Done()
+		gate.wait()
 		nodeOutcomes = h.weatherDelayDispatchToNodes(ctx, now, "weatherdelay.start", rec.Kind, idempotencyKey, plan, planNodeIDs, ac, clientAddr, true)
 	}()
 	// The gate close runs beside the node dispatch; the alert never waits on it.
@@ -485,6 +488,7 @@ func (h *handlers) weatherDelayRunStartOrChange(ctx context.Context, now time.Ti
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
+		gate.wait()
 		silenceOutcomes = weatherDelayWireOutcomes(h.weatherDelaySilenceNonPlanNodes(ctx, now, idempotencyKey, planNodeIDs, ac, clientAddr))
 	}()
 

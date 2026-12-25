@@ -133,7 +133,7 @@ func TestHardStopModeSendsEveryActionAndSkipsWaits(t *testing.T) {
 		{Action: "worklights-on", PowerDomain: config.NightPowerDomainPresentation, DomainProvenance: config.NightDomainProvenanceOperatorDeclared},
 	}}
 	f.deleteLampsOff(t)
-	results := f.api.h.runShutdownSequenceLive(context.Background(), seq, true, "test", authContext{}, "")
+	results := f.api.h.runShutdownSequenceLive(context.Background(), seq, true, "test", authContext{}, "", func(int) {})
 	if results[0].Outcome == outcomeWordConfirmed || results[1].Outcome != outcomeWordSkipped || results[2].Outcome != outcomeWordConfirmed {
 		t.Fatalf("results = %+v, want an unconfirmed lamp step, a skipped wait and a sent power cut", results)
 	}

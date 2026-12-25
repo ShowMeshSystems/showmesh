@@ -200,8 +200,8 @@ func TestNightStopHistory_CycleClosesAfterTheCallerDisconnects(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	rig.api.h.deps.NightSessions = cancelAfterCommitStore{rig.st, cancel}
 
-	_, _, cycleClose := rig.api.h.nightEmergencyEndSession(ctx, time.Now(), identity.AuditEntry{PrincipalID: "operator-1", Form: identity.FormToken})
-	rig.api.h.nightCloseCommandCycle(ctx, cycleClose)
+	_, history := rig.api.h.nightEmergencyEndSession(ctx, time.Now(), identity.AuditEntry{PrincipalID: "operator-1", Form: identity.FormToken}, func(store.NightSessionRecord) {})
+	rig.api.h.nightCloseCommandCycle(ctx, history.cycle)
 	if got := rig.sessionState(t); got != nightStateStopped {
 		t.Fatalf("state = %q, want %q", got, nightStateStopped)
 	}

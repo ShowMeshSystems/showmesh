@@ -894,6 +894,22 @@ operator can see without touching a control at all, matching decision 9's
 identical "loud and persistent" requirement for an unclaimed bootstrap
 state.
 
+**AMENDED 2026-12-24: an FPP stop is sent before its records are written.**
+The coordinator has one database connection, so an audit write that hangs,
+rather than fails, held the stop back for as long as it hung. For
+`stopPlaylist` and `stopPlaylistGracefully` the coordinator now sends the
+command first, then writes the command row, the desired state and the dispatch
+entry, best effort and with a 2 s limit. The night step of an emergency stop
+writes its audit entry after the stop in the same way. A lost entry is always
+written to the coordinator log. An emergency stop also reports it in
+`nightSession.reason`, and a stop sent through the FPP command API or a macro
+reports it as degraded attribution. Starting a weather delay and stops sent by
+the night loop report it only in the log. The row is not needed first: a repeated stop does no harm, and the row is written before the wait
+for confirmation begins. The cost is that a coordinator that dies between the
+send and the write leaves no record of that stop, so a macro's stop step with
+no row is recorded after a restart as not known to be sent. Every other command still
+writes its dispatch entry first.
+
 `config:write` and `principal:write` are unaffected: the paragraph above
 keeping them fail-closed is not one of the five paths this amendment
 names, and this amendment does not extend the exemption to either one.

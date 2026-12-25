@@ -153,6 +153,25 @@ type FPPCommandInput struct {
 	// cannot risk the show because a logging or audit system is down,
 	// that's not how show critical infrastructure works."
 	NeverWithholdOnAuditFailure bool
+
+	// readsDone, when set, runs once a stop has read all it needs from the store.
+	// beforeWrites, when set, runs before anything is written about it.
+	readsDone    func()
+	beforeWrites func()
+
+	// withdrawn, when set, is asked right before the send. If it answers true the
+	// command is not sent, because an emergency stop has overtaken it.
+	withdrawn func() bool
+}
+
+// readsFinished says the store is free for others, then waits for their reads.
+func (in FPPCommandInput) readsFinished() {
+	if in.readsDone != nil {
+		in.readsDone()
+	}
+	if in.beforeWrites != nil {
+		in.beforeWrites()
+	}
 }
 
 // FPPCommandOutcome is the result of dispatching one FPP primitive through
@@ -478,7 +497,9 @@ func fppCommandAuditRunParams(runID string) map[string]any {
 //     guard.
 //  4. Run the primitive's own PreDispatchCheck, if it has one. A refusal
 //     here dispatches nothing and stores nothing.
-//  5. Mint the command id, insert the commands row, record desired state,
+//  5. A stop skips this step: it is sent first and [handlers.recordSentFPPStop]
+//     writes the same rows right after the send, so no write can hold it up.
+//     Mint the command id, insert the commands row, record desired state,
 //     and write the DISPATCH audit entry BEFORE dispatching, ALL IN ONE
 //     TRANSACTION when the audit store is healthy (Step 7 seam C review
 //     defect 8). On an AUDIT-WRITE failure specifically, the primitive's
@@ -560,9 +581,16 @@ func (h *handlers) dispatchFPPCommand(ctx context.Context, now time.Time, in FPP
 	// --- 3. Idempotency-first: a hit is answered as a replay (or a
 	// conflict) WITHOUT ever running step 4's guard. ---
 
+	sendFirst := primitive.SafetyClass == fppSafetyClassExempt
 	existing, lookupErr := h.deps.Commands.GetCommandByIdempotencyKey(ctx, in.IdempotencyKey)
 	switch {
 	case lookupErr == nil:
+		if sendFirst {
+			in.readsFinished()
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, stopHistoryWriteLimit)
+			defer cancel()
+		}
 		outcome, problem := h.resolveFPPCommandReplay(ctx, now, in.Issuer, existing, in.InstanceID, primitive.AuditAction, paramsJSON)
 		return outcome, problem, nil
 	case errors.Is(lookupErr, store.ErrCommandNotFound):
@@ -604,52 +632,51 @@ func (h *handlers) dispatchFPPCommand(ctx context.Context, now time.Time, in FPP
 	}
 
 	// --- 5. Insert, desired state, dispatch audit entry — atomically when
-	// the audit store is healthy. ---
+	// the audit store is healthy. A stop writes them after its send. ---
 
 	var dispatchDegraded bool
-	auditErr := h.deps.Identity.AuditedWrite(ctx, func(ctx context.Context, tx *store.Tx) (identity.AuditEntry, error) {
-		if _, err := tx.InsertCommand(ctx, fppCommandRecordFor(env, paramsJSON)); err != nil {
-			return identity.AuditEntry{}, err
-		}
-		h.setFPPCommandDesiredState(ctx, tx, primitive, env, now, in.Params)
-		return dispatchEntry, nil
-	})
+	if !sendFirst {
+		auditErr := h.deps.Identity.AuditedWrite(ctx, func(ctx context.Context, tx *store.Tx) (identity.AuditEntry, error) {
+			if _, err := tx.InsertCommand(ctx, fppCommandRecordFor(env, paramsJSON)); err != nil {
+				return identity.AuditEntry{}, err
+			}
+			h.setFPPCommandDesiredState(ctx, tx, primitive, env, now, in.Params)
+			return dispatchEntry, nil
+		})
 
-	var dup *store.DuplicateCommandError
-	switch {
-	case errors.As(auditErr, &dup):
-		outcome, problem := h.resolveFPPCommandReplay(ctx, now, in.Issuer, dup.Existing, in.InstanceID, env.Action, paramsJSON)
-		return outcome, problem, nil
-	case errors.Is(auditErr, identity.ErrAuditWrite):
-		// ADR-024 decision 11, amended 2026-08-26 (owner ruling): an
-		// audit-store outage never blocks a command dispatch, for any
-		// primitive, not only the blackout/stop/power-off safety class.
-		// Redo the insert and desired-state writes through the plain,
-		// non-transactional store methods, and proceed with degraded
-		// attribution. Still on ctx, not bgCtx (that detachment does not
-		// exist yet at this point in the sequence), matching
-		// fppcommand_handler.go's own pre-refactor ordering exactly.
-		rec, err := h.deps.Commands.InsertCommand(ctx, fppCommandRecordFor(env, paramsJSON))
-		if errors.As(err, &dup) {
+		var dup *store.DuplicateCommandError
+		switch {
+		case errors.As(auditErr, &dup):
 			outcome, problem := h.resolveFPPCommandReplay(ctx, now, in.Issuer, dup.Existing, in.InstanceID, env.Action, paramsJSON)
 			return outcome, problem, nil
+		case errors.Is(auditErr, identity.ErrAuditWrite):
+			// ADR-024 decision 11, amended 2026-08-26 (owner ruling): an
+			// audit-store outage never blocks a command dispatch, for any
+			// primitive, not only the blackout/stop/power-off safety class.
+			// Redo the insert and desired-state writes through the plain,
+			// non-transactional store methods, and proceed with degraded
+			// attribution. Still on ctx, not bgCtx (that detachment does not
+			// exist yet at this point in the sequence), matching
+			// fppcommand_handler.go's own pre-refactor ordering exactly.
+			rec, err := h.deps.Commands.InsertCommand(ctx, fppCommandRecordFor(env, paramsJSON))
+			if errors.As(err, &dup) {
+				outcome, problem := h.resolveFPPCommandReplay(ctx, now, in.Issuer, dup.Existing, in.InstanceID, env.Action, paramsJSON)
+				return outcome, problem, nil
+			}
+			if err != nil {
+				return FPPCommandOutcome{}, nil, &fppCommandInternalError{"insert fpp command", err}
+			}
+			_ = rec
+			h.setFPPCommandDesiredStateNonTx(ctx, primitive, env, now, in.Params)
+			degradedReason := degradedAttributionReasonAuditNeverBlocks
+			if in.NeverWithholdOnAuditFailure {
+				degradedReason = degradedAttributionReasonMacroRunNeverWithheld
+			}
+			h.reportDegradedAttribution(now, dispatchEntry, auditErr, degradedReason)
+			dispatchDegraded = true
+		case auditErr != nil:
+			return FPPCommandOutcome{}, nil, &fppCommandInternalError{"insert fpp command", auditErr}
 		}
-		if err != nil {
-			return FPPCommandOutcome{}, nil, &fppCommandInternalError{"insert fpp command", err}
-		}
-		_ = rec
-		h.setFPPCommandDesiredStateNonTx(ctx, primitive, env, now, in.Params)
-		degradedReason := degradedAttributionReasonAuditNeverBlocks
-		switch {
-		case primitive.SafetyClass == fppSafetyClassExempt:
-			degradedReason = degradedAttributionReasonSafetyClassExemption
-		case in.NeverWithholdOnAuditFailure:
-			degradedReason = degradedAttributionReasonMacroRunNeverWithheld
-		}
-		h.reportDegradedAttribution(now, dispatchEntry, auditErr, degradedReason)
-		dispatchDegraded = true
-	case auditErr != nil:
-		return FPPCommandOutcome{}, nil, &fppCommandInternalError{"insert fpp command", auditErr}
 	}
 
 	// --- 6. Capture any pre-dispatch baseline, then dispatch — outside
@@ -672,7 +699,12 @@ func (h *handlers) dispatchFPPCommand(ctx context.Context, now time.Time, in FPP
 		dispatchedAt    *time.Time // nil unless dispatch was actually ATTEMPTED
 	)
 	client, cerr := fppcommand.New(target.Endpoint, fppcommand.Options{})
-	if cerr != nil {
+	if in.readsDone != nil {
+		in.readsDone()
+	}
+	if in.withdrawn != nil && in.withdrawn() {
+		dispatchErr = errFPPCommandWithdrawn
+	} else if cerr != nil {
 		dispatchErr = fmt.Errorf("building fpp command client: %w", cerr)
 	} else {
 		dispatchedAt = &dispatchAttemptedAt
@@ -682,13 +714,28 @@ func (h *handlers) dispatchFPPCommand(ctx context.Context, now time.Time, in FPP
 		}
 	}
 
+	recorded := true
+	if sendFirst {
+		in.readsFinished()
+		var replay *store.CommandRecord
+		replay, recorded, dispatchDegraded = h.recordSentFPPStop(bgCtx, now, primitive, env, dispatchedAt, paramsJSON, in.Params, dispatchEntry)
+		if replay != nil {
+			replayCtx, cancel := context.WithTimeout(bgCtx, stopHistoryWriteLimit)
+			defer cancel()
+			outcome, problem := h.resolveFPPCommandReplay(replayCtx, now, in.Issuer, *replay, in.InstanceID, env.Action, paramsJSON)
+			return outcome, problem, nil
+		}
+	}
+
 	dispatchState := "dispatched"
 	prelimResult, _ := json.Marshal(commandResultPayload{StatusCode: dispatchOutcome.StatusCode, Body: dispatchOutcome.Body})
 	prelimResultStr := string(prelimResult)
-	if err := h.updateCommandOutcomeBounded(bgCtx, env.ID, store.CommandOutcomeUpdate{
-		DispatchedAt: dispatchedAt, State: &dispatchState, ResultJSON: &prelimResultStr,
-	}); err != nil {
-		h.logWarn("failed to record fpp command dispatch", "commandId", env.ID, "error", err)
+	if recorded {
+		if err := h.updateCommandOutcomeBounded(bgCtx, env.ID, store.CommandOutcomeUpdate{
+			DispatchedAt: dispatchedAt, State: &dispatchState, ResultJSON: &prelimResultStr,
+		}); err != nil {
+			h.logWarn("failed to record fpp command dispatch", "commandId", env.ID, "error", err)
+		}
 	}
 
 	// --- 7. Confirm by evidence, or report the dispatch failure
@@ -703,6 +750,9 @@ func (h *handlers) dispatchFPPCommand(ctx context.Context, now time.Time, in FPP
 		outcomeState = string(observation.StateCollectionFailed)
 		h.logger.Warn("fpp command dispatch failed", "instance", in.InstanceID, "error", dispatchErr)
 		outcomeReason = "The command could not be sent to FPP. Check that FPP is running and reachable."
+		if errors.Is(dispatchErr, errFPPCommandWithdrawn) {
+			outcomeReason = "The show was stopped before this command was sent."
+		}
 	} else {
 		// Post-dispatch poll nudge — best-effort, rate-limited; its bool
 		// return is deliberately not consulted here (see
@@ -723,11 +773,13 @@ func (h *handlers) dispatchFPPCommand(ctx context.Context, now time.Time, in FPP
 	resolvedState := "resolved"
 	finalResult, _ := json.Marshal(commandResultPayload{Outcome: outcomeWord, StatusCode: dispatchOutcome.StatusCode, Body: dispatchOutcome.Body})
 	finalResultStr := string(finalResult)
-	if err := h.updateCommandOutcomeBounded(bgCtx, env.ID, store.CommandOutcomeUpdate{
-		ResolvedAt: &resolvedAt, State: &resolvedState, ResultJSON: &finalResultStr,
-		OutcomeState: &outcomeState, OutcomeReason: &outcomeReason,
-	}); err != nil {
-		h.logWarn("failed to record fpp command outcome", "commandId", env.ID, "error", err)
+	if recorded {
+		if err := h.updateCommandOutcomeBounded(bgCtx, env.ID, store.CommandOutcomeUpdate{
+			ResolvedAt: &resolvedAt, State: &resolvedState, ResultJSON: &finalResultStr,
+			OutcomeState: &outcomeState, OutcomeReason: &outcomeReason,
+		}); err != nil {
+			h.logWarn("failed to record fpp command outcome", "commandId", env.ID, "error", err)
+		}
 	}
 
 	// --- Outcome audit entry: a SEPARATE, correlated entry, best-effort
@@ -735,14 +787,20 @@ func (h *handlers) dispatchFPPCommand(ctx context.Context, now time.Time, in FPP
 	// [degradedAttributionReasonPostDispatch]'s own doc comment
 	// (fppcommand_handler.go) for why this one is never refused. ---
 
-	outcomeDegraded := h.writeBestEffortAuditBounded(bgCtx, resolvedAt, degradedAttributionReasonPostDispatch, identity.AuditEntry{
+	outcomeEntry := identity.AuditEntry{
 		Timestamp: resolvedAt, PrincipalID: in.Issuer.PrincipalID, PrincipalName: in.Issuer.PrincipalName,
 		Form: in.Issuer.Form, CredentialID: in.Issuer.CredentialID, ClientAddr: in.Issuer.ClientAddr,
 		Action: env.Action, Target: in.InstanceID, IdempotencyKey: env.IdempotencyKey,
 		Kind: identity.AuditOutcome, CommandID: env.ID,
 		Outcome: outcomeWord, OutcomeState: outcomeState, OutcomeReason: outcomeReason,
 		Params: fppCommandAuditRunParams(in.Issuer.RunID),
-	})
+	}
+	var outcomeDegraded bool
+	if sendFirst {
+		outcomeDegraded = !h.writeStopAudit(bgCtx, resolvedAt, outcomeEntry)
+	} else {
+		outcomeDegraded = h.writeBestEffortAuditBounded(bgCtx, resolvedAt, degradedAttributionReasonPostDispatch, outcomeEntry)
+	}
 
 	return FPPCommandOutcome{
 		CommandID: env.ID, IdempotencyKey: env.IdempotencyKey, Action: env.Action, InstanceID: in.InstanceID,
@@ -757,6 +815,44 @@ func (h *handlers) dispatchFPPCommand(ctx context.Context, now time.Time, in FPP
 		DispatchFailed:      dispatchErr != nil,
 		FPPStatusCode:       dispatchOutcome.StatusCode,
 	}, nil, nil
+}
+
+var errFPPCommandWithdrawn = errors.New("an emergency stop overtook this command before it was sent")
+
+// recordSentFPPStop writes a stop's command row, desired state and dispatch audit
+// entry after the stop went out. A stop sent twice does no harm, so its idempotency
+// key does not need the row first. replay is another request's row for the same key.
+func (h *handlers) recordSentFPPStop(ctx context.Context, now time.Time, primitive fppPrimitive, env command.Envelope, sentAt *time.Time, paramsJSON string, params map[string]any, entry identity.AuditEntry) (replay *store.CommandRecord, recorded, degraded bool) {
+	var dup *store.DuplicateCommandError
+	rec := fppCommandRecordFor(env, paramsJSON)
+	rec.DispatchedAt = sentAt
+	auditCtx, cancel := context.WithTimeout(ctx, stopHistoryWriteLimit)
+	defer cancel()
+	err := h.deps.Identity.AuditedWrite(auditCtx, func(ctx context.Context, tx *store.Tx) (identity.AuditEntry, error) {
+		if _, err := tx.InsertSentCommand(ctx, rec); err != nil {
+			return identity.AuditEntry{}, err
+		}
+		h.setFPPCommandDesiredState(ctx, tx, primitive, env, now, params)
+		return entry, nil
+	})
+	switch {
+	case err == nil:
+		return nil, true, false
+	case errors.As(err, &dup):
+		return &dup.Existing, false, false
+	}
+	h.reportDegradedAttribution(now, entry, err, degradedAttributionReasonPostDispatch)
+
+	rowCtx, cancelRow := context.WithTimeout(ctx, stopHistoryWriteLimit)
+	defer cancelRow()
+	if _, err := h.deps.Commands.InsertSentCommand(rowCtx, rec); errors.As(err, &dup) {
+		return &dup.Existing, false, true
+	} else if err != nil {
+		h.logWarn("failed to record a stop that was sent", "commandId", env.ID, "error", err)
+		return nil, false, true
+	}
+	h.setFPPCommandDesiredStateNonTx(rowCtx, primitive, env, now, params)
+	return nil, true, true
 }
 
 // resolveFPPCommandReplay answers a replayed idempotency key: NOTHING is

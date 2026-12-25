@@ -15,6 +15,7 @@ import (
 	v1 "github.com/showmeshsystems/showmesh/internal/coordinator/api/v1"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/config"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/identity"
+	"github.com/showmeshsystems/showmesh/internal/coordinator/sendsignal"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/store"
 )
 
@@ -247,13 +248,20 @@ func (h *handlers) dispatchActionByID(ctx context.Context, actionID, cmdID strin
 // runShutdownSequenceLive runs seq in this process. With noWait every
 // action is sent at once in step order and delays are skipped, which is
 // hard stop's behaviour. Otherwise steps run in order and a step that
-// fails, or does not confirm when it must, stops the sequence.
-func (h *handlers) runShutdownSequenceLive(ctx context.Context, seq config.ShutdownSequence, noWait bool, cmdPrefix string, ac authContext, clientAddr string) []v1.ShutdownStepResult {
+// fails, or does not confirm when it must, stops the sequence. onSent runs once
+// for each action as it goes out, or when its attempt ends without sending.
+func (h *handlers) runShutdownSequenceLive(ctx context.Context, seq config.ShutdownSequence, noWait bool, cmdPrefix string, ac authContext, clientAddr string, onSent func(step int)) []v1.ShutdownStepResult {
 	results := make([]v1.ShutdownStepResult, len(seq.Steps))
 	for i, step := range seq.Steps {
 		results[i] = v1.ShutdownStepResult{Step: i + 1, Action: step.Action, DelayMs: step.DelayMs}
 	}
 	cmdID := func(i int) string { return fmt.Sprintf("%s:%s:%d", cmdPrefix, seq.ID, i) }
+	send := func(i int, step config.ShutdownStep) (outcome, reason string) {
+		sendCtx := sendsignal.WithHook(ctx, func() { onSent(i) })
+		defer sendsignal.Sent(sendCtx)
+		_, outcome, reason = h.dispatchActionByID(sendCtx, step.Action, cmdID(i), ac, clientAddr)
+		return outcome, reason
+	}
 
 	if noWait {
 		var wg sync.WaitGroup
@@ -266,7 +274,7 @@ func (h *handlers) runShutdownSequenceLive(ctx context.Context, seq config.Shutd
 			wg.Add(1)
 			go func(i int, step config.ShutdownStep) {
 				defer wg.Done()
-				_, results[i].Outcome, results[i].OutcomeReason = h.dispatchActionByID(ctx, step.Action, cmdID(i), ac, clientAddr)
+				results[i].Outcome, results[i].OutcomeReason = send(i, step)
 			}(i, step)
 		}
 		wg.Wait()
@@ -286,7 +294,7 @@ func (h *handlers) runShutdownSequenceLive(ctx context.Context, seq config.Shutd
 			}
 			continue
 		}
-		_, outcome, reason := h.dispatchActionByID(ctx, step.Action, cmdID(i), ac, clientAddr)
+		outcome, reason := send(i, step)
 		results[i].Outcome, results[i].OutcomeReason = outcome, reason
 		if shutdownStepStops(step, outcome) {
 			markSkipped(results[i+1:], fmt.Sprintf("Step %d did not finish, so this step was not sent.", i+1))
@@ -318,7 +326,7 @@ func markSkipped(rest []v1.ShutdownStepResult, reason string) {
 
 // runShutdownSequencesLive runs every sequence side by side and returns
 // each one's results keyed by sequence id.
-func (h *handlers) runShutdownSequencesLive(ctx context.Context, seqs []config.ShutdownSequence, noWait bool, cmdPrefix string, ac authContext, clientAddr string) map[string][]v1.ShutdownStepResult {
+func (h *handlers) runShutdownSequencesLive(ctx context.Context, seqs []config.ShutdownSequence, noWait bool, cmdPrefix string, ac authContext, clientAddr string, onSent func(step int)) map[string][]v1.ShutdownStepResult {
 	out := make(map[string][]v1.ShutdownStepResult, len(seqs))
 	var mu sync.Mutex
 	var wg sync.WaitGroup
@@ -326,7 +334,7 @@ func (h *handlers) runShutdownSequencesLive(ctx context.Context, seqs []config.S
 		wg.Add(1)
 		go func(seq config.ShutdownSequence) {
 			defer wg.Done()
-			res := h.runShutdownSequenceLive(ctx, seq, noWait, cmdPrefix, ac, clientAddr)
+			res := h.runShutdownSequenceLive(ctx, seq, noWait, cmdPrefix, ac, clientAddr, onSent)
 			mu.Lock()
 			out[seq.ID] = res
 			mu.Unlock()
@@ -409,7 +417,7 @@ func (h *handlers) startSitePowerRun(w http.ResponseWriter, r *http.Request, act
 			}
 			params["actions"] = results
 		} else {
-			params["sequences"] = h.runShutdownSequencesLive(ctx, payload.ShutdownSequences, false, cmdPrefix, ac, clientAddr)
+			params["sequences"] = h.runShutdownSequencesLive(ctx, payload.ShutdownSequences, false, cmdPrefix, ac, clientAddr, func(int) {})
 		}
 		entry := issuer
 		entry.Action = action
@@ -446,20 +454,40 @@ func (h *handlers) emergencyStopSequences(ctx context.Context, skip []string, ni
 }
 
 // startShutdownSequencesBackground runs seqs after the caller has answered
-// and writes one audit entry when they finish.
-func (h *handlers) startShutdownSequencesBackground(ctx context.Context, seqs []config.ShutdownSequence, noWait bool, cmdPrefix, trigger string, ac authContext, clientAddr string, issuer identity.AuditEntry) []string {
-	ids := make([]string, 0, len(seqs))
+// and writes one audit entry when they finish. sent closes once the actions due at
+// once have gone out: all of them with noWait, otherwise each sequence's first step.
+func (h *handlers) startShutdownSequencesBackground(ctx context.Context, seqs []config.ShutdownSequence, noWait bool, cmdPrefix, trigger string, ac authContext, clientAddr string, issuer identity.AuditEntry) (ids []string, sent <-chan struct{}) {
+	ids = make([]string, 0, len(seqs))
 	for _, s := range seqs {
 		ids = append(ids, s.ID)
 	}
+	allSent := make(chan struct{})
 	if len(seqs) == 0 {
-		return ids
+		close(allSent)
+		return ids, allSent
 	}
 	bg := context.WithoutCancel(ctx)
+	var pending sync.WaitGroup
+	for _, s := range seqs {
+		for i, step := range s.Steps {
+			if !step.IsDelay() && (noWait || i == 0) {
+				pending.Add(1)
+			}
+		}
+	}
+	go func() {
+		pending.Wait()
+		close(allSent)
+	}()
+	onSent := func(step int) {
+		if noWait || step == 0 {
+			pending.Done()
+		}
+	}
 	h.sitePowerRuns.Add(1)
 	go func() {
 		defer h.sitePowerRuns.Done()
-		results := h.runShutdownSequencesLive(bg, seqs, noWait, cmdPrefix, ac, clientAddr)
+		results := h.runShutdownSequencesLive(bg, seqs, noWait, cmdPrefix, ac, clientAddr, onSent)
 		entry := issuer
 		entry.Action = auditActionSitePowerOff
 		entry.Target = config.ShowSitePowerConfigKind
@@ -467,5 +495,5 @@ func (h *handlers) startShutdownSequencesBackground(ctx context.Context, seqs []
 		entry.Params = map[string]any{"trigger": trigger, "sequences": results}
 		h.writeBestEffortAuditBounded(bg, h.now(), degradedAttributionReasonPostDispatch, entry)
 	}()
-	return ids
+	return ids, allSent
 }

@@ -1379,6 +1379,10 @@ func (noCommandStore) InsertCommand(context.Context, store.CommandRecord) (store
 	return store.CommandRecord{}, errCommandStoreNotConfigured
 }
 
+func (noCommandStore) InsertSentCommand(context.Context, store.CommandRecord) (store.CommandRecord, error) {
+	return store.CommandRecord{}, errCommandStoreNotConfigured
+}
+
 func (noCommandStore) SetDesiredState(context.Context, store.DesiredStateRecord) (store.DesiredStateRecord, error) {
 	return store.DesiredStateRecord{}, errCommandStoreNotConfigured
 }

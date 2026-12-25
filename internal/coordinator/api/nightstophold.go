@@ -19,6 +19,7 @@ const (
 	nightStopHoldReason          = "The show was stopped with Stop."
 	nightStopHoldCycleReason     = "The operator stopped the show before it finished."
 	nightResumeShowNoHoldDetail  = "No show is stopped and held, so there is nothing to resume."
+	nightResumeShowStoppedDetail = "The show was stopped before it could resume. Check the night's state, then run Resume show if it is still held."
 	nightResumeShowPreshowDetail = "The night has not started yet. Run Start night to start the show."
 )
 
@@ -29,8 +30,12 @@ func nightStopHoldStands(rec store.NightSessionRecord) bool {
 }
 
 // nightStopHoldActive is the cue activation loop's per-tick check, read
-// fresh from the store like weatherDelayActive.
+// fresh from the store like weatherDelayActive. A stop that has not been saved
+// on the session yet counts as a hold.
 func (h *handlers) nightStopHoldActive(ctx context.Context) (bool, error) {
+	if h.nightStops().active() {
+		return true, nil
+	}
 	rec, ok, err := h.deps.NightSessions.GetCurrentNightSession(ctx)
 	if err != nil || !ok {
 		return false, err
@@ -48,7 +53,9 @@ func nightCommandAuditAction(cmd string) string {
 
 // nightEmergencyStopHold is level 1's night-session component. It never
 // aborts the stop: a failure is logged and returned in the outcome's Error.
-func (h *handlers) nightEmergencyStopHold(ctx context.Context, now time.Time, issuer identity.AuditEntry) (v1.EmergencyStopNightSessionOutcome, *nightCloseCycleOutcome) {
+// pressed is the stop's number: the hold is skipped only when a resume that started
+// after the stop has succeeded.
+func (h *handlers) nightEmergencyStopHold(ctx context.Context, now time.Time, issuer identity.AuditEntry, pressed int64) (v1.EmergencyStopNightSessionOutcome, *nightCloseCycleOutcome) {
 	var (
 		out       v1.EmergencyStopNightSessionOutcome
 		closeNext *nightCloseCycleOutcome
@@ -64,7 +71,7 @@ func (h *handlers) nightEmergencyStopHold(ctx context.Context, now time.Time, is
 			return nil
 		}
 		out = v1.EmergencyStopNightSessionOutcome{Present: true, SessionID: cur.ID, Outcome: nightOutcomeIdempotentNoOp}
-		if cur.StopHold != nil {
+		if cur.StopHold != nil || h.nightStops().lastResumed.Load() > pressed {
 			return nil
 		}
 		principal := issuer.PrincipalName
@@ -82,7 +89,7 @@ func (h *handlers) nightEmergencyStopHold(ctx context.Context, now time.Time, is
 	})
 	if err != nil {
 		h.logWarn("emergency stop: could not hold the night session; the stop still proceeded", "error", err)
-		return v1.EmergencyStopNightSessionOutcome{Present: out.Present, SessionID: out.SessionID, Error: "Night session hold failed and another show may start. Run End session."}, nil
+		return v1.EmergencyStopNightSessionOutcome{Present: out.Present, SessionID: out.SessionID, Error: nightStopUnsavedError}, nil
 	}
 	return out, closeNext
 }
@@ -102,10 +109,15 @@ func (h *handlers) nightTickDuringStopHold(ctx context.Context, now time.Time, r
 
 // nightResumeShowTx clears the hold and moves the session to its show
 // transition with the launch due now, so the next tick starts the show
-// playlist from its first entry through the start-night launch path.
-func (h *handlers) nightResumeShowTx(ctx context.Context, tx *store.Tx, now time.Time, current *store.NightSessionRecord) (nightCommandOutcome, *v1.Problem, error) {
+// playlist from its first entry through the start-night launch path. started is the
+// resume's number: a stop pressed after it wins, even if it found the hold in place.
+func (h *handlers) nightResumeShowTx(ctx context.Context, tx *store.Tx, now time.Time, started int64, current *store.NightSessionRecord) (nightCommandOutcome, *v1.Problem, error) {
 	if p := nightResumeShowRefusal(current); p != nil {
 		return nightCommandOutcome{}, p, nil
+	}
+	if h.nightStops().lastStop.Load() > started {
+		p := nightStateRejectedProblem(nightResumeShowStoppedDetail)
+		return nightCommandOutcome{}, &p, nil
 	}
 	if _, err := h.getPinnedNightSessionPayloadTx(ctx, tx, *current); err != nil {
 		return nightCommandOutcome{}, nil, err

@@ -7737,12 +7737,15 @@ paths:
         follow-up configuration degrades to no follow-ups (see
         `result.followUpConfigError`) rather than aborting the stop. If a
         night session is active (any state but `inactive` or `stopped`),
-        the stop first sets that session's `stopHold` (ADR-054): the night
-        loop and the cue activation loop then start nothing until the
+        the stop also sets that session's `stopHold` (ADR-054). It tries
+        that first, but waits at most 250 ms before the stops go out, and
+        then tries again before it answers. Once it is set, the night
+        loop and the cue activation loop start nothing until the
         `resume-show` night command, which starts the show playlist from
         its first entry. `result.nightSession` reports that step, with
         `present` `false` when no session was active; a failure is
-        reported in `result.nightSession.error` and never aborts the
+        reported in `result.nightSession.error`, also with `present`
+        `false` when the session could not be read, and never aborts the
         stop. See `/emergency-stop/stop-power-down` for level 2.
       requestBody:
         required: true
@@ -10185,9 +10188,9 @@ paths:
         `transition-to-show` with its launch due immediately, so the night
         loop starts the show playlist from its first entry through the
         same launch path `start-night` uses. It never returns to resting
-        first. It is refused with `409` when no hold stands
-        (`night-state-rejected`), while a weather delay is active, while
-        the session is degraded, and in `preparing`, `fading-out` and
+        first. It is refused with `409` when no hold stands or a stop was
+        pressed after the resume was requested (`night-state-rejected`),
+        while a weather delay is active, while the session is degraded, and in `preparing`, `fading-out` and
         `end-of-night-resting`, where no show can start. It is also refused
         with `409` in `preshow`, where `start-night` has not run; in
         `preshow`, `start-night` clears the hold when it runs. It is audited
@@ -20213,10 +20216,11 @@ components:
         reason:
           type: string
           description: >-
-            Present when this component completed but the operator should
-            know more: why stop and power down ran no power off actions, or
-            that how the stopped show ended was not saved. It is not a
-            failure of the stop.
+            Present when the operator should know more: why stop and power
+            down ran no power off actions, or that part of the record of
+            this stop was not saved, such as its audit entry or how the
+            stopped show ended. It can be set with present false. It is
+            not a failure of the stop.
         error:
           type: string
     EmergencyStopResult:
