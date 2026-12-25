@@ -284,12 +284,8 @@ func (s *Store) ReplaceObservations(ctx context.Context, observations []observat
 			placeholders = append(placeholders, "?")
 			args = append(args, sig)
 		}
-		// signal NOT IN (...) over exactly the signals just upserted for
-		// this (resource_kind, resource_id, source): every row this same
-		// source previously stored for this resource that was NOT part of
-		// this delivery is gone — a removed port, a removed sensor, or (per
-		// the Step 5 review finding this fixes) an instance whose ports
-		// dropped from 48 elements to none.
+		// Deletes this source's rows for this resource that this delivery did not include, such as removed
+		// ports or sensors, even when the count drops to zero.
 		query := fmt.Sprintf(`
 			DELETE FROM observations
 			WHERE resource_kind = ? AND resource_id = ? AND source = ?

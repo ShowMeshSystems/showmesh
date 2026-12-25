@@ -78,35 +78,9 @@ type Store struct {
 	maxEventAge  time.Duration
 	maxEventRows int64
 
-	// eventAppendCount and lastPruneAtNanos are [Store.AppendEvent]'s two,
-	// independent triggers for the amortized-on-insert pruning pass (see
-	// retention.go): in-process counters/clocks, not stored ones, so both
-	// reset to zero on every restart. That reset is deliberate for what
-	// eventAppendCount alone decides — a restart making the NEXT insert
-	// look like "the 1st" rather than "the 4,801st" only changes how soon
-	// the row-count bound (maxEventRows) gets re-checked, never whether it
-	// is correctly enforced once checked. It is NOT, on its own, "exactly
-	// as correct as a counter that persisted": a coordinator restarted
-	// between shows, appending only a handful of events a week, could take
-	// years of wall-clock time to accumulate pruneEveryNEvents more
-	// inserts, during which its documented age bound (DefaultMaxEventAge)
-	// was silent fiction — a real defect a previous version of this
-	// comment asserted away (Step 3 review finding 3.5). lastPruneAtNanos
-	// is what actually keeps the age bound honest under a low insert rate:
-	// see retention.go's pruneCheckInterval doc comment for how the two
-	// triggers combine, and why lastPruneAtNanos resetting to zero on
-	// restart is exactly the behavior that makes this correct (it forces
-	// an immediate prune check on the very next AppendEvent call, rather
-	// than something that has to be worked around).
-	//
-	// Both atomic.Int64 rather than plain fields: AppendEvent can be called
-	// concurrently by more than one goroutine, and both are read/written
-	// outside of any lock the database's own single-connection pool
-	// provides. lastPruneAtNanos stores a UnixNano time.Time, not a
-	// time.Time directly, because atomic.Value's happens-before guarantee
-	// is unnecessary ceremony for a single int64 and because time.Time is
-	// not itself safe for atomic.Value's consistent-concrete-type
-	// requirement across a zero value and a set one.
+	// Prune triggers for events (retention.go), in memory and atomic (UnixNano) for concurrent appends. Both reset
+	// on restart: that only shifts the next row-count check, and the zero timestamp forces an age check on the
+	// next append. The timestamp is needed because a count alone never bounds age at low insert rates.
 	eventAppendCount atomic.Int64
 	lastPruneAtNanos atomic.Int64
 
@@ -156,24 +130,9 @@ type Store struct {
 	lastMacroRunPruneAtNanos atomic.Int64
 }
 
-// Open opens (creating if necessary) the SQLite database under dataDir,
-// sets WAL mode, foreign keys, and a busy timeout, and applies migrations.
-// opts configures optional behavior — currently only the event-retention
-// bounds in retention.go — and may be omitted; every Option has a default
-// that keeps existing callers (e.g. internal/coordinator/coordinator.go's
-// Step 2 call site) working unchanged.
-//
-// Unlike internal/coordinator/broker's NewBrokerManager, which per ADR-012
-// must never fail merely because the broker is unreachable and instead
-// retries forever, Open fails immediately and permanently on any error: a
-// database that cannot be opened or migrated (bad permissions, a corrupt
-// file, a schema newer than this binary understands, per
-// [ErrSchemaTooNew]) is a local deployment fault on this host right now,
-// not a transient network condition, and no retry loop can fix it. The
-// caller (coordinator.Run) must treat a non-nil error here as fatal
-// startup failure. Do not add a retry loop here to make this "consistent"
-// with the broker's tolerance — the two are asymmetric on purpose; see the
-// Step 2 round 2 store task spec.
+// Open opens or creates the database under dataDir with WAL, foreign keys and a busy timeout, and applies migrations.
+// Unlike the broker manager (ADR-012), it fails at once: an unopenable or too-new database ([ErrSchemaTooNew])
+// is a local fault no retry fixes. The caller must treat an error as fatal.
 func Open(ctx context.Context, dataDir string, logger *slog.Logger, opts ...Option) (*Store, error) {
 	// [WithClock] is read here, ahead of open's own opts parsing, purely to
 	// pick which clock function to pass as open's explicit now parameter;
@@ -211,19 +170,9 @@ func open(ctx context.Context, dataDir string, logger *slog.Logger, now func() t
 	}
 	dbPath := filepath.Join(dataDir, dbFileName)
 
-	// Pragmas are passed as modernc.org/sqlite's mattn-go-sqlite3-compatible
-	// DSN shorthand, which applies them to every connection the driver
-	// opens (not just the first): journal_mode=WAL so readers are not
-	// blocked by a writer's transaction, foreign_keys=on because this
-	// package's schema relies on FK integrity between nodes and its
-	// evidence tables (see migrations.go), and busy_timeout so a momentary
-	// writer conflict blocks briefly instead of surfacing as SQLITE_BUSY to
-	// the caller.
-	// _txlock=immediate makes every [Store.InTx]/[Tx] transaction issue
-	// BEGIN IMMEDIATE rather than SQLite's default deferred BEGIN — Track F
-	// seam F2 review finding 2: a transaction that defers its write lock
-	// can still interleave reads from a concurrent caller before either
-	// commits, which is exactly the read-decide-write race this fixes.
+	// These apply to every connection: WAL, foreign_keys (the schema relies on FK integrity) and busy_timeout.
+	// _txlock=immediate makes [Store.InTx] take the write lock at BEGIN, because a deferred transaction lets
+	// concurrent callers interleave reads and race a read-decide-write.
 	dsn := "file:" + dbPath + "?" + url.Values{
 		"_journal_mode": {"WAL"},
 		"_foreign_keys": {"on"},

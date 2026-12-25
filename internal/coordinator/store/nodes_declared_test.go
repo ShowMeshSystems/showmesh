@@ -107,29 +107,9 @@ func TestRecordNodeDiscoverySeenUpdatesEvidence(t *testing.T) {
 	}
 }
 
-// TestFinishingAQuietDiscoveryRunDoesNotTouchNodeDeclarations is F12's
-// rename of what this file used to call
-// TestDiscoveryNeverDeletesADeclaredNodeThatGoesQuiet — a review finding
-// caught that the old name claimed a resilience GUARANTEE ("discovery
-// never deletes a declared node that goes quiet") the seam does not
-// actually have yet: nothing on the path this test exercises
-// (DeclareNode, StartDiscoveryRun, FinishDiscoveryRun) is CAPABLE of
-// deleting a node_declarations row at all — [Store.DeleteNodeDeclaration]
-// exists, but nothing here calls it. Seam B owns the real version of the
-// resilience property the old name claimed — deciding what a completed
-// discovery run finding nothing should ever do (if anything) to a
-// declaration it did not see, and proving that decision holds under its
-// own test.
-//
-// A later review pass (this project's own "a test's name is a claim"
-// rule) noted the RENAMED test still only checked non-deletion — asserting
-// len(decls) == 1 — while its own name promised the broader "does not
-// touch". A finishDiscoveryRun that wiped every declaration's
-// LastDiscoveryRunID/LastDiscoveredAt on every run (never deleting the row
-// itself) would have passed this test unchanged. This version asserts the
-// full record is byte-for-byte unchanged — LastDiscoveryRunID still empty,
-// LastDiscoveredAt still nil — so the test now proves what its name says,
-// rather than merely a narrower fact that happens to share the name.
+// TestFinishingAQuietDiscoveryRunDoesNotTouchNodeDeclarations proves finishing an empty run leaves the whole
+// declaration unchanged, including LastDiscoveryRunID and LastDiscoveredAt. It does not prove discovery can
+// never delete one: nothing on this path deletes.
 func TestFinishingAQuietDiscoveryRunDoesNotTouchNodeDeclarations(t *testing.T) {
 	st := openTestStore(t, nil)
 	ctx := context.Background()

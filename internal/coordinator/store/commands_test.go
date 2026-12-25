@@ -59,17 +59,8 @@ func TestInsertCommandDuplicateIdempotencyKeyReturnsDuplicateError(t *testing.T)
 // test exists to prove the OUTCOME (one row, one error, no hang, no silent
 // data loss) rather than to exercise any particular interleaving.
 //
-// F12 review finding: an earlier version of this test asserted only the
-// sentinel (errors.Is(err, ErrCommandIdempotencyKeyExists)) for every
-// duplicate, never that the carried [DuplicateCommandError.Existing] row
-// actually names the command that won — acceptance criterion 5 asks for
-// both halves ("a distinguishable duplicate error carrying the existing
-// row"), and a caller (seam C) needs Existing to return the ORIGINAL
-// result rather than a description of nothing in particular. Every
-// goroutine's own returned CommandRecord is captured (not just its error),
-// so whichever one succeeded is known by ID, and every duplicate's
-// Existing.ID is checked against it — this cannot pass by chance the way
-// checking only errors.Is could.
+// It also checks each duplicate's Existing.ID names the winner, since a caller needs the original result and
+// errors.Is alone cannot show that.
 func TestInsertCommandConcurrentDuplicateProducesExactlyOneRow(t *testing.T) {
 	st := openTestStore(t, nil)
 	ctx := context.Background()
@@ -148,19 +139,9 @@ func idFor(i int) string {
 	return "cmd-race-" + string(rune('a'+i))
 }
 
-// TestInsertCommandDispatchedResolvedNilOnInsert proves ARCHITECTURE
-// §8.1's envelope shape: a freshly-inserted command has never been
-// dispatched or resolved, REGARDLESS OF WHAT A CALLER SETS THOSE FIELDS TO
-// ON INPUT — see [Store.InsertCommand]'s doc comment. That "regardless of"
-// clause is the entire point of this test, so it passes non-nil
-// DispatchedAt/ResolvedAt on input, not nil: a version of this test that
-// passed nil for both (as an earlier version of this file did) passes
-// whether or not InsertCommand actually clears them, because a caller
-// that never set them in the first place trivially "gets nil back" either
-// way — confirmed by mutation: with the caller-supplied DispatchedAt left
-// on the returned rec (the exact bug a reviewer found by running this
-// code, not by reading it — see [Store.InsertCommand]'s own doc comment),
-// this test failed exactly as expected, and only then was the code fixed.
+// TestInsertCommandDispatchedResolvedNilOnInsert proves a new command is never dispatched or resolved (ARCHITECTURE
+// §8.1), whatever the caller sets. It must pass non-nil DispatchedAt/ResolvedAt: with nil input it would pass
+// even if InsertCommand did not clear them.
 func TestInsertCommandDispatchedResolvedNilOnInsert(t *testing.T) {
 	st := openTestStore(t, nil)
 	ctx := context.Background()
@@ -190,20 +171,8 @@ func TestInsertCommandDispatchedResolvedNilOnInsert(t *testing.T) {
 	}
 }
 
-// TestUpdateCommandOutcomeOnlyTouchesGivenFields proves
-// [CommandOutcomeUpdate]'s partial-update contract: setting only
-// DispatchedAt must leave State/ResolvedAt/etc. exactly as they were.
-// TestPruneCommandsByRowCount is F8's fix: nothing referenced
-// WithMaxCommandRows/WithMaxCommandAge/pruneCommands before this test, so
-// neither DELETE statement in pruneCommands had ever executed against a
-// populated commands table in any test. Mirrors
-// TestPruneAuditByRowCount's identical two-trigger interaction exactly
-// (identity_test.go's audit-retention coverage in this same package):
-// pruneEveryNCommands is 100, far more than the 3 rows this test inserts,
-// so the row-count trigger alone would never fire the prune pass on
-// insert-count grounds within this test — advancing the clock past
-// pruneCheckInterval between inserts is what makes the AGE trigger fire
-// and actually run pruneCommands, which then enforces maxCommandRows.
+// TestPruneCommandsByRowCount exercises both pruneCommands deletes. Three inserts never reach
+// pruneEveryNCommands, so advancing past pruneCheckInterval is what fires the pass that enforces the row bound.
 func TestPruneCommandsByRowCount(t *testing.T) {
 	clock := &fakeClock{t: mustTime(t, "2026-01-01T00:00:00Z")}
 	st := openTestStore(t, clock, WithMaxCommandRows(2), WithMaxCommandAge(0))
@@ -258,6 +227,9 @@ func TestPruneCommandsByAge(t *testing.T) {
 	}
 }
 
+// TestUpdateCommandOutcomeOnlyTouchesGivenFields proves
+// [CommandOutcomeUpdate]'s partial-update contract: setting only
+// DispatchedAt must leave State/ResolvedAt/etc. exactly as they were.
 func TestUpdateCommandOutcomeOnlyTouchesGivenFields(t *testing.T) {
 	st := openTestStore(t, nil)
 	ctx := context.Background()

@@ -246,21 +246,9 @@ func createConfigObject(ctx context.Context, q querier, kind, id string, now tim
 	return getConfigObject(ctx, q, kind, id)
 }
 
-// CreateConfigObject establishes (kind, id) at current_revision = 0 — "no
-// revision activated yet", the state migrations.go's schemaV6 doc comment
-// documents but that [ActivateConfigRevision] alone can never reach,
-// because ActivateConfigRevision always sets a caller-supplied revision
-// (F11 review finding: config_objects.current_revision = 0 was documented
-// but unreachable — the only writer of that table always wrote a non-zero
-// value on its very first write, via the ON CONFLICT upsert's INSERT
-// branch). This is the creation path seam A needs: declare a config
-// object exists, with nothing active yet, before any revision has been
-// written for it. Calling ActivateConfigRevision on an object that has
-// never been created still works exactly as before (it creates the row
-// implicitly with the caller's revision already active) — this method
-// exists so "declared, nothing active" is also a state a caller can
-// deliberately produce, not so it becomes the only path to a
-// config_objects row.
+// CreateConfigObject declares (kind, id) at current_revision 0, "nothing active yet", which
+// [ActivateConfigRevision] cannot produce. Activation still creates a missing row itself, so this is not
+// the only path to one.
 func (s *Store) CreateConfigObject(ctx context.Context, kind, id string) (ConfigObjectRecord, error) {
 	guardNotInTx(ctx, "Store.CreateConfigObject")
 	return createConfigObject(ctx, s.db, kind, id, s.now())

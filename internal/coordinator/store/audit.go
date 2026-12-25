@@ -27,29 +27,9 @@ type AuditRecord struct {
 	// convention.
 	ID int64
 
-	// RecordedAt, on OUTPUT (a row read back from the table), is when the
-	// insert actually happened.
-	//
-	// On INPUT this field is HONORED, unlike [EventRecord.RecordedAt]'s
-	// identical-looking field, which really is caller-ignored — the two
-	// diverge deliberately. A non-zero value is stored verbatim; a zero
-	// value (every caller that does not set it — [appendAuditEntry] itself
-	// checks with time.Time.IsZero) falls back to this Store's own clock,
-	// exactly as before. Step 7 seam A review defect 5: every production
-	// caller of [identity.Service.WriteAudit]/[AuditedWrite] already sets
-	// [identity.AuditEntry.Timestamp] to a request-scoped "now" specifically
-	// because a security record's timestamp is meant to mean something, and
-	// before this fix that value was silently discarded on the way into
-	// this table — a field every caller could see and set, with no effect,
-	// is a trap for the next caller that genuinely needs a non-now
-	// timestamp (e.g. a replayed or backfilled entry).
-	//
-	// [EventRecord.RecordedAt] is deliberately NOT changed by this fix: an
-	// event is this store's own observation of when a fact became known,
-	// which by definition cannot predate the write, while an audit entry
-	// attributes an action to a principal at a moment the CALLER is often
-	// better positioned to state than "whenever this INSERT happened to
-	// run".
+	// RecordedAt on output is when the row was inserted. On input it is stored verbatim, and only a zero value
+	// takes the store's clock: an audit entry's time is the caller's to state (a replay or backfill), unlike
+	// [EventRecord.RecordedAt], which ignores input because it is the store's own observation.
 	RecordedAt time.Time
 
 	PrincipalID    string
@@ -84,29 +64,9 @@ func appendAuditEntry(ctx context.Context, q querier, s *Store, rec AuditRecord,
 		return 0, err
 	}
 
-	// Same two independent triggers as AppendEvent (events.go): insert
-	// volume, which alone bounds row count correctly, and elapsed
-	// wall-clock time since the last prune pass, which alone bounds age
-	// correctly under a low write rate. See pruneEveryNAuditEntries and
-	// pruneCheckInterval's (shared with events) doc comments in
-	// retention.go for why both are needed rather than either alone.
-	//
-	// auditAppendCount and lastAuditPruneAtNanos are process-wide,
-	// in-memory state, and their mutation is queued through hooks rather
-	// than applied here directly: it must land only once q's transaction
-	// has actually committed (see [commitHook]), never before, or a
-	// caller whose transaction later rolls back (identity.AuditedWrite
-	// and identity.WriteAudit on an [ErrCommitFailed] being the confirmed
-	// case, [Store.ProbeAuditWrite] always rolling back being the other)
-	// would leave both advanced for an append and a prune that never
-	// happened. byCount is therefore predicted from auditAppendCount's
-	// current, already-committed value; see [appendEvent]'s identical
-	// comment in events.go for what that trades away (nothing on the
-	// eventual count, an approximation only on prune TIMING, and only for
-	// a caller appending to this table more than once inside one
-	// still-open transaction, which no caller does today). ProbeAuditWrite
-	// itself never reaches this function at all: it calls
-	// [insertAuditRow] directly, exactly as before this fix.
+	// Prunes on insert count or elapsed time (see retention.go). Both counters advance only after q's
+	// transaction commits (see [commitHook]), so a rollback consumes no prune trigger.
+	// byCount is predicted from the committed count, so only prune timing is approximate.
 	byCount := (s.auditAppendCount.Load()+1)%pruneEveryNAuditEntries == 0
 	byAge := false
 	if !byCount {
@@ -143,12 +103,7 @@ func insertAuditRow(ctx context.Context, q querier, s *Store, rec AuditRecord) (
 		params = "{}"
 	}
 
-	// Step 7 seam A review defect 5: rec.RecordedAt is honored when the
-	// caller set one (identity.AuditEntry.Timestamp, threaded through by
-	// identity/audit.go), and falls back to this Store's own clock only
-	// when it is the zero value — see AuditRecord.RecordedAt's doc
-	// comment for why this diverges from EventRecord's identical-looking,
-	// genuinely-caller-ignored field.
+	// A caller-set RecordedAt is honored; only a zero value takes the store's clock (see AuditRecord.RecordedAt).
 	recordedAt := s.now()
 	if !rec.RecordedAt.IsZero() {
 		recordedAt = rec.RecordedAt
@@ -227,33 +182,9 @@ func (t *Tx) AppendAuditEntry(ctx context.Context, rec AuditRecord) (int64, erro
 // leave a synthetic row in the append-only audit log.
 var errAuditProbeRollback = errors.New("store: audit write probe (deliberately rolled back)")
 
-// ProbeAuditWrite attempts a real INSERT into audit_log, inside a
-// transaction it always rolls back, and reports whether that INSERT
-// itself succeeded. Unlike [Store.Readiness]'s plain connection ping,
-// this exercises the SAME INSERT statement [Store.AppendAuditEntry]/
-// [Tx.AppendAuditEntry] run in production (via [insertAuditRow], the two
-// paths' shared body), so it catches a failure mode a ping cannot: the
-// connection is reachable and every other table can still be written,
-// but this specific write fails (a full disk mid write, a corrupted
-// index on this one table), which is ADR-024 decision 11's own named
-// trigger for the condition [identity.Service.AuditWriteStatus] reports.
-// Computed fresh on every call, never cached, matching this
-// coordinator's own audioConfigPushStatus precedent (audiosettings.go,
-// internal/coordinator/api) for a standing, request-time-computed health
-// signal.
-//
-// Deliberately calls [insertAuditRow], never [Tx.AppendAuditEntry]:
-// review round 5 finding 2. appendAuditEntry's retention bookkeeping
-// (auditAppendCount, lastAuditPruneAtNanos) is process-wide, in-memory
-// state a rolled-back transaction cannot undo. Going through
-// AppendAuditEntry here would let every probe permanently consume a
-// prune trigger while the prune itself (the DELETE, run inside this
-// transaction) rolled back with it: the count trigger firing on
-// probes that throw the prune away, and the age trigger defeated
-// outright, since a probe would keep refreshing lastAuditPruneAtNanos
-// after a prune that never happened. Net effect on a coordinator with
-// an open dashboard (which polls this every 30s): audit_log grows
-// unbounded, the exact failure this probe exists to help detect.
+// ProbeAuditWrite runs the real audit INSERT in an always-rolled-back transaction, computed fresh each call, so it
+// catches write failures a ping cannot. It must call [insertAuditRow], never [Tx.AppendAuditEntry]: a rollback
+// cannot undo prune bookkeeping, so probes would consume prune triggers and audit_log would grow unbounded.
 func (s *Store) ProbeAuditWrite(ctx context.Context) error {
 	err := s.InTx(ctx, func(ctx context.Context, tx *Tx) error {
 		if _, aerr := insertAuditRow(ctx, tx.tx, tx.s, AuditRecord{

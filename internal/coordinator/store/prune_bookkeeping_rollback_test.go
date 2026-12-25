@@ -6,19 +6,9 @@ import (
 	"testing"
 )
 
-// This file proves the central negative claim behind this task's fix: the
-// prune-trigger bookkeeping each append/insert path maintains (an
-// in-memory counter and a last-prune timestamp, one pair per table, see
-// store.go) must stay exactly where it was when the transaction that
-// produced a write rolls back, whether that rollback is the caller's own
-// choice (fn returns an error) or a failure of COMMIT itself after every
-// write inside fn already succeeded (identity.AuditedWrite's confirmed
-// [ErrCommitFailed] case). Before this fix, every one of the five methods
-// below mutated its counter and timestamp at append/insert time, inside
-// the transaction but not as part of it (a process-wide atomic, not a SQL
-// write), so a rollback undid the row and any prune it triggered while
-// leaving the bookkeeping advanced, consuming a prune trigger for work
-// that never happened.
+// Prune-trigger bookkeeping (counter and last-prune time, see store.go) must not move when a write's transaction
+// rolls back, whether fn returned an error or COMMIT failed. Otherwise the rollback consumes a prune
+// trigger for work that never happened.
 
 var errSentinelRollback = errors.New("prune_bookkeeping_rollback_test: deliberate rollback")
 
