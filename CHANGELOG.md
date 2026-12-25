@@ -23,6 +23,8 @@ not the public API version (`/api/v1` moves independently).
   computer: whether it is reporting, its arming, the Resolume process and the
   timecode there, compared with the show's rate. Read it with
   `showmeshctl companion list` and `show`. No released companion sends it yet.
+- Monitor's Fleet table lists each companion, with its details beside it and a
+  warning when its timecode rate differs from the show's.
 
 ### Fixes
 

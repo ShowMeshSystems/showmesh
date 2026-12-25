@@ -188,6 +188,7 @@ type SchemaFPPPlaylistDefinitionEntriesResponse = components['schemas']['FPPPlay
 type SchemaFallbackProgramListResponse = components['schemas']['FallbackProgramListResponse']
 type SchemaFallbackProgramResponse = components['schemas']['FallbackProgramResponse']
 type SchemaSystemVersionsResponse = components['schemas']['SystemVersionsResponse']
+type SchemaCompanionStatusListResponse = components['schemas']['CompanionStatusListResponse']
 type SchemaReleaseSettingsConfigResponse = components['schemas']['ReleaseSettingsConfigResponse']
 type SchemaConfigReleaseSettingsPutPayload = components['schemas']['ConfigReleaseSettingsPutPayload']
 // Track B seam B2b-front: the three render.* dispatch endpoints.
@@ -4808,6 +4809,12 @@ export class ApiStore {
         })
         return
       }
+      case 'companionStatus.changed': {
+        // The frame only says something changed. A late one would otherwise replace a newer read.
+        if (gen !== this.generation) return
+        void this.fetchCompanionStatus(gen, signal)
+        return
+      }
       case 'weatherDelay.changed': {
         if (gen !== this.generation) return
         this.setModel({ ...this.model, weatherDelayFrames: this.model.weatherDelayFrames + 1 })
@@ -4862,6 +4869,7 @@ export class ApiStore {
     // signal and its result is applied only for this generation.
     void this.fetchCurrentRuns(gen, signal)
     void this.fetchSystemVersions(gen, signal)
+    void this.fetchCompanionStatus(gen, signal)
 
     // ADR-024 decision 12: a reconnect is exactly the moment the coordinator
     // may have closed the PREVIOUS connection over a generation bump (decision
@@ -4958,6 +4966,9 @@ export class ApiStore {
       currentRuns: null,
       currentRunsReceivedAt: null,
       currentRunsFetchFailed: false,
+      companionStatus: null,
+      companionStatusAskedAt: null,
+      companionStatusFailure: null,
       // Track D seam D-4 (build contract §1.7): a plain wholesale replace,
       // exactly like `fpp` above — `Snapshot.resolume` is this
       // coordinator's own authoritative current list, never a delta this
@@ -5158,6 +5169,43 @@ export class ApiStore {
       if (this.model.systemVersionsFailure !== null) return
       this.setModel({ ...this.model, systemVersionsFailure: { error: err } })
     }
+  }
+
+  /** Refetches `GET /companion-status` into the model. A no-op while disconnected. */
+  refreshCompanionStatus(): void {
+    const signal = this.loopAbort?.signal
+    if (signal === undefined || signal.aborted) return
+    void this.fetchCompanionStatus(this.generation, signal)
+  }
+
+  /** Orders companion answers by when each was asked for, never by the coordinator's clock. */
+  private companionStatusAsked = 0
+  private companionStatusApplied = 0
+
+  private async fetchCompanionStatus(gen: number, signal: AbortSignal): Promise<void> {
+    const asked = ++this.companionStatusAsked
+    const askedAt = this.now()
+    try {
+      const response = await this.client.getJson<SchemaCompanionStatusListResponse>('/companion-status', signal)
+      if (signal.aborted || gen !== this.generation) return
+      this.applyCompanionStatus(response, asked, askedAt)
+    } catch (err) {
+      if (isAbortError(err) || signal.aborted || gen !== this.generation) return
+      if (asked < this.companionStatusApplied || this.model.companionStatusFailure !== null) return
+      this.setModel({ ...this.model, companionStatusFailure: { error: err } })
+    }
+  }
+
+  /** A full replacement. An answer asked for before the one held is dropped. */
+  private applyCompanionStatus(response: SchemaCompanionStatusListResponse, asked: number, askedAt: number): void {
+    if (asked < this.companionStatusApplied) return
+    this.companionStatusApplied = asked
+    this.setModel({
+      ...this.model,
+      companionStatus: response,
+      companionStatusAskedAt: askedAt,
+      companionStatusFailure: null,
+    })
   }
 
   /**
