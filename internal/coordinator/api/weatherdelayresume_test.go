@@ -75,6 +75,7 @@ func (c *countingNodeAddrs) InboundListener(string) (string, bool) {
 type resumeHarness struct {
 	t        *testing.T
 	st       *store.Store
+	storeDir string
 	api      *API
 	h        *handlers
 	token    string
@@ -144,7 +145,8 @@ func newResumeHarnessWith(t *testing.T, weatherDelay func(*store.Store) WeatherD
 	}))
 	t.Cleanup(cmdSrv.Close)
 
-	svc, st, _ := newTestIdentityServiceWithStore(t, func() time.Time { return r.now })
+	svc, st, storeDir := newTestIdentityServiceWithStore(t, func() time.Time { return r.now })
+	r.storeDir = storeDir
 	admin := mustCreatePrincipal(t, svc, "admin-1", identity.RoleAdmin)
 	r.st, r.token = st, mustIssueToken(t, svc, admin.ID)
 	r.pub, r.addrs = &recordingWeatherDelayPublisher{}, &countingNodeAddrs{}

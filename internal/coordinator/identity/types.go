@@ -348,25 +348,24 @@ func (r Role) Has(s Scope) bool {
 	return false
 }
 
+// Roles returns every role a principal can hold.
+func Roles() []Role {
+	return []Role{RoleViewer, RoleOperator, RoleAdmin, RoleScheduler, RoleRecovery, RoleNode, RoleCompanion, RoleWeather}
+}
+
 // ErrUnknownRole is returned by [ParseRole] for any string that is not
-// exactly one of the four ADR-024 decision 4 role names.
+// exactly one of [Roles].
 var ErrUnknownRole = errors.New("identity: unknown role")
 
-// ParseRole validates s against the fixed ADR-024 role vocabulary. Unlike
-// [observation.SignalID] (which accepts any syntactically valid
-// dot-separated identifier because its vocabulary is open-ended), Role's
-// vocabulary is exactly the four rows of ADR-024 decision 4's table —
-// there is no extension point, and a caller (the API layer decoding a
-// principal-creation request body, or a future config file) must reject
-// anything else rather than silently accept and store an unrecognized
-// role string a scope check would then treat as "no scopes at all".
+// ParseRole accepts exactly the names in [Roles]. A caller must refuse
+// anything else, because an unknown stored role would hold no scopes at all.
 func ParseRole(s string) (Role, error) {
-	switch Role(s) {
-	case RoleViewer, RoleOperator, RoleAdmin, RoleScheduler, RoleRecovery, RoleNode, RoleCompanion, RoleWeather:
-		return Role(s), nil
-	default:
-		return "", fmt.Errorf("%w: %q", ErrUnknownRole, s)
+	for _, role := range Roles() {
+		if string(role) == s {
+			return role, nil
+		}
 	}
+	return "", fmt.Errorf("%w: %q", ErrUnknownRole, s)
 }
 
 // Principal is a coordinator-local identity: a human or a machine, with a

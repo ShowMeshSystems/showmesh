@@ -977,11 +977,28 @@ func (s *Service) recordFetchFailure(ctx context.Context, nodeID, contentHash, o
 		Resource: observation.ResourceRef{Kind: observation.ResourceNode, ID: nodeID},
 		Category: "asset_sync",
 		Severity: "warning",
-		Summary:  fmt.Sprintf("asset.fetch %s for node %s: %s (%s)", outcome, nodeID, rec.filename, reason),
+		Summary:  fetchFailureSummary(nodeID, rec.filename, outcome, reason),
 		Details:  json.RawMessage(details),
 	}); err != nil {
 		s.logger.Error("asset sync: failed to append asset.fetch failure event", "node_id", nodeID, "asset_id", rec.assetID, "error", err)
 	}
+}
+
+// fetchFailureSummary says what happened to the file, then the node's own reason.
+func fetchFailureSummary(nodeID, filename, outcome, reason string) string {
+	var fact string
+	switch outcome {
+	case mqttproto.OutcomeRefused:
+		fact = fmt.Sprintf("Node %s refused the file %s", nodeID, filename)
+	case mqttproto.OutcomeUnconfirmed:
+		fact = fmt.Sprintf("The file %s was sent to node %s, but the copy was not confirmed", filename, nodeID)
+	default:
+		fact = fmt.Sprintf("The file %s was not copied to node %s", filename, nodeID)
+	}
+	if reason == "" {
+		return fact + "."
+	}
+	return fact + ": " + reason
 }
 
 // LastFetchFailure reports the most recent asset.fetch failure this

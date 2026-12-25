@@ -59,7 +59,8 @@ func TestPlaylistReadinessWarningsIgnoreTestOnlyCues(t *testing.T) {
 		{
 			name: "not a MultiSync remote",
 			setup: func(t *testing.T, st *store.Store) {
-				putFPPSignal(t, st, "inst-1", fpp.SignalMultiSyncSystemHostnames, "other-host")
+				putFPPEndpointUUID(t, st, fixtureFPPEndpoint, "inst-1")
+				putFPPSignal(t, st, fixtureFPPEndpoint, fpp.SignalMultiSyncSystemHostnames, "other-host")
 			},
 			check: audioNodeNotMultisyncRemoteReadiness,
 			want:  "MultiSync remote",

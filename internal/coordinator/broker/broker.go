@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"regexp"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -568,6 +569,69 @@ func (b *BrokerManager) onConnectionUp(ctx context.Context, logger *slog.Logger)
 // newConnection is a variable so a test can delay its return.
 var newConnection = autopaho.NewConnection
 
+// firstReconnectDelay is the first wait of [WithMaxReconnectDelay].
+const firstReconnectDelay = 5 * time.Second
+
+// Option changes how [NewBrokerManager] connects.
+type Option func(*options)
+
+type options struct {
+	backoff        autopaho.Backoff
+	refusedMessage string
+	logRepeatsOnce bool
+}
+
+// WithMaxReconnectDelay doubles the wait between connection attempts up to
+// limit, then tries once every limit. The default waits up to 10 minutes.
+func WithMaxReconnectDelay(limit time.Duration) Option {
+	return func(o *options) {
+		o.backoff = func(attempt int) time.Duration {
+			if attempt <= 0 {
+				return 0
+			}
+			delay := firstReconnectDelay
+			for i := 1; i < attempt && delay < limit; i++ {
+				delay *= 2
+			}
+			return min(delay, limit)
+		}
+	}
+}
+
+// WithRefusedMessage logs message when the broker refuses the login, and logs
+// a repeated connect failure once until its cause changes or it connects.
+func WithRefusedMessage(message string) Option {
+	return func(o *options) { o.refusedMessage, o.logRepeatsOnce = message, true }
+}
+
+// coordinatorRefusedMessage is for the coordinator's own broker connection.
+const coordinatorRefusedMessage = "mqtt broker rejected connection: not authorized; this is a permanent condition (wrong or revoked credential), not a transient network fault, and will not resolve by retrying; the coordinator is NOT exiting and will keep retrying anyway in case the credential is fixed, but see SHOWMESH_MQTT_USERNAME/SHOWMESH_MQTT_PASSWORD"
+
+// localPort matches the local port in a network error, new on every attempt.
+var localPort = regexp.MustCompile(`:\d+->`)
+
+// connectFailures remembers the last connect failure logged.
+type connectFailures struct {
+	mu   sync.Mutex
+	last string
+}
+
+// isNew reports whether err differs from the last failure since a reset.
+func (f *connectFailures) isNew(err error) bool {
+	cause := localPort.ReplaceAllString(err.Error(), "->")
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	changed := f.last != cause
+	f.last = cause
+	return changed
+}
+
+func (f *connectFailures) reset() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.last = ""
+}
+
 // NewBrokerManager begins connecting to cfg.MQTTBroker in the background and
 // returns immediately. It does not wait for the connection to come up, and
 // it does not return an error merely because the broker is currently
@@ -586,7 +650,7 @@ var newConnection = autopaho.NewConnection
 // dispatch "asset.inventory.request" to every node it lists, per
 // [BrokerManager.dispatchReconnectInventoryRequests]. May be nil for a
 // BrokerManager that has no nodes to ask (e.g. an integration broker).
-func NewBrokerManager(ctx context.Context, cfg config.Config, logger *slog.Logger, subs []Subscription, handler MessageHandler, nodeLister ReconnectNodeLister) (*BrokerManager, error) {
+func NewBrokerManager(ctx context.Context, cfg config.Config, logger *slog.Logger, subs []Subscription, handler MessageHandler, nodeLister ReconnectNodeLister, opts ...Option) (*BrokerManager, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -625,6 +689,12 @@ func NewBrokerManager(ctx context.Context, cfg config.Config, logger *slog.Logge
 		bm.dispatchToWaiters(m)
 	}
 
+	o := options{backoff: autopaho.DefaultExponentialBackoff(), refusedMessage: coordinatorRefusedMessage}
+	for _, opt := range opts {
+		opt(&o)
+	}
+	var failures connectFailures
+
 	ready := make(chan struct{})
 	clientCfg := autopaho.ClientConfig{
 		ServerUrls: []*url.URL{serverURL},
@@ -639,9 +709,10 @@ func NewBrokerManager(ctx context.Context, cfg config.Config, logger *slog.Logge
 		// one.
 		KeepAlive:        keepAliveSeconds,
 		ConnectTimeout:   10 * time.Second,
-		ReconnectBackoff: autopaho.DefaultExponentialBackoff(),
+		ReconnectBackoff: o.backoff,
 		OnConnectionUp: func(_ *autopaho.ConnectionManager, _ *paho.Connack) {
 			<-ready
+			failures.reset()
 			bm.setConnected(true)
 			logger.Info("mqtt broker connection up", "broker", cfg.MQTTBroker, "client_id", cfg.MQTTClientID)
 			bm.onConnectionUp(ctx, logger)
@@ -664,14 +735,19 @@ func NewBrokerManager(ctx context.Context, cfg config.Config, logger *slog.Logge
 			// already required for a plain outage, now extended to a
 			// broker that actively rejects the coordinator. The only
 			// difference is what gets recorded in BrokerState and logged.
+			log := !o.logRepeatsOnce || failures.isNew(err)
 			if rejected, code, reason := classifyConnectError(err); rejected {
 				bm.setRejected(code, reason)
-				logger.Error("mqtt broker rejected connection: not authorized; this is a permanent condition (wrong or revoked credential), not a transient network fault, and will not resolve by retrying — the coordinator is NOT exiting and will keep retrying anyway in case the credential is fixed, but see SHOWMESH_MQTT_USERNAME/SHOWMESH_MQTT_PASSWORD",
-					"broker", cfg.MQTTBroker, "client_id", cfg.MQTTClientID, "reason_code", code, "reason", reason)
+				if log {
+					logger.Error(o.refusedMessage,
+						"broker", cfg.MQTTBroker, "client_id", cfg.MQTTClientID, "reason_code", code, "reason", reason)
+				}
 				return
 			}
 			bm.setConnected(false)
-			logger.Warn("mqtt broker connect attempt failed; will retry", "broker", cfg.MQTTBroker, "error", err)
+			if log {
+				logger.Warn("mqtt broker connect attempt failed; will retry", "broker", cfg.MQTTBroker, "error", err)
+			}
 		},
 		ClientConfig: paho.ClientConfig{
 			ClientID:          cfg.MQTTClientID,

@@ -388,9 +388,10 @@ func (h *handlers) nightReportStopSent(sessionID string) {
 	}
 }
 
-// nightWaitStopSent returns once the night loop has attempted sessionID's stop.
+// nightWaitStopSent returns once the night loop has attempted sessionID's stop,
+// even if the caller disconnects, so that nothing slower runs before the stop.
 func (h *handlers) nightWaitStopSent(ctx context.Context, sessionID string) {
-	ctx, cancel := context.WithTimeout(ctx, nightStopSentWait)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), nightStopSentWait)
 	defer cancel()
 	for {
 		select {

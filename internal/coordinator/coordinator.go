@@ -377,7 +377,15 @@ func Run() int {
 		}
 	}
 
-	inv := inventory.New(st, logger, inventory.WithOnChange(notifyHub), inventory.WithOnHello(onHello), inventory.WithOnWeatherDelayReport(onWeatherDelayReport), inventory.WithRenderSink(renderStore), inventory.WithAudioSink(alignmentRecorder), inventory.WithClockSink(clockStore), inventory.WithFallbackSink(fallbackStore), inventory.WithResyncIntentTrigger(resyncIntentTrigger))
+	// A report that arrives before the API exists is only stored; the node's
+	// next one is checked.
+	audioReports := audioReportSink{AudioSink: alignmentRecorder, onReport: func(nodeID string) {
+		if a := helloAPI.Load(); a != nil {
+			a.NodeAudioReport(ctx, nodeID)
+		}
+	}}
+
+	inv := inventory.New(st, logger, inventory.WithOnChange(notifyHub), inventory.WithOnHello(onHello), inventory.WithOnWeatherDelayReport(onWeatherDelayReport), inventory.WithRenderSink(renderStore), inventory.WithAudioSink(audioReports), inventory.WithClockSink(clockStore), inventory.WithFallbackSink(fallbackStore), inventory.WithResyncIntentTrigger(resyncIntentTrigger))
 
 	// bm's OWN construction needs assetSync.HandleMessage
 	// wired in as part of the ONE process-wide message handler, the
@@ -559,7 +567,7 @@ func Run() int {
 	brokerFiles := enrollment.NewBrokerFiles(cfg.BrokerConfigDir)
 	builtInBrokerLogin := newBuiltInLogin(cfg, brokerFiles, st, logger)
 	envBrokerFallback := migrateIntegrationBrokersFromEnv(ctx, st, identitySvc, cfg.IntegrationBrokers, time.Now, logger)
-	integrationBrokerSet := newIntegrationBrokerSet(ctx, st, cfg.MQTTClientID, builtInBrokerLogin, cfg.IntegrationBrokers, envBrokerFallback, logger)
+	integrationBrokerSet := newIntegrationBrokerSet(ctx, st, cfg.MQTTClientID, builtInBrokerLogin, cfg.IntegrationBrokers, envBrokerFallback, time.Now, logger)
 	integrationBrokerSet.reconcile(ctx)
 	integrationBrokers := integrationBrokerSet.registry
 
@@ -1239,6 +1247,14 @@ func Run() int {
 		logger.Warn("failed to reconcile stranded action invocations at startup", "error", rerr)
 	} else if n > 0 {
 		logger.Warn("resolved action invocations left stranded by a prior process", "count", n)
+	}
+
+	// An audio test stop or a Silence whose answer a prior process never got
+	// may have left a test playing. Recorded before serving begins.
+	if n, rerr := api.ReconcileStrandedNodeAudioTestStops(ctx, apiDeps, time.Now, logger); rerr != nil {
+		logger.Warn("failed to reconcile stranded audio test stops at startup", "error", rerr)
+	} else if n > 0 {
+		logger.Warn("resolved audio test stops left stranded by a prior process", "count", n)
 	}
 
 	// This loop self-heals a row that becomes stranded AFTER the one-shot

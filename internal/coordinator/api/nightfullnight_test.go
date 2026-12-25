@@ -239,6 +239,27 @@ func TestFullNight_StartsCyclesAndEndsWithFPPObservablyStopped(t *testing.T) {
 		t.Fatalf("a clean night ended degraded: %q", got.DegradedReason)
 	}
 
+	for range 5 {
+		advance(time.Second)
+		tick()
+	}
+	assertNightSummaries(t, st, eventCategoryNightStateChanged, []string{
+		"The night is set up and waiting for preshow.",
+		"The display is in preshow until the first show.",
+		"The next show is about to start.",
+		"The show started.",
+		"The show ended.",
+		"The display is resting until the next show.",
+		"The next show is about to start.",
+		"The show started.",
+		"The show ended.",
+		"The last show is over and the display is resting for the end of the night.",
+		"The night is fading out.",
+		"The night ended.",
+	})
+	assertNightSummaries(t, st, eventCategoryNightDegraded, nil)
+	assertNightSummaries(t, st, eventCategoryNightRecovered, nil)
+
 	// And FPP is observably idle at the end, not merely asserted stopped.
 	final := nightObservePlayback(context.Background(), obs, "player-01", time.Time{}, now)
 	if !final.Current || final.Status != fppStatusValueIdle || !final.PlaylistCurrent || final.Playlist != "" {

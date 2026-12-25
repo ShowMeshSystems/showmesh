@@ -119,7 +119,7 @@ func (h *handlers) weatherDelayRunCancelNightShutdown(ctx context.Context, rec s
 
 	now := h.now()
 	issuer := identity.AuditEntry{Timestamp: now, PrincipalID: weatherDelayCancelShutdownPrincipalID, PrincipalName: "weather delay cancel night"}
-	outcome, cycleClose := h.nightEmergencyPowerDown(ctx, now, issuer)
+	outcome, nightEvents, cycleClose := h.nightEmergencyPowerDown(ctx, now, issuer)
 
 	h.writeBestEffortAuditBounded(ctx, now, degradedAttributionReasonPostDispatch, identity.AuditEntry{
 		Timestamp: now, PrincipalID: issuer.PrincipalID, PrincipalName: issuer.PrincipalName,
@@ -135,6 +135,7 @@ func (h *handlers) weatherDelayRunCancelNightShutdown(ctx context.Context, rec s
 	}
 	h.appendWeatherDelayChangedEvent(ctx, now, summary)
 	h.nightCloseCommandCycle(ctx, cycleClose)
+	h.recordNightEvents(ctx, nightEvents)
 }
 
 // weatherDelayWaitForCancelAlertToEnd polls until the cancel alert has

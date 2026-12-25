@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"net/http"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -149,4 +150,76 @@ func TestNightStopOrder_StuckCloseNeverDelaysTheAudioClear(t *testing.T) {
 	api := New(h.deps, Options{Clock: fixedClock(testNow), Logger: testLogger()})
 
 	stuck.assertCloseCameLast(t, mustNightCommand(t, api, token, nightCommandEndSession).Command.Reason)
+}
+
+// disconnectOnStopStore ends the caller's context once the session is stopped.
+type disconnectOnStopStore struct {
+	*stuckCloseStore
+	cancel context.CancelFunc
+}
+
+func (s *disconnectOnStopStore) InTx(ctx context.Context, fn func(context.Context, *store.Tx) error) error {
+	err := s.stuckCloseStore.InTx(ctx, fn)
+	if rec, ok, readErr := s.GetCurrentNightSession(context.Background()); readErr == nil && ok && rec.State == nightStateStopped {
+		s.cancel()
+	}
+	return err
+}
+
+func TestNightStopOrder_ADisconnectedCallerDoesNotLetTheCloseGoFirst(t *testing.T) {
+	r := newResumeHarness(t)
+	r.createLiveSession()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stuck := &stuckCloseStore{Store: r.st, goneOut: func() bool {
+		cmds, _ := r.fppCommands()
+		return len(cmds) > 0 && strings.HasPrefix(cmds[len(cmds)-1], "Stop")
+	}}
+	r.api.h.deps.NightSessions = &disconnectOnStopStore{stuck, cancel}
+	runNightLoopFor(t, r.api.h.deps, func() time.Time { return r.now })
+
+	req := newJSONRequest(t, http.MethodPost, "/api/v1/night/commands/"+nightCommandPowerDownPresentation, `{"force":true}`,
+		map[string]string{"Authorization": "Bearer " + r.token})
+	doRawRequest(t, r.api.Handler, req.WithContext(ctx))
+	if ctx.Err() == nil {
+		t.Fatal("the caller never disconnected")
+	}
+	stuck.assertCloseCameLast(t, lostCycleText)
+}
+
+func TestNightStopOrder_TheShowsEndingIsSavedBeforeTheStateEvent(t *testing.T) {
+	for _, route := range []string{"stop-power-down", "hard-stop/fire", "cancel night"} {
+		t.Run(route, func(t *testing.T) {
+			fastCancelShutdownPoll(t)
+			r := newWeatherDelayCancelShutdownHarness(t)
+			r.startLiveSession()
+			stateEvents := func() int {
+				events, _, err := r.st.ListEvents(context.Background(), 0, 1000)
+				if err != nil {
+					t.Errorf("list events: %v", err)
+				}
+				n := 0
+				for _, ev := range events {
+					if ev.Category == eventCategoryNightStateChanged {
+						n++
+					}
+				}
+				return n
+			}
+			stuck := &stuckCloseStore{Store: r.st, goneOut: func() bool { return stateEvents() == 0 }}
+			r.api.h.deps.NightSessions = stuck
+			if route == "cancel night" {
+				r.cancelNight()
+				weatherDelayCancelShutdownBackground.Wait()
+			} else {
+				postEmergencyStop(t, r.api, r.token, route)
+			}
+			if stuck.calls.Load() != 1 || stuck.early.Load() {
+				t.Fatalf("cycle closes = %d, after the state event = %v, want one before it", stuck.calls.Load(), stuck.early.Load())
+			}
+			if got := stateEvents(); got != 1 {
+				t.Fatalf("state events = %d, want 1 even when the ending is not saved", got)
+			}
+		})
+	}
 }

@@ -209,12 +209,10 @@ type handlers struct {
 	sitePowerBusy atomic.Bool
 	sitePowerRuns sync.WaitGroup
 
-	// nodeAudioTestStops tracks background stops of node audio tests.
+	// nodeAudioTestStops tracks background work on node audio tests.
 	nodeAudioTestStops sync.WaitGroup
 
-	// nodeAudioTestUnstopped holds each node whose test did not confirm a
-	// stop, so the failure and its later end are each recorded once.
-	nodeAudioTestUnstopped sync.Map
+	nodeAudioTestStarts nodeAudioTestStarts
 
 	// cueActivationFailToBlackWG owns every dispatchAssetMissingFailToBlack
 	// goroutine cueActivationTickOne has launched but not yet finished (see
