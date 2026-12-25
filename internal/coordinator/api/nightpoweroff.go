@@ -245,10 +245,16 @@ func (h *handlers) nightPowerDownSequenceIDs(ctx context.Context) (ids []string,
 }
 
 // nightRecordHardStopPowerDown settles a power down that had not begun when a
-// hard stop sent its sequences, so the night does not say that it never ran.
+// hard stop sent its sequences, so the night neither says that it never ran nor
+// sends them again. rec is the session from before the hard stop.
 func (h *handlers) nightRecordHardStopPowerDown(ctx context.Context, now time.Time, rec store.NightSessionRecord) {
 	ctx, cancel := context.WithTimeout(ctx, nightCycleCloseTimeout)
 	defer cancel()
+	if rec.Degraded && rec.State != nightStateStopped && rec.ShutdownIntent == "power-down" {
+		rec.State = nightStateStopped // The commit writes nothing unless the hard stop got it there.
+		h.nightCompletePowerPhase(ctx, now, rec, nightHardStopPowerReason)
+		return
+	}
 	rows, err := h.deps.NightSessions.ListNightCueOutboxRows(ctx, rec.ID, rec.Cycle)
 	if err != nil {
 		h.logWarn("emergency stop: could not read whether the night's power down began", "sessionId", rec.ID, "error", err)

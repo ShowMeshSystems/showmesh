@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -296,6 +297,22 @@ func TestParkedPowerDown_AWeatherCancelLeavesItParked(t *testing.T) {
 			before := n.session()
 			cancel(n)
 			weatherDelayCancelShutdownBackground.Wait()
+			events, _, err := n.st.ListEvents(context.Background(), 0, 1000)
+			if err != nil {
+				t.Fatal(err)
+			}
+			said := 0
+			for _, e := range events {
+				if strings.Contains(e.Summary, "shutting down for the night") {
+					t.Fatalf("Activity says %q on a night that stays as it is", e.Summary)
+				}
+				if strings.Contains(e.Summary, "turned no power off") {
+					said++
+				}
+			}
+			if said != 1 {
+				t.Fatalf("Activity says %d times that no power was turned off, want once", said)
+			}
 			if got := countCancelNightShutdownAudits(t, n.st); got != 1 {
 				t.Fatalf("weather cancel shutdowns = %d, want 1, or this test proves nothing", got)
 			}
@@ -367,6 +384,26 @@ func TestParkedPowerDown_EndSessionOnANightNotStoppedYet(t *testing.T) {
 		n.mustCommandOutcome(nightCommandEndSession, `{}`, nightOutcomeApplied)
 		n.mustFinishPowerDown()
 	})
+	t.Run("the command given again changes nothing but counts", func(t *testing.T) {
+		n := newUnstoppedPowerDown(t, nightStateLive)
+		n.update(func(r *store.NightSessionRecord) {
+			at := n.now
+			r.FinalShowRequested, r.FinalShowRequestedAt = true, &at
+		})
+		n.restart(time.Minute)
+		n.mustCommandOutcome(nightCommandPowerDownPresentation, `{}`, nightOutcomeIdempotentNoOp)
+		n.mustCommandOutcome(nightCommandEndSession, `{}`, nightOutcomeApplied)
+		n.mustFinishPowerDown()
+	})
+	t.Run("stop and power down while fading out counts", func(t *testing.T) {
+		n := newUnstoppedPowerDown(t, nightStateFadingOut)
+		n.restart(time.Minute)
+		if got := n.emergencyLevel("stop-power-down", "stop-1").NightSession.Outcome; got != nightOutcomeIdempotentNoOp {
+			t.Fatalf("outcome = %q, want nothing changed, or this test proves nothing", got)
+		}
+		n.mustCommandOutcome(nightCommandEndSession, `{}`, nightOutcomeApplied)
+		n.mustFinishPowerDown()
+	})
 	t.Run("no restart", func(t *testing.T) {
 		n := newUnstoppedPowerDown(t, nightStateLive)
 		n.mustCommandOutcome(nightCommandEndSession, `{}`, nightOutcomeApplied)
@@ -387,5 +424,58 @@ func TestEmergencyStopPowerDown_SaysWhyNoSequenceRan(t *testing.T) {
 				t.Fatalf("sequences %v, night %+v; want none and %q", got.ShutdownSequences, got.NightSession, c.want)
 			}
 		})
+	}
+}
+
+// The hard stop already sent every power off action, so nothing may invite the
+// operator to send them again.
+func TestHardStop_OnADegradedNightNotStoppedYetSettlesItsPowerDown(t *testing.T) {
+	for _, state := range []string{nightStateLive, nightStateRestingIntershow, nightStateFadingOut} {
+		t.Run(state, func(t *testing.T) {
+			n := newUnstoppedPowerDown(t, state)
+			n.restart(time.Minute)
+			if got := n.emergencyLevel("hard-stop", "stop-1").ShutdownSequences; !reflect.DeepEqual(got, []string{"fm"}) {
+				t.Fatalf("shutdownSequences = %v, want fm", got)
+			}
+			n.api.h.sitePowerRuns.Wait()
+			n.mustCommandOutcome(nightCommandEndSession, `{}`, nightOutcomeIdempotentNoOp)
+			n.mustCommandOutcome(nightCommandPowerDownPresentation, `{}`, nightOutcomeIdempotentNoOp)
+			if got := n.emergencyLevel("stop-power-down", "stop-2").ShutdownSequences; len(got) != 0 {
+				t.Fatalf("shutdownSequences after the hard stop = %v, want none", got)
+			}
+			n.runFor(15*time.Second, n.host.setIdle)
+			if n.powerDownBegan() || n.powerReason() != nightHardStopPowerReason {
+				t.Fatalf("began=%v, reason %q; want only the hard stop's own sends", n.powerDownBegan(), n.powerReason())
+			}
+		})
+	}
+}
+
+// On a night still running, asking again is what lets End session run the power
+// down, so a refused request must not count.
+func TestPowerDownAskedAgain_BeforeTheNightStopsObeysInterlocks(t *testing.T) {
+	api, brokers, token, _, _ := setupNightInterlockRawFixture(t, nightBlockInterlockJSON("cooldown", "power-down-presentation"))
+	st := api.h.deps.NightSessions.(*store.Store)
+	mustNightCommand(t, api, token, nightCommandPrepareSite)
+	rec := mustGetCurrentSession(t, st)
+	at := testNow.Add(-time.Hour)
+	rec.State, rec.ShutdownIntent, rec.Degraded, rec.AdmissionClosed = nightStateLive, "power-down", true, true
+	rec.FinalShowRequested, rec.FinalShowRequestedAt = true, &at
+	if err := st.UpdateNightSession(context.Background(), rec, testNow); err != nil {
+		t.Fatal(err)
+	}
+	nightNotePowerDownAskedBefore(api.h.deps, NightRestart{}.leaving(rec))
+
+	brokers.msg = broker.Message{Payload: []byte("false")}
+	if status, problem := nightCommandProblem(t, api, token, nightCommandPowerDownPresentation); status != http.StatusConflict {
+		t.Fatalf("status = %d, want 409; problem: %+v", status, problem)
+	}
+	if !nightPowerDownAskedBefore(api.h.deps, rec.ID) {
+		t.Fatal("a refused request counted as asking again")
+	}
+	brokers.msg = broker.Message{Payload: []byte("true")}
+	mustNightCommand(t, api, token, nightCommandPowerDownPresentation)
+	if nightPowerDownAskedBefore(api.h.deps, rec.ID) {
+		t.Fatal("an accepted request did not count")
 	}
 }

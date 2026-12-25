@@ -1501,7 +1501,8 @@ func (h *handlers) nightPowerDownPresentationCommand(ctx context.Context, now ti
 			return h.nightPowerDownPresentationApply(ctx, tx, cur, now, nil, nightShutdownOrdinary, nightPowerDownRelease)
 		})
 	}
-	askAgain := false
+	// Asking again after a restart lets the power down run, so it is checked again.
+	askAgain := current.Degraded && current.State != nightStateStopped && nightPowerDownAskedBefore(h.deps, current.ID)
 	if current.Degraded && nightPowerDownWaiting(current) {
 		rows, err := h.deps.NightSessions.ListNightCueOutboxRows(ctx, current.ID, current.Cycle)
 		if err != nil {
@@ -1615,11 +1616,11 @@ func (h *handlers) nightPowerDownPresentationApplyWith(ctx context.Context, tx *
 		next.PowerPhase = h.nightResolvePowerPhaseTx(ctx, tx, next)
 		changed = true
 	}
-	if !changed {
-		return nightCommandOutcome{result: *current, outcome: nightOutcomeIdempotentNoOp}, nil, nil
-	}
 	if release {
 		nightForgetPowerDownAskedBefore(h.deps, current.ID)
+	}
+	if !changed {
+		return nightCommandOutcome{result: *current, outcome: nightOutcomeIdempotentNoOp}, nil, nil
 	}
 	out := nightCommandOutcome{result: next, outcome: nightOutcomeApplied, persist: "update", closeCycleOutcome: closeCycleOutcome}
 	if len(overrideAuditParams) > 0 || skipFade {

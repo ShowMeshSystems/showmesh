@@ -132,6 +132,9 @@ func (h *handlers) weatherDelayRunCancelNightShutdown(ctx context.Context, rec s
 	summary := "cancel night: no show was running, so there was nothing to shut down"
 	if outcome.Present {
 		summary = "cancel night: the show is shutting down for the night"
+		if cur, ok, err := h.deps.NightSessions.GetCurrentNightSession(ctx); err == nil && ok && cur.State == nightStateStopped && outcome.Outcome == nightOutcomeIdempotentNoOp {
+			summary = "cancel night: the night had already stopped, so it stays as it is and this turned no power off"
+		}
 	}
 	h.appendWeatherDelayChangedEvent(ctx, now, summary)
 	h.nightCloseCommandCycle(ctx, cycleClose)

@@ -10065,7 +10065,10 @@ paths:
 
         `end-session` on a session whose power down was requested but has
         not started resolves the power down, so its sequences run before
-        the end session actions.
+        the end session actions. The exception is a degraded session whose
+        power down was requested before the coordinator restarted and not
+        again since. Its power down does not run, `powerPhase.reason` says
+        so, and `power-down-presentation` runs it.
 
 
         `interlockOverrides` (optional request body field, Track F seam
