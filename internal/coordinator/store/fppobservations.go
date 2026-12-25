@@ -55,9 +55,10 @@ type FPPPlaylistEntryObservationRecord struct {
 	// and naming them is the point: FPP 9 fires the playlist "start" action
 	// and the action alone is sufficient there, while FPP 10 never fires it
 	// at all, so on FPP 10 the property rests on PlaylistLoop changing and
-	// on "playing" following an accepted "stop". Before PlaylistLoop existed this comment claimed the
-	// property unconditionally, which was true when written and became
-	// false when FPP 10 shipped, with nothing connecting the two.
+	// on "playing" following an accepted "stop". Before PlaylistLoop existed
+	// this comment claimed the property unconditionally, which was true when
+	// written and became false when FPP 10 shipped, with nothing connecting
+	// the two.
 	//
 	// Computed at ingestion (fppobservations.go's
 	// handlePostFPPPlaylistEntryObservation), never read off the wire: the

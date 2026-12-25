@@ -503,9 +503,9 @@ Three properties of that rule are load bearing:
 - **The `start` term stays.** FPP 9 fires the playlist `start` action and the
   first term alone is sufficient there. FPP 10 never fires it
   (`Playlist::PlayImpl()` flips status before `Start()` reads it), so on that
-  major the third term is what provides the property. Removing a correct term
-  because another one now covers the common case would break the major the
-  fleet currently runs.
+  major the third term and the rule for `playing` after `stop` provide the
+  property together. Removing a correct term because another one now covers the
+  common case would break the major the fleet currently runs.
 
 **Upgrade order is not free: the coordinator goes first.** A coordinator that
 predates this section refuses a body carrying an unknown field, and that

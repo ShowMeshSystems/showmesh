@@ -22,12 +22,12 @@ import (
 // ends a run is action "stop" and names the same entry as the ones before it.
 func (r *cueNodeStopRig) reportEntry(token, player string, sequence int64, action string) {
 	r.t.Helper()
-	r.reportEntryOnPass(token, player, sequence, action, 0)
+	r.reportEntryAt(token, player, sequence, action, 0, 0)
 }
 
-func (r *cueNodeStopRig) reportEntryOnPass(token, player string, sequence int64, action string, pass int) {
+func (r *cueNodeStopRig) reportEntryAt(token, player string, sequence int64, action string, pass, position int) {
 	r.t.Helper()
-	id := fppidentity.EntryIdentity{InstanceUUID: player, PlaylistName: "Main-" + player, PlaylistHash: hash64ForTest("a1"), Section: "mainPlaylist"}
+	id := fppidentity.EntryIdentity{InstanceUUID: player, PlaylistName: "Main-" + player, PlaylistHash: hash64ForTest("a1"), Section: "mainPlaylist", Position: position}
 	key, err := fppidentity.DeriveEntryKey(id)
 	if err != nil {
 		r.t.Fatalf("derive entry key: %v", err)
@@ -36,7 +36,7 @@ func (r *cueNodeStopRig) reportEntryOnPass(token, player string, sequence int64,
 		"schemaVersion": 1, "instanceUuid": player, "action": action, "sequence": sequence,
 		"observedAtMillis": testNow.UnixMilli() + sequence, "coalescedSincePreviousAcknowledged": 0,
 		"playlistName": id.PlaylistName, "playlistHash": id.PlaylistHash, "section": id.Section,
-		"position": 0, "entryKey": key, "playlistLoop": pass,
+		"position": position, "entryKey": key, "playlistLoop": pass,
 	})
 	if err != nil {
 		r.t.Fatalf("encode observation: %v", err)
@@ -170,7 +170,7 @@ func TestLoopSingleEntryStartsItsCueOncePerRun(t *testing.T) {
 		{"playing", 0, 3}, {"playing", 0, 3}, {"stop", 0, 3}, {"stop", 0, 3},
 		{"playing", 0, 4}, {"playing", 0, 4},
 	} {
-		r.reportEntryOnPass(plugin, "player-a", int64(10+i), step.action, step.pass)
+		r.reportEntryAt(plugin, "player-a", int64(10+i), step.action, step.pass, 0)
 		r.tick()
 		r.assertCueStarts(fmt.Sprintf("report %d, %s on pass %d", i, step.action, step.pass), step.starts)
 	}
@@ -188,6 +188,122 @@ func TestLoopEntryAnnouncedWithStartStartsItsCueOncePerRun(t *testing.T) {
 		r.reportEntry(plugin, "player-a", int64(10+i), step.action)
 		r.tick()
 		r.assertCueStarts(fmt.Sprintf("report %d, %s", i, step.action), step.starts)
+	}
+}
+
+// withSecondEntry gives player's playlist a second entry with its own cue.
+// That cue sends blackout as its action.
+func (r *cueNodeStopRig) withSecondEntry(player string) {
+	r.t.Helper()
+	st := r.setup.st
+	cue := "cue-second"
+	payload, err := config.EncodeShowCuePayload(config.ShowCuePayload{
+		Show: cueStopShow, Name: cue,
+		Outputs: config.ShowCueOutputs{Audio: &config.ShowCueAudioOutput{Asset: "asset-" + cue}, Actions: []string{"blackout-now"}},
+	})
+	if err != nil {
+		r.t.Fatalf("encode show.cue: %v", err)
+	}
+	putConfigForTest(r.t, st, config.ShowCueConfigKind, cue, payload)
+	putAuthorizedAudioAssetForTest(r.t, st, cueStopShow, cue, cueStopNode, testNow)
+	var held []store.NodeAssetInventoryRecord
+	for _, c := range []string{"cue-" + player, cue} {
+		held = append(held, store.NodeAssetInventoryRecord{NodeID: cueStopNode, ContentHash: "sha256:authorized-" + c, RuntimeFilename: "Authorized-" + c + ".wav", SizeBytes: 1024, VerifiedAt: testNow})
+	}
+	if err := st.ReplaceNodeAssetInventory(context.Background(), cueStopNode, held, store.NodeAssetReportRecord{NodeID: cueStopNode, ReportedAt: testNow, Complete: true}); err != nil {
+		r.t.Fatalf("replace node asset inventory: %v", err)
+	}
+	playlist := cueStopPlaylist(player)
+	playlist.Entries = append(playlist.Entries, config.ShowPlaylistEntry{ID: "entry-2", Cue: cue, FPP: &config.ShowPlaylistEntryFPP{Section: "mainPlaylist", Position: 1}})
+	r.revisePlaylist(player, playlist)
+}
+
+func (r *cueNodeStopRig) revisePlaylist(player string, playlist config.ShowPlaylistPayload) {
+	r.t.Helper()
+	payload, err := config.EncodeShowPlaylistPayload(playlist)
+	if err != nil {
+		r.t.Fatalf("encode show.playlist: %v", err)
+	}
+	putStoredRevision(r.t, r.setup.st, config.ShowPlaylistConfigKind, "playlist-"+player, 2, payload)
+}
+
+func TestLoopStopReportNamingAnEntryNeverSeenPlayingStartsNothing(t *testing.T) {
+	r := newCueNodeStopRig(t, []string{"song-one-column"}, "player-a")
+	r.withSecondEntry("player-a")
+	plugin := r.pluginToken()
+	r.reportEntry(plugin, "player-a", 10, "playing")
+	r.tick()
+	r.assertCueStarts("first entry playing", 1)
+
+	r.reportEntryAt(plugin, "player-a", 11, "stop", 0, 1)
+	r.tick()
+	r.tick()
+	r.assertCueStarts("stopped on the second entry", 1)
+	if got := resolumeCallActions(&r.resolume.fakeResolumeActionDispatcher); slices.Contains(got, "blackout") {
+		t.Fatalf("resolume calls = %v, want none for the second entry's cue", got)
+	}
+
+	r.reportEntryAt(plugin, "player-a", 12, "playing", 0, 1)
+	r.tick()
+	r.tick()
+	if cues, _ := r.sentToNode(); len(cues) != 2 || cues[1] != "cue-second" {
+		t.Fatalf("cues started on the node = %v, want the second entry's cue once it plays", cues)
+	}
+}
+
+func TestLoopStopReportForAnEntryTheLoopNeverSawPlayingStartsNothing(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		reports []string
+	}{
+		{"playing then stop", []string{"playing", "stop"}},
+		{"stop, playing, stop", []string{"stop", "playing", "stop"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newCueNodeStopRig(t, []string{"song-one-column"}, "player-a")
+			plugin := r.pluginToken()
+			sequence := int64(10)
+			for _, action := range tc.reports {
+				r.reportEntry(plugin, "player-a", sequence, action)
+				sequence++
+			}
+			r.tick()
+			r.tick()
+			r.assertCueStarts("stopped before the loop saw it", 0)
+			r.reportEntry(plugin, "player-a", sequence, "playing")
+			r.tick()
+			r.tick()
+			r.assertCueStarts("playing again", 1)
+		})
+	}
+}
+
+func TestLoopStopReportFromAnotherPlaylistStillStopsTheCue(t *testing.T) {
+	for _, policy := range []string{config.ShowPlaylistMismatchPolicyBlackAndSilence, config.ShowPlaylistMismatchPolicyHold} {
+		t.Run(policy, func(t *testing.T) {
+			r := newCueNodeStopRig(t, []string{"song-one-column"}, "player-a")
+			playlist := cueStopPlaylist("player-a")
+			playlist.MismatchPolicy = policy
+			r.revisePlaylist("player-a", playlist)
+			r.reportEntry(r.pluginToken(), "player-a", 10, "playing")
+			r.tick()
+			r.assertCueStarts("playing", 1)
+
+			obs, err := r.setup.st.GetFPPPlaylistEntryObservation(context.Background(), "player-a")
+			if err != nil {
+				t.Fatalf("read observation: %v", err)
+			}
+			obs.Action, obs.Sequence, obs.EntryOccurrenceSequence = "stop", 11, 11
+			obs.PlaylistName, obs.PlaylistHash, obs.EntryKey = "Other", hash64ForTest("b2"), "another-entry"
+			if err := r.setup.st.PutFPPPlaylistEntryObservation(context.Background(), obs); err != nil {
+				t.Fatalf("store the stop: %v", err)
+			}
+			r.tick()
+			if _, others := r.sentToNode(); !slices.Contains(others, "audio.session.stop") {
+				t.Fatalf("other commands sent to the node = %v, want the cue's audio stopped", others)
+			}
+			r.assertCueStarts("stopped on another playlist", 1)
+		})
 	}
 }
 

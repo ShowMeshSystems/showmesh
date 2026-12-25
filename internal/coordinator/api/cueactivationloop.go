@@ -20,6 +20,7 @@ import (
 	"github.com/showmeshsystems/showmesh/pkg/cueactivation"
 	"github.com/showmeshsystems/showmesh/pkg/cueauth"
 	"github.com/showmeshsystems/showmesh/pkg/cuecatalog"
+	"github.com/showmeshsystems/showmesh/pkg/fppidentity"
 )
 
 // This file is Track H seam H4's own activation trigger: the periodic,
@@ -345,6 +346,10 @@ func (h *handlers) cueActivationTickOne(ctx context.Context, now time.Time, obs 
 	if err != nil {
 		h.logWarn("cue activation loop: decide failed", "instanceUuid", obs.InstanceUUID, "error", err)
 		return
+	}
+	// A stop report never starts a cue. What it clears or stops is unchanged.
+	if obs.Action == string(fppidentity.ActionStop) {
+		dec.Activations = nil
 	}
 	held.observe(obs.InstanceUUID, dec)
 	if dec.State == cueactivate.StateActivated {
