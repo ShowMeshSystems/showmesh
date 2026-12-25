@@ -13,10 +13,10 @@ import (
 	"github.com/showmeshsystems/showmesh/pkg/mqttproto"
 )
 
-// stickAuditWritesSQL makes every audit entry's insert run for several seconds
-// unless something interrupts it.
+// stickAuditWritesSQL makes an audit entry's insert run for seconds unless something
+// interrupts it. A node's silence is left out: its write comes first and has no limit.
 const stickAuditWritesSQL = slowRowsSQL + `
-	CREATE TRIGGER slow_audit BEFORE INSERT ON audit_log
+	CREATE TRIGGER slow_audit BEFORE INSERT ON audit_log WHEN NEW.action <> '` + audioNodeSilenceAction + `'
 	BEGIN SELECT count(*) FROM slow_rows a, slow_rows b, slow_rows c WHERE a.n + b.n + c.n = NEW.id; END;
 `
 
@@ -95,6 +95,14 @@ func TestStopWrites_TheNightStepIsStillAudited(t *testing.T) {
 	}
 }
 
+// slowFPPLister gives another target time to start writing before a player's own reads.
+type slowFPPLister struct{ *fakeFPPLister }
+
+func (l slowFPPLister) ListInstances(ctx context.Context) ([]FPPInstanceView, error) {
+	time.Sleep(15 * time.Millisecond)
+	return l.fakeFPPLister.ListInstances(ctx)
+}
+
 func TestStopWrites_OneTargetsWritesDoNotHoldUpAnotherPlayersStop(t *testing.T) {
 	const players = 4
 	reached := make(chan time.Time, players)
@@ -108,9 +116,13 @@ func TestStopWrites_OneTargetsWritesDoNotHoldUpAnotherPlayersStop(t *testing.T) 
 		fpp.views = append(fpp.views, FPPInstanceView{InstanceID: id, Endpoint: srv.URL})
 	}
 	pub := &fakeAudioPublisher{result: mqttproto.ResultPayload{Outcome: mqttproto.OutcomeConfirmed}}
-	f := newEmergencyStopFixtureWithDeps(t, time.Now(), fpp, nil, nil, pub, "player-01")
+	f := newEmergencyStopFixtureWithDeps(t, time.Now(), slowFPPLister{fpp}, nil, nil, pub, "player-01")
 	putConfigForTest(t, f.st, config.AudioNodeConfigKind, "node-a", `{}`)
-	execRawSQL(t, f.storeDir, stickAuditWritesSQL)
+	// The node's own write holds the database for about a second.
+	execRawSQL(t, f.storeDir, slowRowsSQL+`
+		CREATE TRIGGER slow_silence BEFORE INSERT ON audit_log WHEN NEW.action = '`+audioNodeSilenceAction+`'
+		BEGIN SELECT count(*) FROM slow_rows a, slow_rows b, slow_rows c WHERE c.n <= 40 AND a.n + b.n + c.n = NEW.id; END;
+	`)
 
 	start := time.Now()
 	resp, body := doRawRequest(t, f.api.Handler, newJSONRequest(t, http.MethodPost, "/api/v1/emergency-stop/stop", `{"idempotencyKey":"stop-1"}`,
