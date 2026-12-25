@@ -42,11 +42,8 @@ function changedPayloadFields<P>(loaded: P, current: P): string[] {
 }
 
 /**
- * Re-reads immediately before writing. Only a re-read revision matching the
- * one this edit was loaded from is allowed to write; a moved revision or an
- * unreadable re-read both refuse the write outright. A `write()` rejection
- * (a refused `PUT`) propagates to the caller unchanged - that is the
- * screen's own refusal path, not this function's business.
+ * Writes only if a re-read still shows the loaded revision; a failed read refuses the write.
+ * A 409 after which the revision has moved is reported as stale. Other write errors are rethrown.
  */
 export async function guardedSave<P, R extends Revisioned<P>>(args: {
   loaded: R

@@ -9,6 +9,7 @@ const stubs = vi.hoisted(() => ({
   getFPPEndpointsConfig: vi.fn(),
   putFPPEndpointsConfig: vi.fn(),
   getResolumeInstancesConfig: vi.fn(),
+  putResolumeInstancesConfig: vi.fn(),
   getFPPMQTTConfig: vi.fn(),
   putFPPMQTTConfig: vi.fn(),
   getFPPConnectSettingsConfig: vi.fn(),
@@ -374,5 +375,86 @@ describe('Settings › Connections: a section that could not be read', () => {
     await act(async () => {})
     expect(screen.getByLabelText('Broker')).toHaveValue('mqtt://ours:1883')
     expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument()
+  })
+})
+
+const failedRead = () => Promise.reject(new ApiError('The coordinator could not answer.', 500))
+
+const rowSections = [
+  {
+    section: 'FPP players',
+    get: stubs.getFPPEndpointsConfig,
+    put: stubs.putFPPEndpointsConfig,
+    payload: { endpoints: [{ id: 'theirs', url: 'http://theirs' }] },
+    add: 'Add a player',
+    idField: 'Player id',
+    urlField: 'Player URL',
+  },
+  {
+    section: 'Resolume',
+    get: stubs.getResolumeInstancesConfig,
+    put: stubs.putResolumeInstancesConfig,
+    payload: { instances: [{ id: 'theirs', url: 'http://theirs' }] },
+    add: 'Add an instance',
+    idField: 'Instance id',
+    urlField: 'Instance URL',
+  },
+]
+
+describe.each(rowSections)('Settings › Connections: $section', ({ get, put, payload, add, idField, urlField }) => {
+  it('saves against the loaded version and does not read again afterwards', async () => {
+    const saved = store<object>(payload)
+    get.mockImplementation(saved.read)
+    put.mockImplementation(saved.write)
+    renderScreen()
+    fireEvent.change(await screen.findByLabelText(urlField), { target: { value: 'http://ours' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save connections' }))
+    await waitFor(() => expect(put).toHaveBeenCalledWith(expect.anything(), 1))
+    await screen.findByRole('button', { name: 'Save connections' })
+    await act(async () => {})
+
+    expect(get).toHaveBeenCalledTimes(2)
+    expect(screen.getByLabelText(urlField)).toHaveValue('http://ours')
+  })
+
+  it('shows their values after Reload when they created it first', async () => {
+    const theirs = store<object>(payload)
+    let exists = false
+    get.mockImplementation(() => (exists ? theirs.read() : notConfigured()))
+    renderScreen()
+    fireEvent.click(await screen.findByRole('button', { name: add }))
+    fireEvent.change(screen.getByLabelText(idField), { target: { value: 'ours' } })
+    fireEvent.change(screen.getByLabelText(urlField), { target: { value: 'http://ours' } })
+    exists = true
+    fireEvent.click(screen.getByRole('button', { name: 'Save connections' }))
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Reload and start again' }))
+    await waitFor(() => expect(screen.getByLabelText(idField)).toHaveValue('theirs'))
+    expect(put).not.toHaveBeenCalled()
+  })
+})
+
+describe('Settings › Connections: Try again', () => {
+  it.each([
+    ['FPP players', stubs.getFPPEndpointsConfig, rowSections[0]!.payload, 'Player id', 'theirs'],
+    ['Resolume', stubs.getResolumeInstancesConfig, rowSections[1]!.payload, 'Instance id', 'theirs'],
+    ['the event feed', stubs.getFPPMQTTConfig, mqttPayload, 'Broker', 'mqtt://stored:1883'],
+  ] as const)('reads %s again', async (_section, get, payload, field, value) => {
+    get.mockImplementationOnce(failedRead).mockImplementation(store<object>(payload).read)
+    renderScreen()
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }))
+    expect(await screen.findByLabelText(field)).toHaveValue(value)
+  })
+
+  it('leaves edits in another section alone', async () => {
+    stubs.getFPPEndpointsConfig.mockImplementationOnce(failedRead).mockImplementation(store(rowSections[0]!.payload).read)
+    stubs.getFPPMQTTConfig.mockImplementation(store(mqttPayload).read)
+    renderScreen()
+    fireEvent.change(await screen.findByDisplayValue('mqtt://stored:1883'), { target: { value: 'typed' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+
+    expect(await screen.findByLabelText('Player id')).toHaveValue('theirs')
+    expect(screen.getByLabelText('Broker')).toHaveValue('typed')
+    expect(screen.getByRole('button', { name: 'Save connections' })).toBeEnabled()
   })
 })
