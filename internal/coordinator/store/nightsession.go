@@ -524,6 +524,11 @@ func (s *Store) ListNightCueOutboxRows(ctx context.Context, sessionID string, cy
 	return listNightCueOutboxRows(ctx, s.db, sessionID, cycle)
 }
 
+// ListNightCueOutboxRows is [Store.ListNightCueOutboxRows]'s [Tx] form.
+func (t *Tx) ListNightCueOutboxRows(ctx context.Context, sessionID string, cycle int64) ([]NightCueOutboxRecord, error) {
+	return listNightCueOutboxRows(ctx, t.tx, sessionID, cycle)
+}
+
 func listNightCueOutboxRowsForPhase(ctx context.Context, q querier, sessionID, phase string) ([]NightCueOutboxRecord, error) {
 	rows, err := q.QueryContext(ctx, `SELECT `+nightCueOutboxColumns+` FROM night_cue_outbox WHERE session_id = ? AND phase = ? ORDER BY rowid ASC`, sessionID, phase)
 	if err != nil {

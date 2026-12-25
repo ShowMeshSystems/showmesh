@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -100,6 +102,109 @@ func (h *handlers) nightPowerDownSequences(ctx context.Context, rec store.NightS
 		out = append(out, nightScopedSequence{scope: "night", seq: s})
 	}
 	return out, nil
+}
+
+// nightPowerDownNotBegun reports a degraded, stopped night whose power down was
+// asked for but has sent nothing. After a restart the loop leaves it alone.
+func nightPowerDownNotBegun(rec store.NightSessionRecord, rows []store.NightCueOutboxRecord) bool {
+	if !rec.Degraded || !nightPowerDownWaiting(rec) {
+		return false
+	}
+	if b, ok := decodeNightBoundary(rec.BoundaryJSON); ok && b.Kind == nightBoundaryKindStopUnconfirmed {
+		return false
+	}
+	for _, row := range rows {
+		switch {
+		case row.Phase == nightPhaseShutdownStep && row.CueName != nightEmergencySelectionName,
+			row.Phase == nightPhaseEndSession && row.CueName != nightEndSessionSkippedName:
+			return false
+		}
+	}
+	return true
+}
+
+func nightPowerDownWaiting(rec store.NightSessionRecord) bool {
+	return rec.State == nightStateStopped && rec.ShutdownIntent == "power-down" && rec.PowerPhase == nightPowerPhaseConfiguredNotDispatched
+}
+
+// nightAskPowerDownAgainTx makes an operator's request run a power down that has
+// not begun. The new state-entered time tells the loop that this process was
+// asked, so it does not hold it as one left from before a restart.
+func nightAskPowerDownAgainTx(ctx context.Context, tx *store.Tx, now time.Time, rec store.NightSessionRecord) (store.NightSessionRecord, bool, error) {
+	if !rec.Degraded || !nightPowerDownWaiting(rec) {
+		return rec, false, nil
+	}
+	rows, err := tx.ListNightCueOutboxRows(ctx, rec.ID, rec.Cycle)
+	if err != nil || !nightPowerDownNotBegun(rec, rows) {
+		return rec, false, err
+	}
+	rec.StateEnteredAt = now
+	return rec, true, nil
+}
+
+const nightPowerDownParkedReason = "Power down did not run because the coordinator restarted. Press Power down presentation to run it, or Prepare site to start a new night."
+
+const nightHardStopPowerReason = "Hard stop ran the power down. Check by hand that the power is off."
+
+// nightParkedPowerDowns names, per night store, the session whose power down
+// the loop leaves alone, so the API can say so without a stored change.
+var nightParkedPowerDowns sync.Map
+
+type nightParkedPowerDown struct {
+	sessionID string
+	enteredAt int64
+}
+
+func nightNoteParkedPowerDown(deps Dependencies, rec store.NightSessionRecord) {
+	if k := deps.NightSessions; k != nil && reflect.TypeOf(k).Comparable() {
+		nightParkedPowerDowns.Store(k, nightParkedPowerDown{rec.ID, rec.StateEnteredAt.UnixNano()})
+	}
+}
+
+func nightPowerDownIsParked(deps Dependencies, rec store.NightSessionRecord) bool {
+	k := deps.NightSessions
+	if k == nil || !reflect.TypeOf(k).Comparable() || !nightPowerDownWaiting(rec) {
+		return false
+	}
+	v, ok := nightParkedPowerDowns.Load(k)
+	return ok && v == nightParkedPowerDown{rec.ID, rec.StateEnteredAt.UnixNano()}
+}
+
+// nightPowerDownSequenceIDs names the sequences the open night's power down
+// runs, or none when it has already finished or was never asked for.
+func (h *handlers) nightPowerDownSequenceIDs(ctx context.Context) []string {
+	rec, ok, err := h.deps.NightSessions.GetCurrentNightSession(ctx)
+	if err != nil || !ok || rec.ShutdownIntent != "power-down" || (rec.State == nightStateStopped && !nightPowerDownWaiting(rec)) {
+		return nil
+	}
+	payload, err := h.getPinnedNightSessionPayload(ctx, rec)
+	if err != nil {
+		return nil
+	}
+	seqs, err := h.nightPowerDownSequences(ctx, rec, payload)
+	if err != nil {
+		return nil
+	}
+	var ids []string
+	for _, s := range seqs {
+		ids = append(ids, s.seq.ID)
+	}
+	return ids
+}
+
+// nightRecordHardStopPowerDown settles a power down that had not begun when a
+// hard stop sent its sequences, so the night does not say that it never ran.
+func (h *handlers) nightRecordHardStopPowerDown(ctx context.Context, now time.Time, rec store.NightSessionRecord) {
+	ctx, cancel := context.WithTimeout(ctx, nightCycleCloseTimeout)
+	defer cancel()
+	rows, err := h.deps.NightSessions.ListNightCueOutboxRows(ctx, rec.ID, rec.Cycle)
+	if err != nil {
+		h.logWarn("emergency stop: could not read whether the night's power down began", "sessionId", rec.ID, "error", err)
+		return
+	}
+	if nightPowerDownNotBegun(rec, rows) {
+		h.nightCompletePowerPhase(ctx, now, rec, nightHardStopPowerReason)
+	}
 }
 
 // nightAdvancePowerOff is the stopped-state tick: it resends an

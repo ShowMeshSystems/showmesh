@@ -885,11 +885,7 @@ func (h *handlers) handleEmergencyStopPowerDown(w http.ResponseWriter, r *http.R
 	// picked (nightPowerDownSequences). Without one, they run from here.
 	var sequences []string
 	if nightOutcome.Present && nightOutcome.Error == "" {
-		if current, has, err := h.deps.NightSessions.GetCurrentNightSession(ctx); err == nil && has {
-			for _, s := range h.emergencyStopSequences(ctx, payload.StopPowerDown.SkipSequences, &current) {
-				sequences = append(sequences, s.ID)
-			}
-		}
+		sequences = h.nightPowerDownSequenceIDs(ctx)
 	} else {
 		sequences = h.startShutdownSequencesBackground(ctx, h.emergencyStopSequences(ctx, payload.StopPowerDown.SkipSequences, nil), false, "emergencystop:"+idempotencyKey, emergencyStopLevelStopPowerDown, ac, clientAddr, issuer)
 	}
@@ -1021,6 +1017,9 @@ func (h *handlers) handleEmergencyStopFire(w http.ResponseWriter, r *http.Reques
 	h.writeBestEffortAuditBounded(ctx, now, degradedAttributionReasonPostDispatch, emergencyStopAuditEntry(
 		issuer, auditActionEmergencyStopHardStop, top.IdempotencyKey, emergencyStopLevelHardStop, stopOutcomes, followUps, &nightOutcome, configErr))
 	h.nightCloseEmergencyCycle(ctx, &nightOutcome, cycleClose)
+	if night != nil && len(sequences) > 0 {
+		h.nightRecordHardStopPowerDown(ctx, now, *night)
+	}
 	h.recordNightEvents(ctx, nightEvents)
 
 	jsonWrite(w, v1.EmergencyStopResponse{ServerTime: formatTime(now), Result: v1.EmergencyStopResult{

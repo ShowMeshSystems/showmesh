@@ -359,7 +359,15 @@ func (h *handlers) handleNightCommand(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case cmd == nightCommandEndSession:
 		out, problem, opErr = h.nightRunExempt(ctx, now, cmd, issuer, &attributionDegraded, nightRecordApplied, func(ctx context.Context, tx *store.Tx, current *store.NightSessionRecord) (nightCommandOutcome, *v1.Problem, error) {
-			return h.nightEndSessionResolvePowerPhase(ctx, tx, current, h.nightEndSessionDecide(now, current)), nil, nil
+			out := h.nightEndSessionResolvePowerPhase(ctx, tx, current, h.nightEndSessionDecide(now, current))
+			if out.outcome != nightOutcomeIdempotentNoOp {
+				return out, nil, nil
+			}
+			next, again, err := nightAskPowerDownAgainTx(ctx, tx, now, out.result)
+			if again {
+				out.result, out.outcome, out.persist = next, nightOutcomeApplied, "update"
+			}
+			return out, nil, err
 		})
 		// end-session must leave no background audio playing, independent
 		// of the tick loop's own Degraded guard - see
@@ -1501,7 +1509,15 @@ func (h *handlers) nightPowerDownPresentationCommand(ctx context.Context, now ti
 			return h.nightPowerDownPresentationApply(ctx, tx, cur, now, nil, nightShutdownOrdinary)
 		})
 	}
-	if current.State == nightStateStopped && current.PowerPhase != "" {
+	askAgain := false
+	if current.Degraded && nightPowerDownWaiting(current) {
+		rows, err := h.deps.NightSessions.ListNightCueOutboxRows(ctx, current.ID, current.Cycle)
+		if err != nil {
+			return nightCommandOutcome{}, nil, err
+		}
+		askAgain = nightPowerDownNotBegun(current, rows)
+	}
+	if current.State == nightStateStopped && current.PowerPhase != "" && !askAgain {
 		return h.nightRunExempt(ctx, now, nightCommandPowerDownPresentation, issuer, attributionDegraded, nightRecordApplied, func(ctx context.Context, tx *store.Tx, cur *store.NightSessionRecord) (nightCommandOutcome, *v1.Problem, error) {
 			return h.nightPowerDownPresentationApply(ctx, tx, cur, now, nil, nightShutdownOrdinary)
 		})
@@ -1510,7 +1526,7 @@ func (h *handlers) nightPowerDownPresentationCommand(ctx context.Context, now ti
 	heldForFallback := h.nightSessionPlayerHeld(ctx, now, current)
 	_, shutdownChanged := applyNightShutdownEffect(now, current, "power-down", force)
 	var overrideAuditParams []map[string]any
-	if shutdownChanged || (force && current.State != nightStateStopped) {
+	if shutdownChanged || askAgain || (force && current.State != nightStateStopped) {
 		payload, err := h.getPinnedNightSessionPayload(ctx, current)
 		if err != nil {
 			return nightCommandOutcome{}, nil, err
@@ -1561,14 +1577,19 @@ func (h *handlers) nightPowerDownPresentationApplyWith(ctx context.Context, tx *
 	if current == nil {
 		return nightCommandOutcome{result: nightSyntheticInactiveSession(now), outcome: nightOutcomeIdempotentNoOp}, nil, nil
 	}
-	if current.State == nightStateStopped && current.PowerPhase != "" {
+	asked, askedAgain, err := nightAskPowerDownAgainTx(ctx, tx, now, *current)
+	if err != nil {
+		return nightCommandOutcome{}, nil, err
+	}
+	if current.State == nightStateStopped && current.PowerPhase != "" && !askedAgain {
 		// Already stopped AND the power phase already resolved - truly
 		// nothing left to do. A session that reached stopped via
 		// fade-out-night has State==stopped but PowerPhase=="",
 		// and must still be allowed through below to resolve it.
 		return nightCommandOutcome{result: *current, outcome: nightOutcomeIdempotentNoOp}, nil, nil
 	}
-	next, changed := applyNightShutdownEffect(now, *current, "power-down", force)
+	next, changed := applyNightShutdownEffect(now, asked, "power-down", force)
+	changed = changed || askedAgain
 	var closeCycleOutcome *nightCloseCycleOutcome
 	if current.State == nightStateLive && next.State == nightStateFadingOut {
 		closeCycleOutcome = &nightCloseCycleOutcome{
@@ -2220,6 +2241,9 @@ func mapNightSessionState(ctx context.Context, deps Dependencies, rec store.Nigh
 	}
 	out.Authorization = mapNightAuthorization(rec)
 	out.PowerPhase = mapNightPowerPhase(rec)
+	if nightPowerDownIsParked(deps, rec) {
+		out.PowerPhase.Reason = nightPowerDownParkedReason
+	}
 	out.Readiness = mapNightReadiness(ctx, deps, rec, now, maxAge)
 	out.Cues = mapNightCues(ctx, deps, rec)
 	out.BackgroundAudio = mapNightBackgroundAudio(ctx, deps, rec, now, current)
