@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -19,9 +20,14 @@ type storeBrokerSource struct {
 	builtIn  *config.IntegrationBroker
 	notices  []string
 	notified int
+	// listed, when set, is returned instead of what the store holds now.
+	listed []config.IntegrationBroker
 }
 
 func (s *storeBrokerSource) IntegrationBrokers(ctx context.Context) ([]config.IntegrationBroker, error) {
+	if s.listed != nil {
+		return s.listed, nil
+	}
 	var out []config.IntegrationBroker
 	if s.builtIn != nil {
 		out = append(out, *s.builtIn)
@@ -261,5 +267,102 @@ func TestIntegrationBrokerListCarriesNotices(t *testing.T) {
 			t.Fatalf("notice = %v", list[0])
 		}
 		assertMatchesSchema(t, c, "IntegrationBrokersListResponse", body)
+	}
+}
+
+func TestIntegrationBrokerDeleteIsRefusedWhileEventSettingsNameIt(t *testing.T) {
+	api, st, _, admin := integrationBrokerTestAPI(t, false)
+	mustPutShow(t, api, admin, "halloween-2026", `{"name":"halloween-2026"}`)
+	path := "/api/v1/config/integration.broker/ha"
+	mustSend := func(method, target, body string, want int) string {
+		t.Helper()
+		resp, got := send(t, api, method, target, body, admin)
+		if resp.StatusCode != want {
+			t.Fatalf("%s %s = %d, want %d: %s", method, target, resp.StatusCode, want, got)
+		}
+		return string(got)
+	}
+	mustSend(http.MethodPut, path, `{"url":"tcp://10.0.0.5:1883","password":"`+integrationBrokerSecret+`"}`, http.StatusOK)
+
+	for _, events := range []string{`{"enabled":true,"broker":"ha"}`, `{"enabled":false}`} {
+		mustSend(http.MethodPut, "/api/v1/config/events.mqtt", events, http.StatusOK)
+		got := mustSend(http.MethodDelete, path, `{"confirm":true}`, http.StatusConflict)
+		if !strings.Contains(got, "Not deleted: the Home Assistant event settings still use this broker. Pick another broker there first.") {
+			t.Fatalf("events only (%s): %s", events, got)
+		}
+	}
+	mustSend(http.MethodPut, "/api/v1/config/show.action/projectors-on", mqttActionBody("ha", "home/projectors/set", ""), http.StatusOK)
+	got := mustSend(http.MethodDelete, path, `{"confirm":true}`, http.StatusConflict)
+	if !strings.Contains(got, "actions projectors-on and the Home Assistant event settings still use this broker") {
+		t.Fatalf("both users: %s", got)
+	}
+	mustSend(http.MethodGet, path, "", http.StatusOK)
+	if v, ok, _ := st.GetCredential(context.Background(), config.IntegrationBrokerConfigKind, "ha", config.IntegrationBrokerPasswordCredentialField); !ok || v != integrationBrokerSecret {
+		t.Fatal("a refused delete removed the password")
+	}
+
+	mustSend(http.MethodDelete, "/api/v1/config/show.action/projectors-on", `{"confirm":true}`, http.StatusNoContent)
+	mustSend(http.MethodPut, "/api/v1/config/events.mqtt", `{"broker":"built-in","topicPrefix":"showmesh-actions/events"}`, http.StatusOK)
+	mustSend(http.MethodDelete, path, `{"confirm":true}`, http.StatusNoContent)
+}
+
+func TestSaveNamingABrokerDeletedAfterValidationStoresNothing(t *testing.T) {
+	api, st, src, admin := integrationBrokerTestAPI(t, false)
+	mustPutShow(t, api, admin, "halloween-2026", `{"name":"halloween-2026"}`)
+	path := "/api/v1/config/integration.broker/ha"
+	send(t, api, http.MethodPut, path, `{"url":"tcp://10.0.0.5:1883"}`, admin)
+	listed, err := src.IntegrationBrokers(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp, body := send(t, api, http.MethodDelete, path, `{"confirm":true}`, admin); resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("DELETE = %d: %s", resp.StatusCode, body)
+	}
+	src.listed = listed
+
+	for _, tc := range []struct{ kind, id, target, body, want string }{
+		{config.ShowActionConfigKind, "a1", "/api/v1/config/show.action/a1", mqttActionBody("ha", "home/projectors/set", ""),
+			"target.broker: Broker ha does not exist. Add it in Settings or pick another broker."},
+		{config.EventsMQTTConfigKind, config.EventsMQTTConfigObjectID, "/api/v1/config/events.mqtt", `{"broker":"ha"}`,
+			"The broker ha is not set up on this coordinator. Pick one from the MQTT brokers list in Settings."},
+	} {
+		resp, body := send(t, api, http.MethodPut, tc.target, tc.body, admin)
+		if resp.StatusCode != http.StatusBadRequest || decodeMap(t, body)["detail"] != tc.want {
+			t.Errorf("%s = %d: %s", tc.kind, resp.StatusCode, body)
+		}
+		if _, err := st.GetConfigObject(context.Background(), tc.kind, tc.id); !errors.Is(err, store.ErrConfigObjectNotFound) {
+			t.Errorf("%s was stored: %v", tc.kind, err)
+		}
+	}
+}
+
+func TestSaveNamingAnUnstoredBrokerIsAccepted(t *testing.T) {
+	api, _, src, admin := integrationBrokerTestAPI(t, false)
+	mustPutShow(t, api, admin, "halloween-2026", `{"name":"halloween-2026"}`)
+	src.listed = []config.IntegrationBroker{testBuiltInBroker, {ID: "from-env", URL: "tcp://10.0.0.6:1883"}}
+	for _, broker := range []string{"built-in", "from-env"} {
+		topic := "showmesh-actions/projectors/set"
+		for target, body := range map[string]string{
+			"/api/v1/config/show.action/a-" + broker: mqttActionBody(broker, topic, ""),
+			"/api/v1/config/events.mqtt":             `{"broker":"` + broker + `","topicPrefix":"showmesh-actions/events"}`,
+		} {
+			if resp, got := send(t, api, http.MethodPut, target, body, admin); resp.StatusCode != http.StatusOK {
+				t.Errorf("PUT %s on %s = %d: %s", target, broker, resp.StatusCode, got)
+			}
+		}
+	}
+}
+
+func TestIntegrationBrokerPutWithIfMatchAfterDeleteIsAConflict(t *testing.T) {
+	api, _, _, admin := integrationBrokerTestAPI(t, false)
+	path := "/api/v1/config/integration.broker/ha"
+	send(t, api, http.MethodPut, path, `{"url":"tcp://10.0.0.5:1883"}`, admin)
+	send(t, api, http.MethodDelete, path, `{"confirm":true}`, admin)
+
+	req := newJSONRequest(t, http.MethodPut, path, `{"username":"other"}`, bearer(admin))
+	req.Header.Set("If-Match", `"1"`)
+	resp, body := doRawRequest(t, api.Handler, req)
+	if resp.StatusCode != http.StatusConflict || decodeMap(t, body)["type"] != ProblemTypeConfigRevisionPreconditionFailed {
+		t.Fatalf("PUT = %d: %s", resp.StatusCode, body)
 	}
 }
