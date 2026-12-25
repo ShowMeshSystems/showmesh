@@ -244,12 +244,21 @@ func TestSecondDelayStartDoesNotRefuseTheAlertStillLoading(t *testing.T) {
 	wantOnlyTheAlertPlaying(t, r.mgr)
 }
 
+// newDelaySurfaceRace is newSurfaceRace on a node that can hold a delay.
+func newDelaySurfaceRace(t *testing.T) (*WeatherDelayHolder, *renderOperations, *fakeClock, string) {
+	t.Helper()
+	var holder *WeatherDelayHolder
+	_, renderOps, clock, dir := newSurfaceRace(t, func(o *renderOperations, dir string) {
+		holder = NewWeatherDelayHolder(dir, discardLogger())
+		o.weatherDelay = holder
+	})
+	return holder, renderOps, clock, dir
+}
+
 // The cue has video and audio, and the node holds no alert sound: the delay
 // still refuses both outputs, with one reason.
 func TestDelayBlackoutBeatsACueStartStillLoading(t *testing.T) {
-	_, renderOps, clock, dir := newSurfaceRace(t)
-	holder := NewWeatherDelayHolder(dir, discardLogger())
-	renderOps.weatherDelay = holder
+	holder, renderOps, clock, dir := newDelaySurfaceRace(t)
 	t.Cleanup(weatherDelayBackground.Wait)
 	resetTriggerRegistry(t)
 	mgr, _ := newWeatherDelayTestManager(t, dir, clock)
@@ -288,9 +297,7 @@ func TestDelayBlackoutBeatsACueStartStillLoading(t *testing.T) {
 }
 
 func TestDelayBlackoutBeatsASurfaceApplyStillLoading(t *testing.T) {
-	_, renderOps, clock, dir := newSurfaceRace(t)
-	holder := NewWeatherDelayHolder(dir, discardLogger())
-	renderOps.weatherDelay = holder
+	holder, renderOps, clock, dir := newDelaySurfaceRace(t)
 	h := newCommandHandler(testNodeID, dir, "", nil, renderOps, nil, nil, nil, nil, heldcatalog.NewFileStore(dir), nil, nil, holder, clock.now, discardLogger())
 	hash, err := hashFile(dir + "/new.fseq")
 	if err != nil {

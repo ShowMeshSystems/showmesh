@@ -373,12 +373,15 @@ func TestOrdinaryStopDoesNotBlockAnEarlierCueStart(t *testing.T) {
 }
 
 // newSurfaceRace has a node drawing old.fseq on surface-1, and cue-2 whose
-// sequence is new.fseq.
-func newSurfaceRace(t *testing.T) (*CommandHandler, *renderOperations, *fakeClock, string) {
+// sequence is new.fseq. Each configure runs before any frame writer starts.
+func newSurfaceRace(t *testing.T, configure ...func(*renderOperations, string)) (*CommandHandler, *renderOperations, *fakeClock, string) {
 	t.Helper()
 	dir := t.TempDir()
 	clock := &fakeClock{t: time.Date(2026, 9, 21, 12, 0, 0, 0, time.UTC)}
 	renderOps := newTestRenderOperations(newRenderTestSupervisor(t, clock), pipeline.NewAssignmentStore(dir), dir, clock)
+	for _, apply := range configure {
+		apply(renderOps, dir)
+	}
 	setupActivatedSurface(t, renderOps, dir, "old.fseq", clock)
 	hash, err := hashFile(writeSynthFSEQ(t, dir, "new.fseq", cueActivationRenderChannelCount, 10, 25))
 	if err != nil {
