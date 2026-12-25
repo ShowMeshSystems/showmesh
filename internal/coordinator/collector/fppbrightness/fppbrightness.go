@@ -23,6 +23,7 @@ import (
 
 	"github.com/showmeshsystems/showmesh/internal/coordinator/collector"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/fppplugin"
+	"github.com/showmeshsystems/showmesh/internal/coordinator/versions"
 	"github.com/showmeshsystems/showmesh/pkg/mqttproto"
 	"github.com/showmeshsystems/showmesh/pkg/observation"
 )
@@ -44,12 +45,14 @@ const (
 	// SignalExcludedRanges is the channel ranges no ceiling changes, as
 	// text in the form FormatChannelRanges writes.
 	SignalExcludedRanges observation.SignalID = "fpp.brightness.excluded_ranges"
+	// SignalPluginVersion is declared beside the rule that reads it.
+	SignalPluginVersion = versions.SignalPluginVersion
 )
 
 // AllSignals is this package's complete signal vocabulary.
 var AllSignals = []observation.SignalID{
 	SignalCeiling, SignalTransitionGain, SignalEffectiveOutput, SignalFadeActive,
-	SignalExcludedRanges,
+	SignalExcludedRanges, SignalPluginVersion,
 }
 
 // PluginPath is the plugin's own read-only brightness route on an FPP
@@ -71,6 +74,19 @@ const noExcludedRangesReason = "No channels are excluded. The ceiling changes ev
 // excludedRangesUnreportedReason is what an operator reads when the
 // plugin answers without the list, which an older plugin does.
 const excludedRangesUnreportedReason = "This player's plugin does not report excluded channels. Update the ShowMesh plugin."
+
+// The version signal's own reasons: an operator reads them beside a player
+// in the version list, where the brightness wording would not fit.
+var versionAbsentOn404Reason = fppplugin.Missing("This player reports no plugin version", "it")
+
+const (
+	versionUnreportedReason = "This player's plugin does not report its version. Update the ShowMesh plugin."
+	versionMalformedReason  = "This player's plugin sent a version that cannot be read. Update the ShowMesh plugin."
+	versionUndecodedReason  = "This player's plugin sent an answer that cannot be read. Update the ShowMesh plugin."
+)
+
+// maxPluginVersionLen bounds the version text a plugin can put on screen.
+const maxPluginVersionLen = 64
 
 const (
 	// DefaultPollInterval is the recommended collector.Runner.Add cadence.
@@ -229,6 +245,8 @@ type brightnessDocument struct {
 	// ExcludedRanges is decoded on its own so a malformed list costs only
 	// its signal, never the four brightness values beside it.
 	ExcludedRanges json.RawMessage `json:"excludedRanges"`
+	// PluginVersion is decoded on its own for the same reason.
+	PluginVersion json.RawMessage `json:"pluginVersion"`
 }
 
 // ChannelRange is one run of channels on the plugin's wire: a 1-based
@@ -261,24 +279,25 @@ func (c *Collector) Poll(ctx context.Context) ([]observation.Observation, bool) 
 		if errors.As(err, &statusErr) && (statusErr.StatusCode == http.StatusNotFound || statusErr.StatusCode == http.StatusGone) {
 			reading.NotFound = true
 			c.report(reading)
-			return c.absentAll(observation.StateUnsupported, absentOn404Reason, now), true
+			return c.absentAll(observation.StateUnsupported, absentOn404Reason, versionAbsentOn404Reason, now), true
 		}
 		reading.Err = err
 		c.report(reading)
-		return c.absentAll(observation.StateCollectionFailed, classifyFetchError(err), now), true
+		reason := classifyFetchError(err)
+		return c.absentAll(observation.StateCollectionFailed, reason, reason, now), true
 	}
 
 	var doc brightnessDocument
 	if err := json.Unmarshal(body, &doc); err != nil {
 		reading.Err = err
 		c.report(reading)
-		return c.absentAll(observation.StateCollectionFailed, "decode error: "+err.Error(), now), true
+		return c.absentAll(observation.StateCollectionFailed, "decode error: "+err.Error(), versionUndecodedReason, now), true
 	}
 
 	if doc.UpdatedAtMillis != nil && *doc.UpdatedAtMillis == 0 {
 		reading.Err = errors.New("the plugin could not read its brightness")
 		c.report(reading)
-		return c.absentAll(observation.StateCollectionFailed, absentOnUnreadReason, now), true
+		return c.absentAll(observation.StateCollectionFailed, absentOnUnreadReason, absentOnUnreadReason, now), true
 	}
 	reading.Ceiling, reading.FadeActive, reading.UpdatedAtMillis = doc.Ceiling, doc.FadeActive, doc.UpdatedAtMillis
 	reading.CeilingTarget, reading.CeilingFadeEndMillis, reading.CeilingChangedAtMillis = doc.CeilingTarget, doc.CeilingFadeEndMillis, doc.CeilingChangedAtMillis
@@ -307,6 +326,7 @@ func (c *Collector) Poll(ctx context.Context) ([]observation.Observation, bool) 
 		obs = append(obs, c.measured(SignalFadeActive, *doc.FadeActive, now))
 	}
 	obs = append(obs, c.excludedRanges(doc.ExcludedRanges, now))
+	obs = append(obs, c.pluginVersion(doc.PluginVersion, now))
 	return obs, true
 }
 
@@ -335,6 +355,25 @@ func (c *Collector) excludedRanges(raw json.RawMessage, now time.Time) observati
 		return o
 	}
 	return c.measured(SignalExcludedRanges, FormatChannelRanges(*reported), now)
+}
+
+func (c *Collector) pluginVersion(raw json.RawMessage, now time.Time) observation.Observation {
+	if len(raw) == 0 || string(raw) == "null" {
+		return c.absence(SignalPluginVersion, observation.StateNotCollected, versionUnreportedReason, now)
+	}
+	var v string
+	if err := json.Unmarshal(raw, &v); err != nil || !validPluginVersion(v) {
+		return c.absence(SignalPluginVersion, observation.StateCollectionFailed, versionMalformedReason, now)
+	}
+	return c.measured(SignalPluginVersion, strings.TrimPrefix(v, "v"), now)
+}
+
+// validPluginVersion accepts non-empty printable ASCII without spaces.
+func validPluginVersion(v string) bool {
+	if strings.TrimPrefix(v, "v") == "" || len(v) > maxPluginVersionLen {
+		return false
+	}
+	return strings.IndexFunc(v, func(r rune) bool { return r <= ' ' || r > '~' }) < 0
 }
 
 func (c *Collector) fetch(ctx context.Context) ([]byte, error) {
@@ -371,10 +410,14 @@ func (c *Collector) resource() observation.ResourceRef {
 	return observation.ResourceRef{Kind: observation.ResourceFPP, ID: c.instanceID}
 }
 
-func (c *Collector) absentAll(state observation.State, reason string, now time.Time) []observation.Observation {
+func (c *Collector) absentAll(state observation.State, reason, versionReason string, now time.Time) []observation.Observation {
 	obs := make([]observation.Observation, 0, len(AllSignals))
 	for _, sig := range AllSignals {
-		obs = append(obs, c.absence(sig, state, reason, now))
+		why := reason
+		if sig == SignalPluginVersion {
+			why = versionReason
+		}
+		obs = append(obs, c.absence(sig, state, why, now))
 	}
 	return obs
 }

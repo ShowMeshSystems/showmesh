@@ -107,3 +107,12 @@ func TestCmdSystemWithNoSubcommandPrintsUsage(t *testing.T) {
 		t.Fatalf("usage does not name the versions subcommand: %s", stderr.String())
 	}
 }
+
+func TestPrintSystemVersionsShowsAReportedPluginVersionAsSupported(t *testing.T) {
+	version := "0.6.0"
+	var out bytes.Buffer
+	printSystemVersions(&out, systemVersionsResponse{Plugins: []systemComponentVersion{{ID: "player-2", Version: &version}}})
+	if !strings.Contains(strings.Join(strings.Fields(out.String()), " "), "fpp plugin player-2 0.6.0 supported") {
+		t.Fatalf("output = %q", out.String())
+	}
+}

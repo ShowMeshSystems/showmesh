@@ -1,16 +1,20 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
 	v1 "github.com/showmeshsystems/showmesh/internal/coordinator/api/v1"
+	"github.com/showmeshsystems/showmesh/internal/coordinator/collector/fppbrightness"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/inventory"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/store"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/versions"
 	"github.com/showmeshsystems/showmesh/internal/version"
+	"github.com/showmeshsystems/showmesh/pkg/observation"
 )
 
 type releaseStatusFake struct{ status versions.Status }
@@ -66,7 +70,7 @@ func TestSystemVersionsListsEveryComponentAndWarnsOnAMismatch(t *testing.T) {
 	if len(got.Plugins) != 1 {
 		t.Fatalf("plugins = %+v, want player-1", got.Plugins)
 	}
-	if p := got.Plugins[0]; p.ID != "player-1" || p.Version != nil || p.Mismatch || p.Reason == nil || *p.Reason != "The FPP plugin does not report its version." {
+	if p := got.Plugins[0]; p.ID != "player-1" || p.Version != nil || p.Mismatch || p.Reason == nil || *p.Reason != "This player's plugin version has not been read yet. Check that the player is on." {
 		t.Errorf("plugin = %+v, want a null version with its reason", p)
 	}
 }
@@ -107,5 +111,86 @@ func TestSystemVersionsWithACachedReleaseAnswer(t *testing.T) {
 	status.Release.Tag = "v0.2.0"
 	if got := getSystemVersions(t, releaseStatusFake{status}).Release; got.Available {
 		t.Fatalf("the coordinator's own version reads as an available upgrade: %+v", got)
+	}
+}
+
+func pluginObservation(t *testing.T, value string, observedAt time.Time) observation.Observation {
+	t.Helper()
+	o, err := observation.Measured(observation.ResourceRef{Kind: observation.ResourceFPP, ID: "p"}, fppbrightness.SignalPluginVersion,
+		value, observedAt, observation.WithValidFor(fppbrightness.DefaultValidFor))
+	if err != nil {
+		t.Fatalf("Measured: %v", err)
+	}
+	return o
+}
+
+func TestSystemVersionsShowsEachPluginsReadState(t *testing.T) {
+	// Real collector polls, so the reasons are the ones an operator reads.
+	polled := func(handler http.HandlerFunc) []observation.Observation {
+		srv := httptest.NewServer(handler)
+		t.Cleanup(srv.Close)
+		c, err := fppbrightness.New("p", srv.URL, fppbrightness.Options{Now: func() time.Time { return testNow }})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		obs, _ := c.Poll(context.Background())
+		return obs
+	}
+	body := func(s string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(s)) }
+	}
+	refused := httptest.NewServer(http.NotFoundHandler())
+	refused.Close()
+	down, err := fppbrightness.New("p", refused.URL, fppbrightness.Options{Now: func() time.Time { return testNow }})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	unreachable, _ := down.Poll(context.Background())
+
+	for _, tc := range []struct {
+		name            string
+		obs             []observation.Observation
+		version, reason string
+		warning         string
+	}{
+		{name: "reported", obs: polled(body(`{"pluginVersion":"0.6.1"}`)), version: "0.6.1"},
+		{name: "too old", obs: polled(body(`{"pluginVersion":"0.5.0"}`)), version: "0.5.0",
+			warning: "Player p runs FPP plugin 0.5.0. Install 0.6.0 or newer on it."},
+		{name: "not reported", obs: polled(body(`{}`)),
+			reason: "This player's plugin does not report its version. Update the ShowMesh plugin."},
+		{name: "no plugin", obs: polled(http.NotFound),
+			reason: "This player reports no plugin version because the ShowMesh plugin on it is not loaded or is too old. Install or reinstall it in FPP's Plugin Manager."},
+		{name: "unreachable", obs: unreachable, reason: "Connection to FPP refused. Check the address and FPP service."},
+		{name: "stale", obs: []observation.Observation{pluginObservation(t, "0.5.0", testNow.Add(-5*time.Minute))},
+			reason: "This player's plugin version was last read 5 minutes ago. Check that the player is on."},
+	} {
+		got := pluginComponentVersion(FPPInstanceView{InstanceID: "p", Observations: tc.obs}, testNow)
+		text := func(s *string) string {
+			if s == nil {
+				return ""
+			}
+			return *s
+		}
+		if text(got.Version) != tc.version || text(got.Reason) != tc.reason || text(got.Warning) != tc.warning || got.Mismatch != (tc.warning != "") {
+			t.Errorf("%s: version %q, reason %q, warning %q, mismatch %v", tc.name, text(got.Version), text(got.Reason), text(got.Warning), got.Mismatch)
+		}
+	}
+}
+
+func TestSystemVersionsNightCheckWarnsForAnOldPluginWithoutFailing(t *testing.T) {
+	passing := nightReadinessCheck{name: "participation:fpp:p", health: nightHealthHealthy()}
+	if got := nightWithPluginWarning(passing, ""); got.health != nightHealthHealthy() {
+		t.Fatalf("no warning: health = %q", got.health)
+	}
+	got := nightWithPluginWarning(passing, "old plugin")
+	if got.health != nightHealthDegraded() || len(got.messages()) != 1 || got.messages()[0] != "old plugin" {
+		t.Fatalf("passing check = %q %q", got.health, got.messages())
+	}
+	if outcome := nightOutcomeFromChecks([]nightReadinessCheck{got}); outcome != "ready_with_warnings" {
+		t.Fatalf("outcome = %q, want ready_with_warnings", outcome)
+	}
+	failed := nightReadinessCheck{health: nightHealthFailed(), reason: "down"}
+	if got := nightWithPluginWarning(failed, "old plugin"); got.health != nightHealthFailed() || len(got.messages()) != 2 {
+		t.Fatalf("failed check = %q %q", got.health, got.messages())
 	}
 }

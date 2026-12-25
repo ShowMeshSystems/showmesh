@@ -11,6 +11,12 @@ not the public API version (`/api/v1` moves independently).
 
 ## Unreleased
 
+### FPP
+
+- The version list shows each FPP's ShowMesh plugin version, and readiness
+  warns when a plugin is older than 0.6.0 or from another season. Plugin
+  releases up to 0.6.0 do not report a version and are listed that way.
+
 ### Fixes
 
 - Built with Go 1.26.12 and golang.org/x/net 0.64.0, clearing GO-2026-7037,

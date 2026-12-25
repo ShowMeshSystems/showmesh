@@ -621,6 +621,11 @@ func PlaylistReadiness(ctx context.Context, st *store.Store, logger *slog.Logger
 		return Report{}, err
 	}
 	report.Warnings = append(report.Warnings, warnings...)
+	pluginWarnings, err := pluginVersionReadiness(ctx, st, p, time.Now())
+	if err != nil {
+		return Report{}, err
+	}
+	report.Warnings = append(report.Warnings, pluginWarnings...)
 
 	// Condition 18: a node that can send timecode has none configured.
 	// Never a failure. See [audioLTCCapableUnconfiguredReadiness].
@@ -705,6 +710,65 @@ func versionMismatchReadiness(ctx context.Context, st *store.Store, p config.Sho
 		}
 	}
 	return versions.NodeWarnings(mismatched, version.Version), nil
+}
+
+// pluginVersionReadiness is [ReadinessVersionMismatch] for FPP plugins: one
+// warning per version, over the players p's active show uses. A show with no
+// recorded selection uses every player.
+func pluginVersionReadiness(ctx context.Context, st *store.Store, p config.ShowPlaylistPayload, now time.Time) ([]string, error) {
+	active, err := assetsync.ResolveActiveShow(ctx, st)
+	if err != nil {
+		return nil, fmt.Errorf("fppreconcile: resolve active show: %w", err)
+	}
+	if !active.Configured || active.ShowID != p.Show {
+		return nil, nil
+	}
+	ids, selected, err := showFPPSelection(ctx, st, p.Show)
+	if err != nil {
+		return nil, err
+	}
+	used := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		used[id] = true
+	}
+	obs, err := st.ListObservations(ctx, store.ObservationFilter{
+		ResourceKind: observation.ResourceFPP, Signal: versions.SignalPluginVersion,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("fppreconcile: list plugin versions: %w", err)
+	}
+	var players []versions.PluginVersion
+	for _, o := range obs {
+		if selected && !used[o.Resource.ID] {
+			continue
+		}
+		if v, ok := versions.CurrentPluginVersion([]observation.Observation{o}, now); ok {
+			players = append(players, versions.PluginVersion{PlayerID: o.Resource.ID, Version: v})
+		}
+	}
+	return versions.PluginWarnings(players), nil
+}
+
+// showFPPSelection reads the FPP players a show records. A show with no
+// stored definition records no selection.
+func showFPPSelection(ctx context.Context, st *store.Store, showID string) ([]string, bool, error) {
+	obj, err := st.GetConfigObject(ctx, config.ShowConfigKind, showID)
+	if errors.Is(err, store.ErrConfigObjectNotFound) || (err == nil && obj.CurrentRevision == 0) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("fppreconcile: get show %q: %w", showID, err)
+	}
+	rev, err := st.GetConfigRevision(ctx, config.ShowConfigKind, showID, obj.CurrentRevision)
+	if err != nil {
+		return nil, false, fmt.Errorf("fppreconcile: read show %q: %w", showID, err)
+	}
+	show, verr := config.DecodeShowPayload(rev.PayloadJSON, func(string) bool { return true })
+	if verr != nil {
+		return nil, false, fmt.Errorf("fppreconcile: decode show %q: %s", showID, verr.Detail)
+	}
+	ids, selected := show.FPPParticipation()
+	return ids, selected, nil
 }
 
 // nodeRenderAssignmentReadiness implements condition 7 (see
