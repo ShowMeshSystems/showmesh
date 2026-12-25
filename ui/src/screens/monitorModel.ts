@@ -675,6 +675,7 @@ const EVENT_SOURCE_LABEL: ReadonlyMap<string, string> = new Map([
   ['weather-delay', 'Weather delay'],
   ['mqtt-inventory', 'Nodes'],
   ['asset-sync', 'File sync'],
+  ['audio-test', 'Audio test'],
   ['macro-executor', 'Macros'],
   ['fallback-player-state', 'Fallback playback'],
 ])
