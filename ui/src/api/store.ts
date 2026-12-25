@@ -699,7 +699,7 @@ export class ApiStore {
     }
   }
 
-  /** `DELETE /api/v1/config/integration.broker/{id}`. Refused while an action still names the broker. */
+  /** `DELETE /api/v1/config/integration.broker/{id}`. Refused while an action or the Home Assistant event settings name the broker. */
   async deleteIntegrationBroker(id: string): Promise<void> {
     const controller = this.beginSideCall()
     try {
