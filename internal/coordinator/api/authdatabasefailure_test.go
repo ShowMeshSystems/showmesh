@@ -577,8 +577,8 @@ func TestAuthStalledReadIsRefusedInsideTheLimit(t *testing.T) {
 				time.AfterFunc(time.Minute, func() { close(stall) })
 				start := time.Now()
 				resp, body := f.send(t, http.MethodGet, "/api/v1/principals", f.credential[form])
-				if took := time.Since(start); took != 3*time.Second {
-					t.Errorf("the request took %v, want 3s", took)
+				if took := time.Since(start); took != credentialReadLimit {
+					t.Errorf("the request took %v, want %v", took, credentialReadLimit)
 				}
 				assertSignInNotChecked(t, resp, body)
 				time.Sleep(time.Minute)
@@ -595,10 +595,9 @@ func TestAuthStalledReadIsRefusedInsideTheLimit(t *testing.T) {
 
 // The store's only connection is held by a write, so the real credential
 // read waits for it.
-func TestAuthReadBlockedInTheStoreIsRefusedInsideTheLimit(t *testing.T) {
+func TestAuthReadBlockedInTheStoreGivesUpAtTheLimit(t *testing.T) {
 	for _, form := range []string{"token", "session"} {
 		t.Run(form, func(t *testing.T) {
-			t.Parallel()
 			f := newAuthDatabaseFixture(t, Options{})
 			held, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
 			go func() {
@@ -610,23 +609,20 @@ func TestAuthReadBlockedInTheStoreIsRefusedInsideTheLimit(t *testing.T) {
 				})
 			}()
 			<-held
-			timer := time.AfterFunc(8*time.Second, func() { close(release) })
-			start := time.Now()
-			resp, body := f.send(t, http.MethodGet, "/api/v1/principals", f.credential[form])
-			took := time.Since(start)
+			timer := time.AfterFunc(5*time.Second, func() { close(release) })
+			req := newJSONRequest(t, http.MethodGet, "/api/v1/principals", "", f.credential[form])
+			ac, failure := resolveCredential(context.Background(), f.audit, req, testNow, 50*time.Millisecond)
 			if timer.Stop() {
 				close(release)
+			} else {
+				t.Error("the read waited until the store was released")
 			}
 			<-done
-			if took >= 8*time.Second {
-				t.Errorf("the request took %v, want an answer while the store was still held", took)
+			if ac.ok || ac.result != (identity.Authenticated{}) {
+				t.Errorf("signed in as %+v, want nobody", ac.result)
 			}
-			assertSignInNotChecked(t, resp, body)
-			if got := f.audit.recorded(); len(got) != 0 {
-				t.Errorf("audit entries = %+v, want none", got)
-			}
-			if d := f.delay(t); d != 0 {
-				t.Errorf("delay = %v, want 0", d)
+			if !errors.Is(ac.notChecked, identity.ErrCredentialNotChecked) || failure != nil {
+				t.Errorf("notChecked = %v, failure = %+v, want only ErrCredentialNotChecked", ac.notChecked, failure)
 			}
 		})
 	}

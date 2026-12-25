@@ -259,8 +259,8 @@ type credentialFailure struct {
 	reason string
 }
 
-func resolveCredential(ctx context.Context, svc identity.Service, r *http.Request, now time.Time) (authContext, *credentialFailure) {
-	ctx, cancel := context.WithTimeout(ctx, credentialReadLimit)
+func resolveCredential(ctx context.Context, svc identity.Service, r *http.Request, now time.Time, limit time.Duration) (authContext, *credentialFailure) {
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	if h := r.Header.Get("Authorization"); h != "" {
 		tok, ok := bearerToken(h)
@@ -298,10 +298,10 @@ func resolveCredential(ctx context.Context, svc identity.Service, r *http.Reques
 	return authContext{result: auth, ok: true, raw: c.Value}, nil
 }
 
-// credentialReadLimit bounds one request's credential read. The server drops
-// a response after 10 seconds, so this leaves time to send the 503, or to run
-// the handler after a read that was only slow.
-const credentialReadLimit = 3 * time.Second
+// credentialReadLimit bounds one request's credential read. A read that only
+// waits behind a long write can still succeed, and the handler, or the 503,
+// keeps the rest of the server's 10 second write timeout.
+const credentialReadLimit = 5 * time.Second
 
 // checkCredential runs check and stops waiting when ctx ends, because a read
 // on a stalled disk can ignore its context. A result that comes later is
@@ -447,7 +447,7 @@ func withIdentity(identitySvc identity.Service, limiter *loginLimiter, logger *s
 				return
 			}
 
-			ac, failure := resolveCredential(r.Context(), identitySvc, r, now)
+			ac, failure := resolveCredential(r.Context(), identitySvc, r, now, credentialReadLimit)
 			// A request its caller cancelled says nothing about the database.
 			if ac.notChecked != nil && r.Context().Err() == nil && logger != nil &&
 				notCheckedWarnings.allow(now, credentialNotCheckedLogInterval) {
