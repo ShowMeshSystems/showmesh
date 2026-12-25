@@ -558,12 +558,8 @@ type Dependencies struct {
 	// dependency is not this API failing" posture.
 	FPPMQTT FPPMQTTHostLister
 
-	// FPPMQTTSecret is Track G seam G-3's write-only credential surface for
-	// the fpp.mqtt broker password (ADR-039 decision 7) — see
-	// [FPPMQTTSecretStore]. A nil field is replaced by
-	// [noFPPMQTTSecretStore], under which GET reports no password set and a
-	// PUT naming one refuses loudly, matching every other unwired write
-	// dependency's posture.
+	// FPPMQTTSecret reports whether an fpp.mqtt broker password is stored. A
+	// nil field is replaced by [noFPPMQTTSecretStore], which reports none.
 	FPPMQTTSecret FPPMQTTSecretStore
 
 	// Previews serves the dashboard preview tiles and proxies the preview
@@ -1111,19 +1107,10 @@ func (noFPPMQTTHostLister) CurrentHosts(context.Context) (map[string]string, err
 	return nil, nil
 }
 
-// noFPPMQTTSecretStore is [Dependencies.FPPMQTTSecret]'s nil-safe default:
-// Has reports no password set, Set/Clear refuse loudly — matching every
-// other unwired write dependency's "refuse loudly, never fabricate
-// success" posture under this default.
+// noFPPMQTTSecretStore is [Dependencies.FPPMQTTSecret]'s nil-safe default.
 type noFPPMQTTSecretStore struct{}
 
 func (noFPPMQTTSecretStore) HasFPPMQTTPassword(context.Context) (bool, error) { return false, nil }
-func (noFPPMQTTSecretStore) SetFPPMQTTPassword(context.Context, string) error {
-	return errors.New("api: no fpp.mqtt secret store wired in")
-}
-func (noFPPMQTTSecretStore) ClearFPPMQTTPassword(context.Context) error {
-	return errors.New("api: no fpp.mqtt secret store wired in")
-}
 
 // noAssetSyncNudger is [Dependencies.AssetSyncNudger]'s nil-safe default:
 // Nudge does nothing, which is exactly the pre-nudge behavior (wait out
