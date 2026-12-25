@@ -817,7 +817,7 @@ const companionModel = (companions: CompanionStatus[], over: Partial<Model> = {}
     showTimecode: { state: 'set', frameRate: '30' },
     companions,
   },
-  companionStatusReceivedAt: Date.now(),
+  companionStatusAskedAt: Date.now(),
   ...over,
 })
 
@@ -901,12 +901,42 @@ describe('Monitor · Companion', () => {
     ['launch-failed', 'The companion could not start Resolume.', 'warn'],
     ['backoff', 'The companion is waiting before it tries to start Resolume again.', 'warn'],
     ['disabled', 'Watching Resolume is turned off.', 'good'],
+    [
+      'path-missing',
+      'Resolume was not found where the companion looks for it. Set the Resolume Arena application in ShowMesh Companion.',
+      'warn',
+    ],
+    ['not-configured', 'Watching Resolume is not set up. Set the Resolume Arena application in ShowMesh Companion.', 'warn'],
   ] as const)('carries the Resolume fact in the fleet row for %s', (state, note, tone) => {
     const current = facts({ resolumeSupervision: { state, reportedState: state, reason: '' } })
     renderScreen(companionModel([companion({ current })]))
     expect(within(fleetTable()).getByText(note)).toBeInTheDocument()
     expect(within(fleetTable()).queryByText('May start Resolume')).not.toBeInTheDocument()
     expect(within(fleetTable()).getByText('reporting').closest('.sm-status')).toHaveClass(`sm-status--${tone}`)
+  })
+
+  it('gives no age to a report dated after the coordinator time', () => {
+    renderScreen(companionModel([{ ...stopped, lastReportAt: '2026-08-28T22:07:00Z' }]))
+    expect(within(fleetTable()).getByText('age unknown')).toBeInTheDocument()
+    expect(within(fleetTable()).queryByText(/ago/)).not.toBeInTheDocument()
+  })
+
+  it('reads before it reports a failure for a list held from before the screen opened', () => {
+    vi.useFakeTimers()
+    renderScreen(companionModel([companion()], { companionStatusAskedAt: Date.now() - 60_000 }))
+    expect(screen.getByText('Reading companion status.', { selector: '.sm-strip__fact' })).toBeInTheDocument()
+    expect(screen.queryByText('Read failed')).not.toBeInTheDocument()
+    expect(within(fleetTable()).getByText('Reading companion status.')).toBeInTheDocument()
+    act(() => {
+      vi.advanceTimersByTime(11_000)
+    })
+    expect(screen.getByText('Read failed')).toBeInTheDocument()
+  })
+
+  it('does not claim to hold values for an unread companion with none', () => {
+    renderScreen(companionModel([{ ...stopped, lastKnown: null }], { companionStatusFailure: { error: new Error('boom') } }))
+    expect(within(fleetTable()).getByText('Companion status could not be read. No values from it are held.')).toBeInTheDocument()
+    expect(screen.queryByText(/These are the last values read/)).not.toBeInTheDocument()
   })
 
   it('says nothing is held for a companion with no stored values', () => {

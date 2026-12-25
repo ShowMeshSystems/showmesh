@@ -189,7 +189,6 @@ type SchemaFallbackProgramListResponse = components['schemas']['FallbackProgramL
 type SchemaFallbackProgramResponse = components['schemas']['FallbackProgramResponse']
 type SchemaSystemVersionsResponse = components['schemas']['SystemVersionsResponse']
 type SchemaCompanionStatusListResponse = components['schemas']['CompanionStatusListResponse']
-type SchemaCompanionStatusChangedEvent = components['schemas']['CompanionStatusChangedEvent']
 type SchemaReleaseSettingsConfigResponse = components['schemas']['ReleaseSettingsConfigResponse']
 type SchemaConfigReleaseSettingsPutPayload = components['schemas']['ConfigReleaseSettingsPutPayload']
 // Track B seam B2b-front: the three render.* dispatch endpoints.
@@ -4769,9 +4768,9 @@ export class ApiStore {
         return
       }
       case 'companionStatus.changed': {
-        const payload = tryParse<SchemaCompanionStatusChangedEvent>(frame.data)
-        if (payload === null || gen !== this.generation) return
-        this.applyCompanionStatusChanged(payload)
+        // The frame only says something changed. A late one would otherwise replace a newer read.
+        if (gen !== this.generation) return
+        void this.fetchCompanionStatus(gen, signal)
         return
       }
       case 'weatherDelay.changed': {
@@ -4926,7 +4925,7 @@ export class ApiStore {
       currentRunsReceivedAt: null,
       currentRunsFetchFailed: false,
       companionStatus: null,
-      companionStatusReceivedAt: null,
+      companionStatusAskedAt: null,
       companionStatusFailure: null,
       // Track D seam D-4 (build contract §1.7): a plain wholesale replace,
       // exactly like `fpp` above — `Snapshot.resolume` is this
@@ -5143,10 +5142,11 @@ export class ApiStore {
 
   private async fetchCompanionStatus(gen: number, signal: AbortSignal): Promise<void> {
     const asked = ++this.companionStatusAsked
+    const askedAt = this.now()
     try {
       const response = await this.client.getJson<SchemaCompanionStatusListResponse>('/companion-status', signal)
       if (signal.aborted || gen !== this.generation) return
-      this.applyCompanionStatus(response, asked)
+      this.applyCompanionStatus(response, asked, askedAt)
     } catch (err) {
       if (isAbortError(err) || signal.aborted || gen !== this.generation) return
       if (asked < this.companionStatusApplied || this.model.companionStatusFailure !== null) return
@@ -5154,24 +5154,14 @@ export class ApiStore {
     }
   }
 
-  /** The event omits the two report timings, so it only updates a list already read. */
-  private applyCompanionStatusChanged(event: SchemaCompanionStatusChangedEvent): void {
-    const held = this.model.companionStatus
-    if (held === null) return
-    this.applyCompanionStatus(
-      { ...held, serverTime: event.serverTime, showTimecode: event.showTimecode, companions: event.companions },
-      ++this.companionStatusAsked,
-    )
-  }
-
   /** A full replacement. An answer asked for before the one held is dropped. */
-  private applyCompanionStatus(response: SchemaCompanionStatusListResponse, asked: number): void {
+  private applyCompanionStatus(response: SchemaCompanionStatusListResponse, asked: number, askedAt: number): void {
     if (asked < this.companionStatusApplied) return
     this.companionStatusApplied = asked
     this.setModel({
       ...this.model,
       companionStatus: response,
-      companionStatusReceivedAt: this.now(),
+      companionStatusAskedAt: askedAt,
       companionStatusFailure: null,
     })
   }

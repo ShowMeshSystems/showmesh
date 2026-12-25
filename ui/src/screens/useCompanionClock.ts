@@ -5,7 +5,8 @@ import { refreshCompanionStatus } from '../api'
 const COMPANION_POLL_MS = 5000
 
 /** Keeps the companion list and its ages current while Monitor is open. */
-export function useCompanionClock(): number {
+export function useCompanionClock(): { nowMs: number; openedAtMs: number } {
+  const [openedAtMs] = useState(() => Date.now())
   const [, setTick] = useState(0)
   useEffect(() => {
     const tick = setInterval(() => setTick((value) => value + 1), 1000)
@@ -23,5 +24,5 @@ export function useCompanionClock(): number {
       document.removeEventListener('visibilitychange', onVisible)
     }
   }, [])
-  return Date.now()
+  return { nowMs: Date.now(), openedAtMs }
 }

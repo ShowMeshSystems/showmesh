@@ -1,13 +1,13 @@
 import { Link } from 'react-router-dom'
 import type { Model } from '../api'
 import { Notice, RuledStrip, StatusPair } from '../kit'
-import { companionReadProblem, companionRows, type CompanionView } from './monitorModel'
+import { companionRead, companionRows, type CompanionView } from './monitorModel'
 
 /** Says why there is no current companion list: still reading, read failed, or none has reported. */
-export function CompanionAbsence({ model, nowMs }: { model: Model; nowMs: number }) {
-  const problem = companionReadProblem(model, nowMs)
-  if (problem !== null) return <RuledStrip absence="failed" label="Read failed" fact={`Companion status could not be read. ${problem}`} />
-  if (model.companionStatus === null) return <RuledStrip absence="loading" label="Reading" fact="Reading companion status." />
+export function CompanionAbsence({ model, nowMs, openedAtMs }: { model: Model; nowMs: number; openedAtMs: number }) {
+  const read = companionRead(model, nowMs, openedAtMs)
+  if (read.kind === 'failed') return <RuledStrip absence="failed" label="Read failed" fact={`Companion status could not be read. ${read.reason}`} />
+  if (read.kind === 'reading' || model.companionStatus === null) return <RuledStrip absence="loading" label="Reading" fact="Reading companion status." />
   if (model.companionStatus.companions.length > 0) return null
   return (
     <RuledStrip

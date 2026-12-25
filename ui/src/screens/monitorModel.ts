@@ -89,7 +89,7 @@ export function pluginNote(instance: FPPInstance, nowIso: string | null): Plugin
  * One table instead of three lists. Kind is a column, because the question an
  * operator asks is about the installation, not about a resource type.
  */
-export function fleetRows(model: Model, nowIso: string | null, nowMs: number = Date.now()): FleetRow[] {
+export function fleetRows(model: Model, nowIso: string | null, nowMs: number = Date.now(), openedAtMs = 0): FleetRow[] {
   const rows: FleetRow[] = []
 
   for (const instance of model.fpp) {
@@ -146,7 +146,7 @@ export function fleetRows(model: Model, nowIso: string | null, nowMs: number = D
     })
   }
 
-  for (const view of companionViews(model, nowMs)) {
+  for (const view of companionViews(model, nowMs, openedAtMs)) {
     rows.push({
       key: view.key,
       kind: 'companion',
@@ -168,7 +168,7 @@ export type CompanionView = {
   key: string
   companion: CompanionStatus
   /** `unread` means the latest read failed or the coordinator is unreachable. */
-  state: 'reporting' | 'not_reporting' | 'unread'
+  state: 'reporting' | 'not_reporting' | 'unread' | 'reading'
   /** The latest facts. Old unless `state` is `reporting`. */
   facts: CompanionFacts | null
   tone: Tone
@@ -182,40 +182,50 @@ export type CompanionView = {
 }
 
 const COMPANION_UNREAD = 'Companion status could not be read. These are the last values read.'
+const COMPANION_UNREAD_EMPTY = 'Companion status could not be read. No values from it are held.'
 const COMPANION_SILENT =
   'This companion is not reporting. Check that ShowMesh Companion is running on that computer and can reach the coordinator.'
 const COMPANION_RATE_SILENT = 'The timecode rates cannot be compared because this companion is not reporting.'
 
-/** Why the companion list may be out of date, or null when it is current. */
-export function companionReadProblem(model: Model, nowMs: number): string | null {
-  if (model.companionStatusFailure !== null) return describeApiError(model.companionStatusFailure.error)
+/** Whether the companion list can be shown as current, and why not. */
+export type CompanionRead = { kind: 'current' } | { kind: 'reading' } | { kind: 'failed'; reason: string }
+
+export function companionRead(model: Model, nowMs: number, openedAtMs = 0): CompanionRead {
+  if (model.companionStatusFailure !== null) return { kind: 'failed', reason: describeApiError(model.companionStatusFailure.error) }
   const list = model.companionStatus
-  if (list === null) return null
-  if (model.connection.kind !== 'live') return 'The coordinator is not connected.'
+  if (list === null) return { kind: 'reading' }
+  if (model.connection.kind !== 'live') return { kind: 'failed', reason: 'The coordinator is not connected.' }
   // Two missed reads. Any older and a healthy companion could age past the limit and be blamed for it.
-  const answerAge = nowMs - (model.companionStatusReceivedAt ?? nowMs)
-  return answerAge >= list.reportIntervalSeconds * 2000 ? 'The coordinator has not answered recently.' : null
+  const tooOld = list.reportIntervalSeconds * 2000
+  const askedAt = model.companionStatusAskedAt ?? nowMs
+  if (nowMs - askedAt < tooOld) return { kind: 'current' }
+  // A list held from before the screen opened gets the same allowance for its first read.
+  if (askedAt < openedAtMs && nowMs - openedAtMs < tooOld) return { kind: 'reading' }
+  return { kind: 'failed', reason: 'The coordinator has not answered recently.' }
 }
 
 /** Ages count on the coordinator's clock, and a companion goes silent with no new answer. */
-export function companionViews(model: Model, nowMs: number): CompanionView[] {
+export function companionViews(model: Model, nowMs: number, openedAtMs = 0): CompanionView[] {
   const list = model.companionStatus
   if (list === null) return []
-  const nowIso = effectiveServerTimeIso(list.serverTime, model.companionStatusReceivedAt, nowMs)
-  const unread = companionReadProblem(model, nowMs) !== null
+  const nowIso = effectiveServerTimeIso(list.serverTime, model.companionStatusAskedAt, nowMs)
+  const read = companionRead(model, nowMs, openedAtMs).kind
   return list.companions.map((companion) => {
     const age = ageMs(companion.lastReportAt, nowIso)
     const silent = !companion.reporting || (age !== null && age >= list.notReportingAfterSeconds * 1000)
-    const state = unread ? 'unread' : silent ? 'not_reporting' : 'reporting'
+    const state = read === 'reading' ? 'reading' : read === 'failed' ? 'unread' : silent ? 'not_reporting' : 'reporting'
     const facts = companion.current ?? companion.lastKnown
-    const lastReport = age === null ? 'unrecorded' : `${formatDuration(Math.max(0, age))} ago`
+    // A report dated after the coordinator's own time means its clock stepped back.
+    const lastReport = age === null ? 'unrecorded' : age < -1000 ? 'age unknown' : `${formatDuration(Math.max(0, age))} ago`
     const rate =
       state === 'reporting'
         ? { warn: companion.rateComparison.result === 'mismatch', message: companion.rateComparison.message }
-        : { warn: false, message: state === 'unread' ? 'The timecode rates cannot be compared right now.' : COMPANION_RATE_SILENT }
+        : { warn: false, message: state === 'not_reporting' ? COMPANION_RATE_SILENT : 'The timecode rates cannot be compared right now.' }
     const base = { key: `companion:${companion.principalId}:${companion.companionId}`, companion, state, facts, lastReport, rate } as const
-    if (state === 'unread') {
-      return { ...base, tone: 'unknown', health: 'unknown', message: COMPANION_UNREAD, note: COMPANION_UNREAD }
+    if (state === 'unread' || state === 'reading') {
+      const sentence =
+        state === 'reading' ? 'Reading companion status.' : facts === null ? COMPANION_UNREAD_EMPTY : COMPANION_UNREAD
+      return { ...base, tone: 'unknown', health: 'unknown', message: sentence, note: sentence }
     }
     if (state === 'not_reporting') {
       // The coordinator's sentence is only true of its own answer, not of one that has since aged out.
@@ -225,13 +235,13 @@ export function companionViews(model: Model, nowMs: number): CompanionView[] {
     }
     const arming = COMPANION_ARMING_NOTE[facts?.arming.state ?? 'unknown'] ?? COMPANION_ARMING_NOTE.unknown!
     const resolume = facts?.resolumeSupervision.state ?? 'unknown'
-    const launchFailing = resolume === 'launch-failed' || resolume === 'backoff'
-    const resolumeNote = launchFailing || resolume === 'disabled' ? `${COMPANION_RESOLUME_LABEL[resolume]}.` : null
+    const resolumeWarning = COMPANION_RESOLUME_WARNING[resolume] ?? null
+    const resolumeNote = resolumeWarning ?? (resolume === 'disabled' ? `${COMPANION_RESOLUME_LABEL.disabled}.` : null)
     const warnings = [rate.warn ? rate.message : null, companion.nameConflict]
     const notes = [resolumeNote, ...warnings].filter((note) => note !== null)
     return {
       ...base,
-      tone: launchFailing || warnings.some((warning) => warning !== null) ? 'warn' : 'good',
+      tone: resolumeWarning !== null || warnings.some((warning) => warning !== null) ? 'warn' : 'good',
       health: 'reporting',
       message: companion.message,
       note: notes.length === 0 ? arming : notes.join(' '),
@@ -258,6 +268,15 @@ const COMPANION_RESOLUME_LABEL: Record<string, string> = {
   launching: 'The companion is starting Resolume',
   'launch-failed': 'The companion could not start Resolume',
   backoff: 'The companion is waiting before it tries to start Resolume again',
+}
+
+// States in which the companion cannot be relied on to have Resolume running.
+const COMPANION_RESOLUME_WARNING: Record<string, string> = {
+  'launch-failed': 'The companion could not start Resolume.',
+  backoff: 'The companion is waiting before it tries to start Resolume again.',
+  'path-missing':
+    'Resolume was not found where the companion looks for it. Set the Resolume Arena application in ShowMesh Companion.',
+  'not-configured': 'Watching Resolume is not set up. Set the Resolume Arena application in ShowMesh Companion.',
 }
 
 const COMPANION_TIMECODE_LABEL: Record<string, string> = {

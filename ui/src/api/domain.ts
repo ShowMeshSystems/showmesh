@@ -663,8 +663,8 @@ export interface Model {
   systemVersionsFailure: { error: unknown } | null
   /** Every companion that has reported, or null before the first answer. */
   companionStatus: CompanionStatusListResponse | null
-  /** Browser clock when `companionStatus` arrived, so ages count from the coordinator's time. */
-  companionStatusReceivedAt: number | null
+  /** Browser clock when `companionStatus` was asked for. Ages count from here, so a slow read never understates them. */
+  companionStatusAskedAt: number | null
   /** The error from the latest companion status read, or null when it succeeded. */
   companionStatusFailure: { error: unknown } | null
   /**
@@ -802,7 +802,7 @@ export function initialModel(): Model {
     systemVersions: null,
     systemVersionsFailure: null,
     companionStatus: null,
-    companionStatusReceivedAt: null,
+    companionStatusAskedAt: null,
     companionStatusFailure: null,
     resolume: [],
     auditStore: null,

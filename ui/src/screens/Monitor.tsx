@@ -127,8 +127,8 @@ export function Monitor() {
   const { nodeId: routeNodeId } = useParams<{ nodeId?: string }>()
 
   const counts = fleetCounts(model)
-  const nowMs = useCompanionClock()
-  const rows = fleetRows(model, nowIso, nowMs)
+  const { nowMs, openedAtMs } = useCompanionClock()
+  const rows = fleetRows(model, nowIso, nowMs, openedAtMs)
   const shown = kind === 'all' ? rows : rows.filter((row) => row.kind === kind)
   const items = attentionItems(model, nowIso)
   const clearMismatched = useClearMismatchedFpp(model)
@@ -138,7 +138,7 @@ export function Monitor() {
    * FPP still opens from `?resource=`. */
   const selected = routeNodeId !== undefined ? `node:${routeNodeId}` : resourceParam
   const selectedFpp = model.fpp.find((instance) => `fpp:${instance.instanceId}` === selected)
-  const selectedCompanion = companionViews(model, nowMs).find((view) => view.key === selected)
+  const selectedCompanion = companionViews(model, nowMs, openedAtMs).find((view) => view.key === selected)
   const select = (key: string) => {
     if (key.startsWith('node:')) {
       navigate(key === selected ? '/monitor/fleet' : `/monitor/fleet/node/${encodeURIComponent(key.slice('node:'.length))}`)
@@ -276,7 +276,7 @@ export function Monitor() {
                 <p className="sm-section__footnote">{fleetSummary(rows)}</p>
               </>
             )}
-            {(kind === 'all' || kind === 'companion') && <CompanionAbsence model={model} nowMs={nowMs} />}
+            {(kind === 'all' || kind === 'companion') && <CompanionAbsence model={model} nowMs={nowMs} openedAtMs={openedAtMs} />}
           </Section>
 
           <Section
