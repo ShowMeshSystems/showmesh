@@ -1,4 +1,4 @@
-import type { AuditEntry, Capability, Evidence, EvidenceState, Event, FallbackProgramListEntry, FallbackProgramResponse, FPPInstance, Model, Node } from '../api'
+import type { AuditEntry, Capability, CompanionFacts, CompanionStatus, Evidence, EvidenceState, Event, FallbackProgramListEntry, FallbackProgramResponse, FPPInstance, Model, Node } from '../api'
 import type { Connection, Tone } from '../kit'
 import { countSignals, countStates, displayValue, EVIDENCE_LABEL, EVIDENCE_TONE, signalGroups, signalTally } from '../domain/evidence'
 import {
@@ -8,8 +8,9 @@ import {
   SUBSTITUTION_DETAIL_SIGNALS,
 } from '../domain/audioSettingsSubstitution'
 import { unusedSessionIds } from './nodePlaybackModel'
-import { ageMs, formatClock, formatDuration, parseIsoMs } from '../domain/time'
+import { ageMs, effectiveServerTimeIso, formatClock, formatDuration, parseIsoMs } from '../domain/time'
 import { routeName } from './audioRouteModel'
+import { describeApiError } from '../domain/session'
 
 /** Connection state, in the terms Monitor's own pill labels use. */
 export function monitorConnection(model: Model): Connection {
@@ -22,7 +23,7 @@ export function monitorConnection(model: Model): Connection {
         : 'lost'
 }
 
-export type FleetKind = 'all' | 'node' | 'fpp' | 'resolume'
+export type FleetKind = 'all' | 'node' | 'fpp' | 'resolume' | 'companion'
 
 export type FleetRow = {
   key: string
@@ -88,7 +89,7 @@ export function pluginNote(instance: FPPInstance, nowIso: string | null): Plugin
  * One table instead of three lists. Kind is a column, because the question an
  * operator asks is about the installation, not about a resource type.
  */
-export function fleetRows(model: Model, nowIso: string | null): FleetRow[] {
+export function fleetRows(model: Model, nowIso: string | null, nowMs: number = Date.now()): FleetRow[] {
   const rows: FleetRow[] = []
 
   for (const instance of model.fpp) {
@@ -145,17 +146,190 @@ export function fleetRows(model: Model, nowIso: string | null): FleetRow[] {
     })
   }
 
+  for (const view of companionViews(model, nowMs)) {
+    rows.push({
+      key: view.key,
+      kind: 'companion',
+      kindLabel: 'Companion',
+      name: view.companion.name,
+      detail: view.facts === null || view.facts.version === '' ? 'version not sent' : `version ${view.facts.version}`,
+      tone: view.tone,
+      health: view.health,
+      healthNote: view.note,
+      lastReport: view.lastReport,
+      to: `/monitor/fleet?resource=${encodeURIComponent(view.key)}`,
+    })
+  }
+
   return rows
+}
+
+export type CompanionView = {
+  key: string
+  companion: CompanionStatus
+  /** `unread` means the latest read failed or the coordinator is unreachable. */
+  state: 'reporting' | 'not_reporting' | 'unread'
+  /** The latest facts. Old unless `state` is `reporting`. */
+  facts: CompanionFacts | null
+  tone: Tone
+  health: string
+  /** The one sentence about reporting. */
+  message: string
+  /** The row's second line. */
+  note: string
+  lastReport: string
+  rate: { warn: boolean; message: string }
+}
+
+const COMPANION_UNREAD = 'Companion status could not be read. These are the last values read.'
+const COMPANION_SILENT =
+  'This companion is not reporting. Check that ShowMesh Companion is running on that computer and can reach the coordinator.'
+const COMPANION_RATE_SILENT = 'The timecode rates cannot be compared because this companion is not reporting.'
+
+/** Why the companion list may be out of date, or null when it is current. */
+export function companionReadProblem(model: Model): string | null {
+  if (model.companionStatusFailure !== null) return describeApiError(model.companionStatusFailure.error)
+  if (model.companionStatus !== null && model.connection.kind !== 'live') return 'The coordinator is not connected.'
+  return null
+}
+
+/** Ages count on the coordinator's clock, and a companion goes silent with no new answer. */
+export function companionViews(model: Model, nowMs: number): CompanionView[] {
+  const list = model.companionStatus
+  if (list === null) return []
+  const nowIso = effectiveServerTimeIso(list.serverTime, model.companionStatusReceivedAt, nowMs)
+  const unread = companionReadProblem(model) !== null
+  return list.companions.map((companion) => {
+    const age = ageMs(companion.lastReportAt, nowIso)
+    const silent = !companion.reporting || (age !== null && age >= list.notReportingAfterSeconds * 1000)
+    const state = unread ? 'unread' : silent ? 'not_reporting' : 'reporting'
+    const facts = companion.current ?? companion.lastKnown
+    const lastReport = age === null ? 'unrecorded' : `${formatDuration(Math.max(0, age))} ago`
+    const rate =
+      state === 'reporting'
+        ? { warn: companion.rateComparison.result === 'mismatch', message: companion.rateComparison.message }
+        : { warn: false, message: state === 'unread' ? 'The timecode rates cannot be compared right now.' : COMPANION_RATE_SILENT }
+    const base = { key: `companion:${companion.principalId}:${companion.companionId}`, companion, state, facts, lastReport, rate } as const
+    if (state === 'unread') {
+      return { ...base, tone: 'unknown', health: 'unknown', message: COMPANION_UNREAD, note: COMPANION_UNREAD }
+    }
+    if (state === 'not_reporting') {
+      // The coordinator's sentence is only true of its own answer, not of one that has since aged out.
+      const message = companion.reporting ? COMPANION_SILENT : companion.message
+      return { ...base, tone: 'warn', health: 'not reporting', message, note: 'Its last values are old.' }
+    }
+    const arming = COMPANION_ARMING_NOTE[facts?.arming.state ?? 'unknown'] ?? COMPANION_ARMING_NOTE.unknown!
+    const warning = rate.warn ? rate.message : companion.nameConflict
+    return {
+      ...base,
+      tone: warning === null ? 'good' : 'warn',
+      health: 'reporting',
+      message: companion.message,
+      note: warning ?? arming,
+    }
+  })
+}
+
+// The API's arming state is whether the companion may start Resolume on its own.
+const COMPANION_ARMING_LABEL: Record<string, string> = { armed: 'Allowed', disarmed: 'Not allowed' }
+const COMPANION_ARMING_NOTE: Record<string, string> = {
+  armed: 'May start Resolume',
+  disarmed: 'Will not start Resolume',
+  unknown: 'Not known whether it may start Resolume',
+}
+
+// Each of these describes the companion's computer only, never whether Resolume works or received timecode.
+const COMPANION_RESOLUME_LABEL: Record<string, string> = {
+  disabled: 'Watching Resolume is turned off',
+  'not-configured': 'Watching Resolume is not set up',
+  'path-missing': 'Resolume was not found where the companion looks for it',
+  present: 'The Resolume program is running on that computer',
+  'absent-disarmed': 'The Resolume program is not running. The companion will not start it',
+  'absent-armed': 'The Resolume program is not running. The companion may start it',
+  launching: 'The companion is starting Resolume',
+  'launch-failed': 'The companion could not start Resolume',
+  backoff: 'The companion is waiting before it tries to start Resolume again',
+}
+
+const COMPANION_TIMECODE_LABEL: Record<string, string> = {
+  disabled: 'Reading timecode is turned off',
+  'not-configured': 'Reading timecode is not set up',
+  'not-started': 'Reading timecode has not started',
+  'device-unavailable': 'The audio device is not available',
+  'channel-unavailable': 'The audio channel is not available',
+  'no-audio': 'No audio is arriving at that computer',
+  'no-lock': 'Audio is arriving, but no timecode is being read from it',
+  locked: 'Timecode is arriving at that computer',
+  'decode-failed': 'The timecode could not be decoded',
+}
+
+const COMPANION_FRAME_RATE_LABEL: Record<string, string> = {
+  '24': '24',
+  '25': '25',
+  '29.97-df': '29.97 drop-frame',
+  '29.97-ndf': '29.97 non-drop',
+  '30': '30',
+}
+
+function companionWord(labels: Record<string, string>, state: string, reported: string): string {
+  const label = labels[state]
+  if (label !== undefined) return label
+  return reported === '' ? 'Unknown' : `Unknown. The companion sent “${reported}”`
+}
+
+/** The inspector's rows for one companion, marked old whenever it is not reporting now. */
+export function companionRows(view: CompanionView): InspectorRow[] {
+  const { facts, companion } = view
+  const old = view.state === 'reporting' ? null : 'Old'
+  const row = (key: string, label: string, value: string, detail: string | null): InspectorRow => ({
+    key,
+    label,
+    value,
+    state: old,
+    detail: detail === '' ? null : detail,
+    tone: 'unknown',
+  })
+  const identity: InspectorRow[] = [
+    {
+      key: 'last-report',
+      label: 'Last report',
+      value: `${formatClock(companion.lastReportAt) ?? 'unrecorded'} · ${view.lastReport}`,
+      state: null,
+      detail: null,
+      tone: 'pending',
+    },
+    { key: 'account', label: 'Account', value: companion.principalName, state: null, detail: null, tone: 'pending' },
+  ]
+  if (facts === null) return identity
+  const { arming, resolumeSupervision, timecode } = facts
+  const rate = timecode.detectedFrameRate
+  const frameAge = timecode.lastFrameAgeMs
+  return [
+    ...identity,
+    row('version', 'Version', facts.version === '' ? 'not sent' : facts.version, null),
+    row('arming', 'Starting Resolume', COMPANION_ARMING_LABEL[arming.state] ?? 'Unknown', arming.reason),
+    row(
+      'resolume',
+      'Resolume program',
+      companionWord(COMPANION_RESOLUME_LABEL, resolumeSupervision.state, resolumeSupervision.reportedState),
+      resolumeSupervision.reason,
+    ),
+    row('timecode', 'Timecode', companionWord(COMPANION_TIMECODE_LABEL, timecode.state, timecode.reportedState), timecode.reason),
+    row('rate', 'Detected rate', rate === null ? 'None detected' : COMPANION_FRAME_RATE_LABEL[rate] ?? 'Not recognized', null),
+    row('frame', 'Last frame', frameAge === null ? 'None read' : `${frameAge < 1000 ? `${frameAge} ms` : formatDuration(frameAge)} before the last report`, null),
+  ]
 }
 
 export function fleetSummary(rows: readonly FleetRow[]): string {
   const nodes = rows.filter((row) => row.kind === 'node').length
   const fpp = rows.filter((row) => row.kind === 'fpp').length
   const resolume = rows.filter((row) => row.kind === 'resolume').length
+  const companions = rows.filter((row) => row.kind === 'companion').length
   const parts = [
     `${nodes} ${nodes === 1 ? 'node' : 'nodes'}`,
     `${fpp} FPP`,
     `${resolume} Resolume ${resolume === 1 ? 'instance' : 'instances'}`,
+    ...(companions === 0 ? [] : [`${companions} ${companions === 1 ? 'companion' : 'companions'}`]),
   ]
   return `${rows.length} resources · ${parts.join(', ')}.`
 }
@@ -195,7 +369,7 @@ export function facetCounts(model: Model): FacetCounts {
   const signals = countSignals(signalGroups(model))
   const capabilities = new Set(model.nodes.flatMap((node) => node.capabilities.map((capability) => capability.id)))
   return {
-    fleet: model.nodes.length + model.fpp.length + model.resolume.length,
+    fleet: model.nodes.length + model.fpp.length + model.resolume.length + (model.companionStatus?.companions.length ?? 0),
     signals: signals.total,
     capabilities: capabilities.size,
   }

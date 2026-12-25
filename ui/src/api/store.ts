@@ -188,6 +188,8 @@ type SchemaFPPPlaylistDefinitionEntriesResponse = components['schemas']['FPPPlay
 type SchemaFallbackProgramListResponse = components['schemas']['FallbackProgramListResponse']
 type SchemaFallbackProgramResponse = components['schemas']['FallbackProgramResponse']
 type SchemaSystemVersionsResponse = components['schemas']['SystemVersionsResponse']
+type SchemaCompanionStatusListResponse = components['schemas']['CompanionStatusListResponse']
+type SchemaCompanionStatusChangedEvent = components['schemas']['CompanionStatusChangedEvent']
 type SchemaReleaseSettingsConfigResponse = components['schemas']['ReleaseSettingsConfigResponse']
 type SchemaConfigReleaseSettingsPutPayload = components['schemas']['ConfigReleaseSettingsPutPayload']
 // Track B seam B2b-front: the three render.* dispatch endpoints.
@@ -4766,6 +4768,12 @@ export class ApiStore {
         })
         return
       }
+      case 'companionStatus.changed': {
+        const payload = tryParse<SchemaCompanionStatusChangedEvent>(frame.data)
+        if (payload === null || gen !== this.generation) return
+        this.applyCompanionStatusChanged(payload)
+        return
+      }
       case 'weatherDelay.changed': {
         if (gen !== this.generation) return
         this.setModel({ ...this.model, weatherDelayFrames: this.model.weatherDelayFrames + 1 })
@@ -4820,6 +4828,7 @@ export class ApiStore {
     // signal and its result is applied only for this generation.
     void this.fetchCurrentRuns(gen, signal)
     void this.fetchSystemVersions(gen, signal)
+    void this.fetchCompanionStatus(gen, signal)
 
     // ADR-024 decision 12: a reconnect is exactly the moment the coordinator
     // may have closed the PREVIOUS connection over a generation bump (decision
@@ -4916,6 +4925,9 @@ export class ApiStore {
       currentRuns: null,
       currentRunsReceivedAt: null,
       currentRunsFetchFailed: false,
+      companionStatus: null,
+      companionStatusReceivedAt: null,
+      companionStatusFailure: null,
       // Track D seam D-4 (build contract §1.7): a plain wholesale replace,
       // exactly like `fpp` above — `Snapshot.resolume` is this
       // coordinator's own authoritative current list, never a delta this
@@ -5116,6 +5128,49 @@ export class ApiStore {
       if (this.model.systemVersionsFailure !== null) return
       this.setModel({ ...this.model, systemVersionsFailure: { error: err } })
     }
+  }
+
+  /** Refetches `GET /companion-status` into the model. A no-op while disconnected. */
+  refreshCompanionStatus(): void {
+    const signal = this.loopAbort?.signal
+    if (signal === undefined || signal.aborted) return
+    void this.fetchCompanionStatus(this.generation, signal)
+  }
+
+  private async fetchCompanionStatus(gen: number, signal: AbortSignal): Promise<void> {
+    try {
+      const response = await this.client.getJson<SchemaCompanionStatusListResponse>('/companion-status', signal)
+      if (signal.aborted || gen !== this.generation) return
+      this.applyCompanionStatus(response)
+    } catch (err) {
+      if (isAbortError(err) || signal.aborted || gen !== this.generation) return
+      if (this.model.companionStatusFailure !== null) return
+      this.setModel({ ...this.model, companionStatusFailure: { error: err } })
+    }
+  }
+
+  /** The event omits the two report timings, so it only updates a list already read. */
+  private applyCompanionStatusChanged(event: SchemaCompanionStatusChangedEvent): void {
+    const held = this.model.companionStatus
+    if (held === null) return
+    this.applyCompanionStatus({
+      ...held,
+      serverTime: event.serverTime,
+      showTimecode: event.showTimecode,
+      companions: event.companions,
+    })
+  }
+
+  /** A full replacement. An answer older than the one held is dropped. */
+  private applyCompanionStatus(response: SchemaCompanionStatusListResponse): void {
+    const held = this.model.companionStatus
+    if (held !== null && Date.parse(response.serverTime) < Date.parse(held.serverTime)) return
+    this.setModel({
+      ...this.model,
+      companionStatus: response,
+      companionStatusReceivedAt: this.now(),
+      companionStatusFailure: null,
+    })
   }
 
   /**

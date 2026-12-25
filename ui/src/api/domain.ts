@@ -557,6 +557,9 @@ export type FPPPlaylistEntryObservationsResponse = components['schemas']['FPPPla
 export type FallbackProgramListEntry = components['schemas']['FallbackProgramListEntry']
 export type FallbackProgramListResponse = components['schemas']['FallbackProgramListResponse']
 export type SystemVersionsResponse = components['schemas']['SystemVersionsResponse']
+export type CompanionStatusListResponse = components['schemas']['CompanionStatusListResponse']
+export type CompanionStatus = components['schemas']['CompanionStatus']
+export type CompanionFacts = components['schemas']['CompanionFacts']
 export type SystemComponentVersion = components['schemas']['SystemComponentVersion']
 export type SystemRelease = components['schemas']['SystemRelease']
 export type ReleaseSettingsConfigResponse = components['schemas']['ReleaseSettingsConfigResponse']
@@ -658,6 +661,12 @@ export interface Model {
   systemVersions: SystemVersionsResponse | null
   /** The error from the latest system versions fetch, or null when it succeeded. */
   systemVersionsFailure: { error: unknown } | null
+  /** Every companion that has reported, or null before the first answer. */
+  companionStatus: CompanionStatusListResponse | null
+  /** Browser clock when `companionStatus` arrived, so ages count from the coordinator's time. */
+  companionStatusReceivedAt: number | null
+  /** The error from the latest companion status read, or null when it succeeded. */
+  companionStatusFailure: { error: unknown } | null
   /**
    * Track D seam D-4: every configured Resolume instance, exactly as
    * `Snapshot.resolume` carries them — an empty array on a coordinator
@@ -792,6 +801,9 @@ export function initialModel(): Model {
     currentRunsFetchFailed: false,
     systemVersions: null,
     systemVersionsFailure: null,
+    companionStatus: null,
+    companionStatusReceivedAt: null,
+    companionStatusFailure: null,
     resolume: [],
     auditStore: null,
     nightSession: null,

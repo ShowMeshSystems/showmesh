@@ -4859,3 +4859,56 @@ describe('ApiStore: audio session command params', () => {
     expect(typeCases).toBeTypeOf('function')
   })
 })
+
+describe('ApiStore companion status', () => {
+  it('reads on connect, takes a newer stream list, drops an older answer and records a failed read', async () => {
+    let fail = false
+    let streamRes: import('node:http').ServerResponse | null = null
+    const body = (serverTime: string, name: string) => ({
+      serverTime,
+      reportIntervalSeconds: 5,
+      notReportingAfterSeconds: 15,
+      showTimecode: { state: 'not_set', frameRate: null },
+      companions: [{ companionId: name }],
+    })
+    const s = await server((req, res) => {
+      if (req.url?.startsWith('/stream')) {
+        openSSE(res)
+        streamRes = res
+        writeSSEFrame(res, 'stream.start', {
+          streamId: 's1', apiVersion: 1, serverTime: new Date().toISOString(), snapshotRequired: true,
+        })
+        return
+      }
+      if (req.url === '/snapshot') return respondJson(res, 200, makeSnapshot({}))
+      if (req.url?.startsWith('/events')) return respondJson(res, 200, makeEventsResponse())
+      if (req.url === '/companion-status') {
+        if (fail) return void res.writeHead(500).end()
+        return respondJson(res, 200, body('2026-01-01T00:00:10Z', 'read'))
+      }
+      res.writeHead(404).end()
+    })
+    const store = makeStore(s.baseUrl)
+    const shown = () => store.getSnapshot().companionStatus?.companions[0]?.companionId
+    store.connect()
+    await waitFor(() => shown() === 'read', { message: 'connect never read /companion-status' })
+
+    if (streamRes === null) throw new Error('no open /stream response captured')
+    writeSSEFrame(streamRes, 'companionStatus.changed', { seq: 1, ...body('2026-01-01T00:00:20Z', 'event') })
+    await waitFor(() => shown() === 'event', { message: 'the stream list was never applied' })
+    expect(store.getSnapshot().companionStatus?.notReportingAfterSeconds).toBe(15)
+
+    fail = true
+    store.refreshCompanionStatus()
+    await waitFor(() => store.getSnapshot().companionStatusFailure !== null, { message: 'the failed read was never recorded' })
+    expect(shown()).toBe('event')
+
+    // An answer from before the stream list must not replace it.
+    fail = false
+    writeSSEFrame(streamRes, 'companionStatus.changed', { seq: 2, ...body('2026-01-01T00:00:30Z', 'later') })
+    await waitFor(() => shown() === 'later', { message: 'the second stream list was never applied' })
+    store.refreshCompanionStatus()
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(shown()).toBe('later')
+  })
+})

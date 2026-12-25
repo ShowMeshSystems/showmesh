@@ -349,6 +349,11 @@ export function getReleaseSettingsConfigRevisions(): Promise<ConfigRevisionsResp
   return store.getReleaseSettingsConfigRevisions()
 }
 
+/** Refetches the model's companion status now; no change-stream frame follows a repeated report. */
+export function refreshCompanionStatus(): void {
+  store.refreshCompanionStatus()
+}
+
 /** Refetches the model's system versions now, for a caller that just changed what they report. */
 export function refreshSystemVersions(): void {
   store.refreshSystemVersions()
