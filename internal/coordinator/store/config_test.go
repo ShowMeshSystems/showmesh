@@ -143,11 +143,7 @@ func TestConfigRevisionsNeverPrunedAcrossManyInserts(t *testing.T) {
 	}
 }
 
-// TestCreateConfigObjectEstablishesRevisionZero is F11's addition: proves
-// the documented-but-previously-unreachable "no revision activated yet"
-// state (migrations.go's schemaV6 doc comment: current_revision = 0) is
-// now actually reachable through a real creation path, not just asserted
-// in a comment.
+// A config object can be created with no revision activated (current_revision = 0).
 func TestCreateConfigObjectEstablishesRevisionZero(t *testing.T) {
 	st := openTestStore(t, nil)
 	ctx := context.Background()

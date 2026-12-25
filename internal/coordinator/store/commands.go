@@ -16,26 +16,9 @@ import (
 // between e.g. store.HelloRecord and whatever internal/coordinator/
 // inventory builds from it.
 
-// CommandRecord is one row of the commands table. IdempotencyKey is
-// UNIQUE (schemaV6) and is ARCHITECTURE §8.1's required-on-every-command
-// field; see [Store.InsertCommand] for why replay detection is that
-// constraint, never a SELECT followed by an INSERT. DeadlineAt,
-// DispatchedAt, and ResolvedAt are all nullable: nil means exactly what it
-// says (no deadline was set; not yet dispatched; not yet resolved), never
-// a zero time standing in for "unknown" — this package's standing rule on
-// nullable evidence timestamps, applied to command lifecycle instead of
-// telemetry. OutcomeState uses pkg/observation's state vocabulary,
-// matching audit_log.outcome_state (schemaV5): an unresolved command
-// carries a state and a reason, never a null that renders as blank.
-//
-// CallerIntent (schemaV26, renamed from RequestedRevision) is not always
-// a revision: it holds one of several unrelated
-// shapes depending on which family dispatched the command (a plain
-// show.action revision, a macro run's pinned reference, a render or
-// cue-catalog request's caller-identity JSON, or nothing at all). See
-// [FormatCallerIntent] and [ParseCallerIntent] for the discriminator that
-// tells them apart, and [CallerIntentKind]'s doc comment for why an
-// untagged value must never be guessed at rather than treated as unknown.
+// CommandRecord is one commands row. Replay is detected by IdempotencyKey's UNIQUE constraint; a nil time
+// means not set, dispatched or resolved, never a zero time; an unresolved command has a state and a reason.
+// CallerIntent has several shapes: read it with [ParseCallerIntent] and never guess an untagged one.
 type CommandRecord struct {
 	ID                  string
 	IdempotencyKey      string
@@ -62,32 +45,9 @@ type CommandRecord struct {
 // no matching row exists.
 var ErrCommandNotFound = errors.New("store: command not found")
 
-// ErrCommandIdempotencyKeyExists is the [errors.Is] sentinel for a
-// duplicate idempotency_key — see [DuplicateCommandError], which wraps it
-// with the pre-existing row. ARCHITECTURE §8.1 requires an idempotency key
-// on every command; replay detection MUST be this UNIQUE constraint
-// violation, never a SELECT-then-INSERT, because a read-then-write is a
-// race by construction and this project has already shipped one test that
-// passed or failed on scheduling rather than on correctness (CLAUDE.md).
-// SQLite's own single-writer serialization (this package's connection
-// pool is capped at 1 — see store.go's open()) is what makes this
-// constraint the actual, race-free source of truth for two concurrent
-// inserts of the same key: exactly one wins the INSERT, and the other
-// observes this error.
-//
-// F10 caveat this file's retention (see retention.go's pruneCommands)
-// introduces and this comment previously did not name: once pruneCommands
-// deletes a command row, its idempotency_key is no longer present in the
-// table and is therefore re-insertable — a caller replaying that exact
-// key after the original row has aged out (or been evicted by the row-count
-// bound) is accepted as a NEW command rather than caught as a replay. This
-// is harmless at the default bound (DefaultMaxCommandAge/
-// DefaultMaxCommandRows in retention.go: 180 days / 200,000 rows — a
-// replay arriving that much later than the original is operationally
-// indistinguishable from a fresh request anyway), but it is a real,
-// unrecorded-until-now exception to "the UNIQUE constraint is the
-// race-free source of truth for replay detection": that claim is true only
-// for keys still within the retention window, not forever.
+// ErrCommandIdempotencyKeyExists marks a duplicate key. Detect replay by the UNIQUE violation, never a
+// SELECT then INSERT, which races. See [DuplicateCommandError]. A pruned row (retention.go) frees its key,
+// so a replay that arrives after the retention window is accepted as a new command.
 var ErrCommandIdempotencyKeyExists = errors.New("store: a command with this idempotency key already exists")
 
 // DuplicateCommandError wraps [ErrCommandIdempotencyKeyExists] with the
@@ -214,18 +174,8 @@ func insertCommand(ctx context.Context, q querier, s *Store, rec CommandRecord, 
 	}
 	hooks.after(func() { s.commandInsertCount.Add(1) })
 
-	// The INSERT above writes sentAt as dispatched_at and resolved_at as NULL; see
-	// [Store.InsertCommand]'s doc comment — but rec, at this point, is
-	// still whatever the caller passed in on those two fields, unchanged.
-	// Returning rec as-is would hand back a record that CONTRADICTS the
-	// row it just wrote: a caller passing a non-nil DispatchedAt (a replay
-	// of an already-dispatched command, or simply a caller that forgot the
-	// contract) would receive a CommandRecord claiming it was already
-	// dispatched when the stored row says otherwise — exactly the defect a
-	// reviewer found by running this, not by reading it: seam C, taking
-	// this returned record as the command's current state, would believe
-	// a fresh insert had already been dispatched. Set both explicitly so
-	// the returned value can never disagree with the database.
+	// rec still holds the caller's DispatchedAt and ResolvedAt. Overwrite both with what was stored, so
+	// the returned record cannot claim a dispatch or resolution that the row does not.
 	rec.DispatchedAt = sentAt
 	rec.ResolvedAt = nil
 
@@ -505,18 +455,9 @@ func listUnresolvedCommands(ctx context.Context, q querier) ([]CommandRecord, er
 	return out, nil
 }
 
-// ListUnresolvedCommands returns every command whose lifecycle never
-// reached resolution (resolved_at IS NULL — never dispatched, dispatched
-// but never confirmed, or confirmed but never durably recorded), oldest
-// first. This is Step 7 seam C review defect 5's own reconciliation
-// primitive: a row can end up here only because the process that was
-// handling it stopped existing before it finished (a crash, a kill, or
-// defect 4's now-fixed context-cancellation bug) — a command still
-// legitimately in flight from a LIVE request never appears here except in
-// the narrow instant right after this coordinator itself starts, before it
-// has served a single request; see [api.ReconcileStrandedFPPCommands]'s
-// own doc comment for why that makes "call this once, at startup" sound
-// rather than merely convenient.
+// ListUnresolvedCommands returns commands with no resolved_at, oldest first. It includes requests still
+// in flight, so reconcile stranded rows only at startup, before any request is served
+// (see [api.ReconcileStrandedFPPCommands]).
 func (s *Store) ListUnresolvedCommands(ctx context.Context) ([]CommandRecord, error) {
 	guardNotInTx(ctx, "Store.ListUnresolvedCommands")
 	return listUnresolvedCommands(ctx, s.db)

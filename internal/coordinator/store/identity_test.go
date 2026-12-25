@@ -175,10 +175,8 @@ func TestHasAnyPrincipal(t *testing.T) {
 	}
 }
 
-// TestHasAnyPrincipalExcludesReservedPrincipal is the regression test for
-// the first-boot bug: the built-in recovery principal is created at every
-// coordinator startup, so counting it here would make bootstrap a
-// permanent no-op on any coordinator running that wiring.
+// The built-in recovery principal is created at every coordinator startup, so counting it would make
+// bootstrap a permanent no-op.
 func TestHasAnyPrincipalExcludesReservedPrincipal(t *testing.T) {
 	st := openTestStore(t, nil)
 	ctx := context.Background()
@@ -710,12 +708,8 @@ func TestClaimBootstrapAndCreatePrincipalSucceeds(t *testing.T) {
 	}
 }
 
-// TestClaimBootstrapAndCreatePrincipalTwiceFailsSecondTime is the test
-// whose name is the claim this package makes about bootstrap being
-// single-use: breaking the "claimed_at IS NULL" guard in the UPDATE's
-// WHERE clause (e.g. deleting that clause) must make this test fail, or
-// the test is not actually checking anything — see the Step 6 task's
-// mutation-check requirement.
+// Bootstrap is single-use: removing the "claimed_at IS NULL" guard from the UPDATE must make this
+// test fail.
 func TestClaimBootstrapAndCreatePrincipalTwiceFailsSecondTime(t *testing.T) {
 	st := openTestStore(t, nil)
 	ctx := context.Background()
@@ -839,12 +833,8 @@ func TestAuditLogNeverUpdatedOnlyInserted(t *testing.T) {
 	}
 }
 
-// TestAppendAuditEntryHonorsCallerRecordedAt is Step 7 seam A review
-// defect 5's store-level regression test: a caller-supplied RecordedAt
-// must survive into the stored row rather than being silently replaced by
-// the Store's own clock. The Store's clock is fixed to a DIFFERENT instant
-// than the one passed in, so a test that regresses to "always use
-// s.now()" fails rather than passing by coincidence.
+// A caller-supplied RecordedAt is stored as given. The store clock is fixed to a different instant,
+// so using s.now() instead cannot pass by coincidence.
 func TestAppendAuditEntryHonorsCallerRecordedAt(t *testing.T) {
 	clock := &fakeClock{t: mustTime(t, "2026-01-01T00:00:00Z")}
 	st := openTestStore(t, clock)
@@ -872,11 +862,7 @@ func TestAppendAuditEntryHonorsCallerRecordedAt(t *testing.T) {
 	}
 }
 
-// TestAppendAuditEntryDefaultsRecordedAtToStoreClockWhenUnset is the
-// control for TestAppendAuditEntryHonorsCallerRecordedAt: a caller that
-// leaves RecordedAt at its zero value (every pre-existing caller in this
-// codebase except the two Step 7 seam A call sites) gets the Store's own
-// clock, unchanged from before defect 5's fix.
+// A zero RecordedAt is stamped with the Store's own clock.
 func TestAppendAuditEntryDefaultsRecordedAtToStoreClockWhenUnset(t *testing.T) {
 	clock := &fakeClock{t: mustTime(t, "2026-01-01T00:00:00Z")}
 	st := openTestStore(t, clock)
