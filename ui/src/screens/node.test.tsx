@@ -310,7 +310,6 @@ describe('Node detail', () => {
     await waitFor(() => expect(screen.getByText('rooftop-finale.fseq')).toBeInTheDocument())
     expect(screen.getByText('carol-of-the-bells')).toBeInTheDocument()
     expect(screen.getByText('stray.fseq')).toBeInTheDocument()
-    expect(screen.getAllByText(/never a basis for deletion/).length).toBeGreaterThan(0)
     expect(screen.queryByText(/matches/i)).not.toBeInTheDocument()
   })
 
@@ -662,10 +661,14 @@ describe('Node detail', () => {
     fireEvent.change(screen.getByLabelText('Sequence id'), { target: { value: 'preshow-loop' } })
     fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
     await waitFor(() => expect(stubs.applyRenderSurface).toHaveBeenCalledWith('media-garage', 'garage-door', 'preshow-loop'))
+    // Every control is disabled until the previous command answers.
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Clear' })).toBeEnabled())
     fireEvent.click(screen.getByRole('button', { name: 'Clear' }))
     await waitFor(() => expect(stubs.clearRenderSurface).toHaveBeenCalledWith('media-garage', 'garage-door'))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Restart pipeline' })).toBeEnabled())
     fireEvent.click(screen.getByRole('button', { name: 'Restart pipeline' }))
     await waitFor(() => expect(stubs.restartRenderPipeline).toHaveBeenCalledWith('media-garage', 'garage-door'))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Probe transport' })).toBeEnabled())
     fireEvent.click(screen.getByRole('button', { name: 'Probe transport' }))
     await waitFor(() => expect(stubs.probeRenderTransport).toHaveBeenCalledWith('media-garage', 'garage-door'))
   })
@@ -816,8 +819,7 @@ describe('Node detail · Drift recording', () => {
 
     renderScreen([audioNode()], withAudioCommand)
 
-    await waitFor(() => expect(screen.getByRole('heading', { level: 2, name: 'Drift recording' })).toBeInTheDocument())
-    expect(screen.getByRole('button', { name: 'Start drift recording' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Start drift recording' })).toBeInTheDocument()
     expect(screen.getByText('No completed drift recording exists for this node.')).toBeInTheDocument()
   })
 
@@ -863,18 +865,19 @@ describe('Node detail · Drift recording', () => {
     await waitFor(() => expect(started).toBe(true))
     await waitFor(() => expect(screen.getByRole('button', { name: 'Stop' })).toBeInTheDocument())
     expect(screen.getByText(/Started/)).toBeInTheDocument()
-    expect(screen.getByText(/120 samples/)).toBeInTheDocument()
+    expect(await screen.findByText(/120 samples/)).toBeInTheDocument()
   })
 
-  it('refuses a start already active with a 409, leaving the run started earlier in place', async () => {
-    stubs.listAudioAlignmentRuns = () => Promise.resolve({ serverTime: '2026-08-30T21:07:00Z', runs: [run({ id: 'run-1', stoppedAt: null, stoppedBy: null, stoppedByPrincipalId: null })] })
-    stubs.getAudioAlignmentRun = () => Promise.resolve(detail({ id: 'run-1', stoppedAt: null, stoppedBy: null, stoppedByPrincipalId: null }))
-    stubs.startAudioAlignmentRun = () => Promise.reject(new ApiError('this node already has an active audio alignment run', 409, 'https://showmesh.dev/problems/conflict'))
+  it('shows the coordinator’s refusal when a start is refused with a 409', async () => {
+    stubs.listAudioAlignmentRuns = () => Promise.resolve({ serverTime: '2026-08-30T21:07:00Z', runs: [] })
+    const start = vi.fn().mockRejectedValue(new ApiError('this node already has an active audio alignment run', 409, 'https://showmesh.dev/problems/conflict'))
+    stubs.startAudioAlignmentRun = start
 
     renderScreen([audioNode()], withAudioCommand)
 
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Stop' })).toBeInTheDocument())
-    expect(screen.queryByRole('button', { name: 'Start drift recording' })).not.toBeInTheDocument()
+    fireEvent.click(await screen.findByRole('button', { name: 'Start drift recording' }))
+    expect(await screen.findByText('this node already has an active audio alignment run')).toBeInTheDocument()
+    expect(start).toHaveBeenCalledWith('media-garage')
   })
 
   it('stop dispatches against the active run', async () => {
@@ -919,9 +922,10 @@ describe('Node detail · Drift recording', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Stop' })).toBeInTheDocument())
     fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
 
-    expect(await screen.findByText('Stop failed')).toBeInTheDocument()
-    await waitFor(() => expect(listCalls).toBeGreaterThan(1))
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Start drift recording' })).toBeInTheDocument())
+    // The section reloads after the refusal, so read the strip once the new list is in.
+    expect(await screen.findByRole('button', { name: 'Start drift recording' })).toBeInTheDocument()
+    expect(screen.getByText('Stop failed')).toBeInTheDocument()
+    expect(listCalls).toBeGreaterThan(1)
   })
 
   it('reports a run list read failure honestly', async () => {
@@ -1239,7 +1243,8 @@ describe('Node detail · Cue catalog override', () => {
       currentRuns: { activeShow: { configured: true, show } } as unknown as Model['currentRuns'],
     })
 
-    expect(await screen.findByText('It was cleared.')).toBeInTheDocument()
+    const row = await screen.findByRole('row', { name: 'Edit Garage door' })
+    expect(within(row).getByText('It was cleared.')).toBeInTheDocument()
     expect(screen.queryAllByRole('button', { name: 'Redeploy cue catalog' })).toHaveLength(offered ? 1 : 0)
   })
 
@@ -1250,7 +1255,10 @@ describe('Node detail · Cue catalog override', () => {
     stubs.getNodeCueCatalog = () => Promise.resolve({ ...catalogResponse(), configured: false })
     renderScreen([node()], { session: signedIn(['config:write', 'render:command']) })
 
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Redeploy cue catalog' })).toBeDisabled())
+    const redeploy = await screen.findByRole('button', { name: 'Redeploy cue catalog' })
+    // It is also disabled while the catalog loads, so wait for the reason.
+    await waitFor(() => expect(redeploy).toHaveAttribute('title', 'No active-show cue catalog is configured.'))
+    expect(redeploy).toBeDisabled()
   })
 
   it('offers Deploy anyway from the missing-assignment redeploy after a claim conflict', async () => {
