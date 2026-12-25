@@ -104,28 +104,8 @@ func (h *handlers) nightTickDuringStopHold(ctx context.Context, now time.Time, r
 // transition with the launch due now, so the next tick starts the show
 // playlist from its first entry through the start-night launch path.
 func (h *handlers) nightResumeShowTx(ctx context.Context, tx *store.Tx, now time.Time, current *store.NightSessionRecord) (nightCommandOutcome, *v1.Problem, error) {
-	if current == nil || !nightStopHoldStands(*current) {
-		p := nightStateRejectedProblem(nightResumeShowNoHoldDetail)
-		return nightCommandOutcome{}, &p, nil
-	}
-	if current.Degraded {
-		p := nightAmbiguousProblem(nightDegradedDetail(current.DegradedReason))
-		return nightCommandOutcome{}, &p, nil
-	}
-	switch current.State {
-	case nightStatePreshow:
-		p := nightStateRejectedProblem(nightResumeShowPreshowDetail)
-		return nightCommandOutcome{}, &p, nil
-	case nightStateRestingIntershow, nightStateTransitionToShow, nightStateLive, nightStateTransitionToResting:
-	case nightStateEndOfNightResting:
-		p := nightStateRejectedProblem("The last show of the night has played, so there is no show to resume. Run Fade out night or End session.")
-		return nightCommandOutcome{}, &p, nil
-	case nightStateFadingOut:
-		p := nightStateRejectedProblem("The night is shutting down, so there is no show to resume. Run End session to finish.")
-		return nightCommandOutcome{}, &p, nil
-	default:
-		p := nightNotReadyProblem("The night has not started yet, so there is no show to resume. Run Start preshow first.")
-		return nightCommandOutcome{}, &p, nil
+	if p := nightResumeShowRefusal(current); p != nil {
+		return nightCommandOutcome{}, p, nil
 	}
 	if _, err := h.getPinnedNightSessionPayloadTx(ctx, tx, *current); err != nil {
 		return nightCommandOutcome{}, nil, err

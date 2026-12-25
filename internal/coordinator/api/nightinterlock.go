@@ -429,8 +429,8 @@ func nightBoundInterlockDispatch(ctx context.Context) (context.Context, context.
 // only a rule that names one of their own phases is affected by its
 // absence, exactly the way [nightEvaluatePhaseInterlockGate]'s own
 // "missing check" case already behaves.
-func (h *handlers) nightTrustedReadinessChecksTx(ctx context.Context, tx *store.Tx, sessionID string, now time.Time) ([]nightReadinessCheck, time.Duration) {
-	readiness, err := tx.GetLatestNightReadiness(ctx, sessionID)
+func (h *handlers) nightTrustedReadinessChecksTx(ctx context.Context, r nightRuleReader, sessionID string, now time.Time) ([]nightReadinessCheck, time.Duration) {
+	readiness, err := r.GetLatestNightReadiness(ctx, sessionID)
 	if err != nil {
 		return nil, 0
 	}
@@ -465,15 +465,7 @@ func (h *handlers) nightTrustedReadinessChecksTx(ctx context.Context, tx *store.
 // override returns audit params for the caller to fold into its own
 // command's audit entry.
 func (h *handlers) nightGatePhaseTx(ctx context.Context, tx *store.Tx, now time.Time, rec store.NightSessionRecord, phase string, overrides []nightInterlockOverrideRequest, callerHasOverrideScope bool) (*v1.Problem, []map[string]any) {
-	payload, err := h.getPinnedNightSessionPayloadTx(ctx, tx, rec)
-	if err != nil {
-		// The pinned configuration itself could not be read: every
-		// phase-matching block rule is evidence-unavailable, exactly as
-		// if none of its checks were found.
-		payload = config.NightSessionPayload{}
-	}
-	checks, age := h.nightTrustedReadinessChecksTx(ctx, tx, rec.ID, now)
-	gate := nightEvaluatePhaseInterlockGate(payload, phase, checks, age, overrides, callerHasOverrideScope)
+	gate := h.nightStoredPhaseGate(ctx, tx, now, rec, phase, overrides, callerHasOverrideScope)
 	if len(gate.Withheld) > 0 {
 		p := nightInterlockRefusal(phase, gate.Withheld)
 		return &p, nil
@@ -482,4 +474,18 @@ func (h *handlers) nightGatePhaseTx(ctx context.Context, tx *store.Tx, now time.
 		return nil, nightInterlockOverrideAuditParams(gate.Overridden)
 	}
 	return nil, nil
+}
+
+// nightStoredPhaseGate evaluates phase against the session's last trusted
+// readiness result. It never reads a live signal.
+func (h *handlers) nightStoredPhaseGate(ctx context.Context, r nightRuleReader, now time.Time, rec store.NightSessionRecord, phase string, overrides []nightInterlockOverrideRequest, callerHasOverrideScope bool) nightPhaseInterlockGate {
+	payload, err := h.getPinnedNightSessionPayloadTx(ctx, r, rec)
+	if err != nil {
+		// The pinned configuration itself could not be read: every
+		// phase-matching block rule is evidence-unavailable, exactly as
+		// if none of its checks were found.
+		payload = config.NightSessionPayload{}
+	}
+	checks, age := h.nightTrustedReadinessChecksTx(ctx, r, rec.ID, now)
+	return nightEvaluatePhaseInterlockGate(payload, phase, checks, age, overrides, callerHasOverrideScope)
 }

@@ -9927,6 +9927,13 @@ paths:
         state.
 
 
+        `session.withheldCommands` names each night command the
+        coordinator would refuse now, with the reason. It changes on the
+        `nightSession.changed` stream event as its causes change. While no
+        session has ever been created that event is not sent, so this
+        route is the only source and a client should read it again.
+
+
         `backgroundAudio.pinnedMaxGainDb` is populated only while
         `session.state` is a running state (owner ruling 2026-08-30);
         it is null once the night has ended or before it has begun, so
@@ -25477,9 +25484,34 @@ components:
             cleared once true.
         authorization:
           $ref: "#/components/schemas/NightAuthorization"
+        withheldCommands:
+          type: array
+          description: >-
+            The night commands the coordinator would refuse now, each with
+            the text the refusal would give. Empty when none is known to be
+            refused. Absent on a session that is not the current one. This
+            is advice: every command is checked again when it arrives. A
+            command not listed can still be refused, for example by a safety
+            check that has to read a live signal or that an override can
+            pass. A command whose rules could not be read is not listed.
+          items:
+            $ref: "#/components/schemas/NightWithheldCommand"
         updatedAt:
           type: string
           format: date-time
+    NightWithheldCommand:
+      type: object
+      description: >-
+        One night command the coordinator would refuse now, and why.
+      required: [command, withheldReason]
+      properties:
+        command:
+          type: string
+          description: >-
+            The command as it appears in `/night/commands/{command}`.
+        withheldReason:
+          type: string
+          description: The same text the refusal gives.
     NightStopHold:
       type: object
       description: >-
