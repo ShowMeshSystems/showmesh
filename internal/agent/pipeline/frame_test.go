@@ -169,15 +169,9 @@ func TestFrameWriterWritesContentWhilePlaying(t *testing.T) {
 	}
 }
 
-// TestFrameWriterReportsDrawStateOnSupervisorSnapshot is finding 7's
-// regression test: the render report must carry what a surface is actually
-// drawing (content vs idle, which idle mode, and the timeline state/
-// position behind it), not just PipelineState=="running". Drives content,
-// then idle (Stopped), and asserts the supervisor's own Snapshot — the
-// exact source renderreport.go's toRenderSurfaceReport reads from —
-// reflects each transition. Remove FrameWriter's SetDrawState call (or
-// revert writeOneFrame/recordTick to not compute drawing/idleMode/position)
-// to see this fail.
+// TestFrameWriterReportsDrawStateOnSupervisorSnapshot proves the Snapshot the render report reads
+// carries what is drawn (content or idle, idle mode, timeline state and position), not just
+// "running".
 func TestFrameWriterReportsDrawStateOnSupervisorSnapshot(t *testing.T) {
 	const surfaceID = "surface-1"
 	sup, _ := newTestFrameWriterSupervisor(t, surfaceID)
@@ -221,10 +215,8 @@ func TestFrameWriterReportsDrawStateOnSupervisorSnapshot(t *testing.T) {
 		t.Fatalf("IdleMode = %q while drawing content, want empty", snap.IdleMode)
 	}
 
-	// Now go idle (Stopped) — this is the exact scenario the finding names:
-	// a MultiSync bind failure (or any cause) leaves the timeline at a
-	// non-content state, and the writer must report idle drawing, never a
-	// silent "still running" with no distinction from content.
+	// Now go idle (Stopped): a non-content timeline, whatever the cause, must be reported as
+	// idle drawing, never as "running" indistinguishable from content.
 	tl.set(multisync.StateStopped, 999999)
 	waitFor(t, func() bool {
 		snap, ok := sup.Snapshot(surfaceID)
@@ -297,16 +289,9 @@ func TestFrameWriterDrawsIdleOutputWhenStopped(t *testing.T) {
 	}
 }
 
-// TestFrameWriterStopsDrawingOnSequenceMismatch is the regression test for
-// a render surface drawing the wrong sequence forever as long as sync
-// keeps arriving: the timeline reports Playing, sync keeps arriving, but
-// the filename it reports is not the sequence this writer opened. Before this
-// fix, Playing was drawn as content unconditionally, whatever FSEQ the
-// surface held — this is the exact rehearsal-stack incident (a node kept
-// rendering the previous show's sequence once FPP moved to one the node had
-// no content for). The FSEQ source must never even be asked for a frame:
-// its buffer holds content for the WRONG sequence, so there is nothing safe
-// to extract from it for this tick.
+// TestFrameWriterStopsDrawingOnSequenceMismatch proves a surface never draws its FSEQ while sync
+// reports Playing for a different sequence. The source is never asked for a frame, since its
+// content belongs to the wrong sequence.
 func TestFrameWriterStopsDrawingOnSequenceMismatch(t *testing.T) {
 	const surfaceID = "surface-1"
 	sup, fp := newTestFrameWriterSupervisor(t, surfaceID)
@@ -379,10 +364,8 @@ func TestFrameWriterStopsDrawingOnSequenceMismatch(t *testing.T) {
 	}
 }
 
-// TestFrameWriterKeepsRenderingWhenFilenameMatches proves the mismatch
-// check does not blank a healthy surface: the timeline's reported filename
-// matching the writer's own sequence is content, exactly as before this
-// fix, with no dropped frames introduced by the new comparison.
+// TestFrameWriterKeepsRenderingWhenFilenameMatches proves the mismatch check does not blank
+// a healthy surface: a matching filename draws content with no dropped frames.
 func TestFrameWriterKeepsRenderingWhenFilenameMatches(t *testing.T) {
 	const surfaceID = "surface-1"
 	sup, fp := newTestFrameWriterSupervisor(t, surfaceID)
@@ -712,26 +695,17 @@ func TestSampleRateNilUntilWindowCompletes(t *testing.T) {
 		t.Fatalf("currentRate = %v, want ~%v (achieved, not the configured stepTime rate)", got, want)
 	}
 
-	// This issue's own fix: the window-close instant is stamped onto its
-	// own framesObservedAt, independent of any pipeline.Snapshot.ObservedAt.
-	// reportCounts is what carries this to Supervisor.SetFrameCounts.
+	// The window-close instant is stamped onto framesObservedAt, independent of
+	// pipeline.Snapshot.ObservedAt; reportCounts carries it to Supervisor.SetFrameCounts.
 	wantObservedAt := base.Add(6 * time.Second)
 	if !fw.framesObservedAt.Equal(wantObservedAt) {
 		t.Fatalf("framesObservedAt after the window completes = %v, want %v (the window-close instant)", fw.framesObservedAt, wantObservedAt)
 	}
 }
 
-// TestRecordTickSamplesRateOnEveryTickIncludingFailures is finding 8's
-// regression test at the unit level (no real 5s frameRateWindow wait
-// needed, matching TestSampleRateNilUntilWindowCompletes's own synthetic-
-// clock approach): sampleRate must be driven from EVERY tick, success or
-// failure, using the cumulative written counter — never gated to the
-// success path only, which is what let a stalled pipeline's rate freeze at
-// its last good value forever. Here: one successful write anchors the
-// window at written=1, then the window closes 6s later with zero further
-// writes (three delivered=false ticks) — the achieved rate must converge to
-// a real, measured 0.0, not stay nil (never sampled) or some stale
-// leftover.
+// TestRecordTickSamplesRateOnEveryTickIncludingFailures proves failed ticks drive sampleRate
+// too: after one write, a window closing with no more writes reads a measured 0.0, neither
+// nil nor the last good rate.
 func TestRecordTickSamplesRateOnEveryTickIncludingFailures(t *testing.T) {
 	const surfaceID = "surface-1"
 	sup, _ := newTestFrameWriterSupervisor(t, surfaceID)
@@ -741,12 +715,8 @@ func TestRecordTickSamplesRateOnEveryTickIncludingFailures(t *testing.T) {
 	fw.written.Store(1)
 	fw.recordTick(base, base, true) // anchors the window at written=1
 
-	// Three failed ticks — no successful write, fw.written stays at 1 —
-	// spread across the window, mirroring a stalled pipeline where every
-	// stdin write fails. The regression this reproduces: the OLD code only
-	// ever called sampleRate from the success path, so recordTick's calls
-	// below (delivered=false) would never have reached it, and currentRate
-	// would stay frozen at whatever it last was.
+	// Three failed ticks spread across the window, fw.written staying at 1, mirror a stalled
+	// pipeline where every stdin write fails.
 	fw.recordTick(base.Add(2*time.Second), base.Add(2*time.Second), false)
 	fw.recordTick(base.Add(4*time.Second), base.Add(4*time.Second), false)
 	fw.recordTick(base.Add(6*time.Second), base.Add(6*time.Second), false) // window closes
@@ -759,29 +729,9 @@ func TestRecordTickSamplesRateOnEveryTickIncludingFailures(t *testing.T) {
 	}
 }
 
-// TestFrameWriterRateDropsToZeroAfterPipelineStalls is finding 8's
-// end-to-end regression test against the real Run loop and a real
-// Supervisor/fakeProcess: once every stdin write starts failing, the
-// achieved rate must stop being reported as the last good value and
-// converge toward 0 rather than freezing — the exact defect ("surface.
-// frames.rate keeps reporting 40.0 indefinitely") named in the finding.
-//
-// sampleRate's window (frameRateWindow, 5s) anchors on whichever tick
-// happens to be the first call ever made to it, which in this test is
-// ordinarily the very same tick that satisfies the write>=1 wait below, so
-// the window usually opens holding that one write already and needs only
-// one close (~5s) to see a zero delta once the stall hits on the very next
-// tick. But the wait and the stdin-fail flip below run on the test
-// goroutine, racing the writer's own 5ms ticks: on an occasional or
-// loaded run, one more tick can succeed before the flip lands, landing a
-// second write inside the still-open window. That window then closes
-// nonzero (rate = 1 write / ~5s, matching this finding's real captured
-// failures of ~0.1997 and ~0.1999), and convergence needs a second close
-// (~10s) before the delta is finally zero. The deadline below has to
-// clear two closes, not one, for the test to pass no matter which side of
-// that race a given run lands on. Distinct from
-// TestRecordTickSamplesRateOnEveryTickIncludingFailures above, which is
-// the fast unit-level version.
+// TestFrameWriterRateDropsToZeroAfterPipelineStalls proves the rate reaches 0 once writes fail.
+// The deadline must cover two frameRateWindow closes: a write can land in the open window before
+// the stall flip, making the first close nonzero.
 func TestFrameWriterRateDropsToZeroAfterPipelineStalls(t *testing.T) {
 	const surfaceID = "surface-1"
 	sup, fp := newTestFrameWriterSupervisor(t, surfaceID)
@@ -811,17 +761,9 @@ func TestFrameWriterRateDropsToZeroAfterPipelineStalls(t *testing.T) {
 
 	fp.setStdinFail(true)
 
-	// Read the rate through the Supervisor's own snapshot, never fw.
-	// currentRate directly: that field is documented single-goroutine
-	// (writeOneFrame's own goroutine only), and reading it from this test
-	// goroutine while Run's goroutine writes it is a real data race, not
-	// merely a style preference — sup.Snapshot is the properly synchronized
-	// path every real caller (renderreport.go) already uses.
-	//
-	// The deadline clears two full window closes (~10s measured worst case,
-	// see the doc comment above) with a margin over 20% to absorb scheduling
-	// jitter under load, rather than the single window this test used to
-	// budget for.
+	// Read the rate through Supervisor.Snapshot: fw.currentRate belongs to Run's goroutine, so
+	// reading it here is a data race. The deadline clears two window closes (~10s) with over
+	// 20% margin for scheduling jitter.
 	deadline := time.Now().Add(12 * time.Second)
 	var lastRate *float64
 	for time.Now().Before(deadline) {
@@ -841,12 +783,8 @@ func TestFrameWriterRateDropsToZeroAfterPipelineStalls(t *testing.T) {
 	t.Fatalf("currentRate never converged to 0 after the pipeline stalled for over two window closes; last value = %s", got)
 }
 
-// TestCountTickerDropsCountsMissedTicks is finding 13's regression test for
-// the ticker-drop half: Go's time.Ticker silently drops ticks when the
-// receiver falls behind rather than queuing them, so nothing about a missed
-// tick shows up unless the gap between consecutive tickTime values is
-// checked directly. Revert countTickerDrops to a no-op (or to only updating
-// lastTickTime) to see this fail.
+// TestCountTickerDropsCountsMissedTicks proves ticks the time.Ticker dropped are counted:
+// nothing reveals them but the gap between consecutive tickTime values.
 func TestCountTickerDropsCountsMissedTicks(t *testing.T) {
 	fw := &FrameWriter{stepTime: 25 * time.Millisecond}
 	base := time.Date(2026, 8, 17, 12, 0, 0, 0, time.UTC)
@@ -870,15 +808,8 @@ func TestCountTickerDropsCountsMissedTicks(t *testing.T) {
 	}
 }
 
-// TestRecordTickCountsLateFromScheduledTickTime is finding 13's regression
-// test for the lateness half: lateness must be measured against tickTime
-// (when this frame was SCHEDULED to happen), not against how long
-// writeOneFrame's own call took to run. A tickTime far in the past with an
-// instantaneous call (nothing between start and "now") is exactly the case
-// the old time.Since(start)-only check was blind to: no work happened, so
-// the old check would report 0 lateness even though this frame is
-// hopelessly behind schedule. Revert recordTick's lateness check to
-// time.Since(start) to see this fail.
+// TestRecordTickCountsLateFromScheduledTickTime proves lateness is measured against tickTime,
+// not the call's own duration: an instantaneous call for a tickTime far in the past is late.
 func TestRecordTickCountsLateFromScheduledTickTime(t *testing.T) {
 	const surfaceID = "surface-1"
 	sup, _ := newTestFrameWriterSupervisor(t, surfaceID)

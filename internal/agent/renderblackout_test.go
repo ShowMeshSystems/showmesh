@@ -88,14 +88,9 @@ func TestBlackoutSurfaceWithNoAssignmentSucceeds(t *testing.T) {
 	}
 }
 
-// TestBlackoutSurfaceWithNoAssignmentReportsBlackoutOutputMode proves the
-// node's render report carries a synthetic row for a surface held black
-// with no current assignment: blackoutSurface never starts a FrameWriter
-// for one, so it has no supervisor snapshot to report it through at all.
-// Before this fix, such a surface was silently absent from every render
-// report, so the coordinator's collector never had any evidence for it —
-// not even a not_collected one — and a weather delay power group
-// containing it could never confirm dark.
+// TestBlackoutSurfaceWithNoAssignmentReportsBlackoutOutputMode proves an unassigned surface held
+// black still gets a report row. It has no writer or snapshot, and without evidence a weather
+// delay power group containing it could never confirm dark.
 func TestBlackoutSurfaceWithNoAssignmentReportsBlackoutOutputMode(t *testing.T) {
 	dir := t.TempDir()
 	clock := &fakeClock{t: time.Now()}
@@ -275,17 +270,9 @@ func TestBlackoutSurfaceThenCueActivateRefusedForMissingAssetStaysBlack(t *testi
 	waitForSnapshotDrawing(t, sup, "surface-1", pipeline.DrawingBlackout)
 }
 
-// TestActivateRenderWithUnopenableFSEQStaysBlackAndFlagStaysSet proves build
-// item 2's actual ordering fix: renderOperations.activateRender validates
-// the NEW file (buildAssignedSpec) before it ever clears
-// render.surface.blackout's held-black flag, so a failure discovered only
-// there — the file's content matches its declared hash but is not a valid
-// FSEQ — leaves the surface black and the flag set. This calls
-// activateRender directly rather than through cueActivationOperation.activate,
-// because cueauth.CheckLazy's assetsPresent gate (cueactivationops.go) reads
-// this same hash and would already refuse a missing file or a hash
-// mismatch before activateRender is ever reached; opening the file is the
-// one check buildAssignedSpec alone makes past that gate.
+// TestActivateRenderWithUnopenableFSEQStaysBlackAndFlagStaysSet proves activateRender validates
+// the new file before clearing the held-black flag. Called directly: cueauth.CheckLazy would
+// refuse a missing or mismatched file first, but only buildAssignedSpec opens it.
 func TestActivateRenderWithUnopenableFSEQStaysBlackAndFlagStaysSet(t *testing.T) {
 	dir := t.TempDir()
 	clock := &fakeClock{t: time.Date(2026, 9, 21, 12, 0, 0, 0, time.UTC)}
@@ -426,13 +413,9 @@ func TestBlackoutSurfacePersistsAcrossAgentRestart(t *testing.T) {
 	waitForSnapshotDrawing(t, sup2, "surface-1", pipeline.DrawingBlackout)
 }
 
-// TestBlackoutSurfaceSetsFlagInMemoryEvenWhenPersistenceFails proves build
-// item 3's ordering fix: the in-memory held-black flag is set BEFORE
-// persistence is even attempted, so a surface is already drawing black
-// (and stays that way) even when the disk write that follows fails. The
-// old order failed lit: a persistence error returned before the flag was
-// ever set in memory, so the running frame writer never learned to hold
-// black at all.
+// TestBlackoutSurfaceSetsFlagInMemoryEvenWhenPersistenceFails proves the held-black flag is set
+// in memory BEFORE persistence is attempted, so a failed disk write leaves the surface black,
+// never lit.
 func TestBlackoutSurfaceSetsFlagInMemoryEvenWhenPersistenceFails(t *testing.T) {
 	dir := t.TempDir()
 	clock := &fakeClock{t: time.Now()}
@@ -496,15 +479,9 @@ func TestNewRenderOperationsHoldsEveryUntouchedSurfaceBlackOnACorruptFile(t *tes
 	}
 }
 
-// TestCorruptHeldBlackFileDefaultSurvivesTheFirstClearAndARestart proves
-// build item 3's corrupt-file default is not lost at the first write: two
-// surfaces (A and B) are both assigned and both default black on a corrupt
-// held-black file, clearHeldBlack(A) must persist B's black default too —
-// not just A's own clear — and that must still hold after a further
-// simulated restart, a fresh renderOperations over the same asset
-// directory. Before this fix, clearHeldBlack(A) rewrote the held-black
-// file as containing only A (cleared), losing B's default entirely, so a
-// fresh renderOperations came up with B reading lit.
+// TestCorruptHeldBlackFileDefaultSurvivesTheFirstClearAndARestart proves that with a corrupt
+// held-black file, clearing surface A persists B's black default too, and B stays black
+// after a restart over the same asset directory.
 func TestCorruptHeldBlackFileDefaultSurvivesTheFirstClearAndARestart(t *testing.T) {
 	dir := t.TempDir()
 	clock := &fakeClock{t: time.Date(2026, 9, 21, 12, 0, 0, 0, time.UTC)}

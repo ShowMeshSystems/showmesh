@@ -32,14 +32,9 @@ const (
 // race on shared globals, and a Supervisor built with defaultRestartPolicy
 // is what production code gets.
 type restartPolicy struct {
-	// maxConsecutiveFastFailures bounds how many consecutive start attempts
-	// may fail to reach PLAYING before a runner gives up and reports
-	// StateFailed, rather than retrying forever. This is the seam's own
-	// named acceptance criterion: a silent infinite restart loop is the
-	// failure mode that looks healthy from every angle except the wall, so
-	// retrying forever is never an option. See loop()'s crash-handling
-	// branch for why this is keyed to PLAYING evidence rather than a
-	// wall-clock window (F11).
+	// maxConsecutiveFastFailures is how many consecutive attempts may fail to reach PLAYING before
+	// a runner reports StateFailed; restarts are never unbounded, since a restart loop looks healthy
+	// everywhere but the wall. Keyed to PLAYING evidence, not elapsed time (see loop()).
 	maxConsecutiveFastFailures int64
 
 	// initialBackoff and maxBackoff bound the exponential backoff between
@@ -115,16 +110,9 @@ type Snapshot struct {
 	TransportAvailable *bool
 	TransportReason    string
 
-	// TransportObservedAt is when [runner.setTransportProbe] recorded THIS
-	// transport evidence — separate from the shared ObservedAt below.
-	// Carrying its own timestamp (rather than stamping the shared one, as
-	// an earlier version of this package did) is what makes "a fresh
-	// ObservedAt on the pipeline state means the state actually moved" true
-	// with no exceptions: the coordinator's own render-command confirmation
-	// fences on that exact invariant, and a probe refreshing the shared
-	// ObservedAt with no state transition was a way to defeat it from a
-	// second direction after [Supervisor.AwaitState]'s Generation check
-	// closed the first (finding 2).
+	// TransportObservedAt is when [runner.setTransportProbe] recorded this transport evidence. It is
+	// separate from ObservedAt because a fresh ObservedAt must mean the pipeline state moved, which
+	// the coordinator's render-command confirmation relies on.
 	TransportObservedAt time.Time
 
 	// TimelineState is the [multisync.State] (as its wire string, e.g.
@@ -135,11 +123,8 @@ type Snapshot struct {
 	// [FrameWriter.TimelineSource] for the interface boundary this crosses.
 	TimelineState string
 
-	// TimelinePositionMS is the timeline position this surface's FrameWriter
-	// extracted its most recent CONTENT frame from — nil whenever the writer
-	// is drawing idle output instead (finding 7's fix: a position is only
-	// meaningful when content is actually being read from it, and ADR-011
-	// says an inapplicable value is nil, never a stale or zero position).
+	// TimelinePositionMS is the timeline position of the most recent CONTENT frame, nil while the
+	// writer draws idle output: an inapplicable value is nil, never stale or zero (ADR-011).
 	TimelinePositionMS *int64
 
 	// ContentDurationMS is the length of the sequence TimelinePositionMS was
@@ -173,12 +158,9 @@ type Snapshot struct {
 	// field describes.
 	FailureOutput string
 
-	// Generation identifies which process attempt r.snap's State currently
-	// describes — see [runner.bumpProcGen]. Used internally by [Supervisor.
-	// AwaitState] to require that a confirmed state actually MOVED past a
-	// caller-supplied baseline, rather than trusting a stale snapshot whose
-	// ObservedAt happened to be refreshed by something unrelated (finding
-	// 2). Never sent over the wire; internal supervision bookkeeping only.
+	// Generation identifies the process attempt State describes (see [runner.bumpProcGen]).
+	// [Supervisor.AwaitState] requires it to pass a caller's baseline, so a stale snapshot cannot
+	// confirm. Internal bookkeeping, never sent over the wire.
 	Generation int64
 
 	ObservedAt time.Time
@@ -260,16 +242,9 @@ type runner struct {
 	degradedReason string
 }
 
-// bumpProcGen advances the generation identifying which process attempt is
-// currently live and returns the new value. Called every time proc's
-// identity changes in [runner.loop] — a new attempt starting, or the
-// current one dying or being stopped — so a callback captured from an
-// attempt that is no longer current can be told so (F10): onRunningMarker
-// fires from that attempt's own goroutine, with no ordering guarantee
-// against the loop already having moved on (a fast-failure lockout with no
-// restart scheduled, or a new Apply/Restart superseding it), and a fake
-// process starter (unlike a real one) can even call it synchronously before
-// Start returns.
+// bumpProcGen advances the process-attempt generation, on every start, death and stop, and returns
+// it. A callback from an older attempt must be ignored: onRunningMarker runs unordered against the
+// loop (and the test fake calls it before Start returns).
 func (r *runner) bumpProcGen() int64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -337,12 +312,9 @@ func newRunner(surfaceID string, now func() time.Time, starter ProcessStarter, l
 	return r
 }
 
-// setState updates the reported state under lock, stamping Since and
-// ObservedAt from the same clock read so the two never disagree about when
-// "now" was, and Generation from r.procGen (same lock, so this is always the
-// generation the state transition actually happened under) — see
-// [Snapshot.Generation]'s doc comment on why AwaitState needs this and
-// finding 2 for the defect it closes.
+// setState updates the reported state under lock, stamping Since and ObservedAt from one clock
+// read and Generation from r.procGen, the generation the transition happened under
+// (see [Snapshot.Generation]).
 func (r *runner) setState(state State, reason string) {
 	r.mu.Lock()
 	r.snap.State = state
@@ -446,12 +418,9 @@ type DrawState struct {
 	FailureOutput string
 }
 
-// setDrawState records what a surface's FrameWriter actually wrote to the
-// pipeline's stdin on its most recent tick — finding 7's fix. Deliberately
-// does not touch State/Reason/Since/ObservedAt/Generation: this is a
-// separate evidence stream from pipeline lifecycle state, the same rule
-// [runner.setFrameCounts] already follows and for the same reason (must
-// never perturb AwaitState's post-dispatch confirmation check).
+// setDrawState records what the FrameWriter wrote on its latest tick. It never touches State,
+// Reason, Since, ObservedAt or Generation: draw evidence must not perturb AwaitState's
+// post-dispatch confirmation.
 func (r *runner) setDrawState(st DrawState) {
 	r.mu.Lock()
 	r.snap.TimelineState = st.TimelineState
@@ -477,32 +446,18 @@ func (r *runner) stdin() (io.Writer, error) {
 	return p.Stdin()
 }
 
-// Snapshot returns exactly what is stored, including its own ObservedAt —
-// it must NOT stamp ObservedAt from the current clock read. ObservedAt is
-// evidence of when the reported state was actually confirmed (set by
-// setState, at the moment of a real transition), and a caller comparing it
-// against a dispatch time (see [Supervisor.AwaitState]) depends on that
-// staying true. Overwriting it here would make every read report itself as
-// fresh regardless of how stale the underlying state actually is — the
-// exact defect this project already shipped once (a command "confirmed"
-// 179 microseconds after its own dispatch off a stale reading).
+// Snapshot returns what is stored, including ObservedAt, and must NOT stamp it from the clock:
+// ObservedAt is when the state was confirmed, and [Supervisor.AwaitState] compares it against
+// dispatch time, so a restamped read would confirm a command off stale state.
 func (r *runner) Snapshot() Snapshot {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.snap.clone()
 }
 
-// setTransportProbe stores a probe's outcome under lock, touching only
-// Transport/TransportAvailable/TransportReason/TransportObservedAt — NEVER
-// the shared State/ObservedAt. An earlier version of this method stamped
-// the shared ObservedAt too, reasoning that AwaitState's freshness check
-// made it safe; it did not, because ObservedAt freshness with no state
-// transition is exactly what let a re-apply confirm off the pipeline it had
-// just killed (finding 2). The fix is this method never claiming evidence
-// about State at all — only [runner.setState] may move ObservedAt, so "a
-// fresh ObservedAt means the state actually moved" holds with no
-// exceptions, which the coordinator's own render-command confirmation now
-// depends on directly.
+// setTransportProbe stores a probe outcome in the Transport fields only, never State/ObservedAt.
+// Only [runner.setState] may move ObservedAt: a fresh one without a state change would let a
+// re-apply confirm off the pipeline it just killed.
 func (r *runner) setTransportProbe(transport string, available bool, reason string, observedAt time.Time) {
 	r.mu.Lock()
 	r.snap.Transport = transport
@@ -569,7 +524,7 @@ func (r *runner) loop() {
 		r.pid = 0
 		r.currentProc = nil
 		r.mu.Unlock()
-		r.bumpProcGen() // this attempt is no longer current; see F10
+		r.bumpProcGen() // this attempt is no longer current
 	}
 
 	attemptStart := func() {
@@ -675,25 +630,13 @@ func (r *runner) loop() {
 			r.pid = 0
 			r.currentProc = nil
 			r.mu.Unlock()
-			// This attempt is dead whether or not a restart follows —
-			// bump now so a marker still in flight from it (F10) is
-			// stale even when no new attempt starts, e.g. the lockout
-			// branch below, which never calls attemptStart again.
+			// This attempt is dead whether or not a restart follows: bump now so a marker still in
+			// flight from it is stale even when no new attempt starts (the lockout branch below).
 			r.bumpProcGen()
 
-			// Policy: consecFails counts consecutive attempts that never
-			// reached PLAYING. An attempt that did reach PLAYING before
-			// dying resets it, because that is real evidence the pipeline
-			// spec itself works — deliberately NOT keyed to how much
-			// wall-clock time elapsed before the crash. The prior
-			// wall-clock-window version reset on any exit past
-			// fastFailureWindow, so a pipeline crashing every ~3.1s (just
-			// outside a 3s window) reset to 0 every time and could never
-			// reach the lockout below, restarting forever at the backoff
-			// cap — the exact silent infinite-restart shape this lockout
-			// exists to prevent. A crash before PLAYING is still counted
-			// even if it took a while, and a crash after PLAYING is never
-			// counted even if it happened fast.
+			// consecFails counts consecutive attempts that never reached PLAYING; reaching it resets the
+			// count. Never key this to elapsed time: a pipeline crashing just past any window would restart
+			// forever and never reach the lockout below.
 			restartCount++
 			if res.SawRunningMarker {
 				consecFails = 0
@@ -809,15 +752,9 @@ func (s *Supervisor) runnerFor(surfaceID string) *runner {
 	return r
 }
 
-// runnerForExisting looks up surfaceID's runner WITHOUT creating one.
-// Finding 18: Apply is this package's one deliberate bootstrap operation —
-// every other entry point that used to go through [Supervisor.runnerFor]
-// (Restart, SetTransportProbe) could manufacture a permanent phantom
-// `surface` for a caller's typo'd or stale id, immediately visible in
-// [Supervisor.SnapshotAll] with no discoverable removal path (its only
-// clear path, Clear, has no reason to occur to an operator for a surface
-// that never existed). Mirrors [Supervisor.Snapshot]'s own
-// lookup-without-create shape.
+// runnerForExisting looks up surfaceID's runner WITHOUT creating one. Only bootstrap paths may
+// create: a mistyped or stale id passed to Restart or SetTransportProbe would otherwise leave a
+// phantom surface in [Supervisor.SnapshotAll] that nothing prompts an operator to clear.
 func (s *Supervisor) runnerForExisting(surfaceID string) (*runner, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -849,13 +786,9 @@ func (s *Supervisor) Clear(surfaceID string) error {
 	return nil
 }
 
-// Restart clears the failed-lockout counters and (re)starts surfaceID's
-// pipeline from its currently-applied spec. Returns an error if no spec has
-// ever been applied for surfaceID — there is nothing to restart. Finding
-// 18: this doc comment used to be aspirational — runnerFor's create-on-
-// demand meant a Restart against an unknown id silently manufactured a
-// runner instead of erroring, so this is now backed by
-// [Supervisor.runnerForExisting].
+// Restart clears the failed-lockout counters and (re)starts surfaceID's pipeline from its
+// applied spec. It returns an error, creating no runner, if no spec was ever applied
+// (see [Supervisor.runnerForExisting]).
 func (s *Supervisor) Restart(surfaceID string) error {
 	if surfaceID == "" {
 		return fmt.Errorf("pipeline: surfaceID must not be empty")
@@ -929,10 +862,9 @@ func (s *Supervisor) SetFrameCounts(surfaceID string, written, late, dropped int
 	r.setFrameCounts(written, late, dropped, rate, observedAt)
 }
 
-// SetDrawState overwrites surfaceID's reported timeline/drawing evidence —
-// finding 7's agent-side fix, called by B3's FrameWriter every tick. A no-op
-// (never creates a runner) if surfaceID has never been applied, matching
-// [Supervisor.SetFrameCounts]'s identical rule.
+// SetDrawState overwrites surfaceID's reported timeline/drawing evidence; the FrameWriter calls
+// it every tick. A no-op (never creates a runner) if surfaceID has never been applied, matching
+// [Supervisor.SetFrameCounts].
 func (s *Supervisor) SetDrawState(surfaceID string, st DrawState) {
 	s.mu.Lock()
 	r, ok := s.runners[surfaceID]
@@ -943,12 +875,9 @@ func (s *Supervisor) SetDrawState(surfaceID string, st DrawState) {
 	r.setDrawState(st)
 }
 
-// Generation reports surfaceID's current process-attempt generation, or 0 if
-// no runner exists yet for it — see [Snapshot.Generation]. Callers use this
-// to capture a pre-dispatch baseline before Apply/Restart, so AwaitState can
-// require the confirmed state to describe a strictly later attempt (finding
-// 2), never a stale one whose ObservedAt happened to be refreshed by
-// something unrelated (e.g. [Supervisor.SetTransportProbe]).
+// Generation reports surfaceID's process-attempt generation, or 0 with no runner (see
+// [Snapshot.Generation]). Capture it before Apply/Restart as AwaitState's baseline, so only a
+// strictly later attempt can confirm.
 func (s *Supervisor) Generation(surfaceID string) int64 {
 	snap, ok := s.Snapshot(surfaceID)
 	if !ok {
@@ -957,15 +886,9 @@ func (s *Supervisor) Generation(surfaceID string) int64 {
 	return snap.Generation
 }
 
-// MarkResumeFailed records that surfaceID holds a persisted assignment this
-// node could not resume at boot (FSEQ missing, content-hash mismatch,
-// unparseable persisted params, or any other buildAssignedSpec failure — see
-// internal/agent/agent.go's boot-resume loop). Creates the runner if none
-// exists yet, matching Apply/Clear/Restart/SetTransportProbe's own runnerFor
-// use, so the next render report includes this surface as StateFailed with
-// reason rather than silently omitting it (finding 9): the node knows it
-// holds an assignment it could not honour, and logging that is not the same
-// as reporting it.
+// MarkResumeFailed records that surfaceID's persisted assignment could not be resumed at boot,
+// creating the runner if needed. The render report must show it StateFailed with reason:
+// omitting it reads as never assigned, and a log line is not a report.
 func (s *Supervisor) MarkResumeFailed(surfaceID, reason string) {
 	r := s.runnerFor(surfaceID)
 	r.setState(StateFailed, reason)
@@ -998,31 +921,9 @@ func (s *Supervisor) SnapshotAll() []Snapshot {
 	return out
 }
 
-// SetTransportProbe records surfaceID's most recent transport probe result
-// directly on its snapshot, independent of the runner's own apply/clear/
-// restart control loop — a probe (internal/agent/renderops.go's
-// "render.transport.probe") is diagnostic evidence about a transport, not a
-// pipeline lifecycle transition.
-//
-// Finding 18: this used to create the runner on demand if surfaceID had
-// none yet, on the reasoning that a probe may legitimately run before any
-// surface has ever been applied — but the caller that reasoning was
-// written for is applySurface's own internal recordDegradedTransportEvidence
-// call (renderops.go), which only ever runs after [Supervisor.Apply] has
-// already created the runner for that exact surface. The externally
-// reachable "render.transport.probe" command has no such guarantee, and a
-// caller's typo'd or stale surface id used to manufacture a permanent
-// phantom `surface` resource with no discoverable removal path. Returns
-// false (recording nothing) when surfaceID has never been applied on this
-// node — renderops.go's probeTransport checks this before running the
-// probe at all, so a refusal is reported honestly rather than a probe
-// running for evidence nobody asked to keep.
-//
-// observedAt is stamped onto the snapshot's OWN TransportObservedAt field,
-// never onto the shared State/ObservedAt — see [runner.setTransportProbe]'s
-// doc comment for why: this evidence is real and belongs on the snapshot,
-// but it is evidence about the TRANSPORT, not about whether pipeline state
-// moved, and conflating the two is precisely finding 2's defect.
+// SetTransportProbe records a transport probe result on surfaceID's snapshot, never moving
+// State/ObservedAt. It returns false, recording nothing and creating no runner, when surfaceID
+// was never applied here.
 func (s *Supervisor) SetTransportProbe(surfaceID, transport string, available bool, reason string, observedAt time.Time) bool {
 	r, ok := s.runnerForExisting(surfaceID)
 	if !ok {
@@ -1032,37 +933,9 @@ func (s *Supervisor) SetTransportProbe(surfaceID, transport string, available bo
 	return true
 }
 
-// AwaitState polls surfaceID's snapshot until it reports one of want with
-// evidence (ObservedAt) at or after notBefore AND a Generation strictly
-// after afterGeneration, or ctx is done — whichever comes first. This is
-// this seam's confirmation mechanism: starting a pipeline is asynchronous,
-// so "confirmed" must rest on a poll that actually observed the desired
-// state after the dispatch that requested it, never on the dispatch call
-// returning without error. See internal/agent/command.go's OperationResult
-// doc comment, which names this exact case (a GStreamer pipeline reaching
-// PLAYING) in advance.
-//
-// ObservedAt freshness alone rests on an invariant this package now holds
-// with no exceptions: ONLY [runner.setState] moves the shared State/
-// ObservedAt pair, so a fresh ObservedAt always means the state actually
-// transitioned (see [runner.setTransportProbe]'s own doc comment — an
-// earlier version of this package violated that invariant, which was
-// finding 2's real defect: a probe refreshing ObservedAt with no state
-// change let a re-apply confirm off a STALE "running" snapshot describing
-// the pipeline just killed). The Generation check below is defense in
-// depth on top of that invariant, not a substitute for it: it additionally
-// requires the confirmed snapshot to describe a strictly later process
-// attempt than whatever was live before this caller's own dispatch, which
-// protects against a FUTURE addition re-introducing an ObservedAt-without-
-// a-transition path the way setTransportProbe once did. Pass afterGeneration
-// = -1 to disable it for a caller with no analogous risk: clearSurface
-// always synchronously calls setState(Stopped, ...) as part of processing
-// the very command being awaited, so a generation floor there would only
-// make an already-cleared surface's repeat Clear fail to confirm for no
-// reason.
-//
-// found is false when ctx expired first; the caller should treat that as
-// "unconfirmed," never as an error and never as success.
+// AwaitState polls until surfaceID reports one of want with ObservedAt at or after notBefore and
+// Generation after afterGeneration (-1 disables; a repeat Clear starts no new attempt).
+// found is false when ctx expires first: treat it as unconfirmed, never as error or success.
 func (s *Supervisor) AwaitState(ctx context.Context, surfaceID string, want []State, notBefore time.Time, afterGeneration int64, pollInterval time.Duration) (Snapshot, bool) {
 	wantSet := make(map[State]bool, len(want))
 	for _, w := range want {

@@ -132,14 +132,8 @@ func resumeAssignments(assignmentStore *pipeline.AssignmentStore, renderOps *ren
 			}
 			if err := renderOps.ResumeAssignment(a.SurfaceID, params); err != nil {
 				logger.Warn("failed to re-apply a persisted render assignment at startup", "surface_id", a.SurfaceID, "error", err)
-				// Finding 9: the node KNOWS it holds an assignment it could
-				// not honour (FSEQ missing after a disk restore, a
-				// content-hash mismatch, unparseable persisted params); a
-				// log line alone leaves no runner for this surface, so the
-				// render report omits it entirely and the coordinator
-				// cannot distinguish "never assigned" from "assigned and
-				// broken." Report it as StateFailed instead of staying
-				// silent.
+				// A persisted assignment that cannot resume is reported StateFailed: a log line alone
+				// leaves the surface out of the render report, indistinguishable from never assigned.
 				sup.MarkResumeFailed(a.SurfaceID, fmt.Sprintf("held a persisted assignment at boot but could not resume it: %v", err))
 				continue
 			}
