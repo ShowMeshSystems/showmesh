@@ -1142,7 +1142,11 @@ export interface paths {
         get: operations["getPrincipal"];
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * Delete a principal with its tokens and sessions
+         * @description Requires `principal:write` and a `{"confirm":true}` body. The principal's tokens and sessions are removed, and an open change stream using them is closed. Audit history keeps the principal's id and name. When the principal is an enrolled node's account, the node's built-in broker login is removed too, or the delete is refused with `503`. An external broker's shared node login is not changed. Open FPP pairings for the principal are dropped. The name can be used again by a new principal with a new id. Refused with `409` for the caller's own principal and for the last administrator who can sign in, and with `400` for the built-in recovery principal.
+         */
+        delete: operations["deletePrincipal"];
         options?: never;
         head?: never;
         patch?: never;
@@ -2401,7 +2405,7 @@ export interface paths {
         get: operations["getSequenceTestConfig"];
         /**
          * Set a show's sequence test list
-         * @description Requires `config:write`. A full replacement. While this show is active and no night session is open, FPP playing a listed sequence file runs the mapped Cue in full, and nodes receive the file name as a trigger of that Cue. Every Cue must belong to the show. A file name already played by a different Cue, from a playlist entry of the show or another row, is refused. Optionally carries `If-Match`/`If-None-Match`.
+         * @description Requires `config:write`. A full replacement. While this show is active and no night session is open, FPP playing a listed sequence file runs the mapped Cue in full, and nodes receive the file name as a trigger of that Cue. Every Cue must belong to the show. A file name already played by a different Cue, from a playlist entry of the show or another row, is refused. So is a file name that is the render output of a different Cue the show can run: one a playlist references, an announcement, or one in this list. Send `If-Match` with the revision read, or `If-None-Match: *` for the first save, so a newer save is not overwritten.
          */
         put: operations["putSequenceTestConfig"];
         post?: never;
@@ -5494,7 +5498,7 @@ export interface components {
         CurrentReconciliation: {
             state: string;
             reason: string;
-            /** @description Present only for an fpp-runner run whose FPP reconciliation outcome is one of the four contradicting outcomes (`stale-import`, `unknown-entry`, `evidence-mismatch`, `cross-show`) H0.2 collapses into an operator-visible mismatch; absent for every other run. `state` alone does not decide this: a showmesh-audio run's own, unrelated playlist-revision check can independently report `state` = `stale-import`, and that run never carries this field, since "restart FPP" would be fabricated advice for it. A one-sentence, operator-facing notice naming both remedies (restart FPP, or re-import the playlist so the coordinator's binding and FPP agree) when present. Reported additively, the collapsed form of FPPPlaylistEntryReconciliationResponse's own `operatorInstruction`. A notice only: it never changes the configured mismatch policy's own dispatch effect. */
+            /** @description Present only for an fpp-runner run whose FPP reconciliation outcome is one of the four contradicting outcomes (`stale-import`, `unknown-entry`, `evidence-mismatch`, `cross-show`) H0.2 collapses into an operator-visible mismatch; absent for every other run. `state` alone does not decide this: a showmesh-audio run's own, unrelated playlist-revision check can independently report `state` = `stale-import`, and that run never carries this field, since advice about FPP would be fabricated for it. A one-sentence, operator-facing notice saying what to do about this outcome when present. Reported additively, the collapsed form of FPPPlaylistEntryReconciliationResponse's own `operatorInstruction`. A notice only: it never changes the configured mismatch policy's own dispatch effect. */
             operatorInstruction?: string;
         };
         CurrentRunActivation: {
@@ -6303,7 +6307,7 @@ export interface components {
                 master: number;
             };
         };
-        /** @description `action: "launchGroupColumn"`: selects the column's deck, then launches that column inside one layer group only, over Arena's OSC input (ADR-066). Refused when the instance is not set to OSC control. OSC sends no reply, so a sent launch is `unconfirmable`. */
+        /** @description `action: "launchGroupColumn"`: launches a column inside one layer group only. On a REST instance it connects the column's clip on each layer of the group and clears each layer whose slot is empty, one request per layer, then confirms from reads of those clips and layers. A layer or slot set to ignore column triggers is left alone. It is refused, with nothing sent, when the column's deck is not selected, or when the group or the column differs in Arena from the uploaded composition. The group's own setting to ignore column triggers has no effect on this action. It is `failed` when Arena rejects any request, naming the layer. On an instance set to OSC control (ADR-066) it selects the column's deck, then launches the column, and is `unconfirmable` because OSC sends no reply. */
         ResolumeLaunchGroupColumnActionRequest: {
             /**
              * @description discriminator enum property added by openapi-typescript
@@ -6320,7 +6324,7 @@ export interface components {
                 deck: string;
             };
         };
-        /** @description `action: "clearGroup"`: disconnects every layer in one layer group, over Arena's OSC input (ADR-066). Refused when the instance is not set to OSC control. OSC sends no reply, so a sent clear is `unconfirmable`. */
+        /** @description `action: "clearGroup"`: disconnects every layer in one layer group. On a REST instance it sends one clear for the group, then confirms from reads of the layers Arena reports in it. If Arena does not have that route, it clears each of those layers with its own request. When the layers cannot be read first the clear is still sent and the result is `unconfirmable`. It is `failed` when Arena rejects the clear. On an instance set to OSC control (ADR-066) it is `unconfirmable` because OSC sends no reply. */
         ResolumeClearGroupActionRequest: {
             /**
              * @description discriminator enum property added by openapi-typescript
@@ -6387,7 +6391,7 @@ export interface components {
             resolvedAt: string | null;
             /** @description The Resolume object id this action's own name reference resolved to, kept visible for debugging (ADR-037 removes the id from what an operator types, not from the record). Absent for `blackout`, which addresses nothing, and for a refusal reached before any name was resolved. */
             resolvedId?: string;
-            /** @description Whether the selected deck changed between this action's decision and its confirmation. Meaningful only for a confirmed `launchClip` (the only action that can race a deck - layers are deck-independent). ALWAYS present; null, never false, both when the deck could not be read at confirmation time and for every action other than a confirmed launchClip. Evidence, never a refusal. */
+            /** @description Whether the selected deck changed between this action's decision and its confirmation. Meaningful only for a confirmed `launchClip`. `launchGroupColumn` can also race a deck selection but does not report it here. ALWAYS present; null, never false, both when the deck could not be read at confirmation time and for every action other than a confirmed launchClip. Evidence, never a refusal. */
             selectedDeckChanged: boolean | null;
         };
         /** @description One layer's row in the crash-recovery record (Track D seam D-3a). Every object reference is a name (ADR-037), never an id. clip, clipNameGenerated, and deck are absent when state is not "clip". establishedAt and source are absent only when no record has ever been established for this layer at all (state "unknown", reason "never observed"). reason is always present when state is "unknown". */
@@ -6599,7 +6603,7 @@ export interface components {
             source: string;
         };
         ConfigSequenceTestEntry: {
-            /** @description The FPP sequence file name, without a directory. */
+            /** @description The FPP sequence file name, without a directory. A name with a slash or backslash is refused. */
             sequenceFilename: string;
             /** @description A show.cue id of the same show. */
             cue: string;
@@ -8050,7 +8054,7 @@ export interface components {
              * @description Absent whenever this instance's stored observation is believed to still be corroborated, and the moment a sequence-regression refusal was recorded for it otherwise. Reported additively alongside outcome/reason, never collapsed into them: this route states both what was computed from the row's own content and that the row's continuity separately broke. GET /current-runs reports the collapsed, one-word-per-run form of this same fact (`reconciliation.state` = `evidence-broken`) for the glanceable Show Night surface.
              */
             evidenceBrokenAt?: string;
-            /** @description Absent unless `outcome` is one of `stale-import`, `unknown-entry`, `evidence-mismatch`, or `cross-show`; a one-sentence, operator-facing notice naming both remedies (restart FPP, or re-import the playlist so the coordinator's binding and FPP agree) otherwise. Reported additively alongside outcome/reason, following `evidenceBrokenAt`'s own precedent above: a notice only, never a change to which mismatch policy applies or what that policy dispatches. GET /current-runs carries the same fact, under the same name, on its own CurrentReconciliation. */
+            /** @description Absent unless `outcome` is one of `stale-import`, `unknown-entry`, `evidence-mismatch`, or `cross-show`; a one-sentence, operator-facing notice saying what to do about this outcome otherwise. Reported additively alongside outcome/reason, following `evidenceBrokenAt`'s own precedent above: a notice only, never a change to which mismatch policy applies or what that policy dispatches. GET /current-runs carries the same fact, under the same name, on its own CurrentReconciliation. */
             operatorInstruction?: string;
             /** Format: date-time */
             serverTime: string;
@@ -12015,6 +12019,47 @@ export interface operations {
             404: components["responses"]["ResourceNotFound"];
             405: components["responses"]["MethodNotAllowed"];
             500: components["responses"]["InternalError"];
+        };
+    };
+    deletePrincipal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConfigObjectDeleteRequest"];
+            };
+        };
+        responses: {
+            /** @description The principal was deleted. */
+            204: {
+                headers: {
+                    "ShowMesh-API-Version": components["headers"]["ShowMesh-API-Version"];
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["InvalidParameter"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["ResourceNotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            500: components["responses"]["InternalError"];
+            /** @description The node's broker login could not be removed. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
         };
     };
     setPrincipalRole: {

@@ -238,6 +238,13 @@ func (c *Client) Product(ctx context.Context) (Product, error) {
 // four-way copy of "read, bound, decode, classify" is how one copy quietly
 // drifts from the others.
 func getByID[T any](ctx context.Context, c *Client, path string) (T, error) {
+	return getByIDBounded[T](ctx, c, path, maxByIDResponseBytes)
+}
+
+// errResponseTooLarge marks a by-id read whose body passed its limit.
+var errResponseTooLarge = errors.New("response exceeded the limit")
+
+func getByIDBounded[T any](ctx context.Context, c *Client, path string, maxBytes int64) (T, error) {
 	var zero T
 
 	resp, cancel, err := c.doGET(ctx, path, c.requestTimeout)
@@ -251,12 +258,12 @@ func getByID[T any](ctx context.Context, c *Client, path string) (T, error) {
 		return zero, newStatusError(resp, path)
 	}
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxByIDResponseBytes+1))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 	if err != nil {
 		return zero, fmt.Errorf("resolume: reading %s response: %w", path, err)
 	}
-	if int64(len(body)) > maxByIDResponseBytes {
-		return zero, fmt.Errorf("resolume: %s response exceeded %d byte limit", path, maxByIDResponseBytes)
+	if int64(len(body)) > maxBytes {
+		return zero, fmt.Errorf("resolume: %s: %w of %d bytes", path, errResponseTooLarge, maxBytes)
 	}
 
 	var v T

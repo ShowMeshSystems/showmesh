@@ -188,7 +188,7 @@ export function usePlaylistMove(playlist: ShowPlaylistConfigResponse, source: Up
             if (preview !== null && preview.newerAvailable) {
               openReview(preview)
             } else {
-              setPhase({ kind: 'unchanged', since: new Date(latest).toISOString() })
+              setPhase({ kind: 'unchanged', since: baseline === null ? null : new Date(baseline).toISOString() })
             }
             return
           }

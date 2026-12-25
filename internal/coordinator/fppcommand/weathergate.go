@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -19,7 +18,7 @@ const WeatherGatePath = "/api/plugin-apis/showmesh/brightness/weather-gate"
 
 // ErrWeatherGateUnsupported means the plugin has no weather gate route (404).
 // Report the player as unable to be held dark, never as open or closed.
-var ErrWeatherGateUnsupported = errors.New("fppcommand: this FPP host's plugin has no weather gate route; it cannot be held dark by ShowMesh")
+var ErrWeatherGateUnsupported = fmt.Errorf("fppcommand: this FPP host cannot be held dark: %w", ErrPluginRouteMissing)
 
 type weatherGateRequest struct {
 	Closed   bool  `json:"closed"`
@@ -101,6 +100,10 @@ func (c *Client) doWeatherGate(ctx context.Context, method string, body io.Reade
 	outcome := WeatherGateOutcome{StatusCode: resp.StatusCode, Body: string(respBody)}
 	if resp.StatusCode == http.StatusNotFound {
 		return outcome, ErrWeatherGateUnsupported
+	}
+	// 410 is deliberately not unsupported: the enforcement loop keeps trying to close.
+	if resp.StatusCode == http.StatusGone {
+		return outcome, fmt.Errorf("fppcommand: dispatching weather gate %s: %w", method, ErrPluginRouteMissing)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return outcome, fmt.Errorf("fppcommand: dispatching weather gate %s: %w", method, &httpStatusError{StatusCode: resp.StatusCode})

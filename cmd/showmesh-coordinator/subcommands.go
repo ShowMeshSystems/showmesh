@@ -156,6 +156,33 @@ func openIdentityService(ctx context.Context, deps *cliDeps) (*store.Store, iden
 	return st, svc, nil
 }
 
+// failCommand prints a sentence saying what did not happen and what to do,
+// then the underlying error on its own line. The error is never dropped.
+func failCommand(deps *cliDeps, sentence string, err error) {
+	writeCLIError(deps, "%s\n%v\n", sentence, err)
+}
+
+// openForCommand is [openIdentityService] for a command: on failure it has
+// already told the operator, starting with notDone.
+func openForCommand(ctx context.Context, deps *cliDeps, notDone string) (*store.Store, identity.Service, bool) {
+	st, svc, err := openIdentityService(ctx, deps)
+	if err != nil {
+		sentence := notDone + " because the coordinator's data could not be opened. Fix the cause below, and check that " +
+			config.EnvDataDir + " names the right directory, then run the command again."
+		if errors.Is(err, store.ErrSchemaTooNew) {
+			sentence = notDone + " because the data was written by a newer ShowMesh. Run the matching version of ShowMesh, then try again."
+		}
+		failCommand(deps, sentence, err)
+		return nil, nil, false
+	}
+	return st, svc, true
+}
+
+// lookupFailed reports a principal that could not be found or read.
+func lookupFailed(deps *cliDeps, notDone string, err error) {
+	failCommand(deps, notDone+" because that principal could not be looked up. Run list-principals to check the name or id, then try again.", err)
+}
+
 // auditCLIAction writes a best-effort AuditAdmin entry for a subcommand's
 // mutation. Best-effort — a failure is logged, not fatal — for the same
 // reason handleCreateSession's failed audit path is NOT best-effort but
@@ -355,21 +382,20 @@ func runIssueTokenSubcommandWithDeps(deps *cliDeps, args []string) int {
 
 	trimmedRef := strings.TrimSpace(*principalRef)
 	if trimmedRef == "" {
-		writeCLIErrorln(deps, "issue-token: -principal is required")
+		writeCLIErrorln(deps, "No token was issued because -principal is missing. Add -principal with a name or id, then run the command again.")
 		return 2
 	}
 
 	ctx := context.Background()
-	st, svc, err := openIdentityService(ctx, deps)
-	if err != nil {
-		writeCLIError(deps, "issue-token: %v\n", err)
+	st, svc, ok := openForCommand(ctx, deps, "No token was issued")
+	if !ok {
 		return 1
 	}
 	defer func() { _ = st.Close() }()
 
 	principal, err := resolvePrincipal(ctx, svc, trimmedRef)
 	if err != nil {
-		writeCLIError(deps, "issue-token: %v\n", err)
+		lookupFailed(deps, "No token was issued", err)
 		return 1
 	}
 
@@ -377,7 +403,7 @@ func runIssueTokenSubcommandWithDeps(deps *cliDeps, args []string) int {
 	if trimmedExpires := strings.TrimSpace(*expires); trimmedExpires != "" {
 		t, err := parseExpiry(trimmedExpires, deps.now())
 		if err != nil {
-			writeCLIError(deps, "issue-token: -expires: %v\n", err)
+			failCommand(deps, "No token was issued because -expires is not a usable time. Pass a future time such as 2027-01-15T00:00:00Z or a positive duration such as 4380h.", err)
 			return 2
 		}
 		expiresAt = &t
@@ -385,25 +411,31 @@ func runIssueTokenSubcommandWithDeps(deps *cliDeps, args []string) int {
 
 	tok, err := svc.IssueToken(ctx, principal.ID, strings.TrimSpace(*label), expiresAt)
 	if err != nil {
-		writeCLIError(deps, "issue-token: %v\n", err)
+		failCommand(deps, "No token was issued. Fix the cause below, then run the command again.", err)
 		return 1
 	}
 	auditCLIAction(ctx, deps, svc, "token.issue", principal)
 
-	if err := writeCLIOutput(deps, "Issued a token for %q (id %s, kind %s, role %s).\n", principal.Name, principal.ID, principal.Kind, principal.Role); err != nil {
+	// The token already exists, so an unshown one has to be named for revoking.
+	unshown := func(err error) int {
+		failCommand(deps, fmt.Sprintf("A token was issued but could not be shown. Run revoke-token with -principal %s and -id %s, then issue another.", principal.ID, tok.ID), err)
 		return 1
+	}
+
+	if err := writeCLIOutput(deps, "Issued a token for %q (id %s, kind %s, role %s).\n", principal.Name, principal.ID, principal.Kind, principal.Role); err != nil {
+		return unshown(err)
 	}
 	if expiresAt != nil {
 		if err := writeCLIOutput(deps, "Expires: %s\n", expiresAt.Format(time.RFC3339)); err != nil {
-			return 1
+			return unshown(err)
 		}
 	} else {
 		if err := writeCLIOutput(deps, "Expires: never. Pass -expires to set one, or use revoke-token to invalidate it early.\n"); err != nil {
-			return 1
+			return unshown(err)
 		}
 	}
 	if err := writeCLIOutput(deps, "\nThis token is displayed exactly once and cannot be retrieved again. Store it now:\n%s\n", tok.Value); err != nil {
-		return 1
+		return unshown(err)
 	}
 	return 0
 }
@@ -426,27 +458,26 @@ func runListTokensSubcommandWithDeps(deps *cliDeps, args []string) int {
 
 	trimmedRef := strings.TrimSpace(*principalRef)
 	if trimmedRef == "" {
-		writeCLIErrorln(deps, "list-tokens: -principal is required")
+		writeCLIErrorln(deps, "No tokens were listed because -principal is missing. Add -principal with a name or id, then run the command again.")
 		return 2
 	}
 
 	ctx := context.Background()
-	st, svc, err := openIdentityService(ctx, deps)
-	if err != nil {
-		writeCLIError(deps, "list-tokens: %v\n", err)
+	st, svc, ok := openForCommand(ctx, deps, "No tokens were listed")
+	if !ok {
 		return 1
 	}
 	defer func() { _ = st.Close() }()
 
 	principal, err := resolvePrincipal(ctx, svc, trimmedRef)
 	if err != nil {
-		writeCLIError(deps, "list-tokens: %v\n", err)
+		lookupFailed(deps, "No tokens were listed", err)
 		return 1
 	}
 
 	tokens, err := svc.ListTokens(ctx, principal.ID)
 	if err != nil {
-		writeCLIError(deps, "list-tokens: %v\n", err)
+		failCommand(deps, "No tokens were listed. Fix the cause below, then run the command again.", err)
 		return 1
 	}
 
@@ -496,27 +527,26 @@ func runRevokeTokenSubcommandWithDeps(deps *cliDeps, args []string) int {
 	trimmedRef := strings.TrimSpace(*principalRef)
 	trimmedID := strings.TrimSpace(*tokenID)
 	if trimmedRef == "" || trimmedID == "" {
-		writeCLIErrorln(deps, "revoke-token: -principal and -id are both required")
+		writeCLIErrorln(deps, "No token was revoked because -principal or -id is missing. Pass both, then run the command again.")
 		return 2
 	}
 
 	ctx := context.Background()
-	st, svc, err := openIdentityService(ctx, deps)
-	if err != nil {
-		writeCLIError(deps, "revoke-token: %v\n", err)
+	st, svc, ok := openForCommand(ctx, deps, "No token was revoked")
+	if !ok {
 		return 1
 	}
 	defer func() { _ = st.Close() }()
 
 	principal, err := resolvePrincipal(ctx, svc, trimmedRef)
 	if err != nil {
-		writeCLIError(deps, "revoke-token: %v\n", err)
+		lookupFailed(deps, "No token was revoked", err)
 		return 1
 	}
 
 	tokens, err := svc.ListTokens(ctx, principal.ID)
 	if err != nil {
-		writeCLIError(deps, "revoke-token: %v\n", err)
+		failCommand(deps, "No token was revoked because this principal's tokens could not be read. Fix the cause below, then run the command again.", err)
 		return 1
 	}
 	owned := false
@@ -527,12 +557,12 @@ func runRevokeTokenSubcommandWithDeps(deps *cliDeps, args []string) int {
 		}
 	}
 	if !owned {
-		writeCLIError(deps, "revoke-token: no token %q belongs to %q (id %s)\n", trimmedID, principal.Name, principal.ID)
+		writeCLIError(deps, "No token was revoked. Run list-tokens to find the right token id, then try again.\nno token %q belongs to %q (id %s)\n", trimmedID, principal.Name, principal.ID)
 		return 1
 	}
 
 	if err := svc.RevokeToken(ctx, trimmedID); err != nil {
-		writeCLIError(deps, "revoke-token: %v\n", err)
+		failCommand(deps, "The token was not revoked. Fix the cause below, then run the command again.", err)
 		return 1
 	}
 	auditCLIAction(ctx, deps, svc, "token.revoke", principal)
@@ -560,7 +590,7 @@ func runBootstrapSubcommandWithDeps(deps *cliDeps, args []string) int {
 
 	trimmedName := strings.TrimSpace(*name)
 	if trimmedName == "" {
-		writeCLIErrorln(deps, "bootstrap: -name is required")
+		writeCLIErrorln(deps, "No administrator was created because -name is missing. Add -name, then run the command again.")
 		return 2
 	}
 
@@ -571,25 +601,24 @@ func runBootstrapSubcommandWithDeps(deps *cliDeps, args []string) int {
 		var err error
 		trimmedCode, err = readBootstrapCodeFromFile(deps.dataDir)
 		if err != nil {
-			writeCLIError(deps, "bootstrap: -code was not given and could not be read from the data volume: %v\n", err)
+			failCommand(deps, "No administrator was created because the bootstrap code could not be read. Check "+config.EnvDataDir+" or pass the code with -code. If an administrator already exists, use create-admin.", err)
 			return 1
 		}
 	}
 
-	st, svc, err := openIdentityService(ctx, deps)
-	if err != nil {
-		writeCLIError(deps, "bootstrap: %v\n", err)
+	st, svc, ok := openForCommand(ctx, deps, "No administrator was created")
+	if !ok {
 		return 1
 	}
 	defer func() { _ = st.Close() }()
 
 	password, err := readPassword("New administrator password: ", deps.stdin, deps.stderr)
 	if err != nil {
-		writeCLIError(deps, "bootstrap: %v\n", err)
+		failCommand(deps, "No administrator was created because the password could not be read. Run the command again in a terminal, or pipe the password to it.", err)
 		return 1
 	}
 	if password == "" {
-		writeCLIErrorln(deps, "bootstrap: password must not be empty")
+		writeCLIErrorln(deps, "No administrator was created because the password was empty. Run the command again and enter a password.")
 		return 1
 	}
 
@@ -612,7 +641,7 @@ func runBootstrapSubcommandWithDeps(deps *cliDeps, args []string) int {
 	// entry that records a device label.
 	principal, err := svc.ClaimBootstrap(ctx, trimmedCode, trimmedName, password, *deviceLabel, "", identity.FormCLI, deps.now())
 	if err != nil {
-		writeCLIError(deps, "bootstrap: claim failed: %v\n", err)
+		failCommand(deps, "No administrator was created. Check the reason below and try again, or use create-admin if the bootstrap code can no longer be used.", err)
 		return 1
 	}
 
@@ -641,31 +670,30 @@ func runCreateAdminSubcommandWithDeps(deps *cliDeps, args []string) int {
 
 	trimmedName := strings.TrimSpace(*name)
 	if trimmedName == "" {
-		writeCLIErrorln(deps, "create-admin: -name is required")
+		writeCLIErrorln(deps, "No administrator was created because -name is missing. Add -name, then run the command again.")
 		return 2
 	}
 
 	ctx := context.Background()
-	st, svc, err := openIdentityService(ctx, deps)
-	if err != nil {
-		writeCLIError(deps, "create-admin: %v\n", err)
+	st, svc, ok := openForCommand(ctx, deps, "No administrator was created")
+	if !ok {
 		return 1
 	}
 	defer func() { _ = st.Close() }()
 
 	password, err := readPassword(fmt.Sprintf("Password for new administrator %q: ", trimmedName), deps.stdin, deps.stderr)
 	if err != nil {
-		writeCLIError(deps, "create-admin: %v\n", err)
+		failCommand(deps, "No administrator was created because the password could not be read. Run the command again in a terminal, or pipe the password to it.", err)
 		return 1
 	}
 	if password == "" {
-		writeCLIErrorln(deps, "create-admin: password must not be empty")
+		writeCLIErrorln(deps, "No administrator was created because the password was empty. Run the command again and enter a password.")
 		return 1
 	}
 
 	principal, err := svc.CreatePrincipal(ctx, trimmedName, identity.KindHuman, identity.RoleAdmin, password)
 	if err != nil {
-		writeCLIError(deps, "create-admin: %v\n", err)
+		failCommand(deps, "No administrator was created. Pick another name if this one is taken, or fix the cause below, then run the command again.", err)
 		return 1
 	}
 	auditCLIAction(ctx, deps, svc, "principal.create", principal)
@@ -706,19 +734,19 @@ func runCreatePrincipalSubcommandWithDeps(deps *cliDeps, args []string) int {
 	fs := flag.NewFlagSet("create-principal", flag.ExitOnError)
 	setBreakGlassUsage(fs, "Break-glass path: creates a principal with no network credential, for a coordinator with no\nreachable administrator. For ordinary use, run \"showmeshctl principal create\" instead.")
 	name := fs.String("name", "", "display name for the new principal (required)")
-	roleFlag := fs.String("role", "", "role: viewer, operator, admin, or scheduler (required)")
-	kindFlag := fs.String("kind", "", "kind: human or machine (required)")
+	roleFlag := fs.String("role", "", "role, one of viewer, operator, admin, or scheduler (required)")
+	kindFlag := fs.String("kind", "", "kind, either human or machine (required)")
 	_ = fs.Parse(args)
 
 	trimmedName := strings.TrimSpace(*name)
 	if trimmedName == "" {
-		writeCLIErrorln(deps, "create-principal: -name is required")
+		writeCLIErrorln(deps, "No principal was created because -name is missing. Add -name, then run the command again.")
 		return 2
 	}
 
 	role, err := identity.ParseRole(strings.TrimSpace(*roleFlag))
 	if err != nil {
-		writeCLIError(deps, "create-principal: -role: %v\n", err)
+		failCommand(deps, "No principal was created because -role is missing or unknown. Pass -role viewer, operator, admin, or scheduler.", err)
 		return 2
 	}
 
@@ -729,14 +757,13 @@ func runCreatePrincipalSubcommandWithDeps(deps *cliDeps, args []string) int {
 	case string(identity.KindMachine):
 		kind = identity.KindMachine
 	default:
-		writeCLIError(deps, "create-principal: -kind must be %q or %q\n", identity.KindHuman, identity.KindMachine)
+		writeCLIError(deps, "No principal was created because -kind is missing or unknown. Pass -kind %s or -kind %s.\n", identity.KindHuman, identity.KindMachine)
 		return 2
 	}
 
 	ctx := context.Background()
-	st, svc, err := openIdentityService(ctx, deps)
-	if err != nil {
-		writeCLIError(deps, "create-principal: %v\n", err)
+	st, svc, ok := openForCommand(ctx, deps, "No principal was created")
+	if !ok {
 		return 1
 	}
 	defer func() { _ = st.Close() }()
@@ -753,13 +780,13 @@ func runCreatePrincipalSubcommandWithDeps(deps *cliDeps, args []string) int {
 		fmt.Sprintf("Password for new %s principal %q (leave empty for a machine principal that will only ever use a token): ", kind, trimmedName),
 		deps.stdin, deps.stderr)
 	if err != nil {
-		writeCLIError(deps, "create-principal: %v\n", err)
+		failCommand(deps, "No principal was created because the password could not be read. Run the command again in a terminal, or pipe the password to it.", err)
 		return 1
 	}
 
 	principal, err := svc.CreatePrincipal(ctx, trimmedName, kind, role, password)
 	if err != nil {
-		writeCLIError(deps, "create-principal: %v\n", err)
+		failCommand(deps, "No principal was created. Pick another name if this one is taken, or fix the cause below, then run the command again.", err)
 		return 1
 	}
 	auditCLIAction(ctx, deps, svc, "principal.create", principal)
@@ -797,31 +824,30 @@ func runInvalidateAllSessionsSubcommand(args []string) int {
 
 func runInvalidateAllSessionsSubcommandWithDeps(deps *cliDeps, args []string) int {
 	fs := flag.NewFlagSet("invalidate-all-sessions", flag.ExitOnError)
-	setBreakGlassUsage(fs, "Break-glass path, and the ONLY path (ADR-024 decision 5): run this once, host-side, immediately\nafter restoring a backup and before trusting the restored coordinator with any traffic. Not\nreachable over the API or showmeshctl at any scope, by design.")
-	confirm := fs.Bool("yes", false, "required: confirms this operator intends to sign out every principal on this coordinator")
+	setBreakGlassUsage(fs, "Break-glass path, and the ONLY path: run this once, host-side, immediately\nafter restoring a backup and before trusting the restored coordinator with any traffic. Not\nreachable over the API or showmeshctl at any scope, by design.")
+	confirm := fs.Bool("yes", false, "confirms this operator intends to sign out every principal on this coordinator (required)")
 	_ = fs.Parse(args)
 
 	if !*confirm {
-		writeCLIErrorln(deps, "invalidate-all-sessions: refusing to run without -yes — this signs out EVERY principal's EVERY session and open stream on this coordinator, unconditionally")
+		writeCLIErrorln(deps, "Nobody was signed out. Run the command again with -yes to sign out EVERY principal's EVERY session and open stream on this coordinator, unconditionally.")
 		return 2
 	}
 
 	ctx := context.Background()
-	st, svc, err := openIdentityService(ctx, deps)
-	if err != nil {
-		writeCLIError(deps, "invalidate-all-sessions: %v\n", err)
+	st, svc, ok := openForCommand(ctx, deps, "Nobody was signed out")
+	if !ok {
 		return 1
 	}
 	defer func() { _ = st.Close() }()
 
 	principals, err := svc.ListPrincipals(ctx)
 	if err != nil {
-		writeCLIError(deps, "invalidate-all-sessions: %v\n", err)
+		failCommand(deps, "Nobody was signed out because the principals could not be read. Run the command again before trusting a restored coordinator with traffic.", err)
 		return 1
 	}
 
 	if err := svc.InvalidateAllSessions(ctx); err != nil {
-		writeCLIError(deps, "invalidate-all-sessions: %v\n", err)
+		failCommand(deps, "Some sessions may still be signed in. Run the command again, and do not trust a restored coordinator with traffic until it succeeds.", err)
 		return 1
 	}
 
@@ -865,36 +891,39 @@ func runResetPasswordSubcommandWithDeps(deps *cliDeps, args []string) int {
 	trimmedName := strings.TrimSpace(*name)
 	trimmedID := strings.TrimSpace(*id)
 	if (trimmedName == "" && trimmedID == "") || (trimmedName != "" && trimmedID != "") {
-		writeCLIErrorln(deps, "reset-password: exactly one of -name or -id is required")
+		writeCLIErrorln(deps, "The password was not changed. Pass exactly one of -name or -id, then run the command again.")
 		return 2
 	}
 
 	ctx := context.Background()
-	st, svc, err := openIdentityService(ctx, deps)
-	if err != nil {
-		writeCLIError(deps, "reset-password: %v\n", err)
+	st, svc, ok := openForCommand(ctx, deps, "The password was not changed")
+	if !ok {
 		return 1
 	}
 	defer func() { _ = st.Close() }()
 
 	principal, err := findPrincipal(ctx, svc, trimmedID, trimmedName)
 	if err != nil {
-		writeCLIError(deps, "reset-password: %v\n", err)
+		lookupFailed(deps, "The password was not changed", err)
 		return 1
 	}
 
 	password, err := readPassword(fmt.Sprintf("New password for %q: ", principal.Name), deps.stdin, deps.stderr)
 	if err != nil {
-		writeCLIError(deps, "reset-password: %v\n", err)
+		failCommand(deps, "The password was not changed because it could not be read. Run the command again in a terminal, or pipe the password to it.", err)
 		return 1
 	}
 	if password == "" {
-		writeCLIErrorln(deps, "reset-password: password must not be empty")
+		writeCLIErrorln(deps, "The password was not changed because the new one was empty. Run the command again and enter a password.")
 		return 1
 	}
 
 	if _, err := svc.SetPassword(ctx, principal.ID, password); err != nil {
-		writeCLIError(deps, "reset-password: %v\n", err)
+		sentence := "The password may not have changed. Fix the cause below, then run the command again to be sure."
+		if errors.Is(err, identity.ErrReservedPrincipal) {
+			sentence = "The password was not changed. The built-in recovery account cannot have one, so running this again will not help."
+		}
+		failCommand(deps, sentence, err)
 		return 1
 	}
 	auditCLIAction(ctx, deps, svc, "principal.reset_password", principal)
@@ -924,16 +953,15 @@ func runListPrincipalsSubcommandWithDeps(deps *cliDeps, args []string) int {
 	_ = fs.Parse(args)
 
 	ctx := context.Background()
-	st, svc, err := openIdentityService(ctx, deps)
-	if err != nil {
-		writeCLIError(deps, "list-principals: %v\n", err)
+	st, svc, ok := openForCommand(ctx, deps, "No principals were listed")
+	if !ok {
 		return 1
 	}
 	defer func() { _ = st.Close() }()
 
 	principals, err := svc.ListPrincipals(ctx)
 	if err != nil {
-		writeCLIError(deps, "list-principals: %v\n", err)
+		failCommand(deps, "No principals were listed. Fix the cause below, then run the command again.", err)
 		return 1
 	}
 

@@ -13,7 +13,6 @@ import (
 	v1 "github.com/showmeshsystems/showmesh/internal/coordinator/api/v1"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/config"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/currentrun"
-	"github.com/showmeshsystems/showmesh/internal/coordinator/fppreconcile"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/inventory"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/store"
 	"github.com/showmeshsystems/showmesh/pkg/observation"
@@ -132,9 +131,7 @@ func (r currentRunsReader) appendFPPRuns(ctx context.Context, now time.Time, out
 				reconciliation = currentrun.Reconciliation{State: "unknown", Reason: reconcileErr.Error()}
 			} else {
 				reconciliation = currentrun.Reconciliation{State: string(result.Outcome), Reason: result.Reason}
-				if result.Outcome.IsMismatch() {
-					reconciliation.OperatorInstruction = fppreconcile.OperatorMismatchInstruction
-				}
+				reconciliation.OperatorInstruction = result.OperatorInstruction()
 			}
 		}
 		pl := findFPPPlaylist(playlists, rec.InstanceUUID, rec.PlaylistHash, rec.PlaylistName)

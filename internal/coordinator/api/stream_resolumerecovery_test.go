@@ -69,6 +69,10 @@ func (s *mutableResolumeRecoveryConfigStore) ListConfigObjects(context.Context, 
 	return nil, nil
 }
 
+func (s *mutableResolumeRecoveryConfigStore) ListDeletedConfigObjects(context.Context, string) ([]store.ConfigObjectRecord, error) {
+	return nil, nil
+}
+
 var _ ConfigStore = (*mutableResolumeRecoveryConfigStore)(nil)
 
 // mutableResolumeRecoveryProvider is a minimal ResolumeRecoveryProvider

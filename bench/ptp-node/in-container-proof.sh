@@ -624,7 +624,7 @@ EMPTY_VERIFY_OUT="$(PATH="$FAKESYSTEMD:$PATH" /repo/deploy/node/verify-ptp-audio
 EMPTY_VERIFY_RC=$?
 set -e
 echo "$EMPTY_VERIFY_OUT"
-if echo "$EMPTY_VERIFY_OUT" | grep -q "ERROR: no parseable servo sample lines" && [ "$EMPTY_VERIFY_RC" -eq 2 ]; then
+if echo "$EMPTY_VERIFY_OUT" | grep -q "ERROR: not checked: no parseable servo sample lines" && [ "$EMPTY_VERIFY_RC" -eq 2 ]; then
   echo "OK: verify-ptp-audio.sh exited 2 on an empty, zero-exit journal read (finding G regression guard)"
 else
   echo "FAIL: expected verify-ptp-audio.sh to exit 2 on an empty journal read, got rc=$EMPTY_VERIFY_RC"

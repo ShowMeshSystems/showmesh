@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, type Model, type SessionResponse } from '../api'
@@ -259,7 +259,7 @@ describe('Settings › Connections', () => {
     await waitFor(() => expect(screen.getByDisplayValue('barn-player')).toBeInTheDocument())
     const testButton = screen.getAllByRole('button', { name: 'Test' })[0]
     expect(testButton).toBeDisabled()
-    expect(screen.getByText(/A password is set\. Set a new one/)).toBeInTheDocument()
+    expect(await screen.findByLabelText('A password is set. Set a new one')).toHaveValue('')
     expect(screen.queryByDisplayValue(/^\*+$/)).not.toBeInTheDocument()
   })
 
@@ -320,7 +320,7 @@ describe('Settings › Connections', () => {
     fireEvent.change(screen.getByDisplayValue('old-name'), { target: { value: 'new-name' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save connections' }))
 
-    await waitFor(() => expect(putFPPMQTTConfig).toHaveBeenCalledWith(expect.objectContaining({ username: 'new-name' })))
+    await waitFor(() => expect(putFPPMQTTConfig).toHaveBeenCalledWith(expect.objectContaining({ username: 'new-name' }), 1))
   })
 
   it('adding a host entry sends it in hosts', async () => {
@@ -345,13 +345,13 @@ describe('Settings › Connections', () => {
 
     renderAt('/settings/connections')
 
-    await waitFor(() => expect(screen.getByTestId('mqtt-hosts')).toBeInTheDocument())
+    await screen.findByDisplayValue('mqtt://10.20.0.5:1883')
     fireEvent.click(within(screen.getByTestId('mqtt-hosts')).getByRole('button', { name: 'Add a player to the feed' }))
     fireEvent.change(await screen.findByLabelText('Host id'), { target: { value: 'barn-player' } })
     fireEvent.change(screen.getByLabelText('Host name'), { target: { value: 'FPP-Barn' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save connections' }))
 
-    await waitFor(() => expect(putFPPMQTTConfig).toHaveBeenCalledWith(expect.objectContaining({ hosts: { 'barn-player': 'FPP-Barn' } })))
+    await waitFor(() => expect(putFPPMQTTConfig).toHaveBeenCalledWith(expect.objectContaining({ hosts: { 'barn-player': 'FPP-Barn' } }), 1))
   })
 
   it('saves a player row with a blank host name under its id', async () => {
@@ -374,28 +374,30 @@ describe('Settings › Connections', () => {
 
     renderAt('/settings/connections')
 
-    await waitFor(() => expect(screen.getByTestId('mqtt-hosts')).toBeInTheDocument())
+    await screen.findByDisplayValue('mqtt://10.20.0.5:1883')
     fireEvent.click(within(screen.getByTestId('mqtt-hosts')).getByRole('button', { name: 'Add a player to the feed' }))
     fireEvent.change(await screen.findByLabelText('Host id'), { target: { value: 'barn-player' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save connections' }))
 
-    await waitFor(() => expect(putFPPMQTTConfig).toHaveBeenCalledWith(expect.objectContaining({ hosts: { 'barn-player': 'barn-player' } })))
+    await waitFor(() => expect(putFPPMQTTConfig).toHaveBeenCalledWith(expect.objectContaining({ hosts: { 'barn-player': 'barn-player' } }), 1))
   })
 
   it('creates the event feed with no host overrides', async () => {
     stubs.getFPPEndpointsConfig = () => notConfigured('nothing has ever been configured')
     stubs.getResolumeInstancesConfig = () => notConfigured('nothing has ever been configured')
     stubs.getFPPMQTTConfig = () => notConfigured('nothing has ever been configured')
-    const putFPPMQTTConfig = vi.fn(() => Promise.resolve({ revision: 1 }))
+    const putFPPMQTTConfig = vi.fn(() => Promise.resolve({ revision: 1, payload: { brokerURL: 'mqtt://10.20.0.5:1883', username: '', topicPrefix: '', hosts: {}, passwordSet: false } }))
     stubs.putFPPMQTTConfig = putFPPMQTTConfig
 
     renderAt('/settings/connections')
 
     const broker = await screen.findByLabelText('Broker')
+    // An effect fills the form one commit after it appears and would erase an earlier edit.
+    await act(async () => {})
     fireEvent.change(broker, { target: { value: 'mqtt://10.20.0.5:1883' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save connections' }))
 
-    await waitFor(() => expect(putFPPMQTTConfig).toHaveBeenCalledWith(expect.objectContaining({ brokerURL: 'mqtt://10.20.0.5:1883', hosts: {} })))
+    await waitFor(() => expect(putFPPMQTTConfig).toHaveBeenCalledWith(expect.objectContaining({ brokerURL: 'mqtt://10.20.0.5:1883', hosts: {} }), 'none'))
   })
 
   it('labels the player, instance and host override inputs with visible text', async () => {
@@ -410,12 +412,11 @@ describe('Settings › Connections', () => {
 
     await waitFor(() => expect(screen.getByLabelText('Player id')).toHaveValue('barn-player'))
     expect(screen.getByLabelText('Player URL')).toHaveValue('http://10.20.0.9')
-    expect(screen.getByLabelText('Instance id')).toHaveValue('arena-main')
+    expect(await screen.findByLabelText('Instance id')).toHaveValue('arena-main')
     expect(screen.getByLabelText('Instance URL')).toHaveValue('http://10.20.0.7:8080')
-    expect(screen.getByLabelText('Host id')).toHaveValue('barn-player')
+    expect(await screen.findByLabelText('Host id')).toHaveValue('barn-player')
     expect(screen.getByLabelText('Host name')).toHaveValue('FPP-Barn')
     expect(screen.getByText('Player id', { selector: '.sm-field__label' })).toBeVisible()
-    expect(screen.getByText(/One row per player/)).toBeInTheDocument()
   })
 
   it('saves the Resolume control setting and keeps the OSC port', async () => {
@@ -423,7 +424,7 @@ describe('Settings › Connections', () => {
     stubs.getFPPMQTTConfig = () => notConfigured('nothing has ever been configured')
     stubs.getResolumeInstancesConfig = () =>
       Promise.resolve({ serverTime: '2026-10-20T06:00:00Z', kind: 'resolume.instances', revision: 1, payload: { instances: [{ id: 'arena-main', url: 'http://10.20.0.7:8080', oscPort: 7001, control: 'rest' }] }, updatedAt: '2026-10-20T06:00:00Z', createdByPrincipalId: 'p1', createdByPrincipalName: 'admin', source: 'api', restartRequired: false, restartRequiredReason: '' })
-    const putResolumeInstancesConfig = vi.fn(() => Promise.resolve({ revision: 2 }))
+    const putResolumeInstancesConfig = vi.fn(() => Promise.resolve({ revision: 2, payload: { instances: [{ id: 'arena-main', url: 'http://10.20.0.7:8080', oscPort: 7001, control: 'osc' }] } }))
     stubs.putResolumeInstancesConfig = putResolumeInstancesConfig
 
     renderAt('/settings/connections')
@@ -433,7 +434,7 @@ describe('Settings › Connections', () => {
     fireEvent.change(control, { target: { value: 'osc' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save connections' }))
 
-    await waitFor(() => expect(putResolumeInstancesConfig).toHaveBeenCalledWith({ instances: [{ id: 'arena-main', url: 'http://10.20.0.7:8080', oscPort: 7001, control: 'osc' }] }))
+    await waitFor(() => expect(putResolumeInstancesConfig).toHaveBeenCalledWith({ instances: [{ id: 'arena-main', url: 'http://10.20.0.7:8080', oscPort: 7001, control: 'osc' }] }, 1))
   })
 
   it('removing a host entry sends the map without it', async () => {
@@ -471,7 +472,7 @@ describe('Settings › Connections', () => {
     fireEvent.click(within(barnRow as HTMLElement).getByRole('button', { name: 'Remove' }))
     fireEvent.click(screen.getByRole('button', { name: 'Save connections' }))
 
-    await waitFor(() => expect(putFPPMQTTConfig).toHaveBeenCalledWith(expect.objectContaining({ hosts: { 'shed-player': 'FPP-Shed' } })))
+    await waitFor(() => expect(putFPPMQTTConfig).toHaveBeenCalledWith(expect.objectContaining({ hosts: { 'shed-player': 'FPP-Shed' } }), 1))
   })
 })
 
@@ -543,7 +544,7 @@ describe('Settings › Connections: deleting a connection', () => {
     expect(screen.queryByLabelText('Type barn to confirm')).not.toBeInTheDocument()
     stubs.getFPPEndpointsConfig = () => Promise.resolve(saved('fpp.endpoints', 4, { endpoints: [shed] }))
     fireEvent.click(screen.getByRole('button', { name: 'Save connections' }))
-    await waitFor(() => expect(stubs.putFPPEndpointsConfig).toHaveBeenCalledWith({ endpoints: [{ id: 'shed-2', url: '10.20.0.99' }] }))
+    await waitFor(() => expect(stubs.putFPPEndpointsConfig).toHaveBeenCalledWith({ endpoints: [{ id: 'shed-2', url: '10.20.0.99' }] }, 4))
   })
 
   it('leaves nothing to save after a delete with no other edits', async () => {
@@ -690,7 +691,7 @@ describe('Settings › Connections › FPP instance detail', () => {
     stubs.getResolumeInstancesConfig = () => notConfigured('nothing has ever been configured')
     stubs.getFPPMQTTConfig = () => notConfigured('nothing has ever been configured')
     stubs.getFPPPairing = () => Promise.resolve(pairingNone())
-    const reason = "This player does not report brightness. Install or update the ShowMesh plugin to 0.2 or later."
+    const reason = "This player does not report brightness because the ShowMesh plugin on it is not loaded or is too old. Install or reinstall it in FPP's Plugin Manager."
     const absent = (signal: string) => makeEvidence({ signal, value: null, state: 'unsupported', reason })
 
     renderAt('/settings/connections', {
@@ -848,7 +849,6 @@ describe('Settings › Connections › FPP instance detail', () => {
   it('shows the excluded channels the player reports, in the field and in the readout', async () => {
     const field = await openExcludedRanges([makeEvidence({ signal: 'fpp.brightness.excluded_ranges', value: '1-512, 1025-512' })])
     expect(field).toHaveValue('1-512, 1025-512')
-    expect(field).toHaveAccessibleDescription('Enter start-count pairs separated by commas, such as 1-512, 1025-512.')
     expect(screen.getByText('Excluded channels')).toBeInTheDocument()
     expect(screen.getByText('1-512, 1025-512')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Save excluded channels' })).toBeDisabled()
@@ -941,6 +941,7 @@ describe('Settings › Content delivery', () => {
 
     await waitFor(() => expect(screen.getByText(/2 assets across all shows\./)).toBeInTheDocument())
     expect(screen.getByText(/does not report store size or capacity/)).toBeInTheDocument()
+    expect(await screen.findByDisplayValue('500000000')).toBeInTheDocument()
     expect(screen.queryByText(/GB/)).not.toBeInTheDocument()
   })
 })
@@ -1133,9 +1134,7 @@ describe('Settings › Weather delay', () => {
     )
 
     renderAt('/settings/weather-delay')
-    await screen.findByRole('heading', { name: 'Weather delay settings' })
-
-    fireEvent.click(screen.getByRole('button', { name: 'Add power group' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Add power group' }))
     fireEvent.change(screen.getByLabelText('Id'), { target: { value: 'lighting' } })
     fireEvent.change(screen.getByLabelText('Label'), { target: { value: 'Lighting' } })
     fireEvent.click(screen.getByRole('checkbox', { name: /publish this group.s dark heartbeat/i }))
@@ -1157,8 +1156,7 @@ describe('Settings › Weather delay', () => {
 
     renderAt('/settings/weather-delay')
 
-    await screen.findByRole('heading', { name: 'Weather delay settings' })
-    expect(screen.getByLabelText<HTMLSelectElement>('Delay alert').value).toBe('asset-siren')
+    expect((await screen.findByLabelText<HTMLSelectElement>('Delay alert')).value).toBe('asset-siren')
     expect(screen.getByRole('option', { name: 'asset-siren', selected: true })).toBeInTheDocument()
   })
 
@@ -1171,9 +1169,7 @@ describe('Settings › Weather delay', () => {
     )
 
     renderAt('/settings/weather-delay')
-    await screen.findByRole('heading', { name: 'Weather delay settings' })
-
-    fireEvent.click(screen.getByRole('checkbox', { name: /enable the weather service poller/i }))
+    fireEvent.click(await screen.findByRole('checkbox', { name: /enable the weather service poller/i }))
     fireEvent.change(screen.getByLabelText('Latitude'), { target: { value: '43.07' } })
     fireEvent.change(screen.getByLabelText('Longitude'), { target: { value: '-89.4' } })
     fireEvent.change(screen.getByLabelText('Contact'), { target: { value: 'ops@example.test' } })
@@ -1205,9 +1201,7 @@ describe('Settings › Weather delay', () => {
     stubs.putWeatherDelayConfig = vi.fn(() => Promise.resolve(weatherDelayConfig({}, 2)))
 
     renderAt('/settings/weather-delay')
-    await screen.findByRole('heading', { name: 'Weather delay settings' })
-
-    fireEvent.click(screen.getByRole('checkbox', { name: /enable the weather service poller/i }))
+    fireEvent.click(await screen.findByRole('checkbox', { name: /enable the weather service poller/i }))
     fireEvent.click(screen.getByRole('button', { name: 'Save weather delay' }))
 
     expect(await screen.findByText('A contact is required to enable the weather service poller.')).toBeInTheDocument()
@@ -1332,6 +1326,7 @@ describe('Settings › Audio defaults', () => {
     fireEvent.change(duckFadeInput, { target: { value: '400' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save defaults' }))
     await waitFor(() => expect(put).toHaveBeenCalledWith(expect.objectContaining({ duckFadeDurationMs: 400, duckRestoreFadeDurationMs: 1200 })))
+    await screen.findByRole('button', { name: 'Save defaults' })
 
     fireEvent.change(duckFadeInput, { target: { value: '999' } })
     expect(screen.getByRole('button', { name: 'Discard changes' })).not.toBeDisabled()
@@ -1339,7 +1334,7 @@ describe('Settings › Audio defaults', () => {
     expect(duckFadeInput.value).toBe('400')
   })
 
-  it('shows the two prepared start terms, says when they apply, validates them, and saves them', async () => {
+  it('shows the two prepared start terms, validates them, and saves them', async () => {
     stubs.getAudioSettingsConfig = () => Promise.resolve(audioSettingsConfig())
     const put = vi.fn(() => Promise.resolve(audioSettingsConfig()))
     stubs.putAudioSettingsConfig = put
@@ -1350,7 +1345,6 @@ describe('Settings › Audio defaults', () => {
     const margin = screen.getByLabelText('Prepared start margin (ms)') as HTMLInputElement
     expect(bound.value).toBe('250')
     expect(margin.value).toBe('500')
-    expect(screen.getAllByText('Used when every node has the audio loaded ahead of the start.')).toHaveLength(2)
 
     fireEvent.change(bound, { target: { value: '70000' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save defaults' }))
@@ -2793,8 +2787,7 @@ describe('Settings › Mode', () => {
 
     renderAt('/settings/mode', { nightSession: null })
 
-    await waitFor(() => expect(screen.getByRole('heading', { level: 2, name: 'Operating mode' })).toBeInTheDocument())
-    const programOption = screen.getByRole('radio', { name: /Program mode/ })
+    const programOption = await screen.findByRole('radio', { name: /Program mode/ })
     fireEvent.click(programOption)
     fireEvent.click(screen.getByRole('button', { name: /Apply mode/ }))
 

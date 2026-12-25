@@ -42,16 +42,13 @@ function changedPayloadFields<P>(loaded: P, current: P): string[] {
 }
 
 /**
- * Re-reads immediately before writing. Only a re-read revision matching the
- * one this edit was loaded from is allowed to write; a moved revision or an
- * unreadable re-read both refuse the write outright. A `write()` rejection
- * (a refused `PUT`) propagates to the caller unchanged - that is the
- * screen's own refusal path, not this function's business.
+ * Writes only if a re-read still shows the loaded revision; a failed read refuses the write.
+ * A 409 after which the revision has moved is reported as stale. Other write errors are rethrown.
  */
 export async function guardedSave<P, R extends Revisioned<P>>(args: {
   loaded: R
   read: () => Promise<R>
-  write: () => Promise<R>
+  write: (ifMatchRevision: number) => Promise<R>
 }): Promise<SaveOutcome<R>> {
   let current: R
   try {
@@ -59,11 +56,16 @@ export async function guardedSave<P, R extends Revisioned<P>>(args: {
   } catch (err: unknown) {
     return { kind: 'unreadable', reason: describeApiError(err) }
   }
-  if (current.revision === args.loaded.revision) {
-    const response = await args.write()
-    return { kind: 'saved', response }
+  if (current.revision !== args.loaded.revision) return staleOutcome(args.loaded, current)
+  try {
+    return { kind: 'saved', response: await args.write(args.loaded.revision) }
+  } catch (err: unknown) {
+    if (!(err instanceof ApiError && err.status === 409)) throw err
+    // A 409 has other causes, so it is stale only when the stored revision moved.
+    const now = await args.read().catch(() => null)
+    if (now === null || now.revision === args.loaded.revision) throw err
+    return staleOutcome(args.loaded, now)
   }
-  return staleOutcome(args.loaded, current)
 }
 
 /** The refusal for an edit loaded from `loaded` when `current` is what is saved now. A null `loaded` means nothing was saved when the edit began. */
@@ -84,14 +86,20 @@ export function staleOutcome<P>(loaded: Revisioned<P> | null, current: Revisione
  * succeeding means the id is taken, a 404 means it is free, and any other
  * read failure means "not knowing" - never the same fact as "free".
  */
-export async function guardedCreate<R>(args: { read: () => Promise<R>; write: () => Promise<R> }): Promise<CreateOutcome<R>> {
+export async function guardedCreate<R>(args: { read: () => Promise<R>; write: (ifNoneMatch: 'none') => Promise<R> }): Promise<CreateOutcome<R>> {
   try {
     await args.read()
     return { kind: 'taken' }
   } catch (err: unknown) {
     if (err instanceof ApiError && err.status === 404) {
-      const response = await args.write()
-      return { kind: 'created', response }
+      try {
+        return { kind: 'created', response: await args.write('none') }
+      } catch (writeErr: unknown) {
+        if (!(writeErr instanceof ApiError && writeErr.status === 409)) throw writeErr
+        const exists = await args.read().then(() => true, () => false)
+        if (!exists) throw writeErr
+        return { kind: 'taken' }
+      }
     }
     return { kind: 'unreadable', reason: describeApiError(err) }
   }

@@ -3475,6 +3475,59 @@ paths:
           $ref: "#/components/responses/MethodNotAllowed"
         "500":
           $ref: "#/components/responses/InternalError"
+    delete:
+      operationId: deletePrincipal
+      summary: Delete a principal with its tokens and sessions
+      description: >-
+        Requires `principal:write` and a `{"confirm":true}` body. The
+        principal's tokens and sessions are removed, and an open change stream
+        using them is closed. Audit history keeps the principal's id and name.
+        When the principal is an enrolled node's account, the node's built-in
+        broker login is removed too, or the delete is refused with `503`. An
+        external broker's shared node login is not changed. Open FPP pairings
+        for the principal are dropped.
+        The name can be used again by a new principal with a new id. Refused
+        with `409` for the caller's own principal and for the last
+        administrator who can sign in, and with `400` for the built-in
+        recovery principal.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConfigObjectDeleteRequest"
+      responses:
+        "204":
+          description: The principal was deleted.
+          headers:
+            ShowMesh-API-Version:
+              $ref: "#/components/headers/ShowMesh-API-Version"
+        "400":
+          $ref: "#/components/responses/InvalidParameter"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/ResourceNotFound"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          description: The node's broker login could not be removed.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
   /principals/{id}/role:
     put:
       operationId: setPrincipalRole
@@ -6997,8 +7050,12 @@ paths:
         sequence file runs the mapped Cue in full, and nodes receive the
         file name as a trigger of that Cue. Every Cue must belong to the
         show. A file name already played by a different Cue, from a
-        playlist entry of the show or another row, is refused. Optionally
-        carries `If-Match`/`If-None-Match`.
+        playlist entry of the show or another row, is refused. So is a
+        file name that is the render output of a different Cue the show
+        can run: one a playlist references, an announcement, or one in
+        this list. Send `If-Match` with the revision read, or
+        `If-None-Match: *` for the first save, so a newer save is not
+        overwritten.
       parameters:
         - $ref: "#/components/parameters/ConfigRevisionIfMatch"
         - $ref: "#/components/parameters/ConfigRevisionIfNoneMatch"
@@ -15616,11 +15673,10 @@ components:
             other run. `state` alone does not decide this: a
             showmesh-audio run's own, unrelated playlist-revision check can
             independently report `state` = `stale-import`, and that run
-            never carries this field, since "restart FPP" would be
-            fabricated advice for it. A one-sentence, operator-facing
-            notice naming both remedies (restart FPP, or re-import the
-            playlist so the coordinator's binding and FPP agree) when
-            present. Reported additively, the collapsed form of
+            never carries this field, since advice about FPP would be
+            fabricated for it. A one-sentence, operator-facing
+            notice saying what to do about this outcome when present.
+            Reported additively, the collapsed form of
             FPPPlaylistEntryReconciliationResponse's own
             `operatorInstruction`. A notice only: it never changes the
             configured mismatch policy's own dispatch effect.
@@ -17520,10 +17576,18 @@ components:
     ResolumeLaunchGroupColumnActionRequest:
       type: object
       description: >-
-        `action: "launchGroupColumn"`: selects the column's deck, then
-        launches that column inside one layer group only, over Arena's OSC
-        input (ADR-066). Refused when the instance is not set to OSC
-        control. OSC sends no reply, so a sent launch is `unconfirmable`.
+        `action: "launchGroupColumn"`: launches a column inside one layer
+        group only. On a REST instance it connects the column's clip on each
+        layer of the group and clears each layer whose slot is empty, one
+        request per layer, then confirms from reads of those clips and
+        layers. A layer or slot set to ignore column triggers is left alone.
+        It is refused, with nothing sent, when the column's deck is not
+        selected, or when the group or the column differs in Arena from the
+        uploaded composition. The group's own setting to ignore column
+        triggers has no effect on this action. It is `failed` when Arena
+        rejects any request, naming the layer. On an instance set to OSC
+        control (ADR-066) it selects the column's deck, then launches the column, and
+        is `unconfirmable` because OSC sends no reply.
       required: [action, idempotencyKey, params]
       properties:
         action:
@@ -17551,10 +17615,14 @@ components:
     ResolumeClearGroupActionRequest:
       type: object
       description: >-
-        `action: "clearGroup"`: disconnects every layer in one layer group,
-        over Arena's OSC input (ADR-066). Refused when the instance is not
-        set to OSC control. OSC sends no reply, so a sent clear is
-        `unconfirmable`.
+        `action: "clearGroup"`: disconnects every layer in one layer group.
+        On a REST instance it sends one clear for the group, then confirms
+        from reads of the layers Arena reports in it. If Arena does not have
+        that route, it clears each of those layers with its own request. When
+        the layers cannot be read first the clear is still sent and the result
+        is `unconfirmable`. It is `failed` when Arena rejects the clear. On an
+        instance set to OSC control (ADR-066) it is `unconfirmable` because
+        OSC sends no reply.
       required: [action, idempotencyKey, params]
       properties:
         action:
@@ -17711,8 +17779,8 @@ components:
           description: >-
             Whether the selected deck changed between this action's
             decision and its confirmation. Meaningful only for a confirmed
-            `launchClip` (the only action that can race a deck - layers
-            are deck-independent). ALWAYS present; null, never false, both
+            `launchClip`. `launchGroupColumn` can also race a deck selection
+            but does not report it here. ALWAYS present; null, never false, both
             when the deck could not be read at confirmation time and for
             every action other than a confirmed launchClip. Evidence, never
             a refusal.
@@ -18230,7 +18298,9 @@ components:
         sequenceFilename:
           type: string
           maxLength: 255
-          description: The FPP sequence file name, without a directory.
+          description: >-
+            The FPP sequence file name, without a directory. A name with a
+            slash or backslash is refused.
         cue:
           type: string
           description: A show.cue id of the same show.
@@ -22003,9 +22073,8 @@ components:
           description: >-
             Absent unless `outcome` is one of `stale-import`,
             `unknown-entry`, `evidence-mismatch`, or `cross-show`; a
-            one-sentence, operator-facing notice naming both remedies
-            (restart FPP, or re-import the playlist so the coordinator's
-            binding and FPP agree) otherwise. Reported additively
+            one-sentence, operator-facing notice saying what to do about
+            this outcome otherwise. Reported additively
             alongside outcome/reason, following `evidenceBrokenAt`'s own
             precedent above: a notice only, never a change to which
             mismatch policy applies or what that policy dispatches. GET

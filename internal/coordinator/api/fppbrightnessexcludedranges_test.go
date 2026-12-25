@@ -234,11 +234,11 @@ func TestExcludedRangesCarriesThePluginsOwnRefusal(t *testing.T) {
 }
 
 // A plugin too old to have the route answers 404, which is its own fact.
-func TestExcludedRangesSaysToUpdateAPluginWithoutTheRoute(t *testing.T) {
+func TestExcludedRangesSaysToReinstallAPluginWithoutTheRoute(t *testing.T) {
 	plugin := &fakeExcludedRangesPlugin{holds: `[]`, status: http.StatusNotFound}
 	resp, body, _ := putExcludedRanges(t, plugin, "bench-fpp", `{"ranges":[]}`)
-	if resp.StatusCode != http.StatusBadGateway || !strings.Contains(string(body), "Update the plugin.") {
-		t.Fatalf("status = %d body = %s, want a 502 that says to update the plugin", resp.StatusCode, body)
+	if resp.StatusCode != http.StatusBadGateway || !strings.Contains(string(body), "Install or reinstall it") {
+		t.Fatalf("status = %d body = %s, want a 502 that says to reinstall the plugin", resp.StatusCode, body)
 	}
 }
 

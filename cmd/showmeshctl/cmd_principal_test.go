@@ -180,3 +180,41 @@ func TestResolvePasswordFrom(t *testing.T) {
 		}
 	})
 }
+
+func TestPrincipalDeleteNeedsConfirm(t *testing.T) {
+	var requests []string
+	srv := principalTestServer(t, &requests)
+	defer srv.Close()
+
+	var stdout, stderr bytes.Buffer
+	if code := cmdPrincipal([]string{"delete", "--server", srv.URL, "p1"}, &stdout, &stderr, time.Now); code != exitUsage {
+		t.Fatalf("exit = %d, want %d; stderr: %s", code, exitUsage, stderr.String())
+	}
+	if len(requests) != 0 {
+		t.Fatalf("requests sent without --confirm: %v", requests)
+	}
+	stderr.Reset()
+	if code := cmdPrincipal([]string{"delete", "--server", srv.URL, "--confirm", "p1"}, &stdout, &stderr, time.Now); code != exitOK {
+		t.Fatalf("exit = %d, want 0; stderr: %s", code, stderr.String())
+	}
+	if len(requests) != 1 || requests[0] != "DELETE /api/v1/principals/p1" {
+		t.Fatalf("requests = %v, want one DELETE /api/v1/principals/p1", requests)
+	}
+}
+
+func TestPrincipalDeletePrintsRefusal(t *testing.T) {
+	const detail = "You cannot delete the account you are signed in with. Sign in as another administrator to delete it."
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.Header().Set("ShowMesh-API-Version", "1")
+		w.WriteHeader(http.StatusConflict)
+		_, _ = fmt.Fprintf(w, `{"type":"about:blank","title":"Refused","status":409,"detail":%q}`, detail)
+	}))
+	defer srv.Close()
+
+	var stdout, stderr bytes.Buffer
+	code := cmdPrincipal([]string{"delete", "--server", srv.URL, "--confirm", "p1"}, &stdout, &stderr, time.Now)
+	if code == exitOK || !strings.Contains(stderr.String(), detail) {
+		t.Fatalf("exit = %d, stderr = %q, want the coordinator's refusal", code, stderr.String())
+	}
+}
