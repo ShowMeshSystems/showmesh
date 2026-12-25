@@ -1044,10 +1044,7 @@ func decodeMQTTTarget(targetFields map[string]json.RawMessage, brokers []Integra
 	}
 	declared, ok := findIntegrationBroker(broker, brokers)
 	if !ok {
-		return ShowActionTarget{}, &ValidationError{
-			Code: ValidationCodeFieldUnknownReference, Field: "target.broker",
-			Detail: fmt.Sprintf("Broker %s does not exist. Add it in Settings or pick another broker.", broker),
-		}
+		return ShowActionTarget{}, UnknownActionBroker(broker)
 	}
 
 	publishFields, verr := decodeRequiredObject(targetFields, "publish", "target.publish")
@@ -1708,6 +1705,14 @@ func fppInstanceConfigured(id string, endpoints []FPPEndpoint) bool {
 		}
 	}
 	return false
+}
+
+// UnknownActionBroker is the refusal for an action that names no listed broker.
+func UnknownActionBroker(id string) *ValidationError {
+	return &ValidationError{
+		Code: ValidationCodeFieldUnknownReference, Field: "target.broker",
+		Detail: fmt.Sprintf("Broker %s does not exist. Add it in Settings or pick another broker.", id),
+	}
 }
 
 func findIntegrationBroker(id string, brokers []IntegrationBroker) (IntegrationBroker, bool) {
