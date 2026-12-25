@@ -11,32 +11,9 @@ import (
 	"github.com/showmeshsystems/showmesh/pkg/multisync"
 )
 
-// runMultiSyncListener binds this render node's MultiSync control socket
-// and drives timeline with every sequence sync packet, until ctx is done. A bind
-// failure degrades the node with a stated reason and never stops the agent
-// (build contract seam B3, generalizing ADR-026 decision 6's "an absent
-// runtime degrades, never stops" rule to an absent/unbindable socket).
-//
-// status carries that degradation to the render report (finding 7): its own
-// doc comment claimed this was already "degradation with a stated reason,"
-// but before status existed the only place that reason ever went was a log
-// line — every reported field on a surface still under this node's
-// supervision (PipelineState=="running", FramesWritten climbing,
-// FramesDropped==0) looked completely healthy while the timeline sat frozen
-// at StateUnknown and every surface free-ran idle output all night. status
-// is set exactly once here, to the real outcome, before this function does
-// anything else that could return early.
-//
-// ADR-013 does NOT apply here: that rule protects a co-located fppd's own
-// unicast MultiSync stream from a second listener silently stealing it via
-// SO_REUSEPORT. A render node runs no fppd, so listenAddr and
-// AllowPortSharing=false (never overridden — see ListenerConfig.
-// AllowPortSharing's own warning) bind normally; the failure mode ADR-013
-// guards against cannot occur on a host with nothing else bound to this
-// port. If this process WERE ever co-located with a real fppd, binding
-// normally is still correct: a bind conflict must fail loudly (which it
-// does, here, as a degraded-with-reason node) rather than silently sharing
-// the port and risking exactly the desync ADR-013 documents.
+// runMultiSyncListener drives timeline from MultiSync packets until ctx is done. A bind failure never stops
+// the agent: status records it before any early return. No fppd runs here, so ADR-013 does not apply and
+// port sharing stays off: a bind conflict must fail loudly.
 func runMultiSyncListener(ctx context.Context, nodeID, listenAddr, interfaceName string, timeline *multisync.Timeline, status *multiSyncStatus, fppConnect *fppConnectState, cueAudio *multiSyncCueAudioTrigger, logger *slog.Logger) {
 	ranges := rangesFunc(fppConnect)
 	// oversizeRangesLogged rate-limits the warning below to once per node

@@ -326,27 +326,8 @@ func TestHandleMessageRedeliveryDoesNotReExecute(t *testing.T) {
 	}
 }
 
-// TestHandleMessageConcurrentRedeliveryExecutesOnce is this seam's most
-// important test — see this file's own top-of-file doc comment for why
-// TestHandleMessageRedeliveryDoesNotReExecute above (sequential) cannot
-// substitute for it. It proves ADR-008's "a redelivered command executes
-// exactly once" against a genuinely concurrent pair of HandleMessage
-// calls sharing one idempotency key. A naive two-step idempotency check
-// (look the key up under one lock, execute, store the result under a
-// SECOND, later lock) has a check-then-act race: two concurrent calls can
-// both observe a miss before either has stored anything, and both
-// execute. This is exactly the bug an adversarial review found in this
-// seam's first version, proved by temporarily removing the atomic
-// claim-before-execute step and rerunning: the operation executed twice
-// for one idempotency key.
-//
-// blockingOp forces the interleaving deterministically: it blocks INSIDE
-// the allowlisted operation until this test releases it. Against the
-// current, correct implementation, only the winner of
-// idempotencyCache.claimOrAwait's atomic check-and-claim ever reaches
-// blockingOp.run at all — the other call is genuinely parked inside
-// claimOrAwait's own <-inf.done receive, nowhere near the operation, for
-// as long as this test chooses to hold the winner open.
+// ADR-008: concurrent HandleMessage calls sharing an idempotency key execute exactly once. A check-then-act
+// lookup lets both miss, so claim before execute; blockingOp holds the winner to force that interleaving.
 func TestHandleMessageConcurrentRedeliveryExecutesOnce(t *testing.T) {
 	clock := &fakeClock{t: time.Date(2026, 8, 13, 12, 0, 0, 0, time.UTC)}
 	op := newBlockingOp()
@@ -379,14 +360,8 @@ func TestHandleMessageConcurrentRedeliveryExecutesOnce(t *testing.T) {
 		t.Fatalf("timed out waiting for the allowlisted operation to be entered at all")
 	}
 
-	// Give a second, wrongly concurrent entrant every reasonable chance to
-	// also arrive before releasing the first. Under the bug this fires
-	// almost immediately (the second goroutine's own unguarded check races
-	// the first's still-blocked execution). Under the fix it can never
-	// fire, at any wait length: the second goroutine is parked inside a
-	// channel receive that only unblocks after this test calls
-	// close(op.unblock) below, so this 250ms window is generous headroom,
-	// not a timing assumption the PASS depends on.
+	// An unguarded second entrant arrives almost at once; a guarded one is parked in a channel receive until
+	// close(op.unblock) below, so this 250ms window is headroom and passing does not depend on it.
 	select {
 	case <-op.entered:
 		t.Fatalf("the allowlisted operation was entered a SECOND time before being released: two concurrent deliveries of the same idempotency key both executed")
@@ -566,24 +541,8 @@ func TestHandleMessageDeadlineDoesNotAbortInFlightOperation(t *testing.T) {
 	}
 }
 
-// TestHandleMessageMalformedPayloadDropsWithNoPublish is the actual test
-// (not merely a comment) proving that a structurally malformed message —
-// invalid JSON, or a literal JSON `null` payload — is logged and dropped
-// BY THE ACTUAL DECODE-ERROR GUARD, with no publish at all.
-//
-// "No publish happened" alone is NOT sufficient evidence of that, and an
-// earlier version of this test asserted only that — an adversarial review
-// found it passed for the wrong reason: removing the top-level
-// DecodeCmdPayload error guard leaves a zero-value CmdPayload (empty
-// CommandID) flowing forward, which then fails a DIFFERENT, later guard —
-// publishResult's own mqttproto.ResultTopic(h.nodeID, "") call, which
-// rejects an empty command ID and logs "bug: could not build result
-// topic" — and THAT accidentally also produces zero publishes, masking
-// the missing top-level guard entirely. This version instead captures the
-// logger's output and asserts the SPECIFIC decode-failure log line fired,
-// so it can only pass via the guard it claims to test. Verified by
-// temporarily removing each guard in turn and confirming this test then
-// fails (not merely "some other test fails") before restoring it.
+// Invalid JSON or a literal null payload is dropped by the decode-error guard, with no publish. A later guard
+// (the result topic for an empty command ID) also publishes nothing, so assert the decode-failure log line.
 func TestHandleMessageMalformedPayloadDropsWithNoPublish(t *testing.T) {
 	clock := &fakeClock{t: time.Now()}
 	topic, err := mqttproto.CmdTopic(testNodeID)
@@ -889,15 +848,8 @@ func TestHandleMessageAssetInventoryRequestEndToEnd(t *testing.T) {
 	}
 }
 
-// TestHandleMessageAssetFetchFailureCarriesReasonAndSignal pins this
-// seam's agent-side fix: a failed asset.fetch's published result must
-// carry BOTH the free-text Reason (err.Error(), already true before this
-// fix) AND the Evidence.Signal the operation itself computed
-// ("node.asset.fetch_failed", assets.go's downloadErr branch), which used
-// to be silently discarded by HandleMessage's error branch. The URL points
-// at a closed listener so the download fails for a genuine, nameable
-// reason (connection refused), the closest analog to this seam's original
-// incident (an unreachable content base URL).
+// A failed asset.fetch result carries both Reason (err.Error()) and the operation's own Evidence.Signal
+// ("node.asset.fetch_failed"). The closed listener gives a real, nameable failure: connection refused.
 func TestHandleMessageAssetFetchFailureCarriesReasonAndSignal(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	unreachableURL := srv.URL + "/asset"

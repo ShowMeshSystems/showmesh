@@ -112,12 +112,8 @@ func TestWatchTickReportsStallAsFault(t *testing.T) {
 	}
 }
 
-// TestWatchTickClearsRecoveredFreezeFault proves a FaultFreeze whose
-// underlying stall has genuinely cleared (checkStallLocked stops reporting
-// a Reason once the position moves again) does not latch for the life of
-// the session: it clears once watchTick sees the branch clean for
-// freezeRecoveryWindow, and the session state stays Playing throughout,
-// matching re-review findings C and D on PR #454.
+// A FaultFreeze whose stall has cleared must not latch: it clears once watchTick sees the branch clean
+// for freezeRecoveryWindow, and the session stays Playing throughout.
 func TestWatchTickClearsRecoveredFreezeFault(t *testing.T) {
 	orig := freezeRecoveryWindow
 	freezeRecoveryWindow = 2 * time.Second
@@ -169,10 +165,8 @@ func TestWatchTickClearsRecoveredFreezeFault(t *testing.T) {
 	}
 }
 
-// TestSnapshotDowngradesStateAfterObserveFailure reproduces defect 3 at
-// its on-demand call site: [Manager.Snapshot] (session.go's
-// snapshotLocked) has the identical gap — a failed Observe sets the
-// fault but the reported State stays Playing.
+// [Manager.Snapshot] (snapshotLocked in session.go) must not report Playing after a failed Observe:
+// setting the fault alone is not enough.
 func TestSnapshotDowngradesStateAfterObserveFailure(t *testing.T) {
 	c := newClock(time.Now())
 	engine := NewFakeEngine(c.now)

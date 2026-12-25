@@ -47,17 +47,8 @@ func findSnapshot(t *testing.T, mgr *audio.Manager, id pkgaudio.SessionID) audio
 	return audio.SessionSnapshot{}
 }
 
-// TestAnnouncementCueAppliesDuckMixInterruptToRunningBackgroundSession
-// proves TRACK-H-cues-and-playlists.md section H5 build item 2 end to end: a directly-activated
-// announcement Cue (no EntryID, not a Playlist entry) runs in
-// [cueactivation.AnnouncementSessionID] and its declared policy governs a
-// concurrently-running background session exactly as
-// internal/agent/audio's own duck/mix/interrupt machinery (already proven
-// at the pkg/audio level by mix_test.go/interrupt_test.go) predicts —
-// this test's own job is to prove cueactivationaudio.go's activateAudio
-// actually WIRES a Cue's outputs.announcement.policy into that machinery,
-// which it did not before this seam (it hardcoded SourceRoleShow and
-// never set MixPolicy at all).
+// TRACK-H H5 build item 2: activateAudio must wire a Cue's outputs.announcement.policy (and announcement
+// source role) into the duck/mix/interrupt of a running background session.
 func TestAnnouncementCueAppliesDuckMixInterruptToRunningBackgroundSession(t *testing.T) {
 	for _, tc := range []struct {
 		policy     string
@@ -242,14 +233,8 @@ func TestAnnouncementCueCoexistsWithBackgroundMusic(t *testing.T) {
 	}
 }
 
-// TestSecondAnnouncementRefusedWhileFirstIsPlaying proves TRACK-H-cues-
-// and-playlists.md section H5 build item 3's own ruling: a second,
-// DIFFERENT announcement Cue arriving while the first is still Playing in
-// [cueactivation.AnnouncementSessionID] is REFUSED (naming both Cue ids),
-// never superseded. Before this fix,
-// activateAudio routed every announcement to the SAME session
-// unconditionally, so the second Cue's own Apply tore the first down
-// mid-sentence and reported Confirmed.
+// TRACK-H H5 build item 3: a different announcement Cue arriving while one is Playing is refused, naming
+// both Cue ids, never superseded, so the first is not cut off mid-sentence.
 func TestSecondAnnouncementRefusedWhileFirstIsPlaying(t *testing.T) {
 	dir := t.TempDir()
 	clock := &fakeClock{t: time.Date(2026, 8, 23, 20, 0, 0, 0, time.UTC)}

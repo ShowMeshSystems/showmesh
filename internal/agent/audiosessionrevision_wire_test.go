@@ -46,18 +46,8 @@ func sessionOutcomeReason(t *testing.T, res OperationResult) (outcome, reason st
 	return outcome, reason
 }
 
-// TestPrepareAheadAudioAcceptsAdjacentNanosecondRevisions is the
-// prepare-ahead audio staging regression test.
-//
-// pkg/cueactivation.AudioSessionRevision derives the prepare-ahead
-// apply/prepare pair as consecutive nanosecond-epoch integers around
-// 1.8e18, past float64's 2^53 exact-integer ceiling, where consecutive
-// float64 values are 256 apart. 1788886007157000005 and 1788886007157000006
-// (the values observed on rehearsal-stack main 6dfecdd's commands table)
-// both decode to the same float64 off the wire before the fix, so the
-// prepare that must exceed the apply's revision compared equal instead
-// and was refused stale_revision even though the coordinator sent a
-// strictly greater value.
+// Adjacent nanosecond-epoch revisions (about 1.8e18, past float64's 2^53 exact-integer limit) must stay
+// distinct off the wire, or a prepare compares equal to its apply and is refused stale_revision.
 func TestPrepareAheadAudioAcceptsAdjacentNanosecondRevisions(t *testing.T) {
 	const (
 		applyRevision   = uint64(1788886007157000005)

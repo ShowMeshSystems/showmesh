@@ -5,17 +5,8 @@ import (
 	"time"
 )
 
-// multiSyncStatus is thread-safe, publishable evidence of whether this
-// node's MultiSync listener currently holds a bound UDP 32320 socket —
-// finding 7's second half. Before this existed, a bind failure
-// (multisync.go's runMultiSyncListener) was ONLY a log line: the timeline
-// stayed at multisync.StateUnknown forever, and every surface's frame
-// writer drew idle output at full configured rate while everything ELSE in
-// the render report (PipelineState=="running", FramesWritten climbing,
-// FramesDropped==0) looked completely healthy. runMultiSyncListener writes
-// this; publishOneRenderReport (renderreport.go) reads it, so the bind
-// outcome reaches the same evidence stream an operator already watches
-// instead of living only where a log line lives.
+// multiSyncStatus records whether the MultiSync listener holds its UDP 32320 socket, for the render report:
+// without it a bind failure leaves surfaces drawing idle output while every other field looks healthy.
 type multiSyncStatus struct {
 	mu         sync.Mutex
 	listening  bool

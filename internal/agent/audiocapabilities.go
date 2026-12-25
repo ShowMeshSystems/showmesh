@@ -322,13 +322,8 @@ var audioSessionCapabilityIDs = []capability.ID{
 // ADR-052), not anything this agent reports.
 func detectAudioCapabilities(ctx context.Context) capability.Set {
 	d := discoverAudio(ctx)
-	// d.Routes is the ALSA+PipeWire merge, so eviction (a device genuinely
-	// gone, not merely busy) requires BOTH halves to have enumerated
-	// cleanly: a transient pw-dump failure with healthy ALSA must not
-	// evict a bound route's cached evidence, the same way an ALSA failure
-	// already does not (re-review finding 7, PR #454). PipeWireEnumerated
-	// false with an empty reason is a clean "no PipeWire here" absence,
-	// not a failure, and does not block eviction.
+	// d.Routes merges ALSA and PipeWire, so eviction needs both to enumerate cleanly: a failure in either must
+	// not evict a bound route's evidence. No PipeWire with an empty reason is a clean absence, not a failure.
 	pipeWireFailed := !d.PipeWireEnumerated && d.PipeWireEnumeratedReason != ""
 	complete := d.HardwareEnumerated && !d.Truncated && !pipeWireFailed
 	lastKnownGoodRoutes.update(d.Routes, complete)

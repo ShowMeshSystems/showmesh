@@ -13,40 +13,9 @@ import (
 	"github.com/showmeshsystems/showmesh/pkg/fseq"
 )
 
-// activateRender is TRACK-H-cues-and-playlists.md section H4's renderer
-// requirement: on an authorized activation whose Cue declares a render
-// output, select THAT CUE's resolved FSEQ for every surface this node
-// currently has an assignment for, replacing whatever it is rendering.
-// Never [multisync.Timeline.Snapshot]'s Filename: selecting by filename is
-// the cross-show hazard ADR-043 decision 6 exists to prevent, so the
-// filename is corroboration and mismatch evidence only.
-//
-// There is no in-place source swap: renderops.go's buildAssignedSpec opens
-// a fresh *fseq.File and startFrameWriter hands it, already open, to a new
-// FrameWriter — so this is stop-then-start, and a surface must never be
-// left half-stopped. The new file is opened and hash-verified BEFORE the
-// old frame writer is ever stopped, mirroring applySurface's own
-// "validate before persist" ordering (renderops.go, finding 10) for the
-// identical reason: a bad new file must leave the old one running and
-// report a stated failure, never go dark.
-//
-// That "never go dark" guarantee covers open-and-validate failures only.
-// Once the OLD writer has actually been stopped, a startFrameWriter
-// failure for the NEW file DOES leave the surface dark — there is no third
-// file to fall back to, and store.Upsert (persisting the new assignment)
-// already ran before this point, so the persisted assignment names a file
-// nothing is currently rendering. surfaceAlreadyActivated below consults
-// [renderOperations.hasRunningFrameWriter], not only the store, precisely
-// so a later activation of the same Cue on that surface repairs this
-// rather than reporting it healthy.
-//
-// The stop-then-start swap itself is still a brief, real, VISIBLE gap on
-// the surface being switched — the old frame writer's last frame stops
-// reaching the pipeline before the new one's first frame does. This is
-// deliberate, and — per buildAssignedSpec's own "no in-place source swap"
-// constraint — is not currently avoidable; it is not hidden here, and it
-// must not be discovered later on a wall. A planned change avoids it: the
-// writer switches to the queued next sequence itself (rendernextsequence.go).
+// activateRender (TRACK-H H4) switches every assigned surface to the Cue's resolved FSEQ, never one picked by
+// timeline filename (ADR-043 decision 6). It is stop-then-start, with a deliberate brief visible gap;
+// a planned change avoids the gap by queuing the next sequence (rendernextsequence.go).
 func (o *renderOperations) activateRender(act cueactivation.Activation, out cuecatalog.RenderOutput, now func() time.Time) error {
 	assignments, err := o.store.Load()
 	if err != nil {
@@ -331,6 +300,8 @@ func (o *renderOperations) swapSurfaceRender(p pendingSwap, act cueactivation.Ac
 	// pipeline restart.
 	o.stopFrameWriter(a.SurfaceID)
 	if err := o.startFrameWriter(a.SurfaceID, f, parsedA); err != nil {
+		// The surface is now dark with the new assignment saved. A later activation repairs it,
+		// because surfaceAlreadyActivated also requires a running writer.
 		o.releaseStepReservation(a.SurfaceID)
 		_ = f.Close()
 		return fmt.Errorf("surface %q: could not start playback of the new sequence: %w", a.SurfaceID, err)

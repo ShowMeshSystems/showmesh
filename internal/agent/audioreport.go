@@ -89,41 +89,8 @@ type engineGlitchCounts interface {
 // engine that cannot generate LTC.
 const noLTCObserverReason = "LTC generator status unavailable on this node."
 
-// runAudioReport publishes this node's audio report to nodeID's
-// observed/audio topic on every tick received from ticks. Hardware
-// discovery runs exactly once, before the loop starts: the throwaway
-// probe pipelines it involves must never repeat on a fixed cadence for
-// the life of the process (finding 1), so every tick republishes the SAME
-// cached discovery evidence, carrying its own original probe time in
-// [mqttproto.AudioPayload.DiscoveredAt], never a fresh probe. A live
-// device state change is picked up only at the next agent restart, or by
-// the operator's own explicit "audio.device.probe" command
-// (audioops.go), which probes one named device and is unrelated to this
-// cache.
-//
-// Session and LTC telemetry are the opposite: mgr and ltc, when non-nil,
-// are asked for fresh evidence on every tick, because a session's state,
-// position, and fault, and whether LTC is actually being emitted, are
-// live facts a cache would make stale evidence look current. That live
-// evidence is stamped with its own tick time in
-// [mqttproto.AudioPayload.ObservedAt] — distinct from DiscoveredAt so
-// this evidence can never again be reported as though it aged out
-// alongside a startup probe that has nothing to do with it.
-//
-// runAudioReport returns only when ctx is done; a publish failure never
-// causes it to return early, matching runRenderReport's identical
-// contract.
-//
-// triggered, when a signal arrives on it, causes the same publish as a
-// tick would, out of cadence — matching runRenderReport's own ticks-plus-
-// triggered shape. This is how a dispatched fade becomes visible without
-// waiting for the resting tick that might land inside it (or, for a fade
-// shorter than the resting interval, might never): command.go signals it
-// after "audio.gain.fade" dispatches, and this loop's normal per-tick
-// evidence collection (buildAudioSessionReports et al.) already reports
-// the fade in progress on this first out-of-cadence publish, no different
-// from any other tick. A nil triggered (matching every other optional
-// channel in this file) simply never fires.
+// runAudioReport publishes to nodeID's observed/audio topic on each tick or triggered signal until ctx is
+// done; a publish failure never ends it. triggered lets a short fade show between ticks; nil never fires.
 func runAudioReport(ctx context.Context, pub Publisher, nodeID string, mgr audioSessionSnapshotter, ltc ltcObserver, engine engineAvailability, now func() time.Time, ticks <-chan time.Time, triggered <-chan struct{}, logger *slog.Logger) {
 	topic, err := mqttproto.ObservedTopic(nodeID, "audio")
 	if err != nil {
@@ -133,9 +100,13 @@ func runAudioReport(ctx context.Context, pub Publisher, nodeID string, mgr audio
 		return
 	}
 
+	// Discovery runs once, so its probe pipelines never repeat; DiscoveredAt keeps the probe time.
+	// Device changes show after a restart, or for one device through "audio.device.probe".
 	d := discoverAudio(ctx)
 	discovery := buildAudioPayload(d, now())
 
+	// Session and LTC state are live, so read them on every publish and stamp ObservedAt, apart from
+	// DiscoveredAt, so live evidence never looks as old as the startup probe.
 	publishOne := func() {
 		payload := discovery
 		tickAt := now()
