@@ -2620,7 +2620,7 @@ describe('Show Night outputs', () => {
     const view = render(tree(model))
     act(() => vi.advanceTimersByTime(600_000))
     expect(row('Program audio').getByText('Playing')).toBeInTheDocument()
-    expect(row('Program audio').getByText('No change for 10 m')).toBeInTheDocument()
+    expect(row('Program audio').getByText('10 m ago')).toBeInTheDocument()
 
     view.rerender(tree({ ...model, connection: { kind: 'reconnecting', attempt: 1, nextAttemptAt: 0, lastError: '' } }))
     act(() => vi.advanceTimersByTime(30_000))

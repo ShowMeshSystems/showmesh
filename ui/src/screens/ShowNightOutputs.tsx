@@ -125,7 +125,7 @@ export function ShowNightOutputs() {
               <tr>
                 <th scope="col">Output</th>
                 <th scope="col">Now</th>
-                <th scope="col">Last change</th>
+                <th scope="col" className="sm-table__wrap">Last received</th>
               </tr>
             </thead>
             <tbody>

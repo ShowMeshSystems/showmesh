@@ -73,7 +73,7 @@ describe('program audio', () => {
       signal('audio_session', 's', 'audio_session.position_ms', 60_000),
       signal('audio_session', 's', 'audio_session.gain.effective', -6),
     ])
-    expect(row).toMatchObject({ playing: 'carol', detail: 'Cue at 1:02.0, gain -6.0 dB.', age: 'No change for 2.0 s' })
+    expect(row).toMatchObject({ playing: 'carol', detail: 'Cue at 1:02.0, gain -6.0 dB.', age: '2.0 s ago' })
   })
 
   it('says stopped only when a fresh report names no session', () => {
@@ -88,18 +88,18 @@ describe('program audio', () => {
 
   it('marks an old report old instead of showing its last value as current', () => {
     const row = audioRow([engine('a'), program('a'), ...audioSession('s', 'playing', 'carol', { state: 'stale', age: 300 })])
-    expect(row).toMatchObject({ status: { kind: 'absent', absence: 'stale', label: 'Old report' }, playing: null, detail: 'Last reported: playing carol.', age: 'No update for 5 m' })
+    expect(row).toMatchObject({ status: { kind: 'absent', absence: 'stale', label: 'Old report' }, playing: null, detail: 'Last reported: playing carol.', age: '5 m ago' })
   })
 
   it('keeps a report the connected coordinator still calls current, however long nothing changed', () => {
     const row = audioRow([engine('a'), program('a'), ...audioSession('s', 'playing', 'carol', { age: 600 })])
-    expect(row).toMatchObject({ status: { label: 'Playing' }, age: 'No change for 10 m' })
+    expect(row).toMatchObject({ status: { label: 'Playing' }, age: '10 m ago' })
   })
 
   it('turns a report old itself only once the stream has been lost for longer than the report is good for', () => {
     const audio = [engine('a', 'usable', { age: 600 }), program('a', 'usable', { age: 600 }), ...audioSession('s', 'playing', 'carol', { age: 600 })]
     expect(audioRow(audio, {}, lostFor(10)).status.label).toBe('Playing')
-    expect(audioRow(audio, {}, lostFor(60))).toMatchObject({ status: { label: 'Old report' }, age: 'No update for 1 m' })
+    expect(audioRow(audio, {}, lostFor(60))).toMatchObject({ status: { label: 'Old report' }, age: '1 m ago' })
     expect(audioRow(audio, {}, { nowIso: NOW, live: false, lastLiveIso: null }).status.label).toBe('Old report')
   })
 
@@ -122,12 +122,36 @@ describe('program audio', () => {
     ['a session waiting to resume', [program('a'), ...audioSession('x', 'restore_pending', null)], 'Cue is waiting to resume.'],
     ['an output that is not available', [program('a', 'unavailable')], 'Program output is not available.'],
     ['an output that could not be checked', [program('a', null, { state: 'collection_failed', reason: 'No answer.' })], 'Program output could not be checked: No answer.'],
-    ['a gain at its lowest', [program('a'), signal('audio_session', 'bed', 'audio_session.gain.effective', -60)], 'Gain is at its lowest.'],
   ])('warns about %s behind a playing session, and never folds it', (_, extra, problem) => {
     const row = audioRow([engine('a'), ...extra, ...audioSession('bed', 'playing', 'carol')])
     expect(row.status).toMatchObject({ kind: 'state', tone: 'warn', label: 'Playing, check' })
-    expect(row.detail).toContain(problem)
+    expect(row.detail).toContain(`${problem} Open the node for details.`)
     expect(isFolded(row)).toBe(false)
+  })
+
+  it.each([
+    ['muted', 'none'],
+    ['at the start of a fade-in', 'in_progress'],
+  ])('keeps a bed that is %s at -60 dB plain Playing, and in view', (_, fade) => {
+    const bed = (gain: number) => audioRow([engine('a'), program('a'), ...audioSession('bed', 'playing', 'carol'), signal('audio_session', 'bed', 'audio_session.gain.effective', gain), signal('audio_session', 'bed', 'audio_session.fade.state', fade)])
+    expect(bed(-60)).toMatchObject({ status: { label: 'Playing', tone: 'good' }, detail: 'Cue, gain -60.0 dB.' })
+    expect(isFolded(bed(-60))).toBe(false)
+    expect(isFolded(bed(-30))).toBe(true)
+  })
+
+  it('turns old after the stream is lost when the clock of the node runs ahead', () => {
+    const ahead = { age: -600 }
+    const audio = [engine('a', 'usable', ahead), program('a', 'usable', ahead), ...audioSession('s', 'playing', 'carol', ahead)]
+    expect(audioRow(audio, {}, lostFor(10)).status.label).toBe('Playing')
+    expect(audioRow(audio, {}, lostFor(120))).toMatchObject({ status: { label: 'Old report' }, age: '2 m ago' })
+  })
+
+  it('keeps the failure of a dead engine once its report is old', () => {
+    const old: Options = { state: 'stale', age: 300 }
+    const dead = [engine('a', 'unavailable', old), signal('node', 'a', 'node.audio.engine.reason', 'The device went away.', old), program('a', 'usable', old)]
+    const fault = 'The audio engine is not available: The device went away.'
+    expect(audioRow(dead)).toMatchObject({ status: { label: 'Old report' }, detail: `Last reported: no audio session running. ${fault}` })
+    expect(audioRow([...dead, ...audioSession('s', 'playing', 'carol', old)]).detail).toBe(`Last reported: playing carol. ${fault}`)
   })
 
   it('leaves a healthy playing row green, and lets it fold', () => {
@@ -184,9 +208,11 @@ describe('timecode', () => {
   })
 
   it('trusts the connected coordinator, and fails with a dead engine', () => {
-    expect(row([timecode('a', 'stopped', { age: 600 })])).toMatchObject({ status: { label: 'Stopped' }, age: 'No change for 10 m' })
+    expect(row([timecode('a', 'stopped', { age: 600 })])).toMatchObject({ status: { label: 'Stopped' }, age: '10 m ago' })
     expect(row([timecode('a', 'stopped', { age: 600 })], lostFor(60)).status.label).toBe('Old report')
     expect(row([engine('a', 'unavailable'), timecode('a', 'stopped')]).status.label).toBe('Failed')
+    const old: Options = { state: 'stale', age: 300 }
+    expect(row([engine('a', 'unavailable', old), timecode('a', 'stopped', old)])?.detail).toBe('Last reported: stopped. The audio engine is not available.')
     expect(row([timecode('a', null, { state: 'collection_failed', reason: 'No answer.' })]).status).toMatchObject({ absence: 'failed' })
   })
 
@@ -222,7 +248,7 @@ describe('video surfaces', () => {
   })
 
   it('trusts the connected coordinator, and separates a failed collection from none', () => {
-    expect(row(surface('wall', 'running', 'idle', { age: 600 }))).toMatchObject({ status: { label: 'Running', tone: 'good' }, age: 'No change for 10 m' })
+    expect(row(surface('wall', 'running', 'idle', { age: 600 }))).toMatchObject({ status: { label: 'Running', tone: 'good' }, age: '10 m ago' })
     expect(row(surface('wall', 'running', 'idle', { age: 600 }), lostFor(60)).status.label).toBe('Old report')
     const failed = [signal('surface', 'wall', 'surface.pipeline.state', null, { state: 'collection_failed', reason: 'No answer.', age: 600 })]
     expect(row(failed)).toMatchObject({ status: { kind: 'absent', absence: 'failed', label: 'Collection failed' }, detail: 'No answer.' })
@@ -244,20 +270,33 @@ describe('Resolume', () => {
   const row = (observations: unknown[], clock?: OutputClock) => only(rows({ resolume: [makeResolumeInstance('arena', { observations: observations as never })] }, { resolume: list([{ id: 'arena' }]) }, clock))
   const ready = (layer: string, value: string, options: Options = {}) => signal('resolume', 'arena', `resolume.layer.${layer}.ready`, value, { validFor: 900, ...options })
 
+  const identified = (value: string, options: Options = {}) => signal('resolume', 'arena', 'resolume.composition.identified', value, { validFor: 900, ...options })
+
+  it('says when it was not known whether a clip could be seen, and does not fold it', () => {
+    const unclear = row([reach(true), identified('identified'), clip('1', 'id 44'), ready('1', 'unknown: master not read')])
+    expect(unclear).toMatchObject({ status: { label: 'Answering', tone: 'good' } })
+    expect(unclear.detail).toContain('As of 2.0 s ago, it was not known whether 1 of 1 layers with a clip could be seen.')
+    expect(isFolded(unclear)).toBe(false)
+    expect(isFolded(row([reach(true), identified('identified'), clip('1', 'id 44'), ready('1', 'ready')]))).toBe(true)
+  })
+
   it('says only that Arena answers, and dates what its layers had', () => {
     const row1 = row([reach(true, { age: 600 }), clip('1', 'id 44', { age: 600 }), clip('2', 'none: no clip is connected on this layer', { age: 600 }), ready('1', 'ready')])
-    expect(row1).toMatchObject({ status: { label: 'Answering', tone: 'good' }, playing: null, detail: 'As of 10 m ago, 1 of 2 layers had a clip: id 44.', age: 'No change for 10 m' })
+    expect(row1).toMatchObject({ status: { label: 'Answering', tone: 'good' }, playing: null, detail: 'As of 10 m ago, 1 of 2 layers had a clip: id 44.', age: '10 m ago' })
     expect(row([reach(true), clip('1', 'none: no clip')])).toMatchObject({ status: { label: 'Answering' }, detail: 'As of 2.0 s ago, 0 of 1 layers had a clip.' })
   })
 
   it.each([
     ['a clip that could not be seen', [clip('1', 'id 44'), ready('1', 'not_ready: layer_bypassed')], '1 of 1 layers with a clip could not be seen'],
     ['the same clip once that read is old', [clip('1', 'id 44', { state: 'stale', age: 3600 }), ready('1', 'not_ready: layer_bypassed', { state: 'stale', age: 3600 })], 'As of 1 h ago, 1 of 1 layers with a clip could not be seen'],
+    ['a composition that was not the expected one', [identified('not_identified: clips are missing', { age: 180 }), clip('1', 'id 44'), ready('1', 'ready')], 'As of 3 m ago, the loaded composition was not the expected one.'],
+    ['the wrong composition before any layer is read', [identified('not_identified: clips are missing', { age: 180 })], 'As of 3 m ago, the loaded composition was not the expected one.'],
     ['a layer that could not be read', [clip('1', 'id 44'), clip('2', null, { state: 'collection_failed', reason: 'Timed out.' })], '1 of 2 layers could not be read: Timed out.'],
   ])('warns about %s, and never folds it', (_, layers, problem) => {
     const flagged = row([reach(true), ...layers])
     expect(flagged.status).toMatchObject({ label: 'Answering, check', tone: 'warn' })
     expect(flagged.detail).toContain(problem)
+    expect(flagged.detail).toContain("Check Arena on its own screen, or open this Resolume's settings.")
     expect(isFolded(flagged)).toBe(false)
   })
 
@@ -273,7 +312,7 @@ describe('Resolume', () => {
   })
 
   it('shows a failed check as not reachable, with the reason', () => {
-    expect(row([reach(null, { state: 'collection_failed', reason: 'Connection refused.' })])).toMatchObject({ status: { label: 'Not reachable', tone: 'bad' }, detail: 'Connection refused.', age: 'No change for 2.0 s' })
+    expect(row([reach(null, { state: 'collection_failed', reason: 'Connection refused.' })])).toMatchObject({ status: { label: 'Not reachable', tone: 'bad' }, detail: 'Connection refused.', age: '2.0 s ago' })
   })
 
   it('gives the reason when Resolume is not read at all', () => {
