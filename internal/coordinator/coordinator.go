@@ -8,9 +8,11 @@ import (
 	"encoding/base64"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -222,6 +224,11 @@ func Run() int {
 	// fppConnectStatus holds the coordinator's own channel-range push outcomes.
 	fppConnectStatus := fppconnectpush.NewStatusStore()
 
+	// Everything Run starts in the background goes through spawnBackground, so
+	// shutdown can wait for it and name what has not returned.
+	background := newBackgroundTasks()
+	spawnBackground := background.start
+
 	// A hello can arrive before NewBrokerManager returns, so onHello does nothing until
 	// then. The hello pushes converge a node that was offline during a config write.
 	helloBroker := lateRef[broker.BrokerManager]{name: "broker manager", logger: logger}
@@ -233,12 +240,14 @@ func Run() int {
 		if bm == nil {
 			return
 		}
-		go audioconfigpush.BestEffort(ctx, st, bm, time.Now, nodeID, logger)
-		go clockconfigpush.BestEffort(ctx, st, bm, time.Now, nodeID, logger)
-		go fppconnectpush.BestEffort(ctx, st, bm, time.Now, nodeID, logger, fppConnectStatus)
-		go nightstatepush.BestEffort(ctx, st, bm, time.Now, nodeID, logger)
+		spawnBackground("hello push: audio config", func() { audioconfigpush.BestEffort(ctx, st, bm, time.Now, nodeID, logger) })
+		spawnBackground("hello push: clock config", func() { clockconfigpush.BestEffort(ctx, st, bm, time.Now, nodeID, logger) })
+		spawnBackground("hello push: fpp connect", func() {
+			fppconnectpush.BestEffort(ctx, st, bm, time.Now, nodeID, logger, fppConnectStatus)
+		})
+		spawnBackground("hello push: night state", func() { nightstatepush.BestEffort(ctx, st, bm, time.Now, nodeID, logger) })
 		if a := helloAPI.Load(); a != nil {
-			a.NodeHello(ctx, nodeID)
+			spawnBackground("hello: audio test stop", func() { a.NodeHello(ctx, nodeID) })
 		}
 	}
 
@@ -752,25 +761,14 @@ func Run() int {
 		logger.Warn("resolved audio test stops left stranded by a prior process", "count", n)
 	}
 
-	// Every background loop starts through spawnBackground, which counts it in
-	// backgroundWG so shutdown can wait for it.
-	var backgroundWG sync.WaitGroup
-	spawnBackground := func(fn func()) {
-		backgroundWG.Add(1)
-		go func() {
-			defer backgroundWG.Done()
-			fn()
-		}()
-	}
-
 	// Catches rows stranded after startup. It is safe beside live requests only because
 	// it skips rows younger than actionInvokeReconcileMinAge.
-	spawnBackground(func() {
+	spawnBackground("action invocation reconcile", func() {
 		api.RunActionInvokeReconciliationLoop(ctx, apiDeps, time.Now, logger)
 	})
 
 	// Times out re-sync requests a node never answers.
-	spawnBackground(func() {
+	spawnBackground("re-sync request reconcile", func() {
 		api.RunResyncRequestReconciliationLoop(ctx, apiDeps, time.Now, logger)
 	})
 
@@ -810,7 +808,7 @@ func Run() int {
 	newFPPCollector := func(id, url string) (collector.Collector, error) {
 		return fpp.New(id, url, fpp.Options{HTTPClient: fppHTTPClient})
 	}
-	spawnBackground(func() {
+	spawnBackground("fpp collector reconcile", func() {
 		reconcileFPPCollectors(ctx, fppRunner, fppEndpoints, newFPPCollector, fppCollectorReconcileInterval, logger,
 			func(id string) { connections.Forget(observation.ResourceFPP, id) })
 	})
@@ -820,7 +818,7 @@ func Run() int {
 	newFPPBrightnessCollector := func(id, url string) (collector.Collector, error) {
 		return fppbrightness.New(id, url, fppbrightness.Options{HTTPClient: fppHTTPClient, OnReading: observeBrightness})
 	}
-	spawnBackground(func() {
+	spawnBackground("fpp brightness collector reconcile", func() {
 		reconcileFPPCollectors(ctx, fppRunner, fppEndpoints, newFPPBrightnessCollector, fppCollectorReconcileInterval, logger)
 	})
 
@@ -832,65 +830,65 @@ func Run() int {
 	srv.Mount("/api/", apiInst.Handler)
 
 	// Start these loops before the HTTP listener.
-	spawnBackground(func() {
+	spawnBackground("stream hub", func() {
 		hub.Run(ctx)
 	})
-	spawnBackground(func() {
+	spawnBackground("collectors", func() {
 		fppRunner.Run(ctx)
 	})
-	spawnBackground(func() {
+	spawnBackground("display ceiling", func() {
 		displayCeiling.Run(ctx)
 	})
-	spawnBackground(func() {
+	spawnBackground("fpp plugin collectors", func() {
 		fppPluginRunner.Run(ctx)
 	})
 	// assetSync.Run keeps looping while disabled, so a later settings change applies
 	// without a restart (ADR-039 decision 6).
-	spawnBackground(func() {
+	spawnBackground("asset sync", func() {
 		assetSync.Run(ctx)
 	})
 	// Also renditions assets uploaded before renditions existed, with no operator action.
-	spawnBackground(func() {
+	spawnBackground("audio renditions", func() {
 		audioRendition.Run(ctx)
 	})
 	// Applies later assets.settings changes to assetSync without a restart.
-	spawnBackground(func() {
+	spawnBackground("asset settings", func() {
 		runAssetSettingsReconciler(ctx, assetSettingsSrc, assetSync)
 	})
 	// Unconditional: it does not need a configured Resolume instance.
-	spawnBackground(func() {
+	spawnBackground("resolume composition", func() {
 		resolumeCompositionWire.Run(ctx)
 	})
-	spawnBackground(func() {
+	spawnBackground("fallback programs", func() {
 		fallbackReconcile.Run(ctx)
 	})
-	spawnBackground(func() {
+	spawnBackground("fallback holds", func() {
 		fallbackHolds.Run(ctx)
 	})
 	// Repeats the unclaimed-bootstrap warning (ADR-024 decision 9): a lost or new data
 	// volume returns to zero principals with reads open, and nothing else looks wrong.
-	spawnBackground(func() {
+	spawnBackground("unclaimed bootstrap warning", func() {
 		watchUnclaimedBootstrap(ctx, identitySvc, logger)
 	})
 
 	// The night loop advances a session through the states no command leaves.
 	nightLoop := api.NewNightLoop(apiDeps, apiOpts)
 	nightLoop.CheckRestart(nightRestart)
-	spawnBackground(func() {
+	spawnBackground("night loop", func() {
 		nightLoop.Run(ctx)
 	})
 
 	// eventsForwarder publishes events to the integration broker named by
 	// events.mqtt and does nothing while that setting is off.
 	eventsForwarder := api.NewEventsMQTTForwarder(apiDeps, apiOpts)
-	spawnBackground(func() {
+	spawnBackground("events forwarder", func() {
 		eventsForwarder.Run(ctx)
 	})
 
 	// weatherDelayEnforcer always runs: no configuration value may exempt a
 	// player from it while a delay is active.
 	weatherDelayEnforcer := api.NewWeatherDelayEnforcer(apiDeps, apiOpts)
-	spawnBackground(func() {
+	spawnBackground("weather delay enforcer", func() {
 		weatherDelayEnforcer.Run(ctx)
 	})
 	weatherDelayAdopter.Store(api.NewWeatherDelayAdopter(apiDeps, apiOpts))
@@ -900,61 +898,61 @@ func Run() int {
 	// (the default) leaves it applying only pending-decision deadlines,
 	// of which there is never one until an inbound trigger raises one.
 	weatherDelayTriggerLoop := api.NewWeatherDelayTriggerLoop(apiDeps, apiOpts, weatherDelayNWSStatus)
-	spawnBackground(func() {
+	spawnBackground("weather delay triggers", func() {
 		weatherDelayTriggerLoop.Run(ctx)
 	})
 	api.ResumeWeatherDelayCancelNightShutdown(ctx, apiDeps, apiOpts)
-	spawnBackground(func() {
+	spawnBackground("weather delay notifier", func() {
 		weatherDelayNotifier.Run(ctx)
 	})
 
 	// Runs the loop built before apiInst. A nudge from observation ingestion gives
 	// ingestion no execution authority.
-	spawnBackground(func() {
+	spawnBackground("cue activation loop", func() {
 		cueActivationLoop.Run(ctx)
 	})
 
 	// Must start unconditionally: this loop notices the first broker being configured
 	// (ADR-039 decision 6).
-	spawnBackground(func() {
+	spawnBackground("fpp mqtt manager", func() {
 		fppMQTTMgr.Run(ctx)
 	})
 	// fppMQTTMgr adds and removes this Runner's collector; the Runner still needs to run.
-	spawnBackground(func() {
+	spawnBackground("fpp mqtt collectors", func() {
 		fppMQTTRunner.Run(ctx)
 	})
-	spawnBackground(func() {
+	spawnBackground("connection events", func() {
 		connections.Run(ctx)
 	})
 
 	// Must start unconditionally: this loop notices the first instance being configured
 	// (ADR-039 decision 6). It tears its bundle down when ctx ends.
-	spawnBackground(func() {
+	spawnBackground("resolume manager", func() {
 		resolumeMgr.Run(ctx, resolumeInstanceSrc)
 	})
 
 	// Pass resolumeMgr, not its current bundle, so the mode survives a rebuild. Nodes get
 	// one retained installation-wide message, never per-node command re-dispatch (ADR-033).
-	spawnBackground(func() {
+	spawnBackground("show mode", func() {
 		runShowMode(ctx, showModeSrc, resolumeMgr, bm, time.Now, logger, showModeReconcileInterval)
 	})
 
 	// ADR-067: nodes gate sequence test triggers on this night flag.
 	nightStateLoop := &nightstatepush.Loop{Store: st, Pub: bm, Now: time.Now, Logger: logger, Poll: 2 * time.Second, Resend: time.Minute}
-	spawnBackground(func() { nightStateLoop.Run(ctx) })
+	spawnBackground("night state push", func() { nightStateLoop.Run(ctx) })
 
 	// Republishes the stored weather delay so the retained message stays fresh (ADR-053).
-	spawnBackground(func() {
+	spawnBackground("weather delay publish", func() {
 		runWeatherDelay(ctx, st, weatherDelayState, bm, assetSync, time.Now, logger, weatherDelayReconcileInterval)
 	})
 
-	spawnBackground(func() {
+	spawnBackground("release checker", func() {
 		releaseChecker.Run(ctx)
 	})
-	spawnBackground(func() {
+	spawnBackground("preview", func() {
 		previewSvc.Run(ctx)
 	})
-	spawnBackground(func() {
+	spawnBackground("integration brokers", func() {
 		integrationBrokerSet.Run(ctx)
 	})
 
@@ -981,28 +979,61 @@ func Run() int {
 	// shutdown.
 	stop()
 
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	shutdownSteps{
+		stopHTTP:       srv.Shutdown,
+		background:     background,
+		stopMacros:     macroExecutor.Stop,
+		closeBrokers:   integrationBrokerSet.Close,
+		disconnectMQTT: bm.Disconnect,
+		closeStore:     st.Close,
+	}.run(logger)
 
-	if err := srv.Shutdown(shutdownCtx); err != nil {
+	logger.Info("showmesh-coordinator exited cleanly")
+	return 0
+}
+
+// shutdownBudget covers every step from the HTTP server to the disconnects. It
+// must stay well under the container's 30 s stop limit.
+const shutdownBudget = 10 * time.Second
+
+// backgroundWaitLimit is measured from the start of shutdown. It leaves macro
+// runs 2 s for their final writes before macroExecutorStopReserve begins.
+const backgroundWaitLimit = 5 * time.Second
+
+// shutdownSteps holds what run stops, in the order it stops them.
+type shutdownSteps struct {
+	stopHTTP       func(context.Context) error
+	background     *backgroundTasks
+	stopMacros     func(context.Context) error
+	closeBrokers   func(context.Context)
+	disconnectMQTT func(context.Context) error
+	closeStore     func() error
+}
+
+func (s shutdownSteps) run(logger *slog.Logger) {
+	deadline := time.Now().Add(shutdownBudget)
+	shutdownCtx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+	waitCtx, cancelWait := context.WithTimeout(shutdownCtx, backgroundWaitLimit)
+	defer cancelWait()
+
+	s.background.stop()
+	if err := s.stopHTTP(shutdownCtx); err != nil {
 		logger.Warn("http server shutdown error", "error", err)
 	}
 
-	// ctx is cancelled, so the loops are unwinding. Wait for them before closing the
-	// broker and store they still use.
-	backgroundWG.Wait()
-
-	// Stop waits for macro runs' final writes, so it must precede st.Close; it cannot cancel a run.
-	// It gets an earlier deadline, leaving time to disconnect.
-	// Keep the ok check: a zero deadline would leave every step no time.
-	shutdownDeadline, ok := shutdownCtx.Deadline()
-	if !ok {
-		shutdownDeadline = time.Now().Add(10 * time.Second)
+	// Wait for background work before closing the broker and store it uses.
+	if unfinished := s.background.wait(waitCtx); len(unfinished) > 0 {
+		logger.Warn("background tasks have not returned; shutdown continues without them",
+			"tasks", unfinished, "limit", backgroundWaitLimit.String())
 	}
-	stopErr := runShutdown(shutdownCtx, shutdownDeadline, macroExecutor.Stop, func(disconnectCtx context.Context) {
-		integrationBrokerSet.Close(disconnectCtx)
 
-		if err := bm.Disconnect(disconnectCtx); err != nil {
+	// Stop waits for macro runs' final writes, so it must precede closeStore; it cannot cancel a run.
+	// It gets an earlier deadline, leaving time to disconnect.
+	stopErr := runShutdown(shutdownCtx, deadline, s.stopMacros, func(disconnectCtx context.Context) {
+		s.closeBrokers(disconnectCtx)
+
+		if err := s.disconnectMQTT(disconnectCtx); err != nil {
 			logger.Warn("mqtt disconnect error", "error", err)
 		}
 	})
@@ -1013,12 +1044,69 @@ func Run() int {
 		logger.Warn("macro executor stop did not finish within its shutdown budget", "error", stopErr)
 	}
 
-	if err := st.Close(); err != nil {
+	if err := s.closeStore(); err != nil {
 		logger.Warn("store close error", "error", err)
 	}
+}
 
-	logger.Info("showmesh-coordinator exited cleanly")
-	return 0
+// backgroundTasks counts running tasks by name. One lock covers both start's
+// check and its count, so after stop returns the count can only fall.
+type backgroundTasks struct {
+	mu       sync.Mutex
+	stopping bool
+	running  map[string]int
+	idle     chan struct{}
+}
+
+func newBackgroundTasks() *backgroundTasks {
+	return &backgroundTasks{running: map[string]int{}, idle: make(chan struct{})}
+}
+
+// start runs fn on its own goroutine, or does nothing once stop was called.
+func (b *backgroundTasks) start(name string, fn func()) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.stopping {
+		return
+	}
+	b.running[name]++
+	go func() {
+		defer b.finish(name)
+		fn()
+	}()
+}
+
+func (b *backgroundTasks) finish(name string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.running[name]--; b.running[name] == 0 {
+		delete(b.running, name)
+	}
+	if b.stopping && len(b.running) == 0 {
+		close(b.idle)
+	}
+}
+
+// stop makes every later start do nothing. Call it once.
+func (b *backgroundTasks) stop() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.stopping = true
+	if len(b.running) == 0 {
+		close(b.idle)
+	}
+}
+
+// wait blocks until every task has returned or ctx ends, and returns the sorted
+// names of those still running. Call stop first.
+func (b *backgroundTasks) wait(ctx context.Context) []string {
+	select {
+	case <-b.idle:
+	case <-ctx.Done():
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.Sorted(maps.Keys(b.running))
 }
 
 // lateRef holds a value that callbacks may ask for before startup has built it.

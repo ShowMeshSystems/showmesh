@@ -672,27 +672,21 @@ func (h *handlers) stopNodeAudioTests(ctx context.Context) {
 	}()
 }
 
-// stopNodeAudioTestOnHello stops a reconnected node's tests in the background
-// when tests are closed. The report held now may be from before the node was
-// away, so only a stored test already marked over excuses the node.
+// stopNodeAudioTestOnHello stops a reconnected node's tests when tests are
+// closed, and returns once that is over. The report held now may be from before
+// the node was away, so only a stored test already marked over excuses the node.
 func (h *handlers) stopNodeAudioTestOnHello(ctx context.Context, nodeID string) {
-	h.nodeAudioTestStops.Add(1)
-	go func() {
-		defer h.nodeAudioTestStops.Done()
-		if h.nodeAudioTestClosedReason(ctx) == "" {
-			return
-		}
-		h.nodeAudioTestStops.Add(1)
-		go func() {
-			defer h.nodeAudioTestStops.Done()
-			h.stopNodeLTCTestOnHello(ctx, nodeID)
-		}()
-		rec, err := h.deps.AudioSessions.GetAudioSession(ctx, nodeID, nodeAudioTestSessionID)
-		unsettled := err == nil && rec.DesiredJSON != nodeAudioTestStoppedDesired
-		if unsettled || h.nodeAudioTestMayBeRunning(ctx, h.now(), nodeID) {
-			h.stopNodeAudioTestUntilSettled(ctx, nodeID)
-		}
-	}()
+	if h.nodeAudioTestClosedReason(ctx) == "" {
+		return
+	}
+	var ltc sync.WaitGroup
+	ltc.Go(func() { h.stopNodeLTCTestOnHello(ctx, nodeID) })
+	defer ltc.Wait()
+	rec, err := h.deps.AudioSessions.GetAudioSession(ctx, nodeID, nodeAudioTestSessionID)
+	unsettled := err == nil && rec.DesiredJSON != nodeAudioTestStoppedDesired
+	if unsettled || h.nodeAudioTestMayBeRunning(ctx, h.now(), nodeID) {
+		h.stopNodeAudioTestUntilSettled(ctx, nodeID)
+	}
 }
 
 // stopNodeAudioTestUntilSettled retries an unanswered stop a few times, and

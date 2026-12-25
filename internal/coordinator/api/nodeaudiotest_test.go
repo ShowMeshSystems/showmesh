@@ -542,7 +542,6 @@ func TestOpenAPINodeAudioTestMatchesRealResponses(t *testing.T) {
 func (f *nodeAudioTestFixture) hello(t *testing.T) {
 	t.Helper()
 	f.api.NodeHello(context.Background(), "node-a")
-	f.api.h.nodeAudioTestStops.Wait()
 }
 
 func (f *nodeAudioTestFixture) testEvents(t *testing.T) (out []string) {
@@ -621,6 +620,21 @@ func TestNodeAudioTestStopsOnHelloDuringANight(t *testing.T) {
 	f.hello(t)
 	if got := f.actions(); got != "clear,apply,start,stop" {
 		t.Errorf("commands = %s, want a stop", got)
+	}
+}
+
+// Shutdown waits for a hello's work only while NodeHello itself is running.
+func TestNodeHelloReturnsOnlyAfterItsStopIsRecorded(t *testing.T) {
+	f := newNodeAudioTestFixture(t, nil)
+	f.command(t, "play", playSong)
+	f.openNight(t)
+	f.api.NodeHello(context.Background(), "node-a")
+	if got := f.actions(); got != "clear,apply,start,stop" {
+		t.Errorf("commands when NodeHello returned = %s, want the stop sent", got)
+	}
+	rec, err := f.st.GetAudioSession(context.Background(), "node-a", nodeAudioTestSessionID)
+	if err != nil || rec.DesiredJSON != nodeAudioTestStoppedDesired {
+		t.Errorf("stored test when NodeHello returned = %s, %v, want it marked over", rec.DesiredJSON, err)
 	}
 }
 
