@@ -94,6 +94,7 @@ export function EmergencyStopOutcome({ outcome }: { outcome: EmergencyOutcomeSta
             : 'No night session was active.'}
         </p>
       )}
+      {result.nightSession?.reason !== undefined && <Notice tone="warn" live="status" headline={result.nightSession.reason} />}
       {result.followUpConfigError !== undefined && result.followUpConfigError !== '' && (
         <Notice tone="warn" live="status" headline={`Follow-up actions were not run: ${result.followUpConfigError}`} />
       )}

@@ -347,10 +347,12 @@ func TestNightEvents_EmergencyStopRecordsNoAppliedEvent(t *testing.T) {
 	ctx := context.Background()
 	for name, run := range map[string]func(*handlers) v1.EmergencyStopNightSessionOutcome{
 		"power down": func(h *handlers) v1.EmergencyStopNightSessionOutcome {
-			return h.nightEmergencyPowerDown(ctx, testNow, identity.AuditEntry{})
+			out, _ := h.nightEmergencyPowerDown(ctx, testNow, identity.AuditEntry{})
+			return out
 		},
 		"end session": func(h *handlers) v1.EmergencyStopNightSessionOutcome {
-			return h.nightEmergencyEndSession(ctx, testNow, identity.AuditEntry{})
+			out, _ := h.nightEmergencyEndSession(ctx, testNow, identity.AuditEntry{})
+			return out
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

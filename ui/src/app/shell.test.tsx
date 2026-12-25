@@ -763,6 +763,18 @@ describe('app shell', () => {
       expect(await popup.findByText('No night session was active.')).toBeInTheDocument()
     })
 
+    it('shows the history a completed stop could not save', async () => {
+      const reason = "The night's history does not show how this show ended. Check the disk space on the coordinator."
+      emergencyStopPowerDownMock.mockResolvedValue({ ...STOPPED, nightSession: { present: true, outcome: 'applied', reason } })
+      const bar = renderBar()
+      fireEvent.click(bar.getByRole('button', { name: 'More emergency stop levels' }))
+      const popup = within(screen.getByRole('dialog', { name: 'Emergency stop' }))
+      fireEvent.click(popup.getByRole('button', { name: 'Stop and power down' }))
+      fireEvent.click(within(screen.getByRole('dialog', { name: 'Stop and power down now?' })).getByRole('button', { name: 'Stop and power down' }))
+      expect(await popup.findByText(reason)).toBeInTheDocument()
+      expect(popup.getByText('Night session: applied.')).toBeInTheDocument()
+    })
+
     it('says why it is unavailable, in the confirm and in the popup, without the scope', () => {
       const reason = /admin does not include "show:emergencystop:invoke"/
       const bar = renderBar(['config:write'])

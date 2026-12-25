@@ -101,8 +101,28 @@ const (
 	nightOmitEvents // no event of any kind: a run repeated because an event could not be saved
 )
 
-// nightEventUnsavedReason tells the operator an applied command left no event.
-const nightEventUnsavedReason = "The event history has no entry for this command. Check the disk space on the coordinator."
+// These tell the operator what history an applied command could not save.
+const (
+	nightEventUnsavedReason         = "The event history has no entry for this command. Check the disk space on the coordinator."
+	nightCycleUnsavedReason         = "The night's history does not show how this show ended. Check the disk space on the coordinator."
+	nightEventAndCycleUnsavedReason = "The event history has no entry for this command, and the night's history does not show how this show ended. Check the disk space on the coordinator."
+)
+
+// nightCycleEndingLostReason is recorded at startup for a show whose ending was never saved.
+const nightCycleEndingLostReason = "The show ended, but how it ended was not saved. The end time is approximate."
+
+// nightUnsavedReason names the history out's command could not save, or "" when all of it was.
+func nightUnsavedReason(out nightCommandOutcome) string {
+	switch {
+	case out.eventUnsaved && out.cycleUnsaved:
+		return nightEventAndCycleUnsavedReason
+	case out.eventUnsaved:
+		return nightEventUnsavedReason
+	case out.cycleUnsaved:
+		return nightCycleUnsavedReason
+	}
+	return ""
+}
 
 func nightAppliedEventRecord(now time.Time, cmd, sessionID, outcome string) store.EventRecord {
 	summary := inWords(cmd) + " was applied."

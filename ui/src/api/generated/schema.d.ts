@@ -7206,6 +7206,8 @@ export interface components {
             present: boolean;
             sessionId?: string;
             outcome?: string;
+            /** @description Present when this component completed but part of its history was not saved, such as how the stopped show ended. It is not a failure of the stop. */
+            reason?: string;
             error?: string;
         };
         /** @description The shared result shape every trigger route (stop, stop-power-down, and hard-stop's own fire) answers with. stopOutcomes and followUps are two SEPARATE arrays, deliberately with no combined success flag: a caller's exit code is driven by stopOutcomes alone. NOTHING THAT SUPPORTS THE STOP MAY ABORT OR MASK THE STOP: reading the configured FPP instance list, the declared audio.node list, the configured Resolume instance list, the night-session step, and reading this level's own follow-up configuration each degrade independently and are reported here rather than turning a stop that could otherwise proceed into a failed response. */
