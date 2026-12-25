@@ -270,6 +270,36 @@ func TestNodeSilenceBeatsAMultiSyncStartStillWaiting(t *testing.T) {
 	}
 }
 
+func TestNodeSilenceKeepsAWaitingCueStartFromLoadingItsSong(t *testing.T) {
+	r := newStartRaceRig(t)
+	close(r.engine.release)
+	h := audioRaceHandler(r)
+	startBed(t, h, r, writeTestAudioAsset(t, r.op.assetDir, "bed.wav", "bed", []byte("aaaaaaaa")), "before", 1)
+	entry, ok := r.trigger.lookup("a.fseq", r.op.catalogStore)
+	if !ok {
+		t.Fatal("a.fseq starts no cue")
+	}
+	releaseStart, _ := cueStartsInFlight.claim(context.Background(), cueActivationAudioSessionID, r.trigger.targetIdentity(entry), false)
+	start := deliver(t, h, r.clock, cueStartCmd(t, "act-a", "cue-a"))
+	// The start cuts the bed after its first check for a stop, then waits.
+	for deadline := time.Now().Add(10 * time.Second); sessionState(r, "bed") != pkgaudio.StatePaused; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the cue start never cut the bed")
+		}
+	}
+	before, _ := r.engine.counts()
+	waitForPublish(t, deliver(t, h, r.clock, nodeSilenceCmd("stop")), 1)
+	releaseStart()
+	waitForPublish(t, start, 1)
+	wantStoppedReason(t, start)
+	if after, _ := r.engine.counts(); after != before {
+		t.Fatalf("the stopped cue start loaded its song %d time(s), want 0", after-before)
+	}
+	if identity, loaded := r.mgr.LoadedMediaIdentity(cueActivationAudioSessionID); loaded {
+		t.Fatalf("the show session still holds %q after the stop, want nothing loaded", identity)
+	}
+}
+
 // startResult decodes the node's published answer to a cue start.
 func startResult(t *testing.T, pub *fakePublisher) mqttproto.ResultPayload {
 	t.Helper()

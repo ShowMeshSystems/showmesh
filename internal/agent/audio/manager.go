@@ -515,6 +515,9 @@ func (m *Manager) Prepare(ctx context.Context, id pkgaudio.SessionID, invocation
 	defer s.mu.Unlock()
 
 	res := s.dispatch(invocation, revision, func() pkgaudio.OutcomeResult {
+		if refused, stopped := m.refuseStopped(ctx); stopped {
+			return refused
+		}
 		dispatchedAt := m.now()
 		item, ok := s.currentItemLocked()
 		if !ok {
