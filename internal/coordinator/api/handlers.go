@@ -184,7 +184,7 @@ type handlers struct {
 	fppPairingClaims *fppPairingClaimLimiter
 
 	// principalAdminMu is held from an administrator lockout check through its
-	// write, and while a pairing binds to an account.
+	// write, and by every write that leaves a credential or access behind.
 	principalAdminMu sync.Mutex
 
 	// emergencyStopArms is the emergency-stop feature's own hard-stop arm/fire deliberate-
