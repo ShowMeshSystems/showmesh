@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { AudioNodeSummary, EvidenceState, Model, Node } from '../api'
 import { initialModel } from '../api/domain'
 import { makeNode, makeResolumeInstance } from '../api/test-support/fixtures'
-import { configurationNotes, foldOutputRows, nightOutputRows, outputStateCounts, type ConfiguredOutputs, type NightOutputRow } from './showNightOutputsModel'
+import { configurationNotes, foldOutputRows, nightOutputRows, outputStateCounts, type ConfiguredOutputs, type NightOutputRow, type OutputClock } from './showNightOutputsModel'
 
 const NOW = '2026-08-28T21:07:00Z'
 const before = (seconds: number) => new Date(Date.parse(NOW) - seconds * 1000).toISOString()
@@ -13,7 +13,9 @@ function signal(kind: string, id: string, name: string, value: unknown, { state 
   return { resource: { kind, id }, signal: name, value, unit: null, state, reason, observedAt: before(age), collectedAt: before(age), source: 'test', quality: 'direct', validForSeconds: validFor } as never
 }
 
+/** What a node reports about its audio parts on every report: a working engine, and the given program output. */
 const program = (id: string, value: unknown = 'usable', options?: Options) => signal('node', id, 'node.audio.program.state', value, options)
+const engine = (id: string, value: unknown = 'usable', options?: Options) => signal('node', id, 'node.audio.engine.state', value, options)
 
 function audioSession(id: string, state: string, item: string | null, options?: Options) {
   return [
@@ -23,7 +25,7 @@ function audioSession(id: string, state: string, item: string | null, options?: 
   ]
 }
 
-const timecode = (id: string, state: string, options?: Options) => signal('node', id, 'node.audio.ltc.generator.state', state, options)
+const timecode = (id: string, state: string | null, options?: Options) => signal('node', id, 'node.audio.ltc.generator.state', state, options)
 
 function surface(id: string, pipeline: unknown, mode: string | null, options?: Options) {
   return [
@@ -37,8 +39,11 @@ const list = <T,>(items: readonly T[] | null, error: string | null = null) => ({
 const configured = (over: Partial<ConfiguredOutputs> = {}): ConfiguredOutputs => ({ audioNodes: list([]), surfaces: list([]), resolume: list([]), ...over })
 const model = (over: Partial<Model>): Model => ({ ...initialModel(), ...over })
 
-function rows(over: Partial<Model>, config: Partial<ConfiguredOutputs> = {}): NightOutputRow[] {
-  return nightOutputRows(model(over), configured(config), NOW)
+const LIVE: OutputClock = { nowIso: NOW, live: true, lastLiveIso: NOW }
+const lostFor = (seconds: number): OutputClock => ({ nowIso: NOW, live: false, lastLiveIso: before(seconds) })
+
+function rows(over: Partial<Model>, config: Partial<ConfiguredOutputs> = {}, clock: OutputClock = LIVE): NightOutputRow[] {
+  return nightOutputRows(model(over), configured(config), clock)
 }
 
 function only(result: NightOutputRow[]): NightOutputRow {
@@ -46,7 +51,8 @@ function only(result: NightOutputRow[]): NightOutputRow {
   return result[0]!
 }
 
-const audioRow = (audio: unknown[], over: Partial<Node> = {}) => only(rows({ nodes: [makeNode('a', { audio: audio as never, ...over })] }, { audioNodes: list([audioNode('a')]) }))
+const audioRow = (audio: unknown[], over: Partial<Node> = {}, clock?: OutputClock) => only(rows({ nodes: [makeNode('a', { audio: audio as never, ...over })] }, { audioNodes: list([audioNode('a')]) }, clock))
+const isFolded = (row: NightOutputRow) => foldOutputRows([...Array.from({ length: 8 }, (_, index) => ({ ...row, key: `ok${index}`, status: { kind: 'state', tone: 'good', label: 'Playing' } as const, keep: false })), row]).folded.includes(row)
 
 describe('program audio', () => {
   it.each([
@@ -56,46 +62,88 @@ describe('program audio', () => {
     ['failed', 'Failed', 'bad'],
     ['unknown', 'Not known', 'unknown'],
   ])('shows a %s session as %s', (state, label, tone) => {
-    expect(audioRow([program('a'), ...audioSession('s', state, 'carol')]).status).toMatchObject({ kind: 'state', label, tone })
+    expect(audioRow([engine('a'), program('a'), ...audioSession('s', state, 'carol')]).status).toMatchObject({ kind: 'state', label, tone })
   })
 
-  it('names what is playing, where it is, its gain, and the age of the report', () => {
+  it('names what is playing, where it is, its gain, and how long nothing changed', () => {
     const row = audioRow([
+      engine('a'),
       program('a'),
       ...audioSession('s', 'playing', 'carol'),
       signal('audio_session', 's', 'audio_session.position_ms', 60_000),
       signal('audio_session', 's', 'audio_session.gain.effective', -6),
     ])
-    expect(row).toMatchObject({ playing: 'carol', detail: 'Cue at 1:02.0, gain -6.0 dB.', age: '2.0 s ago' })
+    expect(row).toMatchObject({ playing: 'carol', detail: 'Cue at 1:02.0, gain -6.0 dB.', age: 'No change for 2.0 s' })
   })
 
   it('says stopped only when a fresh report names no session', () => {
-    expect(audioRow([program('a')])).toMatchObject({ status: { label: 'Stopped' }, detail: 'No audio session is running.' })
-    expect(audioRow([program('a', 'usable', { state: 'stale', age: 300 })]).status).toMatchObject({ kind: 'absent', label: 'Old report' })
+    expect(audioRow([engine('a'), program('a')])).toMatchObject({ status: { label: 'Stopped' }, detail: 'No audio session is running.' })
+    expect(audioRow([engine('a', 'usable', { state: 'stale', age: 300 }), program('a', 'usable', { state: 'stale', age: 300 })]).status).toMatchObject({ kind: 'absent', label: 'Old report' })
   })
 
   it('shows an output the node cannot use as failed, with the reason', () => {
-    const row = audioRow([program('a', 'unavailable'), signal('node', 'a', 'node.audio.device.reason', 'No sound card found.')])
-    expect(row).toMatchObject({ status: { label: 'Failed' }, detail: 'Program output is not available. No sound card found.' })
+    const row = audioRow([engine('a'), program('a', 'unavailable'), signal('node', 'a', 'node.audio.device.reason', 'No sound card found.')])
+    expect(row).toMatchObject({ status: { label: 'Failed' }, detail: 'Program output is not available: No sound card found.' })
   })
 
   it('marks an old report old instead of showing its last value as current', () => {
-    const row = audioRow([program('a'), ...audioSession('s', 'playing', 'carol', { state: 'stale', age: 300 })])
-    expect(row).toMatchObject({ status: { kind: 'absent', absence: 'stale', label: 'Old report' }, playing: null, detail: 'Last reported: playing carol.', age: '5 m ago' })
+    const row = audioRow([engine('a'), program('a'), ...audioSession('s', 'playing', 'carol', { state: 'stale', age: 300 })])
+    expect(row).toMatchObject({ status: { kind: 'absent', absence: 'stale', label: 'Old report' }, playing: null, detail: 'Last reported: playing carol.', age: 'No update for 5 m' })
   })
 
-  it('marks a report old once it outlives its own validity, whatever its last state said', () => {
-    expect(audioRow([program('a'), ...audioSession('s', 'playing', 'carol', { age: 60 })]).status.label).toBe('Old report')
+  it('keeps a report the connected coordinator still calls current, however long nothing changed', () => {
+    const row = audioRow([engine('a'), program('a'), ...audioSession('s', 'playing', 'carol', { age: 600 })])
+    expect(row).toMatchObject({ status: { label: 'Playing' }, age: 'No change for 10 m' })
+  })
+
+  it('turns a report old itself only once the stream has been lost for longer than the report is good for', () => {
+    const audio = [engine('a', 'usable', { age: 600 }), program('a', 'usable', { age: 600 }), ...audioSession('s', 'playing', 'carol', { age: 600 })]
+    expect(audioRow(audio, {}, lostFor(10)).status.label).toBe('Playing')
+    expect(audioRow(audio, {}, lostFor(60))).toMatchObject({ status: { label: 'Old report' }, age: 'No update for 1 m' })
+    expect(audioRow(audio, {}, { nowIso: NOW, live: false, lastLiveIso: null }).status.label).toBe('Old report')
+  })
+
+  it('shows no made-up time when the time is not known', () => {
+    const row = audioRow([engine('a'), program('a'), { ...(signal('audio_session', 's', 'audio_session.state', 'playing') as object), observedAt: null }])
+    expect(row).toMatchObject({ status: { label: 'Playing' }, age: 'Time not known' })
+  })
+
+  it('shows a dead audio engine as failed, whatever else the node says', () => {
+    const dead = [engine('a', 'unavailable'), signal('node', 'a', 'node.audio.engine.reason', 'The device went away.'), program('a')]
+    for (const audio of [dead, [...dead, ...audioSession('s', 'playing', 'carol')]]) {
+      expect(audioRow(audio)).toMatchObject({ status: { label: 'Failed', tone: 'bad' }, detail: 'The audio engine is not available: The device went away.' })
+    }
+  })
+
+  it.each([
+    ['a failed session', [program('a'), ...audioSession('x', 'failed', null)], 'Cue failed.'],
+    ['an old session', [program('a'), ...audioSession('x', 'playing', 'wizards', { state: 'stale', age: 300 })], 'Cue has an old report, last playing wizards.'],
+    ['a session fault', [program('a'), ...audioSession('x', 'ready', null), signal('audio_session', 'x', 'audio_session.fault.kind', 'other')], 'Cue reports a fault.'],
+    ['a session waiting to resume', [program('a'), ...audioSession('x', 'restore_pending', null)], 'Cue is waiting to resume.'],
+    ['an output that is not available', [program('a', 'unavailable')], 'Program output is not available.'],
+    ['an output that could not be checked', [program('a', null, { state: 'collection_failed', reason: 'No answer.' })], 'Program output could not be checked: No answer.'],
+    ['a gain at its lowest', [program('a'), signal('audio_session', 'bed', 'audio_session.gain.effective', -60)], 'Gain is at its lowest.'],
+  ])('warns about %s behind a playing session, and never folds it', (_, extra, problem) => {
+    const row = audioRow([engine('a'), ...extra, ...audioSession('bed', 'playing', 'carol')])
+    expect(row.status).toMatchObject({ kind: 'state', tone: 'warn', label: 'Playing, check' })
+    expect(row.detail).toContain(problem)
+    expect(isFolded(row)).toBe(false)
+  })
+
+  it('leaves a healthy playing row green, and lets it fold', () => {
+    const row = audioRow([engine('a'), program('a'), ...audioSession('bed', 'playing', 'carol'), ...audioSession('x', 'stopped', null)])
+    expect(row.status).toMatchObject({ label: 'Playing', tone: 'good' })
+    expect(isFolded(row)).toBe(true)
+  })
+
+  it('shows a failed collection as failed, not as never collected', () => {
+    const row = audioRow([engine('a'), program('a', null, { state: 'collection_failed', reason: 'No answer.' })])
+    expect(row).toMatchObject({ status: { absence: 'failed', label: 'Collection failed' }, detail: 'No answer.' })
   })
 
   it('does not call an output stopped while one session is old', () => {
-    const row = audioRow([program('a'), ...audioSession('bed', 'stopped', null), ...audioSession('s', 'playing', 'carol'), signal('audio_session', 's', 'audio_session.stale', true)])
+    const row = audioRow([engine('a'), program('a'), ...audioSession('bed', 'stopped', null), ...audioSession('s', 'playing', 'carol'), signal('audio_session', 's', 'audio_session.stale', true)])
     expect(row.status.label).toBe('Old report')
-  })
-
-  it('keeps playing in front and still names a failed session', () => {
-    const row = audioRow([program('a'), ...audioSession('x', 'failed', null), ...audioSession('s', 'playing', 'carol')])
-    expect(row).toMatchObject({ status: { label: 'Playing' }, detail: 'Cue. Cue failed.' })
   })
 
   it('shows a configured node that never reported, or is not in the fleet, as not reporting', () => {
@@ -105,7 +153,7 @@ describe('program audio', () => {
   })
 
   it('gives each of two nodes its own row and link', () => {
-    const nodes = [makeNode('a', { label: 'Garage', audio: [program('a'), ...audioSession('s', 'playing', 'carol')] }), makeNode('b', { audio: [program('b')] })]
+    const nodes = [makeNode('a', { label: 'Garage', audio: [engine('a'), program('a'), ...audioSession('s', 'playing', 'carol')] }), makeNode('b', { audio: [engine('b'), program('b')] })]
     const result = rows({ nodes }, { audioNodes: list([audioNode('a'), audioNode('b')]) })
     expect(result.map((row) => [row.where, row.to, row.status.label])).toEqual([
       ['Garage', '/monitor/fleet/node/a', 'Playing'],
@@ -115,7 +163,7 @@ describe('program audio', () => {
 })
 
 describe('timecode', () => {
-  const row = (audio: unknown[]) => rows({ nodes: [makeNode('a', { audio: audio as never })] }, { audioNodes: list([audioNode('a', 3)]) }).find((entry) => entry.key.startsWith('timecode'))!
+  const row = (audio: unknown[], clock?: OutputClock) => rows({ nodes: [makeNode('a', { audio: audio as never })] }, { audioNodes: list([audioNode('a', 3)]) }, clock).find((entry) => entry.key.startsWith('timecode'))!
 
   it('shows the timecode and rate while it runs', () => {
     const running = row([timecode('a', 'running'), signal('node', 'a', 'node.audio.ltc.timecode', '01:00:02:10'), signal('node', 'a', 'node.audio.ltc.frame_rate', '25')])
@@ -135,19 +183,27 @@ describe('timecode', () => {
     expect(row([]).status.label).toBe('Not reporting')
   })
 
+  it('trusts the connected coordinator, and fails with a dead engine', () => {
+    expect(row([timecode('a', 'stopped', { age: 600 })])).toMatchObject({ status: { label: 'Stopped' }, age: 'No change for 10 m' })
+    expect(row([timecode('a', 'stopped', { age: 600 })], lostFor(60)).status.label).toBe('Old report')
+    expect(row([engine('a', 'unavailable'), timecode('a', 'stopped')]).status.label).toBe('Failed')
+    expect(row([timecode('a', null, { state: 'collection_failed', reason: 'No answer.' })]).status).toMatchObject({ absence: 'failed' })
+  })
+
   it('has no row for a node with no timecode channel, which reports unsupported', () => {
-    expect(rows({ nodes: [makeNode('a', { audio: [program('a'), timecode('a', 'unsupported')] })] }, { audioNodes: list([audioNode('a')]) }).map((entry) => entry.name)).toEqual(['Program audio'])
+    expect(rows({ nodes: [makeNode('a', { audio: [engine('a'), program('a'), timecode('a', 'unsupported')] })] }, { audioNodes: list([audioNode('a')]) }).map((entry) => entry.name)).toEqual(['Program audio'])
   })
 })
 
 describe('video surfaces', () => {
   const wall = { id: 'wall', name: 'House wall', node: 'p' }
-  const row = (render: unknown[]) => only(rows({ nodes: [makeNode('p', { render: render as never })] }, { surfaces: list([wall]) }))
+  const row = (render: unknown[], clock?: OutputClock) => only(rows({ nodes: [makeNode('p', { render: render as never })] }, { surfaces: list([wall]) }, clock))
 
   it.each([
     ['running', 'content', 'Playing', 'good'],
     ['running', 'blackout', 'Running', 'good'],
     ['running', 'stale', 'Wrong content', 'warn'],
+    ['running', null, 'Running, check', 'warn'],
     ['running', 'failure', 'Failed', 'bad'],
     ['stopped', null, 'Stopped', 'bad'],
     ['failed', null, 'Failed', 'bad'],
@@ -165,6 +221,14 @@ describe('video surfaces', () => {
     expect(row([]).status.label).toBe('Not reporting')
   })
 
+  it('trusts the connected coordinator, and separates a failed collection from none', () => {
+    expect(row(surface('wall', 'running', 'idle', { age: 600 }))).toMatchObject({ status: { label: 'Running', tone: 'good' }, age: 'No change for 10 m' })
+    expect(row(surface('wall', 'running', 'idle', { age: 600 }), lostFor(60)).status.label).toBe('Old report')
+    const failed = [signal('surface', 'wall', 'surface.pipeline.state', null, { state: 'collection_failed', reason: 'No answer.', age: 600 })]
+    expect(row(failed)).toMatchObject({ status: { kind: 'absent', absence: 'failed', label: 'Collection failed' }, detail: 'No answer.' })
+    expect(row(failed, lostFor(60)).status.label).toBe('Old report')
+  })
+
   it('keeps the configured row when the surface reports from another node', () => {
     const result = rows({ nodes: [makeNode('q', { render: surface('wall', 'running', 'content') })] }, { surfaces: list([wall]) })
     expect(result.map((entry) => [entry.where, entry.status.label])).toEqual([
@@ -177,25 +241,39 @@ describe('video surfaces', () => {
 describe('Resolume', () => {
   const reach = (value: unknown, options?: Options) => signal('resolume', 'arena', 'resolume.reachable', value, options)
   const clip = (layer: string, value: unknown, options: Options = {}) => signal('resolume', 'arena', `resolume.layer.${layer}.active_clip`, value, { validFor: 900, ...options })
-  const row = (observations: unknown[]) => only(rows({ resolume: [makeResolumeInstance('arena', { observations: observations as never })] }, { resolume: list([{ id: 'arena' }]) }))
+  const row = (observations: unknown[], clock?: OutputClock) => only(rows({ resolume: [makeResolumeInstance('arena', { observations: observations as never })] }, { resolume: list([{ id: 'arena' }]) }, clock))
+  const ready = (layer: string, value: string, options: Options = {}) => signal('resolume', 'arena', `resolume.layer.${layer}.ready`, value, { validFor: 900, ...options })
 
-  it('shows the clips it last read as playing, with the age of that read', () => {
-    const result = row([reach(true), clip('1', 'id 44', { age: 600 }), clip('2', 'none: no clip is connected on this layer', { age: 600 }), signal('resolume', 'arena', 'resolume.layer.1.ready', 'not_ready: layer_bypassed', { validFor: 900 })])
-    expect(result).toMatchObject({ status: { label: 'Playing' }, playing: 'Clip id 44', age: '10 m ago' })
-    expect(result.detail).toMatch(/^1 of 2 layers had a clip when last read\. 1 of those cannot be seen/)
+  it('says only that Arena answers, and dates what its layers had', () => {
+    const row1 = row([reach(true, { age: 600 }), clip('1', 'id 44', { age: 600 }), clip('2', 'none: no clip is connected on this layer', { age: 600 }), ready('1', 'ready')])
+    expect(row1).toMatchObject({ status: { label: 'Answering', tone: 'good' }, playing: null, detail: 'As of 10 m ago, 1 of 2 layers had a clip: id 44.', age: 'No change for 10 m' })
+    expect(row([reach(true), clip('1', 'none: no clip')])).toMatchObject({ status: { label: 'Answering' }, detail: 'As of 2.0 s ago, 0 of 1 layers had a clip.' })
   })
 
-  it('shows stopped only when every layer was read and none has a clip', () => {
-    expect(row([reach(true), clip('1', 'none: no clip')]).status.label).toBe('Stopped')
-    expect(row([reach(true), clip('1', 'none: no clip'), clip('2', null, { state: 'collection_failed', reason: 'Timed out.' })]).status.label).toBe('Not reporting')
+  it.each([
+    ['a clip that could not be seen', [clip('1', 'id 44'), ready('1', 'not_ready: layer_bypassed')], '1 of 1 layers with a clip could not be seen'],
+    ['the same clip once that read is old', [clip('1', 'id 44', { state: 'stale', age: 3600 }), ready('1', 'not_ready: layer_bypassed', { state: 'stale', age: 3600 })], 'As of 1 h ago, 1 of 1 layers with a clip could not be seen'],
+    ['a layer that could not be read', [clip('1', 'id 44'), clip('2', null, { state: 'collection_failed', reason: 'Timed out.' })], '1 of 2 layers could not be read: Timed out.'],
+  ])('warns about %s, and never folds it', (_, layers, problem) => {
+    const flagged = row([reach(true), ...layers])
+    expect(flagged.status).toMatchObject({ label: 'Answering, check', tone: 'warn' })
+    expect(flagged.detail).toContain(problem)
+    expect(isFolded(flagged)).toBe(false)
   })
 
-  it('marks an old layer read old although Arena still answers', () => {
-    expect(row([reach(true), clip('1', 'id 44', { state: 'stale', age: 3600 })])).toMatchObject({ status: { label: 'Old report' }, playing: null, age: '1 h ago' })
+  it('stays answering with an old layer read, and does not fold it', () => {
+    const old = row([reach(true), clip('1', 'id 44', { state: 'stale', age: 3600 })])
+    expect(old).toMatchObject({ status: { label: 'Answering' }, detail: 'As of 1 h ago, 1 of 1 layers had a clip: id 44.' })
+    expect(isFolded(old)).toBe(false)
+  })
+
+  it('turns old only when the stream is lost', () => {
+    expect(row([reach(true, { validFor: 30, age: 600 })], lostFor(60)).status.label).toBe('Old report')
+    expect(row([reach(null, { state: 'collection_failed', age: 600 })], lostFor(60)).status.label).toBe('Old report')
   })
 
   it('shows a failed check as not reachable, with the reason', () => {
-    expect(row([reach(null, { state: 'collection_failed', reason: 'Connection refused.' })])).toMatchObject({ status: { label: 'Not reachable', tone: 'bad' }, detail: 'Connection refused.', age: 'Checked 2.0 s ago' })
+    expect(row([reach(null, { state: 'collection_failed', reason: 'Connection refused.' })])).toMatchObject({ status: { label: 'Not reachable', tone: 'bad' }, detail: 'Connection refused.', age: 'No change for 2.0 s' })
   })
 
   it('gives the reason when Resolume is not read at all', () => {
@@ -204,7 +282,7 @@ describe('Resolume', () => {
   })
 
   it('says its layers have not been read when only the connection reports', () => {
-    expect(row([reach(true)])).toMatchObject({ status: { label: 'Not reporting' }, detail: 'Arena is answering, but its layers have not been read.' })
+    expect(row([reach(true)])).toMatchObject({ status: { label: 'Answering' }, detail: 'Its layers have not been read.' })
   })
 
   it('keeps a configured instance the live model does not carry', () => {
@@ -214,8 +292,8 @@ describe('Resolume', () => {
 
 describe('what is configured', () => {
   const nodes = [
-    makeNode('a', { audio: [program('a'), timecode('a', 'running'), ...audioSession('s', 'playing', 'carol')], render: surface('wall', 'running', 'content') }),
-    makeNode('b', { audio: [program('b'), timecode('b', 'unsupported')], render: surface('old', 'running', 'content', { state: 'stale', age: 900 }) }),
+    makeNode('a', { audio: [engine('a'), program('a'), timecode('a', 'running'), ...audioSession('s', 'playing', 'carol')], render: surface('wall', 'running', 'content') }),
+    makeNode('b', { audio: [engine('b'), program('b'), timecode('b', 'unsupported')], render: surface('old', 'running', 'content', { state: 'stale', age: 900 }) }),
   ]
 
   it('has no rows with nothing configured and nothing reporting', () => {
@@ -223,8 +301,18 @@ describe('what is configured', () => {
     expect(configurationNotes(configured())).toEqual([])
   })
 
-  it('lists an output that is running although nobody configured it, and not an idle or old one', () => {
-    expect(rows({ nodes }).map((row) => row.key)).toEqual(['audio:a', 'surface:a:wall', 'timecode:a'])
+  it('lists an output that has reported although nobody configured it, and not an idle node', () => {
+    expect(rows({ nodes }).map((row) => row.key)).toEqual(['audio:a', 'surface:a:wall', 'surface:b:old', 'timecode:a'])
+  })
+
+  it('keeps an output nobody configured when its report goes old', () => {
+    const options: Options = { state: 'stale', age: 900 }
+    const gone = makeNode('a', { audio: [engine('a', 'usable', options), program('a', 'usable', options), timecode('a', 'running', options), ...audioSession('s', 'playing', 'carol', options)], render: surface('wall', 'running', 'content', options) })
+    expect(rows({ nodes: [gone] }).map((row) => [row.key, row.status.label])).toEqual([
+      ['audio:a', 'Old report'],
+      ['surface:a:wall', 'Old report'],
+      ['timecode:a', 'Old report'],
+    ])
   })
 
   it('shows everything that reports when the lists could not be read, and says so', () => {

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ApiError, getResolumeInstancesConfig, listConfigObjects } from '../api'
 import { useModelContext } from '../app/ModelContext'
@@ -84,7 +84,7 @@ export function ShowNightOutputs() {
   const model = useModelContext()
   const [attempt, setAttempt] = useState(0)
   const [showAll, setShowAll] = useState(false)
-  // Ages advance, and a report turns old, with no new frame from the stream.
+  // Times advance with no new frame, and reports turn old once the stream is lost.
   const [, setTick] = useState(0)
   useEffect(() => {
     const id = setInterval(() => setTick((tick) => tick + 1), 1000)
@@ -93,7 +93,12 @@ export function ShowNightOutputs() {
 
   const configured = useConfiguredOutputs(attempt)
   const nowIso = effectiveServerTimeIso(model.serverTime, model.serverTimeReceivedAt, Date.now())
-  const rows = nightOutputRows(model, configured, nowIso)
+  const live = model.connection.kind === 'live'
+  const lastLive = useRef<string | null>(null)
+  useEffect(() => {
+    if (live) lastLive.current = nowIso
+  })
+  const rows = nightOutputRows(model, configured, { nowIso, live, lastLiveIso: lastLive.current })
   const { shown, folded } = foldOutputRows(rows)
   const visible = showAll ? rows : shown
   const notes = configurationNotes(configured)
@@ -120,7 +125,7 @@ export function ShowNightOutputs() {
               <tr>
                 <th scope="col">Output</th>
                 <th scope="col">Now</th>
-                <th scope="col">Reported</th>
+                <th scope="col">Last change</th>
               </tr>
             </thead>
             <tbody>

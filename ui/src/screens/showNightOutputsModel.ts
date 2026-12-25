@@ -1,9 +1,10 @@
-import type { AudioNodeSummary, Evidence, Model, Node, ObservationEntry, ResolumeInstance } from '../api'
+import type { AudioNodeSummary, Evidence, EvidenceState, Model, Node, ObservationEntry, ResolumeInstance } from '../api'
 import type { Absence, Tone } from '../kit'
-import { ageMs, formatAge } from '../domain/time'
+import { EVIDENCE_LABEL } from '../domain/evidence'
+import { CLOCK_SKEW_WARNING_THRESHOLD_MS, ageMs, formatDuration } from '../domain/time'
 import { channelText } from './audioRouteModel'
 import { surfaceObservations } from './liveControlModel'
-import { findSignal, nodePlaybackStatus, type SessionPlaybackRow } from './nodePlaybackModel'
+import { findSignal, nodePlaybackStatus, sourceRoleWord, type SessionPlaybackRow } from './nodePlaybackModel'
 import { describeSurfaceOutput } from './renderOutputModel'
 import { findSignal as findResolumeSignal, groupLayerReadiness } from './resolumeModel'
 
@@ -31,36 +32,73 @@ export type NightOutputRow = {
   status: OutputStatus
   detail: string | null
   playing: string | null
-  /** How old the report behind `status` is. */
+  /**
+   * How long since this page last saw the report behind `status` change, or since an old one was updated.
+   * It is not the age of the report: the coordinator sends nothing when a node only confirms the same values.
+   */
   age: string
+  /** Never fold this row, although its status is good. */
+  keep?: boolean
 }
 
-type Doing = Pick<NightOutputRow, 'status' | 'detail' | 'playing' | 'age'>
+type Doing = Pick<NightOutputRow, 'status' | 'detail' | 'playing' | 'age' | 'keep'>
+
+/** The coordinator's time, and whether its stream is still telling this page about changes. */
+export type OutputClock = {
+  nowIso: string | null
+  live: boolean
+  /** When the stream was last connected, as far as this page saw. */
+  lastLiveIso: string | null
+}
 
 type Reading =
   | { kind: 'fresh' | 'old'; value: string | number | boolean; age: number | null }
-  | { kind: 'none'; reason: string | null }
+  | { kind: 'none'; state: EvidenceState | null; reason: string | null; age: number | null; expired: boolean }
 
-type Entry = Pick<Evidence, 'value' | 'state' | 'reason' | 'observedAt' | 'validForSeconds'>
+type Entry = Pick<Evidence, 'value' | 'state' | 'reason' | 'observedAt' | 'collectedAt' | 'validForSeconds'>
 
-/** A report past its own validity reads as old even when no newer frame has arrived to say so. */
-function read(entry: Entry | undefined, nowIso: string | null): Reading {
-  if (entry === undefined || entry.value === null) return { kind: 'none', reason: entry?.reason ?? null }
-  const age = ageMs(entry.observedAt, nowIso)
-  if (entry.state === 'stale' || entry.state === 'unknown_age') return { kind: 'old', value: entry.value, age }
-  if (entry.state !== 'current') return { kind: 'none', reason: entry.reason }
-  const expired = age !== null && entry.validForSeconds !== null && age > entry.validForSeconds * 1000
+const DEFAULT_VALID_SECONDS = 45
+
+/**
+ * A connected coordinator says when a value goes stale, but sends nothing for one it only confirms again.
+ * So `observedAt` ages while the value is still good, and only a lost stream makes this page expire a report itself.
+ */
+function sinceConfirmed(atIso: string | null, validForSeconds: number | null, clock: OutputClock): { age: number | null; expired: boolean } {
+  const age = ageMs(atIso, clock.nowIso)
+  if (clock.live) return { age, expired: false }
+  const lost = ageMs(clock.lastLiveIso, clock.nowIso)
+  const since = age === null ? lost : lost === null ? age : Math.min(age, lost)
+  const expired = since === null || since > (validForSeconds ?? DEFAULT_VALID_SECONDS) * 1000
+  return { age: expired ? since : age, expired }
+}
+
+function read(entry: Entry | undefined, clock: OutputClock): Reading {
+  if (entry === undefined) return { kind: 'none', state: null, reason: null, age: null, expired: false }
+  if (entry.value !== null && (entry.state === 'stale' || entry.state === 'unknown_age')) {
+    return { kind: 'old', value: entry.value, age: entry.state === 'stale' ? ageMs(entry.observedAt, clock.nowIso) : null }
+  }
+  if (entry.value === null || entry.state !== 'current') {
+    return { kind: 'none', state: entry.state, reason: entry.reason, ...sinceConfirmed(entry.collectedAt, null, clock) }
+  }
+  const { age, expired } = sinceConfirmed(entry.observedAt, entry.validForSeconds, clock)
   return { kind: expired ? 'old' : 'fresh', value: entry.value, age }
 }
 
-function ageText(age: number | null): string {
-  return age === null ? 'Age not known' : formatAge(age)
+/** A small negative age is ordinary clock difference between a node and the coordinator. */
+function durationText(age: number | null): string | null {
+  return age === null || age < -CLOCK_SKEW_WARNING_THRESHOLD_MS ? null : formatDuration(Math.max(0, age))
+}
+
+function unchangedText(age: number | null): string {
+  const duration = durationText(age)
+  return duration === null ? 'Time not known' : `No change for ${duration}`
 }
 
 const PLAYING: OutputStatus = { kind: 'state', tone: 'good', label: 'Playing', glyph: '▶' }
 const STOPPED: OutputStatus = { kind: 'state', tone: 'pending', label: 'Stopped', glyph: '■' }
 const FAILED: OutputStatus = { kind: 'state', tone: 'bad', label: 'Failed' }
 const UNKNOWN: OutputStatus = { kind: 'state', tone: 'unknown', label: 'Not known' }
+const NOT_REACHABLE: OutputStatus = { kind: 'state', tone: 'bad', label: 'Not reachable' }
 
 const SESSION_STATUS: Record<string, OutputStatus> = {
   playing: PLAYING,
@@ -75,11 +113,17 @@ const SESSION_STATUS: Record<string, OutputStatus> = {
 }
 
 /** Which session speaks for the node when none is playing: the one an operator most needs to see. */
-const SESSION_ORDER = ['playing', 'failed', 'restore_pending', 'paused', 'stopping', 'preparing', 'ready', 'unknown', 'stopped', 'completed']
+const SESSION_ORDER = ['playing', 'failed', 'unknown', 'restore_pending', 'paused', 'stopping', 'preparing', 'ready', 'stopped', 'completed']
 
 function sessionRank(state: string): number {
   const rank = SESSION_ORDER.indexOf(state)
   return rank === -1 ? SESSION_ORDER.indexOf('unknown') : rank
+}
+
+/** The same state raised to a warning, for an output with a problem its own state word does not show. */
+function withProblems(status: OutputStatus, problems: readonly string[]): OutputStatus {
+  if (problems.length === 0 || status.kind === 'absent' || (status.tone !== 'good' && status.tone !== 'pending')) return status
+  return { kind: 'state', tone: 'warn', label: `${status.label}, check` }
 }
 
 function sentences(...parts: readonly (string | null)[]): string | null {
@@ -91,17 +135,30 @@ function capitalized(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1)
 }
 
-function notReporting(detail: string | null, fallback: string): Doing {
-  return { status: { kind: 'absent', absence: 'unobserved', label: 'Not reporting' }, detail: sentences(detail ?? fallback), playing: null, age: 'No report' }
+function notReporting(detail: string): Doing {
+  return { status: { kind: 'absent', absence: 'unobserved', label: 'Not reporting' }, detail: sentences(detail), playing: null, age: 'No report' }
 }
 
 function oldReport(last: string | null, age: number | null): Doing {
+  const duration = durationText(age)
   return {
-    status: age === null ? UNKNOWN : { kind: 'absent', absence: 'stale', label: 'Old report' },
+    status: { kind: 'absent', absence: 'stale', label: 'Old report' },
     detail: last === null ? null : sentences(`Last reported: ${last}`),
     playing: null,
-    age: ageText(age),
+    age: duration === null ? 'Time not known' : `No update for ${duration}`,
   }
+}
+
+/** A signal with no value. A failed read is not the same as one that was never collected. */
+function noValue(reading: Extract<Reading, { kind: 'none' }>, fallback: string): Doing {
+  if (reading.state === 'collection_failed') {
+    if (reading.expired) return oldReport('collection failed', reading.age)
+    return { status: { kind: 'absent', absence: 'failed', label: EVIDENCE_LABEL.collection_failed }, detail: sentences(reading.reason), playing: null, age: unchangedText(reading.age) }
+  }
+  if (reading.state === 'unsupported') {
+    return { ...notReporting(reading.reason ?? fallback), status: { kind: 'absent', absence: 'unavailable', label: EVIDENCE_LABEL.unsupported } }
+  }
+  return notReporting(reading.reason ?? fallback)
 }
 
 /** Adds that the node is offline, which explains a missing or old report. */
@@ -112,77 +169,128 @@ function withNode(doing: Doing, node: Node): Doing {
 
 const NO_NODE = 'The coordinator has no report from this node.'
 
-type SessionReading = { row: SessionPlaybackRow; state: string; age: number | null; old: boolean }
+/** The node's text for a signal, whatever its age, or null when it has none. */
+function textOf(entry: Entry | undefined): string | null {
+  return entry === undefined || entry.value === null || entry.value === '' ? null : String(entry.value)
+}
 
-function sessionReadings(node: Node, rows: readonly SessionPlaybackRow[], nowIso: string | null): SessionReading[] {
-  return rows.flatMap((row) => {
+type SessionReading = { row: SessionPlaybackRow; role: string; state: string; item: string | null; fault: string | null; faulted: boolean; age: number | null; old: boolean }
+
+function sessionReadings(node: Node, rows: readonly SessionPlaybackRow[], clock: OutputClock): SessionReading[] {
+  return rows.map((row) => {
     const signal = (name: string) => findSignal(node.audio, 'audio_session', row.sessionId, name)
-    const state = read(signal('audio_session.state'), nowIso)
-    if (state.kind === 'none') return []
+    const state = read(signal('audio_session.state'), clock)
     // The node sets this when it repeats what it last knew instead of a new reading.
     const repeated = signal('audio_session.stale')?.value === true
-    return [{ row, state: String(state.value), age: state.age, old: state.kind === 'old' || repeated }]
+    const role = textOf(signal('audio_session.source_role'))
+    const fault = textOf(signal('audio_session.fault.kind'))
+    return {
+      row,
+      role: capitalized(role === null ? `session ${row.sessionId}` : sourceRoleWord(role)),
+      state: state.kind === 'none' ? 'unknown' : String(state.value),
+      item: textOf(signal('audio_session.playlist.item_id')),
+      fault: textOf(signal('audio_session.fault.reason')),
+      faulted: fault !== null && fault !== 'none',
+      age: state.age,
+      old: state.kind === 'old' || (state.kind === 'none' && state.expired) || repeated,
+    }
   })
 }
 
-function itemOf(session: SessionReading): string | null {
-  return session.row.item.kind === 'value' && session.row.item.value !== '' ? session.row.item.value : null
+function lastKnownText(session: SessionReading): string {
+  const word = (SESSION_STATUS[session.state]?.label ?? UNKNOWN.label).toLowerCase()
+  return session.item === null ? word : `${word} ${session.item}`
 }
 
-function roleOf(session: SessionReading): string {
-  return session.row.sourceRole.kind === 'value' ? session.row.sourceRole.value : `session ${session.row.sessionId}`
+function because(fact: string, reason: string | null): string {
+  return reason === null ? fact : `${fact}: ${reason}`
 }
 
-function playingSessionDetail(node: Node, session: SessionReading, nowIso: string | null): string {
+/** What is wrong with one session, or null. */
+function sessionProblem(session: SessionReading): string | null {
+  if (session.old) return `${session.role} has an old report, last ${lastKnownText(session)}`
+  if (session.state === 'failed') return because(`${session.role} failed`, session.fault)
+  if (session.faulted) return because(`${session.role} reports a fault`, session.fault)
+  if (session.state === 'restore_pending') return `${session.role} is waiting to resume`
+  return SESSION_STATUS[session.state] === undefined ? `${session.role} is in a state that is not known` : null
+}
+
+function gainOf(node: Node, session: SessionReading, clock: OutputClock): number | null {
+  const gain = read(findSignal(node.audio, 'audio_session', session.row.sessionId, 'audio_session.gain.effective'), clock)
+  return gain.kind === 'fresh' && typeof gain.value === 'number' ? gain.value : null
+}
+
+/** The lowest gain a node reports, in dB: the engine treats it as silence. */
+const LOWEST_GAIN_DB = -60
+
+function playingSessionDetail(node: Node, session: SessionReading, clock: OutputClock): string {
   const position = session.row.position.kind === 'value' ? ` at ${session.row.position.value.text}` : ''
-  const gain = read(findSignal(node.audio, 'audio_session', session.row.sessionId, 'audio_session.gain.effective'), nowIso)
-  const level = gain.kind === 'fresh' && typeof gain.value === 'number' ? `, gain ${gain.value.toFixed(1)} dB` : ''
-  return `${capitalized(roleOf(session))}${position}${level}`
+  const gain = gainOf(node, session, clock)
+  return `${session.role}${position}${gain === null ? '' : `, gain ${gain.toFixed(1)} dB`}`
 }
 
-function audioDoing(node: Node, nowIso: string | null, nowMs: number): Doing {
+function longest(ages: readonly (number | null)[]): number | null {
+  const known = ages.filter((age): age is number => age !== null)
+  return known.length === 0 ? null : Math.max(...known)
+}
+
+/** What is wrong with a node-level audio part whose good value is "usable", or null. */
+function partProblem(part: Reading, name: string, reason: string | null): string | null {
+  if (part.kind === 'none') return part.state === 'collection_failed' ? because(`${name} could not be checked`, part.reason) : `${name} has not been reported`
+  if (part.kind === 'old') return `${name} has an old report`
+  return part.value === 'usable' ? null : because(`${name} is not available`, reason)
+}
+
+function audioDoing(node: Node, clock: OutputClock, nowMs: number): Doing {
   const nodeSignal = (name: string) => findSignal(node.audio, 'node', node.nodeId, name)
-  const program = read(nodeSignal('node.audio.program.state'), nowIso)
-  const sessions = sessionReadings(node, nodePlaybackStatus(node, nowMs).sessions, nowIso)
-  const current = sessions.filter((session) => !session.old).sort((a, b) => sessionRank(a.state) - sessionRank(b.state))
-  const old = sessions.filter((session) => session.old).sort((a, b) => sessionRank(a.state) - sessionRank(b.state))
+  // The engine is checked on every report. The program output is only checked when the agent starts.
+  const engine = read(nodeSignal('node.audio.engine.state'), clock)
+  const program = read(nodeSignal('node.audio.program.state'), clock)
+  if (engine.kind === 'fresh' && engine.value === 'unavailable') {
+    return { status: FAILED, detail: sentences(because('The audio engine is not available', textOf(nodeSignal('node.audio.engine.reason')))), playing: null, age: unchangedText(engine.age) }
+  }
+
+  const sessions = sessionReadings(node, nodePlaybackStatus(node, nowMs).sessions, clock).sort((a, b) => sessionRank(a.state) - sessionRank(b.state))
+  const current = sessions.filter((session) => !session.old)
+  const parts = [partProblem(engine, 'The audio engine', null), partProblem(program, 'Program output', textOf(nodeSignal('node.audio.device.reason')))]
+  const problemsBeside = (lead: SessionReading | null) => [...parts, ...sessions.filter((session) => session !== lead).map(sessionProblem)].filter((problem): problem is string => problem !== null)
 
   const playing = current.filter((session) => session.state === 'playing')
   if (playing.length > 0) {
-    const items = playing.map(itemOf).filter((item): item is string => item !== null)
-    const failed = current.filter((session) => session.state === 'failed')
+    const items = playing.map((session) => session.item).filter((item): item is string => item !== null)
+    const lowest = playing.every((session) => (gainOf(node, session, clock) ?? 0) <= LOWEST_GAIN_DB) ? ['Gain is at its lowest'] : []
+    const problems = [...problemsBeside(null), ...lowest]
     return {
-      status: PLAYING,
-      detail: sentences(...playing.map((session) => playingSessionDetail(node, session, nowIso)), ...failed.map((session) => `${capitalized(roleOf(session))} failed`)),
+      status: withProblems(PLAYING, problems),
+      detail: sentences(...problems, ...playing.map((session) => playingSessionDetail(node, session, clock))),
       playing: items.length === 0 ? null : items.join(', '),
-      age: ageText(Math.max(...playing.map((session) => session.age ?? 0))),
+      age: unchangedText(longest(playing.map((session) => session.age))),
     }
   }
-  // An old session may still be playing, so nothing newer can call this output stopped.
-  const lastKnown = old[0]
-  if (lastKnown !== undefined) {
-    const item = read(findSignal(node.audio, 'audio_session', lastKnown.row.sessionId, 'audio_session.playlist.item_id'), nowIso)
-    const word = SESSION_STATUS[lastKnown.state]?.label ?? lastKnown.state
-    return oldReport(`${word.toLowerCase()}${item.kind === 'none' || item.value === '' ? '' : ` ${String(item.value)}`}`, lastKnown.age)
-  }
   if (program.kind === 'fresh' && program.value === 'unavailable') {
-    const reason = read(nodeSignal('node.audio.device.reason'), nowIso)
-    return { status: FAILED, detail: sentences('Program output is not available', reason.kind === 'fresh' ? String(reason.value) : null), playing: null, age: ageText(program.age) }
+    return { status: FAILED, detail: sentences(...problemsBeside(null)), playing: null, age: unchangedText(program.age) }
+  }
+  // An old session may still be playing, so nothing newer can call this output stopped.
+  const lastKnown = sessions.find((session) => session.old)
+  if (lastKnown !== undefined) {
+    const failures = current.filter((session) => session.state === 'failed' || session.faulted).map(sessionProblem)
+    const doing = oldReport(lastKnownText(lastKnown), lastKnown.age)
+    return { ...doing, detail: sentences(doing.detail, ...failures) }
   }
   const lead = current[0]
   if (lead !== undefined) {
-    const fault = read(findSignal(node.audio, 'audio_session', lead.row.sessionId, 'audio_session.fault.reason'), nowIso)
-    const status = SESSION_STATUS[lead.state] ?? UNKNOWN
+    const own = lead.state === 'failed' || lead.faulted ? sessionProblem(lead) : null
+    const problems = [own, ...problemsBeside(lead)].filter((problem): problem is string => problem !== null)
     return {
-      status,
-      detail: sentences(capitalized(roleOf(lead)), lead.state === 'failed' && fault.kind === 'fresh' ? String(fault.value) : null),
-      playing: status === STOPPED ? null : itemOf(lead),
-      age: ageText(lead.age),
+      status: withProblems(SESSION_STATUS[lead.state] ?? UNKNOWN, problems),
+      detail: sentences(...problems, own === null ? lead.role : null),
+      playing: SESSION_STATUS[lead.state] === STOPPED ? null : lead.item,
+      age: unchangedText(lead.age),
     }
   }
-  if (program.kind === 'none') return notReporting(program.reason, 'This node has not reported its audio.')
-  if (program.kind === 'old') return oldReport('no audio session running', program.age)
-  return { status: STOPPED, detail: 'No audio session is running.', playing: null, age: ageText(program.age) }
+  for (const part of [engine, program]) if (part.kind === 'none') return noValue(part, 'This node has not reported its audio.')
+  for (const part of [engine, program]) if (part.kind === 'old') return oldReport('no audio session running', part.age)
+  return { status: STOPPED, detail: 'No audio session is running.', playing: null, age: unchangedText(engine.age) }
 }
 
 const TIMECODE_STATUS: Record<string, OutputStatus> = {
@@ -192,21 +300,26 @@ const TIMECODE_STATUS: Record<string, OutputStatus> = {
   unsupported: { kind: 'state', tone: 'bad', label: 'Not supported' },
 }
 
-function timecodeDoing(node: Node, nowIso: string | null, nowMs: number): Doing {
+function timecodeDoing(node: Node, clock: OutputClock, nowMs: number): Doing {
   const nodeSignal = (name: string) => findSignal(node.audio, 'node', node.nodeId, name)
-  const state = read(nodeSignal('node.audio.ltc.generator.state'), nowIso)
-  if (state.kind === 'none') return notReporting(state.reason, 'This node has not reported its timecode.')
+  const state = read(nodeSignal('node.audio.ltc.generator.state'), clock)
+  if (state.kind === 'none') return noValue(state, 'This node has not reported its timecode.')
   const word = String(state.value)
-  if (state.kind === 'old') return oldReport((TIMECODE_STATUS[word]?.label ?? word).toLowerCase(), state.age)
-  const reason = read(nodeSignal('node.audio.ltc.generator.reason'), nowIso)
-  const rate = read(nodeSignal('node.audio.ltc.frame_rate'), nowIso)
+  if (state.kind === 'old') return oldReport((TIMECODE_STATUS[word]?.label ?? UNKNOWN.label).toLowerCase(), state.age)
+  const engine = read(nodeSignal('node.audio.engine.state'), clock)
+  const age = unchangedText(state.age)
+  if ((word === 'running' || word === 'stopped') && engine.kind === 'fresh' && engine.value === 'unavailable') {
+    return { status: FAILED, detail: sentences(because('The audio engine is not available', textOf(nodeSignal('node.audio.engine.reason')))), playing: null, age }
+  }
+  const reason = read(nodeSignal('node.audio.ltc.generator.reason'), clock)
+  const rate = read(nodeSignal('node.audio.ltc.frame_rate'), clock)
   const timecode = nodePlaybackStatus(node, nowMs).ltcTimecode
   const running = word === 'running'
   return {
     status: TIMECODE_STATUS[word] ?? UNKNOWN,
     detail: running ? (rate.kind === 'fresh' ? `${String(rate.value)} fps.` : null) : sentences(reason.kind === 'fresh' ? String(reason.value) : null),
     playing: running && timecode.kind === 'value' ? timecode.value.text : null,
-    age: ageText(state.age),
+    age,
   }
 }
 
@@ -220,19 +333,22 @@ const PIPELINE_STATUS: Record<string, { label: string; glyph?: string }> = {
   unsupported: { label: 'Not supported' },
 }
 
-function surfaceDoing(observations: readonly Evidence[], nowIso: string | null): Doing {
-  const pipeline = read(observations.find((entry) => entry.signal === 'surface.pipeline.state'), nowIso)
-  if (pipeline.kind === 'none') return notReporting(pipeline.reason, 'This surface has not reported.')
+function surfaceDoing(observations: readonly Evidence[], clock: OutputClock): Doing {
+  const signal = (name: string) => read(observations.find((entry) => entry.signal === name), clock)
+  const pipeline = signal('surface.pipeline.state')
+  if (pipeline.kind === 'none') return noValue(pipeline, 'This surface has not reported.')
   if (pipeline.kind === 'old') {
     const last = describeSurfaceOutput(observations)
     return oldReport(`${last.label.toLowerCase()}${last.playing === null ? '' : ` ${last.playing}`}`, pipeline.age)
   }
-  const output = describeSurfaceOutput(observations.filter((entry) => read(entry, nowIso).kind === 'fresh'))
-  const age = ageText(pipeline.age)
+  const output = describeSurfaceOutput(observations.filter((entry) => read(entry, clock).kind === 'fresh'))
+  const age = unchangedText(pipeline.age)
   if (pipeline.value !== 'running') {
     const word = PIPELINE_STATUS[String(pipeline.value)]
     return { status: word === undefined ? UNKNOWN : { kind: 'state', tone: output.tone, ...word }, detail: sentences(output.detail), playing: null, age }
   }
+  // A running pipeline whose output is not reported may be drawing anything.
+  const problems = signal('surface.output.mode').kind === 'fresh' ? [] : ['What it is drawing is not reported']
   const status: OutputStatus =
     output.playing !== null
       ? PLAYING
@@ -241,60 +357,52 @@ function surfaceDoing(observations: readonly Evidence[], nowIso: string | null):
         : output.tone === 'warn'
           ? { kind: 'state', tone: 'warn', label: 'Wrong content' }
           : FAILED
-  return { status, detail: sentences(output.label, output.detail), playing: output.playing, age }
+  return { status: withProblems(status, problems), detail: problems.length > 0 ? sentences(...problems) : sentences(output.label, output.detail), playing: output.playing, age }
 }
 
-function resolumeDoing(instance: ResolumeInstance, nowIso: string | null): Doing {
-  const entry = findResolumeSignal(instance, 'resolume.reachable')
-  const reachable = read(entry, nowIso)
-  if (entry?.state === 'collection_failed') {
-    const checked = ageMs(entry.collectedAt, nowIso)
-    return {
-      status: { kind: 'state', tone: 'bad', label: 'Not reachable' },
-      detail: sentences(entry.reason),
-      playing: null,
-      age: checked === null ? 'No report' : `Checked ${formatAge(checked)}`,
-    }
+/** The layers as they were when Arena's composition was last read, always with that age: Arena may have changed since. */
+function resolumeLayers(instance: ResolumeInstance, clock: OutputClock): { facts: string[]; problems: string[]; old: boolean } {
+  const layers = groupLayerReadiness(instance).map((layer) => ({ clip: read(layer.activeClip, clock), ready: textOf(layer.ready) }))
+  const known = layers.flatMap(({ clip, ready }) => (clip.kind === 'none' ? [] : [{ clip: String(clip.value), age: clip.age, ready, old: clip.kind === 'old' }]))
+  const unread = layers.flatMap(({ clip }) => (clip.kind === 'none' ? [clip] : []))
+  const failed = unread.filter((clip) => clip.state === 'collection_failed')
+  const problems = failed.length === 0 ? [] : [because(`${failed.length} of ${layers.length} layers could not be read`, failed[0]?.reason ?? null)]
+  if (known.length === 0) {
+    const reason = unread[0]?.reason ?? findResolumeSignal(instance, 'resolume.composition.identified')?.reason ?? null
+    return { facts: failed.length > 0 ? [] : [because('Its layers have not been read', reason)], problems, old: false }
   }
-  if (reachable.kind === 'none') return notReporting(reachable.reason, 'Resolume has not reported.')
-  if (reachable.kind === 'old') return oldReport(reachable.value === true ? 'answering' : 'not answering', reachable.age)
-  if (reachable.value !== true) return { status: { kind: 'state', tone: 'bad', label: 'Not reachable' }, detail: null, playing: null, age: ageText(reachable.age) }
-
-  const layers = groupLayerReadiness(instance).map((layer) => ({ clip: read(layer.activeClip, nowIso), ready: read(layer.ready, nowIso) }))
-  const hasClip = (clip: Reading) => clip.kind !== 'none' && !String(clip.value).startsWith('none')
-  const count = (some: number) => `${some} of ${layers.length} ${layers.length === 1 ? 'layer' : 'layers'} had a clip when last read`
-  const current = layers.filter((layer) => layer.clip.kind === 'fresh')
-  const showing = current.filter((layer) => hasClip(layer.clip))
-  const oldest = (group: typeof layers) => {
-    const ages = group.flatMap((layer) => (layer.clip.kind !== 'none' && layer.clip.age !== null ? [layer.clip.age] : []))
-    return ages.length === 0 ? null : Math.max(...ages)
-  }
-  if (showing.length > 0) {
-    const blocked = showing.filter((layer) => layer.ready.kind === 'fresh' && String(layer.ready.value).startsWith('not_ready')).length
-    return {
-      status: PLAYING,
-      detail: sentences(count(showing.length), blocked === 0 ? null : `${blocked} of those cannot be seen because the layer or its group is bypassed or faded out`),
-      playing: showing.map((layer) => (layer.clip.kind === 'none' ? '' : `Clip ${String(layer.clip.value)}`)).join(', '),
-      age: ageText(oldest(showing)),
-    }
-  }
-  const old = layers.filter((layer) => layer.clip.kind === 'old')
-  if (old.length > 0) {
-    const doing = oldReport(null, oldest(old))
-    return { ...doing, detail: sentences('Arena is answering', count(old.filter((layer) => hasClip(layer.clip)).length)) }
-  }
-  const missing = layers.find((layer) => layer.clip.kind === 'none')
-  if (missing !== undefined || layers.length === 0) {
-    const reason = missing?.clip.kind === 'none' ? missing.clip.reason : (findResolumeSignal(instance, 'resolume.composition.identified')?.reason ?? null)
-    return { ...notReporting(null, ''), detail: sentences('Arena is answering, but its layers have not been read', reason) }
-  }
-  return { status: STOPPED, detail: 'No layer had a clip when last read.', playing: null, age: ageText(oldest(current)) }
+  const showing = known.filter((layer) => !layer.clip.startsWith('none'))
+  const blocked = showing.filter((layer) => layer.ready?.startsWith('not_ready') === true).length
+  const duration = durationText(longest(known.map((layer) => layer.age)))
+  const when = duration === null ? 'When last read' : `As of ${duration} ago`
+  if (blocked > 0) problems.push(`${when}, ${blocked} of ${showing.length} layers with a clip could not be seen, because the layer or its group was bypassed or faded out`)
+  const clips = showing.length === 0 ? '' : `: ${showing.map((layer) => layer.clip).join(', ')}`
+  return { facts: [`${when}, ${showing.length} of ${known.length} layers had a clip${clips}`], problems, old: known.some((layer) => layer.old) }
 }
 
-/** An output nobody configured is listed while it reports, and also when the configured list is not known. */
-function listsExtra(list: ConfiguredList<unknown>, doing: Doing): boolean {
-  if (doing.status.kind === 'state' && doing.status !== UNKNOWN) return true
-  return list.items === null && doing.age !== 'No report'
+function resolumeDoing(instance: ResolumeInstance, clock: OutputClock): Doing {
+  const reachable = read(findResolumeSignal(instance, 'resolume.reachable'), clock)
+  if (reachable.kind === 'none') {
+    if (reachable.state !== 'collection_failed') return noValue(reachable, 'Resolume has not reported.')
+    if (reachable.expired) return oldReport('not reachable', reachable.age)
+    return { status: NOT_REACHABLE, detail: sentences(reachable.reason), playing: null, age: unchangedText(reachable.age) }
+  }
+  if (reachable.kind === 'old') return oldReport(reachable.value === true ? 'answering' : 'not reachable', reachable.age)
+  const age = unchangedText(reachable.age)
+  if (reachable.value !== true) return { status: NOT_REACHABLE, detail: null, playing: null, age }
+  const layers = resolumeLayers(instance, clock)
+  return {
+    status: withProblems({ kind: 'state', tone: 'good', label: 'Answering' }, layers.problems),
+    detail: sentences(...layers.problems, ...layers.facts),
+    playing: null,
+    age,
+    keep: layers.old,
+  }
+}
+
+/** An output nobody configured is listed once it has reported, and stays when that report goes old or fails. */
+function hasReported(doing: Doing): boolean {
+  return doing.status.kind !== 'absent' || doing.status.absence !== 'unobserved'
 }
 
 function nodeLink(nodeId: string): string {
@@ -302,24 +410,25 @@ function nodeLink(nodeId: string): string {
 }
 
 /** One row per configured output, plus any other output that is reporting, from what was reported and never from a command. */
-export function nightOutputRows(model: Model, configured: ConfiguredOutputs, nowIso: string | null): NightOutputRow[] {
-  const nowMs = nowIso === null ? Date.now() : Date.parse(nowIso)
+export function nightOutputRows(model: Model, configured: ConfiguredOutputs, clock: OutputClock): NightOutputRow[] {
+  const nowMs = clock.nowIso === null ? Date.now() : Date.parse(clock.nowIso)
   const nodes = new Map(model.nodes.map((node) => [node.nodeId, node]))
   const nodeName = (id: string) => nodes.get(id)?.label ?? id
   const fromNode = (id: string, describe: (node: Node) => Doing): Doing => {
     const node = nodes.get(id)
-    return node === undefined ? notReporting(null, NO_NODE) : withNode(describe(node), node)
+    return node === undefined ? notReporting(NO_NODE) : withNode(describe(node), node)
   }
 
   const audioRow = (id: string, doing: Doing): NightOutputRow => ({ key: `audio:${id}`, name: 'Program audio', where: nodeName(id), to: nodeLink(id), ...doing })
   const audioConfigured = configured.audioNodes.items ?? []
-  const audio = audioConfigured.map((summary) => audioRow(summary.id, fromNode(summary.id, (node) => audioDoing(node, nowIso, nowMs))))
+  const audio = audioConfigured.map((summary) => audioRow(summary.id, fromNode(summary.id, (node) => audioDoing(node, clock, nowMs))))
   for (const node of model.nodes) {
     if (audioConfigured.some((summary) => summary.id === node.nodeId)) continue
-    const doing = withNode(audioDoing(node, nowIso, nowMs), node)
+    const doing = withNode(audioDoing(node, clock, nowMs), node)
     // A node with a sound card but no audio settings is not an output until it holds a session.
     const holdsSession = nodePlaybackStatus(node, nowMs).sessions.length > 0
-    if ((holdsSession || configured.audioNodes.items === null) && listsExtra(configured.audioNodes, doing)) audio.push(audioRow(node.nodeId, doing))
+    const mayBeOutput = configured.audioNodes.items === null && findSignal(node.audio, 'node', node.nodeId, 'node.audio.program.state')?.value === 'usable'
+    if ((holdsSession || mayBeOutput) && hasReported(doing)) audio.push(audioRow(node.nodeId, doing))
   }
 
   const surfaceRow = (nodeId: string, id: string, name: string, doing: Doing): NightOutputRow => ({
@@ -331,13 +440,13 @@ export function nightOutputRows(model: Model, configured: ConfiguredOutputs, now
   })
   const surfacesConfigured = configured.surfaces.items ?? []
   const video = surfacesConfigured.map((surface) =>
-    surfaceRow(surface.node, surface.id, surface.name === '' ? surface.id : surface.name, fromNode(surface.node, (node) => surfaceDoing(surfaceObservations(node).get(surface.id) ?? [], nowIso))),
+    surfaceRow(surface.node, surface.id, surface.name === '' ? surface.id : surface.name, fromNode(surface.node, (node) => surfaceDoing(surfaceObservations(node).get(surface.id) ?? [], clock))),
   )
   for (const node of model.nodes) {
     for (const [id, observations] of surfaceObservations(node)) {
       if (surfacesConfigured.some((surface) => surface.id === id && surface.node === node.nodeId)) continue
-      const doing = withNode(surfaceDoing(observations, nowIso), node)
-      if (listsExtra(configured.surfaces, doing)) video.push(surfaceRow(node.nodeId, id, id, doing))
+      const doing = withNode(surfaceDoing(observations, clock), node)
+      if (hasReported(doing)) video.push(surfaceRow(node.nodeId, id, id, doing))
     }
   }
 
@@ -349,14 +458,14 @@ export function nightOutputRows(model: Model, configured: ConfiguredOutputs, now
     ...doing,
   })
   const timecodeConfigured = audioConfigured.filter((summary) => summary.ltcChannel !== undefined)
-  const timecode = timecodeConfigured.map((summary) => timecodeRow(summary.id, fromNode(summary.id, (node) => timecodeDoing(node, nowIso, nowMs)), summary.ltcChannel))
+  const timecode = timecodeConfigured.map((summary) => timecodeRow(summary.id, fromNode(summary.id, (node) => timecodeDoing(node, clock, nowMs)), summary.ltcChannel))
   for (const node of model.nodes) {
     if (timecodeConfigured.some((summary) => summary.id === node.nodeId)) continue
     const state = findTimecodeState(node.audio, node.nodeId)
     // Every node without a timecode output says "unsupported", and "stopped" is its idle state.
     const hasOutput = state === 'running' || state === 'failed' || (configured.audioNodes.items === null && state === 'stopped')
-    const doing = withNode(timecodeDoing(node, nowIso, nowMs), node)
-    if (hasOutput && listsExtra(configured.audioNodes, doing)) timecode.push(timecodeRow(node.nodeId, doing))
+    const doing = withNode(timecodeDoing(node, clock, nowMs), node)
+    if (hasOutput && hasReported(doing)) timecode.push(timecodeRow(node.nodeId, doing))
   }
 
   const resolumeRow = (id: string, doing: Doing): NightOutputRow => ({
@@ -370,7 +479,7 @@ export function nightOutputRows(model: Model, configured: ConfiguredOutputs, now
   const resolumeIds = [...new Set([...(configured.resolume.items ?? []).map((instance) => instance.id), ...model.resolume.map((instance) => instance.instanceId)])]
   const resolume = resolumeIds.map((id) => {
     const instance = model.resolume.find((candidate) => candidate.instanceId === id)
-    return resolumeRow(id, instance === undefined ? notReporting(null, 'The coordinator has no report from this Resolume.') : resolumeDoing(instance, nowIso))
+    return resolumeRow(id, instance === undefined ? notReporting('The coordinator has no report from this Resolume.') : resolumeDoing(instance, clock))
   })
 
   return [...audio, ...video, ...timecode, ...resolume]
@@ -406,7 +515,7 @@ export function configurationNotes(configured: ConfiguredOutputs): Configuration
 export const OUTPUT_ROW_LIMIT = 8
 
 function needsLook(row: NightOutputRow): boolean {
-  return row.status.kind === 'absent' || row.status.tone === 'bad' || row.status.tone === 'warn' || row.status.tone === 'unknown'
+  return row.keep === true || row.status.kind === 'absent' || row.status.tone === 'bad' || row.status.tone === 'warn' || row.status.tone === 'unknown'
 }
 
 /** The rows to show folded, in their own order. A row that needs a look is never folded away. */
@@ -424,9 +533,9 @@ export function foldOutputRows(rows: readonly NightOutputRow[]): { shown: NightO
   return { shown, folded }
 }
 
-/** "9 playing, 2 stopped": what a group of rows is doing, by state word. */
+/** "9 playing · 2 stopped": what a group of rows is doing, by state word. */
 export function outputStateCounts(rows: readonly NightOutputRow[]): string {
   const counts = new Map<string, number>()
   for (const row of rows) counts.set(row.status.label, (counts.get(row.status.label) ?? 0) + 1)
-  return [...counts].map(([label, count]) => `${count} ${label.toLowerCase()}`).join(', ')
+  return [...counts].map(([label, count]) => `${count} ${label.toLowerCase()}`).join(' · ')
 }

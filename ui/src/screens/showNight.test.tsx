@@ -2551,6 +2551,7 @@ describe('Show Night outputs', () => {
     makeNode('garage', {
       label: 'Garage',
       audio: [
+        reported('node', 'garage', 'node.audio.engine.state', 'usable'),
         reported('node', 'garage', 'node.audio.program.state', 'usable'),
         reported('audio_session', 's1', 'audio_session.state', state),
         reported('audio_session', 's1', 'audio_session.source_role', 'cue'),
@@ -2558,7 +2559,7 @@ describe('Show Night outputs', () => {
       ],
     })
   const live = (over: Partial<Model>): Model =>
-    ({ ...initialModel(), nightSession: session(), serverTime: AT, serverTimeReceivedAt: Date.now(), currentRuns: makeCurrentRuns({ activeShow: { configured: true, show: 'winter' } as never }), ...over }) as Model
+    ({ ...initialModel(), connection: { kind: 'live', connectedAt: 0 }, nightSession: session(), serverTime: AT, serverTimeReceivedAt: Date.now(), currentRuns: makeCurrentRuns({ activeShow: { configured: true, show: 'winter' } as never }), ...over }) as Model
   const tree = (model: Model) => (
     <ModelContext.Provider value={model}>
       <MemoryRouter>
@@ -2613,11 +2614,18 @@ describe('Show Night outputs', () => {
     expect(section().getByRole('link', { name: 'arena' })).toHaveAttribute('href', '/settings/resolume/arena')
   })
 
-  it('marks a report old as time passes with no new frame', () => {
+  it('keeps an unchanged report while the stream is connected, and turns it old once the stream is lost', () => {
     vi.useFakeTimers()
-    render(tree(live({ nodes: [garage('playing', 'carol')] })))
+    const model = live({ nodes: [garage('playing', 'carol')] })
+    const view = render(tree(model))
+    act(() => vi.advanceTimersByTime(600_000))
     expect(row('Program audio').getByText('Playing')).toBeInTheDocument()
-    act(() => vi.advanceTimersByTime(50_000))
+    expect(row('Program audio').getByText('No change for 10 m')).toBeInTheDocument()
+
+    view.rerender(tree({ ...model, connection: { kind: 'reconnecting', attempt: 1, nextAttemptAt: 0, lastError: '' } }))
+    act(() => vi.advanceTimersByTime(30_000))
+    expect(row('Program audio').getByText('Playing')).toBeInTheDocument()
+    act(() => vi.advanceTimersByTime(30_000))
     expect(row('Program audio').getByText('Old report')).toBeInTheDocument()
     expect(row('Program audio').queryByText('Playing')).not.toBeInTheDocument()
   })
@@ -2638,7 +2646,7 @@ describe('Show Night outputs', () => {
     stubs.listConfigObjects = (kind: string) =>
       Promise.resolve({ kind, objects: kind === 'audio.node' ? ids.map((id) => ({ id, label: '', programChannels: [], currentRevision: 1, updatedAt: '' })) : [] })
     stubs.getResolumeInstancesConfig = () => Promise.resolve({ payload: { instances: [] } })
-    const nodes = ids.slice(0, 11).map((id) => makeNode(id, { audio: [reported('node', id, 'node.audio.program.state', 'usable')] }))
+    const nodes = ids.slice(0, 11).map((id) => makeNode(id, { audio: [reported('node', id, 'node.audio.engine.state', 'usable'), reported('node', id, 'node.audio.program.state', 'usable')] }))
     render(tree(live({ nodes })))
     const more = await screen.findByRole('button', { name: 'Show all 12 outputs' })
     expect(section().getByText('n11')).toBeInTheDocument()
