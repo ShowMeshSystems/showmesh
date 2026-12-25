@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -138,34 +137,15 @@ func (h *handlers) handlePutShowPlaylist(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	if problem, err := h.checkSequenceFilenameClaims(r.Context(), id, payload); err != nil {
-		h.writeInternalError(w, now, "check sequence filename claims for show.playlist write", err)
-		return
-	} else if problem != nil {
-		writeProblem(w, h.logger, now, *problem)
-		return
-	}
-
-	// TRACK-H-cues-and-playlists.md section H5 build item 8's own ruling: an
-	// operator-invisible alphabetical pick between two authored
-	// showmesh-audio playlists is not acceptable for what plays out of a
-	// speaker (showmeshaudiodispatch.go used to silently apply only
-	// objs[0] and log a warning). Refuse the write that would create a
-	// SECOND showmesh-audio playlist for the same Show instead — updating
-	// the one that already exists is unaffected, since it is excluded by
-	// its own id.
-	if payload.Runner == config.ShowPlaylistRunnerShowmeshAudio && h.deps.AssetManifests != nil {
-		existing, _, err := assetsync.ListShowmeshAudioPlaylists(r.Context(), h.deps.AssetManifests, payload.Show)
-		if err != nil {
-			h.writeInternalError(w, now, "list existing showmesh-audio playlists for this show", err)
+	// Early only so these refusals keep their order; the same checks inside
+	// the write transaction below are the authority.
+	if err := checkPlaylistClaims(r.Context(), h.deps.Config, id, payload); err != nil {
+		if problem := showScopedSaveProblem(err); problem != nil {
+			writeProblem(w, h.logger, now, *problem)
 			return
 		}
-		for _, obj := range existing {
-			if obj.ID != id {
-				writeProblem(w, h.logger, now, showmeshAudioPlaylistConflictProblem(obj.ID, id))
-				return
-			}
-		}
+		h.writeInternalError(w, now, "check playlist claims for show.playlist write", err)
+		return
 	}
 
 	payloadJSON, err := config.EncodeShowPlaylistPayload(payload)
@@ -174,12 +154,17 @@ func (h *handlers) handlePutShowPlaylist(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	activated, nextRevisionNo, writeErr := h.writeShowConfigRevision(r, now, ac, config.ShowPlaylistConfigKind, id, payloadJSON, precondition,
-		map[string]any{"show": payload.Show, "name": payload.Name, "runner": payload.Runner, "entryCount": len(payload.Entries)})
+	check := func(ctx context.Context, tx *store.Tx) error {
+		if err := checkShowUnchanged(ctx, tx, config.ShowPlaylistConfigKind, id, payload.Show); err != nil {
+			return err
+		}
+		return checkPlaylistClaims(ctx, tx, id, payload)
+	}
+	activated, nextRevisionNo, writeErr := h.writeShowConfigRevisionChecked(r, now, ac, config.ShowPlaylistConfigKind, id, payloadJSON, precondition,
+		map[string]any{"show": payload.Show, "name": payload.Name, "runner": payload.Runner, "entryCount": len(payload.Entries)}, check)
 	if writeErr != nil {
-		var conflict *errConfigRevisionPreconditionFailed
-		if errors.As(writeErr, &conflict) {
-			writeProblem(w, h.logger, now, configRevisionConflictProblem(conflict))
+		if problem := showScopedSaveProblem(writeErr); problem != nil {
+			writeProblem(w, h.logger, now, *problem)
 			return
 		}
 		h.writeInternalError(w, now, "write show.playlist config revision", writeErr)
@@ -281,14 +266,47 @@ type sequenceFilenameClaimShape struct {
 	} `json:"entries"`
 }
 
+// playlistClaimError carries a refused playlist claim out of the write
+// transaction with the problem the handler answers.
+type playlistClaimError struct{ problem v1.Problem }
+
+func (e *playlistClaimError) Error() string { return e.problem.Detail }
+
+// checkPlaylistClaims returns a [*playlistClaimError] when playlist id would
+// claim what another playlist in its show already holds.
+func checkPlaylistClaims(ctx context.Context, reader configRevisionReader, id string, payload config.ShowPlaylistPayload) error {
+	if err := checkSequenceFilenameClaims(ctx, reader, id, payload); err != nil {
+		return err
+	}
+	return checkOnlyShowmeshAudioPlaylist(ctx, reader, id, payload)
+}
+
+// checkOnlyShowmeshAudioPlaylist refuses a second showmesh-audio playlist in
+// one show: a node runs one background audio session, so which playlist
+// plays must never be picked for the operator.
+func checkOnlyShowmeshAudioPlaylist(ctx context.Context, reader configRevisionReader, id string, payload config.ShowPlaylistPayload) error {
+	if payload.Runner != config.ShowPlaylistRunnerShowmeshAudio {
+		return nil
+	}
+	existing, _, err := assetsync.ListShowmeshAudioPlaylists(ctx, reader, payload.Show)
+	if err != nil {
+		return err
+	}
+	for _, obj := range existing {
+		if obj.ID != id {
+			return &playlistClaimError{problem: showmeshAudioPlaylistConflictProblem(obj.ID, id)}
+		}
+	}
+	return nil
+}
+
 // checkSequenceFilenameClaims refuses payload's write when it would make
 // two different Cues in payload.Show claim the identical FPP sequence
 // filename (ADR-051 decision 2: "Two Cues in one show may not claim the
 // same filename"), as [cuecatalog.Entry.Triggers]' playlist-derived half.
 // excludeID is the object id being written: the claims already held by
 // its OWN previously-stored revision are superseded by payload, not
-// compared against it, matching [handlePutShowPlaylist]'s own
-// showmesh-audio-playlist duplicate check one call above.
+// compared against it, matching [checkOnlyShowmeshAudioPlaylist].
 //
 // Only fpp-runner playlists carry an entries[].fpp.expectedSequenceFilename
 // at all (decodeShowPlaylistEntryFPP's own required-iff-fpp-runner rule),
@@ -296,10 +314,10 @@ type sequenceFilenameClaimShape struct {
 // with one; this check still runs for every payload (rather than being
 // skipped for a non-fpp runner) so a filename claim held by an EXISTING
 // fpp-runner playlist is still checked against.
-func (h *handlers) checkSequenceFilenameClaims(ctx context.Context, excludeID string, payload config.ShowPlaylistPayload) (*v1.Problem, error) {
-	objs, err := h.deps.Config.ListConfigObjects(ctx, config.ShowPlaylistConfigKind)
+func checkSequenceFilenameClaims(ctx context.Context, reader configRevisionReader, excludeID string, payload config.ShowPlaylistPayload) error {
+	objs, err := reader.ListConfigObjects(ctx, config.ShowPlaylistConfigKind)
 	if err != nil {
-		return nil, fmt.Errorf("list show.playlist config objects: %w", err)
+		return fmt.Errorf("list show.playlist config objects: %w", err)
 	}
 
 	claims := make(map[string]string, len(payload.Entries))
@@ -307,13 +325,13 @@ func (h *handlers) checkSequenceFilenameClaims(ctx context.Context, excludeID st
 		if obj.ID == excludeID || obj.CurrentRevision == 0 {
 			continue
 		}
-		rev, err := h.deps.Config.GetConfigRevision(ctx, config.ShowPlaylistConfigKind, obj.ID, obj.CurrentRevision)
+		rev, err := reader.GetConfigRevision(ctx, config.ShowPlaylistConfigKind, obj.ID, obj.CurrentRevision)
 		if err != nil {
-			return nil, fmt.Errorf("get show.playlist config revision for %q: %w", obj.ID, err)
+			return fmt.Errorf("get show.playlist config revision for %q: %w", obj.ID, err)
 		}
 		var shape sequenceFilenameClaimShape
 		if err := jsonUnmarshalStrict(rev.PayloadJSON, &shape); err != nil {
-			return nil, fmt.Errorf("decode show.playlist config payload for %q: %w", obj.ID, err)
+			return fmt.Errorf("decode show.playlist config payload for %q: %w", obj.ID, err)
 		}
 		if shape.Show != payload.Show || shape.Runner != config.ShowPlaylistRunnerFPP {
 			continue
@@ -336,12 +354,11 @@ func (h *handlers) checkSequenceFilenameClaims(ctx context.Context, excludeID st
 			if cueB < cueA {
 				cueA, cueB = cueB, cueA
 			}
-			problem := sequenceFilenameClaimConflictProblem(cueA, cueB, filename)
-			return &problem, nil
+			return &playlistClaimError{problem: sequenceFilenameClaimConflictProblem(cueA, cueB, filename)}
 		}
 		claims[filename] = e.Cue
 	}
-	return nil, nil
+	return nil
 }
 
 func mapConfigShowPlaylistEntries(entries []config.ShowPlaylistEntry) []v1.ConfigShowPlaylistEntry {

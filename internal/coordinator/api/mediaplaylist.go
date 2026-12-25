@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -100,12 +99,11 @@ func (h *handlers) handlePutMediaPlaylist(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	activated, nextRevisionNo, writeErr := h.writeShowConfigRevision(r, now, ac, config.MediaPlaylistConfigKind, id, payloadJSON, precondition,
-		map[string]any{"show": payload.Show, "label": payload.Label, "itemCount": len(payload.Items)})
+	activated, nextRevisionNo, writeErr := h.writeShowConfigRevisionChecked(r, now, ac, config.MediaPlaylistConfigKind, id, payloadJSON, precondition,
+		map[string]any{"show": payload.Show, "label": payload.Label, "itemCount": len(payload.Items)}, refuseShowChangeInTx(config.MediaPlaylistConfigKind, id, payload.Show))
 	if writeErr != nil {
-		var conflict *errConfigRevisionPreconditionFailed
-		if errors.As(writeErr, &conflict) {
-			writeProblem(w, h.logger, now, configRevisionConflictProblem(conflict))
+		if problem := showScopedSaveProblem(writeErr); problem != nil {
+			writeProblem(w, h.logger, now, *problem)
 			return
 		}
 		h.writeInternalError(w, now, "write media.playlist config revision", writeErr)

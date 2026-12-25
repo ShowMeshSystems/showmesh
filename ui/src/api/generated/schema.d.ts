@@ -2355,7 +2355,7 @@ export interface paths {
         get: operations["getSequenceTestConfig"];
         /**
          * Set a show's sequence test list
-         * @description Requires `config:write`. A full replacement. While this show is active and no night session is open, FPP playing a listed sequence file runs the mapped Cue in full, and nodes receive the file name as a trigger of that Cue. Every Cue must belong to the show. A file name already played by a different Cue, from a playlist entry of the show or another row, is refused. Optionally carries `If-Match`/`If-None-Match`.
+         * @description Requires `config:write`. A full replacement. While this show is active and no night session is open, FPP playing a listed sequence file runs the mapped Cue in full, and nodes receive the file name as a trigger of that Cue. Every Cue must belong to the show. A file name already played by a different Cue, from a playlist entry of the show or another row, is refused. So is a file name that is the render output of a different Cue the show can run: one a playlist references, an announcement, or one in this list. Send `If-Match` with the revision read, or `If-None-Match: *` for the first save, so a newer save is not overwritten.
          */
         put: operations["putSequenceTestConfig"];
         post?: never;
@@ -6553,7 +6553,7 @@ export interface components {
             source: string;
         };
         ConfigSequenceTestEntry: {
-            /** @description The FPP sequence file name, without a directory. */
+            /** @description The FPP sequence file name, without a directory. A name with a slash or backslash is refused. */
             sequenceFilename: string;
             /** @description A show.cue id of the same show. */
             cue: string;

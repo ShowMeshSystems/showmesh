@@ -111,6 +111,27 @@ func (h *handlers) handleGetSequenceTest(w http.ResponseWriter, r *http.Request)
 	h.writeSequenceTestResponse(w, r.Context(), now, id, payload, obj, rev, configured)
 }
 
+// sequenceTestRenderRefusal names the first row whose file another Cue
+// renders, or returns "" when no row does.
+func sequenceTestRenderRefusal(ctx context.Context, st *store.Store, payload config.SequenceTestPayload) (string, error) {
+	mapped := make([]string, 0, len(payload.Entries))
+	for _, e := range payload.Entries {
+		mapped = append(mapped, e.Cue)
+	}
+	claims, err := assetsync.RenderSequenceFilenameClaims(ctx, st, payload.Show, mapped)
+	if err != nil {
+		return "", err
+	}
+	for _, e := range payload.Entries {
+		for _, other := range claims[e.SequenceFilename] {
+			if other != e.Cue {
+				return fmt.Sprintf("%s is the render file of cue %s. Pick a different sequence file for cue %s.", e.SequenceFilename, other, e.Cue), nil
+			}
+		}
+	}
+	return "", nil
+}
+
 // handlePutSequenceTest serves PUT /api/v1/config/show.sequencetest/{id},
 // a full replacement written in the same transaction as its audit entry.
 func (h *handlers) handlePutSequenceTest(w http.ResponseWriter, r *http.Request) {
@@ -153,6 +174,17 @@ func (h *handlers) handlePutSequenceTest(w http.ResponseWriter, r *http.Request)
 		}
 		writeProblem(w, h.logger, now, invalidParameterProblem(verr.Detail))
 		return
+	}
+	if h.deps.AssetManifests != nil {
+		detail, err := sequenceTestRenderRefusal(ctx, h.deps.AssetManifests, payload)
+		if err != nil {
+			h.writeInternalError(w, now, "resolve cue render filenames", err)
+			return
+		}
+		if detail != "" {
+			writeProblem(w, h.logger, now, invalidParameterProblem(detail))
+			return
+		}
 	}
 	payloadJSON, err := config.EncodeSequenceTestPayload(payload)
 	if err != nil {

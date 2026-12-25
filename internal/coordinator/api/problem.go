@@ -602,7 +602,7 @@ func cueCatalogClaimConflictProblem(nodeID string, conflicts []assetsync.Catalog
 	}
 }
 
-// showmeshAudioPlaylistConflictProblem is [handlers.handlePutShowPlaylist]'s
+// showmeshAudioPlaylistConflictProblem is [checkOnlyShowmeshAudioPlaylist]'s
 // own 409 (TRACK-H-cues-and-playlists.md section H5 build item 8): a Show
 // may hold at most one showmesh-audio playlist, because there is exactly
 // one background-audio session per node ([cueactivation.BackgroundSessionID])
@@ -622,7 +622,7 @@ func showmeshAudioPlaylistConflictProblem(existingID, newID string) v1.Problem {
 }
 
 // sequenceFilenameClaimConflictProblem is
-// [handlers.checkSequenceFilenameClaims]'s own 400 (ADR-051 decision 2):
+// [checkSequenceFilenameClaims]'s own 400 (ADR-051 decision 2):
 // entries in this Show's fpp-runner show.playlist objects declare
 // fpp.expectedSequenceFilename filename for two different Cues, cueA and
 // cueB. Naming both Cues and the filename, on
