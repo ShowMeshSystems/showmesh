@@ -656,6 +656,7 @@ function AdministrationPanel({
           onCancel={() => setDeleteConfirming(false)}
         >
           <p className="sm-small sm-muted">This cannot be undone. Its tokens and sign-ins stop working at once.</p>
+          <p className="sm-small sm-muted">Unused enrollment codes and open pairings it created are cancelled.</p>
           <p className="sm-small sm-muted">
             {isNodeAccount
               ? 'This is a node account. With the built-in broker, its broker login is removed if the node was enrolled with a code, so the node stops receiving commands until it is enrolled again. A login added by hand must be removed on the broker. With an external broker, the shared node login cannot be removed for one node.'

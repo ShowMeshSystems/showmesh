@@ -147,16 +147,11 @@ type fppConnectConfigureOperation struct {
 // channelRanges this command actually persisted, not the coordinator's
 // original (over-long) request. A persist failure is returned as an
 // error (never silently swallowed) and marked with
-// [markDoNotCacheFailure]: the coordinator's own idempotency key for
-// this push is deterministic in the resolved state
-// (internal/coordinator/fppconnectpush), so a transient Save failure
-// (the disk was full, a permissions problem) must not be cached under
-// that key, or a later redelivery of the identical push (its next
-// hello, or the coordinator's own periodic re-push) would replay the
-// cached failure verbatim instead of re-executing, leaving this node
-// with no held configuration until the pushed state changes, the cache
-// evicts, or the agent restarts. [HandleMessage] releases the
-// idempotency claim instead of completing it for exactly this error.
+// [markDoNotCacheFailure]: a transient Save failure (the disk was full, a
+// permissions problem) must not be cached, or a redelivery of this same
+// command would replay the failure instead of applying the push.
+// [HandleMessage] releases the claim instead of completing it for exactly
+// this error.
 func (o *fppConnectConfigureOperation) configure(_ context.Context, params map[string]any, now func() time.Time) (OperationResult, error) {
 	p, err := decodeFPPConnectConfigureParams(params)
 	if err != nil {

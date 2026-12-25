@@ -69,7 +69,7 @@ type FPPPlaylistEntryObservationResponse struct {
 	// that failure. Absent therefore means "unknown", never "resolved": a
 	// client must not read the absence of these fields as "no mismatch."
 	Reconciliation string `json:"reconciliation,omitempty"`
-	// OperatorInstruction is fppreconcile.OperatorMismatchInstruction,
+	// OperatorInstruction is fppreconcile.Result.OperatorInstruction,
 	// present only when Reconciliation is present and one of the four
 	// outcomes fppreconcile.Outcome.IsMismatch reports true for.
 	OperatorInstruction string `json:"operatorInstruction,omitempty"`

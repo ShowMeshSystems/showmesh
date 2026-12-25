@@ -274,6 +274,7 @@ func cmdPrincipalDelete(args []string, stdout, stderr io.Writer, _ func() time.T
 		_, _ = fmt.Fprintln(stderr, "usage: showmeshctl principal delete --confirm <id>")
 		_, _ = fmt.Fprintln(stderr, "\nDelete an account (requires principal:write).")
 		_, _ = fmt.Fprintln(stderr, "This cannot be undone. Its tokens and sign-ins stop working at once.")
+		_, _ = fmt.Fprintln(stderr, "Unused enrollment codes and open pairings it created are cancelled.")
 		_, _ = fmt.Fprintln(stderr, "An FPP plugin or companion using the account loses access.")
 		_, _ = fmt.Fprintln(stderr, "For a node account with the built-in broker, its broker login is removed")
 		_, _ = fmt.Fprintln(stderr, "if the node was enrolled with a code, so the node stops receiving commands")

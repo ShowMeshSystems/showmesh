@@ -93,7 +93,7 @@ func TestNightCheckBackgroundAudioReadiness_MissingMediaPlaylistFails(t *testing
 	h, _, _, _ := nightBackgroundAudioTestHandlers(t)
 	ba := &config.NightSessionBackgroundAudio{MediaPlaylist: "no-such-playlist"}
 
-	checks := h.nightCheckBackgroundAudioReadiness(context.Background(), testNow, "halloween", ba)
+	checks := h.nightCheckBackgroundAudioReadiness(context.Background(), testNow, "halloween", ba, nightTrackLengthAsk)
 
 	if len(checks) != 1 || checks[0].health != nightHealthFailed() {
 		t.Fatalf("checks = %+v, want exactly one failed check", checks)
@@ -116,7 +116,7 @@ func TestNightCheckBackgroundAudioReadiness_TombstonedMediaPlaylistFails(t *test
 	}
 	ba := &config.NightSessionBackgroundAudio{MediaPlaylist: "planetary-bed"}
 
-	checks := h.nightCheckBackgroundAudioReadiness(context.Background(), testNow, "halloween", ba)
+	checks := h.nightCheckBackgroundAudioReadiness(context.Background(), testNow, "halloween", ba, nightTrackLengthAsk)
 
 	if len(checks) != 1 || checks[0].health != nightHealthFailed() {
 		t.Fatalf("checks = %+v, want exactly one failed check", checks)
@@ -137,7 +137,7 @@ func TestNightCheckBackgroundAudioReadiness_ReferenceFormRunsInlineChecks(t *tes
 		config.NightSessionBackgroundRepeatPlaylist, config.NightSessionBackgroundResumeRestart, config.NightSessionItemTransitionSequential))
 	ba := &config.NightSessionBackgroundAudio{MediaPlaylist: "planetary-bed"}
 
-	checks := h.nightCheckBackgroundAudioReadiness(context.Background(), testNow, "halloween", ba)
+	checks := h.nightCheckBackgroundAudioReadiness(context.Background(), testNow, "halloween", ba, nightTrackLengthAsk)
 
 	var sawAssetsCheck bool
 	for _, c := range checks {

@@ -47,6 +47,7 @@ type enrollHarness struct {
 	clock     *movableClock
 	admin     map[string]string
 	brokerDir string
+	storeDir  string
 }
 
 // newBrokerConfigDir builds a broker config directory the way
@@ -73,7 +74,7 @@ func newBrokerConfigDir(t *testing.T, extraPasswd string) string {
 func newEnrollHarness(t *testing.T, cfg enrollment.Config, brokerDir string) *enrollHarness {
 	t.Helper()
 	clock := &movableClock{t: testNow}
-	svc, st, _ := newTestIdentityServiceWithStore(t, clock.now)
+	svc, st, storeDir := newTestIdentityServiceWithStore(t, clock.now)
 	admin := mustCreatePrincipal(t, svc, "admin-1", identity.RoleAdmin)
 	token := mustIssueToken(t, svc, admin.ID)
 	deps := assetsTestDeps(t, svc, st)
@@ -82,7 +83,7 @@ func newEnrollHarness(t *testing.T, cfg enrollment.Config, brokerDir string) *en
 	}
 	deps.NodeEnrollment = enrollment.NewService(st, svc, enrollment.NewBrokerFiles(brokerDir), cfg)
 	api := New(deps, Options{Clock: clock.now, Logger: testLogger()})
-	return &enrollHarness{api: api, deps: deps, st: st, ids: svc, clock: clock, admin: map[string]string{"Authorization": "Bearer " + token}, brokerDir: brokerDir}
+	return &enrollHarness{api: api, deps: deps, st: st, ids: svc, clock: clock, admin: map[string]string{"Authorization": "Bearer " + token}, brokerDir: brokerDir, storeDir: storeDir}
 }
 
 func (h *enrollHarness) do(t *testing.T, method, target, body string, headers map[string]string, host string) (*http.Response, []byte) {

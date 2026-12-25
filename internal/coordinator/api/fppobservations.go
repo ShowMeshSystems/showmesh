@@ -15,7 +15,6 @@ import (
 	"time"
 
 	v1 "github.com/showmeshsystems/showmesh/internal/coordinator/api/v1"
-	"github.com/showmeshsystems/showmesh/internal/coordinator/fppreconcile"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/identity"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/store"
 	"github.com/showmeshsystems/showmesh/pkg/fppidentity"
@@ -499,9 +498,7 @@ func (h *handlers) handlePostFPPPlaylistEntryObservation(w http.ResponseWriter, 
 		h.logWarn("failed to reconcile fpp playlist entry observation", "instanceUuid", rec.InstanceUUID, "error", err)
 	} else {
 		reconciliation = string(result.Outcome)
-		if result.Outcome.IsMismatch() {
-			operatorInstruction = fppreconcile.OperatorMismatchInstruction
-		}
+		operatorInstruction = result.OperatorInstruction()
 	}
 
 	jsonWrite(w, v1.FPPPlaylistEntryObservationResponse{
