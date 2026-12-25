@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SessionResponse } from '../api'
 import { initialModel } from '../api/domain'
 import { ModelContext } from '../app/ModelContext'
@@ -7,6 +7,7 @@ import { ModelContext } from '../app/ModelContext'
 const stubs = vi.hoisted(() => ({
   getEventsMQTTConfig: vi.fn(),
   putEventsMQTTConfig: vi.fn(),
+  listIntegrationBrokers: vi.fn(),
 }))
 
 vi.mock('../api', async () => {
@@ -29,7 +30,13 @@ function renderWith(scopes: string[]) {
 
 const blank = { serverTime: '', kind: 'events.mqtt', revision: 0, updatedAt: '', createdByPrincipalId: null, createdByPrincipalName: null, source: 'default', payload: { enabled: false, broker: '', topicPrefix: 'showmesh' } }
 
+const brokerList = (...ids: string[]) => ({ brokers: ids.map((id, i) => ({ id, builtIn: i === 0 })), editsBlocked: '' })
+
 describe('SettingsHomeAssistant', () => {
+  beforeEach(() => {
+    stubs.listIntegrationBrokers.mockResolvedValue(brokerList('showmesh', 'ha'))
+  })
+
   afterEach(() => {
     cleanup()
     vi.clearAllMocks()
@@ -41,6 +48,8 @@ describe('SettingsHomeAssistant', () => {
     renderWith(['config:write'])
 
     fireEvent.click(await screen.findByRole('checkbox', { name: 'Send events to the broker' }))
+    await screen.findByRole('option', { name: 'ha' })
+    expect(screen.getByRole('option', { name: 'showmesh, the built-in broker' })).toBeTruthy()
     fireEvent.change(screen.getByLabelText('Broker'), { target: { value: 'ha' } })
     fireEvent.change(screen.getByLabelText('Topic prefix'), { target: { value: 'barn' } })
     expect(screen.getByText('barn/events/#')).toBeTruthy()
@@ -65,7 +74,36 @@ describe('SettingsHomeAssistant', () => {
     renderWith([])
 
     expect(((await screen.findByLabelText('Broker')) as HTMLInputElement).value).toBe('ha')
-    expect((screen.getByLabelText('Broker') as HTMLInputElement).disabled).toBe(true)
+    expect((screen.getByLabelText('Broker') as HTMLSelectElement).disabled).toBe(true)
     expect((screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  const saved = (broker: string) => ({ ...blank, revision: 1, payload: { enabled: true, broker, topicPrefix: 'showmesh' } })
+
+  it('keeps a saved broker that no longer exists and saves it unchanged', async () => {
+    stubs.getEventsMQTTConfig.mockResolvedValue(saved('lot-a'))
+    stubs.putEventsMQTTConfig.mockResolvedValue(saved('lot-a'))
+    renderWith(['config:write'])
+    expect(await screen.findByText(/Broker lot-a no longer exists/)).toBeTruthy()
+    expect((screen.getByLabelText('Broker') as HTMLSelectElement).value).toBe('lot-a')
+    fireEvent.change(screen.getByLabelText('Topic prefix'), { target: { value: 'barn' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(stubs.putEventsMQTTConfig).toHaveBeenCalledWith({ enabled: true, broker: 'lot-a', topicPrefix: 'barn' }))
+  })
+
+  it('says the list cannot be read and takes a typed id', async () => {
+    stubs.getEventsMQTTConfig.mockResolvedValue(blank)
+    stubs.listIntegrationBrokers.mockRejectedValue(new Error('offline'))
+    renderWith(['config:write'])
+    expect(await screen.findByText(/The broker list could not be read/)).toBeTruthy()
+    fireEvent.change(screen.getByLabelText('Broker'), { target: { value: 'ha' } })
+    expect((screen.getByLabelText('Broker') as HTMLInputElement).value).toBe('ha')
+  })
+
+  it('says to add a broker when the list is empty', async () => {
+    stubs.getEventsMQTTConfig.mockResolvedValue(blank)
+    stubs.listIntegrationBrokers.mockResolvedValue(brokerList())
+    renderWith(['config:write'])
+    expect(await screen.findByText(/No MQTT broker is set up/)).toBeTruthy()
   })
 })

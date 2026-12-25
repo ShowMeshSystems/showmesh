@@ -3,6 +3,7 @@ import { getEventsMQTTConfig, putEventsMQTTConfig, type ConfigEventsMQTTPayload 
 import { Button, Choice, CopyButton, Field, FieldGrid, Input, RuledStrip, Section } from '../kit'
 import { useModelContext } from '../app/ModelContext'
 import { describeApiError, evaluateScope } from '../domain/session'
+import { BrokerField, useIntegrationBrokers } from './brokerField'
 
 const BLANK: ConfigEventsMQTTPayload = { enabled: false, broker: '', topicPrefix: 'showmesh' }
 
@@ -17,6 +18,7 @@ export function SettingsHomeAssistant() {
   const [saveError, setSaveError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState(false)
+  const brokers = useIntegrationBrokers()
 
   useEffect(() => {
     let cancelled = false
@@ -37,7 +39,7 @@ export function SettingsHomeAssistant() {
 
   const editReason = gate.allowed ? undefined : gate.reason
   const dirty = loaded !== null && JSON.stringify(loaded) !== JSON.stringify(draft)
-  const problem = draft.enabled && draft.broker.trim() === '' ? 'Publishing requires a broker. Enter a broker ID from Settings › MQTT brokers.' : null
+  const problem = draft.enabled && draft.broker.trim() === '' ? 'Publishing requires a broker. Set the Broker field.' : null
 
   const save = () => {
     setSaving(true)
@@ -82,9 +84,13 @@ export function SettingsHomeAssistant() {
               label="Send events to the broker"
             />
             <FieldGrid>
-              <Field label="Broker" help="Broker ID from Settings › MQTT brokers; the built-in broker requires a topic prefix under showmesh-actions/.">
-                {(props) => <Input {...props} value={draft.broker} disabled={editReason !== undefined} onChange={(e) => setDraft((d) => ({ ...d, broker: e.target.value }))} />}
-              </Field>
+              <BrokerField
+                value={draft.broker}
+                brokers={brokers}
+                disabled={editReason !== undefined}
+                help="The built-in broker requires a topic prefix under showmesh-actions/."
+                onChange={(broker) => setDraft((d) => ({ ...d, broker }))}
+              />
               <Field label="Topic prefix" help="Topic path prefix, with levels separated by /.">
                 {(props) => <Input {...props} value={draft.topicPrefix} disabled={editReason !== undefined} onChange={(e) => setDraft((d) => ({ ...d, topicPrefix: e.target.value }))} />}
               </Field>

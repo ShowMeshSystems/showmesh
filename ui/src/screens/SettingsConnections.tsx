@@ -30,6 +30,7 @@ import { describeApiError, evaluateScope } from '../domain/session'
 import { formatClock } from '../domain/time'
 import { guardedCreate, guardedSave } from '../domain/save'
 import { StaleWriteStrip, type StaleWrite } from './StaleWrite'
+import { KnownValueField, type KnownValues } from './knownValueField'
 import { DisplayBrightnessPlayerReadout } from './DisplayBrightness'
 import { fppHealthFor, resolumeHealthFor, hostRowsToMap, hostsMapToRows, HEALTH_TONE, type MQTTHostRow } from './settingsModel'
 import { SettingsReleaseCheck } from './SystemVersions'
@@ -205,6 +206,15 @@ export function SettingsConnections() {
       setNewPassword('')
     }
   })
+
+  const savedPlayerIds = fppLoad.kind === 'loaded' ? fppLoad.response.payload.endpoints.map((endpoint) => endpoint.id) : []
+  // A player already on another row is not offered again.
+  const feedPlayers = (index: number): KnownValues => {
+    if (fppLoad.kind === 'loading') return fppLoad
+    if (fppLoad.kind === 'failed') return { kind: 'failed', reason: `The player list could not be read: ${fppLoad.reason} Type the id.` }
+    const taken = new Set(hosts.filter((_, i) => i !== index).map((row) => row.id))
+    return { kind: 'loaded', options: savedPlayerIds.filter((id) => !taken.has(id)).map((id) => ({ id, label: id })) }
+  }
 
   const anyDirty = endpointsForm.dirty || instancesForm.dirty || mqttForm.dirty
 
@@ -729,19 +739,18 @@ export function SettingsConnections() {
               <div className="sm-panel sm-stack-4">
                 {hosts.map((row, index) => (
                   <div key={index} className="sm-inline-row sm-inline-row--end">
-                    <Field label="Host id" help="Lowercase letters, numbers and hyphens.">
-                      {(props) => (
-                        <Input {...props}
-                          value={row.id}
-                          placeholder="barn-player"
-                          onChange={(e) => {
-                            setHosts(patchRow(hosts, index, { id: e.target.value }))
-                            mqttForm.edit()
-                          }}
-                          className="sm-input--id"
-                        />
-                      )}
-                    </Field>
+                    <KnownValueField
+                      label="Host id"
+                      known={feedPlayers(index)}
+                      value={row.id}
+                      onChange={(id) => {
+                        setHosts(patchRow(hosts, index, { id }))
+                        mqttForm.edit()
+                      }}
+                      prompt="Select a player…"
+                      none={savedPlayerIds.length === 0 ? 'No FPP player is saved. Add and save one first.' : 'Every saved player is on the feed. Add another player first.'}
+                      noneDetail={<a href="#st-fpp">Go to FPP players</a>}
+                    />
                     <Field label="Host name">
                       {(props) => (
                         <Input {...props}
