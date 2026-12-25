@@ -233,6 +233,9 @@ type SchemaObservationsResponse = components['schemas']['ObservationsResponse']
 // BUILD-PLAN Step 7 seam B (RES-008 D2/D6).
 type SchemaDiscoveryRunResponse = components['schemas']['DiscoveryRunResponse']
 type SchemaNodeDeclarationResponse = components['schemas']['NodeDeclarationResponse']
+type SchemaNodeDeletePreviewResponse = components['schemas']['NodeDeletePreviewResponse']
+type SchemaDeleteNodeDeclarationRequest = components['schemas']['DeleteNodeDeclarationRequest']
+type SchemaAudioNodeDeleteRequest = components['schemas']['AudioNodeDeleteRequest']
 // Step 9 (STEP-9-SPEC.md sections 5, 6): show.action/show.macro
 // configuration objects and the macro run surface.
 type SchemaConfigObjectsListResponse = components['schemas']['ConfigObjectsListResponse']
@@ -1700,13 +1703,26 @@ export class ApiStore {
 
   /**
    * `DELETE /api/v1/config/audio.node/{id}` (ADR-018). `config:write` only.
-   * Always sends `{"confirm":true}`, the server's own required body.
+   * Always sends `{"confirm":true}`, plus the preview fingerprint when given.
    */
-  async deleteAudioNode(id: string): Promise<void> {
+  async deleteAudioNode(id: string, previewFingerprint?: string): Promise<void> {
     const controller = this.beginSideCall()
     try {
-      const body: SchemaConfigObjectDeleteRequest = { confirm: true }
+      const body: SchemaAudioNodeDeleteRequest = { confirm: true, ...(previewFingerprint !== undefined ? { previewFingerprint } : {}) }
       await this.client.deleteJson(`/config/audio.node/${encodeURIComponent(id)}`, body, controller.signal)
+    } finally {
+      this.endSideCall(controller)
+    }
+  }
+
+  /** `GET /api/v1/config/audio.node/{id}/delete-preview`. `config:write` only. */
+  async previewAudioNodeDelete(id: string): Promise<SchemaNodeDeletePreviewResponse> {
+    const controller = this.beginSideCall()
+    try {
+      return await this.client.getJson<SchemaNodeDeletePreviewResponse>(
+        `/config/audio.node/${encodeURIComponent(id)}/delete-preview`,
+        controller.signal,
+      )
     } finally {
       this.endSideCall(controller)
     }
@@ -4453,6 +4469,19 @@ export class ApiStore {
     }
   }
 
+  /** `GET /api/v1/nodes/{nodeId}/declaration/delete-preview`. `config:write` only. */
+  async previewNodeDelete(nodeId: string): Promise<SchemaNodeDeletePreviewResponse> {
+    const controller = this.beginSideCall()
+    try {
+      return await this.client.getJson<SchemaNodeDeletePreviewResponse>(
+        `/nodes/${encodeURIComponent(nodeId)}/declaration/delete-preview`,
+        controller.signal,
+      )
+    } finally {
+      this.endSideCall(controller)
+    }
+  }
+
   /**
    * `DELETE /api/v1/nodes/{nodeId}/declaration`. The server itself
    * requires `{"confirm":true}` in the body (BUILD-PLAN Step 7 seam B
@@ -4461,14 +4490,11 @@ export class ApiStore {
    * being made, in addition to, never instead of, the server's own
    * check.
    */
-  async deleteNodeDeclaration(nodeId: string): Promise<void> {
+  async deleteNodeDeclaration(nodeId: string, previewFingerprint?: string): Promise<void> {
     const controller = this.beginSideCall()
     try {
-      await this.client.deleteJson(
-        `/nodes/${encodeURIComponent(nodeId)}/declaration`,
-        { confirm: true },
-        controller.signal,
-      )
+      const body: SchemaDeleteNodeDeclarationRequest = { confirm: true, ...(previewFingerprint !== undefined ? { previewFingerprint } : {}) }
+      await this.client.deleteJson(`/nodes/${encodeURIComponent(nodeId)}/declaration`, body, controller.signal)
     } finally {
       this.endSideCall(controller)
     }
