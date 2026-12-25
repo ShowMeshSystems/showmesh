@@ -76,3 +76,59 @@ func TestReceiveAppliesFPPConnectPushesInArrivalOrder(t *testing.T) {
 		}
 	})
 }
+
+func TestFPPConnectPushIsReappliedUnlessItIsARedelivery(t *testing.T) {
+	const older, newer = "0-149", "0-299"
+	type delivery struct{ commandID, key, ranges, want string }
+	tests := []struct {
+		name       string
+		deliveries []delivery
+	}{
+		{"a new push repeating an earlier key is applied", []delivery{
+			{"cmd-1", "key-newer", newer, newer},
+			{"cmd-2", "key-older", older, older},
+			{"cmd-3", "key-newer", newer, newer},
+		}},
+		{"a redelivered older push does not replace a newer one", []delivery{
+			{"cmd-1", "key-older", older, older},
+			{"cmd-2", "key-newer", newer, newer},
+			{"cmd-1", "key-older", older, newer},
+		}},
+		{"redeliveries after a re-applied push change nothing", []delivery{
+			{"cmd-1", "key-newer", newer, newer},
+			{"cmd-2", "key-older", older, older},
+			{"cmd-3", "key-newer", newer, newer},
+			{"cmd-2", "key-older", older, newer},
+			{"cmd-1", "key-newer", newer, newer},
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			state := newFPPConnectState()
+			clock := &fakeClock{t: time.Date(2026, 8, 26, 12, 0, 0, 0, time.UTC)}
+			h := newTestHandler(fppConnectOperations(state, dir, discardLogger()), clock)
+			for i, d := range tt.deliveries {
+				cmd := baseFPPConnectConfigureCmd(d.commandID, d.key)
+				cmd.Params["channelRanges"] = d.ranges
+				topic, payload := buildCmdMessage(t, clock, cmd)
+				pub := newFakePublisher()
+				h.HandleMessage(context.Background(), pub, topic, payload)
+				if got := state.ChannelRanges(); got != d.want {
+					t.Fatalf("after delivery %d: channel ranges = %q, want %q", i+1, got, d.want)
+				}
+				calls := pub.snapshot()
+				if len(calls) != 1 {
+					t.Fatalf("delivery %d: %d results published, want 1", i+1, len(calls))
+				}
+				if got := decodeResultFromCall(t, calls[0]); got.CommandID != d.commandID || got.Outcome != mqttproto.OutcomeConfirmed {
+					t.Errorf("delivery %d: result = %s %s, want %s confirmed", i+1, got.CommandID, got.Outcome, d.commandID)
+				}
+			}
+			restored := newFPPConnectState()
+			if ok, err := restored.Load(dir); err != nil || !ok || restored.ChannelRanges() != newer {
+				t.Errorf("saved channel ranges = %q (loaded %v, err %v), want %q", restored.ChannelRanges(), ok, err, newer)
+			}
+		})
+	}
+}

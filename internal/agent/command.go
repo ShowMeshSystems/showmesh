@@ -476,8 +476,11 @@ type CommandHandler struct {
 	nodeID string
 	ops    map[string]OperationFunc
 	cache  *idempotencyCache
-	now    func() time.Time
-	logger *slog.Logger
+	// fppConnectPushes holds "fppconnect.configure" results by command ID;
+	// see [CommandHandler.replayCache].
+	fppConnectPushes *idempotencyCache
+	now              func() time.Time
+	logger           *slog.Logger
 
 	// assetFetchTrigger, when non-nil, is signalled (non-blockingly, like
 	// mqtt.go's heartbeatConnected) after a genuinely-executed "asset.fetch"
@@ -525,6 +528,7 @@ func newCommandHandler(nodeID, assetDir, assetAPIToken string, assetFetchTrigger
 		nodeID:             nodeID,
 		ops:                newOperationRegistry(nodeID, assetDir, assetAPIToken, render, audioMgr, binding, catalogStore, clockBind, fppConnect, weatherDelay, logger),
 		cache:              newIdempotencyCache(agentIdempotencyCacheCapacity),
+		fppConnectPushes:   newIdempotencyCache(agentIdempotencyCacheCapacity),
 		now:                now,
 		logger:             logger,
 		assetFetchTrigger:  assetFetchTrigger,
@@ -564,6 +568,16 @@ func (h *CommandHandler) receive(ctx context.Context, publisher Publisher, topic
 	}()
 }
 
+// replayCache returns the cache and key that recognise a repeat of cmd. An
+// "fppconnect.configure" push repeats only by command ID: each new push has
+// its own and is applied, while a redelivery is answered, never re-applied.
+func (h *CommandHandler) replayCache(cmd mqttproto.CmdPayload) (*idempotencyCache, string) {
+	if cmd.Action == actionFPPConnectConfigure {
+		return h.fppConnectPushes, cmd.CommandID
+	}
+	return h.cache, cmd.IdempotencyKey
+}
+
 // isFPPConnectPush decodes payload only when it contains the action name, so
 // every other command costs a substring scan.
 func isFPPConnectPush(payload []byte) bool {
@@ -601,7 +615,8 @@ func isFPPConnectPush(payload []byte) bool {
 //  4. Decode the cmd payload: malformed, log and drop, no response.
 //  5. Target must be this node: mismatch is refused.
 //  6. ConfirmationMethod must be "evidence": anything else is refused.
-//  7. h.cache.claimOrAwait(IdempotencyKey): if the key was already
+//  7. claimOrAwait on [CommandHandler.replayCache]'s cache and key (the
+//     idempotency key, or an FPP Connect push's command ID): if the key was already
 //     resolved (found completed, or found in-flight and waited for),
 //     republish that exact result verbatim, do not re-execute — this,
 //     combined with claimOrAwait's single-lock check-and-claim, is what
@@ -609,8 +624,8 @@ func isFPPConnectPush(payload []byte) bool {
 //     its original, since HandleMessage runs in its own goroutine per
 //     inbound PUBLISH — see mqtt.go) execute exactly once rather than
 //     merely "usually once." Otherwise, this call now exclusively owns
-//     the key and MUST call exactly one of h.cache.complete or
-//     h.cache.release on every remaining path below, including a
+//     the key and MUST call exactly one of its complete or
+//     release on every remaining path below, including a
 //     refusal or a failure; release applies only when the operation
 //     marked its error with markDoNotCacheFailure.
 //  8. Deadline already elapsed at receipt: refused, completed (so a
@@ -694,10 +709,11 @@ func (h *CommandHandler) HandleMessage(ctx context.Context, publisher Publisher,
 	// call. resolved == true means someone else (a prior delivery, or a
 	// concurrent one this call waited on) already owns this key's outcome;
 	// resolved == false means THIS call now exclusively owns it and must
-	// call exactly one of h.cache.complete or h.cache.release on every
+	// call exactly one of cache.complete or cache.release on every
 	// remaining path below; release applies only when the operation
 	// marked its error with markDoNotCacheFailure.
-	resolved, found := h.cache.claimOrAwait(cmd.IdempotencyKey)
+	cache, key := h.replayCache(cmd)
+	resolved, found := cache.claimOrAwait(key)
 	if found {
 		h.logger.Info("redelivered command matched an already-resolved idempotency key; republishing that result without re-executing",
 			"command_id", cmd.CommandID, "idempotency_key", cmd.IdempotencyKey, "action", cmd.Action)
@@ -707,7 +723,7 @@ func (h *CommandHandler) HandleMessage(ctx context.Context, publisher Publisher,
 
 	if cmd.Deadline != nil && !cmd.Deadline.After(h.now()) {
 		result := h.refusedResult(cmd, receivedAt, "The command arrived too late to run. Send it again.")
-		h.cache.complete(cmd.IdempotencyKey, result)
+		cache.complete(key, result)
 		h.publishResult(ctx, publisher, result)
 		return
 	}
@@ -715,7 +731,7 @@ func (h *CommandHandler) HandleMessage(ctx context.Context, publisher Publisher,
 	op, ok := h.ops[cmd.Action]
 	if !ok {
 		result := h.refusedResult(cmd, receivedAt, reasonOperationUnknown)
-		h.cache.complete(cmd.IdempotencyKey, result)
+		cache.complete(key, result)
 		h.publishResult(ctx, publisher, result)
 		return
 	}
@@ -744,9 +760,9 @@ func (h *CommandHandler) HandleMessage(ctx context.Context, publisher Publisher,
 		}
 		var doNotCache *doNotCacheError
 		if errors.As(err, &doNotCache) {
-			h.cache.release(cmd.IdempotencyKey, result)
+			cache.release(key, result)
 		} else {
-			h.cache.complete(cmd.IdempotencyKey, result)
+			cache.complete(key, result)
 		}
 		h.publishResult(ctx, publisher, result)
 		return
@@ -780,7 +796,7 @@ func (h *CommandHandler) HandleMessage(ctx context.Context, publisher Publisher,
 		ExecutedAt:  &opResult.ExecutedAt,
 		RespondedAt: h.now(),
 	}
-	h.cache.complete(cmd.IdempotencyKey, result)
+	cache.complete(key, result)
 	h.publishResult(ctx, publisher, result)
 
 	// Only when the operation that just ran (never a refusal, never a
