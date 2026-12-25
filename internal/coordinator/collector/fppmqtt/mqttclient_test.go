@@ -66,20 +66,8 @@ func TestNewRejectsEmptyHosts(t *testing.T) {
 	}
 }
 
-// TestNewRejectsBrokerURLWithUserinfo is the Step 5 review finding 6
-// regression test: a broker URL carrying embedded credentials
-// (tcp://user:pass@host:1883) must be rejected at construction, and the
-// error New returns must never contain the password — otherwise the
-// credential reaches the coordinator's startup log the same way
-// c.brokerURL reaches every connect-retry log line (mqttclient.go), a
-// second leak door alongside the correctly-redacted
-// SHOWMESH_FPP_MQTT_PASSWORD field.
-//
-// Before trusting this test, New's userinfo checks (both
-// brokerURLUserinfoPattern and the parsed.User != nil check) were removed
-// and confirmed to make this test fail — New succeeded and returned a
-// *Collector whose brokerURL field carried the credential verbatim; see
-// this package's Step 5 review-fix report for that verification.
+// A broker URL with embedded credentials is rejected at construction, and the error never
+// contains the password, which would otherwise reach the coordinator's log.
 func TestNewRejectsBrokerURLWithUserinfo(t *testing.T) {
 	const secret = "supersecretpassword"
 	_, err := New(Options{

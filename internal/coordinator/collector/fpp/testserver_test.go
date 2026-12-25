@@ -48,14 +48,8 @@ type fppServer struct {
 	// request path starts with one — see trapPrefix's doc comment.
 	trapPrefixes []string
 
-	// trapFired and trapDetail record a trapped request independently of
-	// the panic below. Step 5 review finding 7: the panic happens inside
-	// an http.Handler goroutine, and net/http's own per-connection
-	// recovery catches it and merely logs to stderr — it never reaches the
-	// test goroutine's stack, so go test reports the test as passing even
-	// though the forbidden path was hit. trapFired is what start's
-	// t.Cleanup actually asserts on; the panic is kept only as a loud,
-	// immediate signal for a human running the suite with -v.
+	// trapFired records a trapped request for start's t.Cleanup to assert on. net/http recovers
+	// a handler panic and only logs it, so the panic alone would not fail the test.
 	trapFired  atomic.Bool
 	trapDetail atomic.Value // string, set at most once, first trap wins
 }
@@ -67,18 +61,8 @@ func newFPPServer() *fppServer {
 	}
 }
 
-// trapPrefix registers prefix such that ANY request whose path starts with
-// it panics immediately, regardless of the exact remaining path.
-//
-// Step 3 review finding 4.3: the exact-path trap on
-// "/api/settings/MultiSyncEnabled" alone is real but narrow — confirmed by
-// mutation, re-adding a call to that exact path fails the test correctly,
-// but a plausible refactor that instead reads "/api/settings" (a "fetch all
-// settings at once" endpoint a future collector version might use to answer
-// the same question) is a different path and sailed straight through the
-// exact-path trap without ever tripping it. A whole-family prefix trap
-// closes that: the collector must never talk to anything under
-// "/api/settings" at all, not merely never that one exact leaf.
+// trapPrefix panics on any request whose path starts with prefix. A whole family is trapped
+// so that a request to "/api/settings" or any other leaf under it cannot slip past.
 func (s *fppServer) trapPrefix(prefix string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -103,12 +87,8 @@ func (s *fppServer) serveStatus(path string, status int) {
 	}
 }
 
-// serveRedirect registers path to respond 302 Found with a Location header
-// pointing at location — simulating an FPP whose response is (accidentally
-// misconfigured, or maliciously) a redirect to an entirely different host
-// and path. Step 5 review finding 1's exact reproduction: a real FPP
-// answering /api/fppd/status with a 302 to another host's
-// /api/command/Start%20Playlist/... .
+// serveRedirect answers path with 302 to location, standing in for an FPP that redirects
+// to another host's command URL.
 func (s *fppServer) serveRedirect(path, location string) {
 	s.route[path] = func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Location", location)
@@ -176,15 +156,8 @@ func (s *fppServer) pathSet() []string {
 	return paths
 }
 
-// assertExactPathSet fails t unless the set of distinct paths this server
-// has received requests for is exactly want (order-independent, but no
-// more and no fewer).
-//
-// Step 3 review finding 4.3: "nothing pins the *set* of endpoints polled,
-// so an extra request added anywhere in Poll is invisible." hitCount alone
-// only ever proves a named path was or was not hit; it says nothing about
-// whether some OTHER, unnamed path was hit instead or in addition. This is
-// the assertion that closes that: pin the whole set, not one member of it.
+// assertExactPathSet fails t unless the distinct requested paths are exactly want, so an
+// unexpected extra request is caught as well as a missing one.
 func (s *fppServer) assertExactPathSet(t *testing.T, want ...string) {
 	t.Helper()
 	sort.Strings(want)

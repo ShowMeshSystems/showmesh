@@ -7,28 +7,9 @@ import (
 	"github.com/showmeshsystems/showmesh/pkg/observation"
 )
 
-// This file covers Step 5 review finding 2: encoding/json treats a JSON
-// null as a no-op returning no error for almost any Go destination type
-// (a string, bool, or float64 field is simply left at its zero value),
-// which every extractor in decode.go used to implicitly treat as "the
-// field decoded successfully as its zero value" rather than "the field
-// could not be trusted." Reproduced live:
-//
-//	{"name":"Port 1","smartReceivers":[],"ma":null}  ->  fpp.port.port_1.current_ma = 0, unit milliamps, NO absence
-//	"powerBad": null   -> false, contributing HealthHealthy
-//	"warnings": null   -> count 0, summary "", fabricating "no warnings"
-//
-// The realistic trigger is the broker: any publisher on
-// falcon/player/<host>/port_status or .../fppd_status can put that shape
-// on the wire, and fppmqtt decodes it through these exact same functions
-// (contract section 4.3: "the decoding logic is the same. Do not
-// duplicate it.").
-//
-// Before trusting any test below, the specific extractor it names was
-// reverted to its pre-fix form (no isJSONNull check) and confirmed to
-// make that test fail — see this package's Step 5 review-fix report for
-// the full list of what was actually broken and re-fixed during
-// verification.
+// encoding/json decodes a null into a string, bool or float64 as its zero value with no error,
+// so an extractor that accepts it fabricates a reading such as 0 mA or "no warnings". Any
+// publisher on the port_status or fppd_status topics reaches these same decoders.
 
 // --- decode.go's raw field extractors, directly -----------------------------
 
@@ -81,10 +62,8 @@ func TestArrayFieldRejectsExplicitNull(t *testing.T) {
 	}
 }
 
-// A JSON null must be distinguishable from the key being genuinely absent:
-// isFieldAbsent (Step 5 review finding 3's mechanism) must report false for
-// an explicit null, since the key WAS present — a null value is a decode
-// failure, not an absence.
+// An explicit null is a decode failure, not an absence: the key was present, so
+// isFieldAbsent must report false.
 func TestExplicitNullIsNotFieldAbsent(t *testing.T) {
 	doc := rawDoc{"k": json.RawMessage(`null`)}
 	_, err := doc.stringField("k")
@@ -101,7 +80,7 @@ func TestExplicitNullIsNotFieldAbsent(t *testing.T) {
 	}
 }
 
-// --- Reproduced end to end, from a real capture mutated to carry null ------
+// --- End to end, from a real capture edited to carry null ------------------
 
 // TestPortCurrentMANeverFabricatesFromExplicitNull is the exact §3.2
 // reproduction: an output port element whose "ma" is present but null must
@@ -127,10 +106,8 @@ func TestPortCurrentMANeverFabricatesFromExplicitNull(t *testing.T) {
 	}
 }
 
-// TestPowerBadNeverFabricatesFalseFromExplicitNull is the health-relevant
-// reproduction named in the review: "powerBad": null must never decode to
-// false (which, per §5.3, would silently contribute a healthy verdict) —
-// it must become collection_failed.
+// TestPowerBadNeverFabricatesFalseFromExplicitNull: "powerBad": null must be
+// collection_failed, never false, which would contribute a healthy verdict (section 5.3).
 func TestPowerBadNeverFabricatesFalseFromExplicitNull(t *testing.T) {
 	body := mutateJSONField(t, loadTestdata(t, "live_main_fppd_status.json"), "powerBad", nil)
 
@@ -232,20 +209,10 @@ func mutateNestedJSONField(t *testing.T, body []byte, outerKey, innerKey string,
 	return out
 }
 
-// --- Step 5 review finding 3: mode-explained absence vs. decode failure ----
+// --- Mode-explained absence vs. decode failure -----------------------------
 
-// TestPresentButMalformedModeFieldIsCollectionFailedNotUnsupported is the
-// exact reproduction named in the review: injecting a present-but-malformed
-// "repeat_mode" into a real remote-mode capture must yield
-// collection_failed with the decode error, never "unsupported" with the
-// mode-explanation reason — FPP DID report the field; it just did not
-// decode as an integer or numeric string.
-//
-// Before trusting this test, modeAbsenceReason was reverted to ignore
-// fieldErr (its pre-fix form, checking only modeName/modeErr) and confirmed
-// to make this test fail with Absence == unsupported and Reason == "host
-// is in remote mode; FPP does not report a repeat mode" — exactly the
-// false-reason bug the review found; see the Step 5 review-fix report.
+// A present but malformed "repeat_mode" on a remote-mode capture must be collection_failed
+// with the decode error, never "unsupported" with the mode reason: FPP did report it.
 func TestPresentButMalformedModeFieldIsCollectionFailedNotUnsupported(t *testing.T) {
 	// "repeat_mode" is genuinely absent from this real remote-mode capture
 	// (confirmed: TestGenuinelyAbsentModeFieldStillReportsUnsupported below
@@ -279,12 +246,8 @@ func TestPresentButMalformedModeFieldIsCollectionFailedNotUnsupported(t *testing
 	}
 }
 
-// TestPresentButMalformedNestedModeFieldIsCollectionFailed covers the same
-// bug through a nested mode-governed path: current_playlist.index present
-// but malformed on a remote-mode host (where current_playlist is not
-// expected at all) must still be collection_failed, not unsupported —
-// proving the fix holds for modeGovernedNestedInt, not only the top-level
-// case above.
+// A present but malformed current_playlist.index on a remote-mode host must also be
+// collection_failed: the rule covers nested mode-governed fields too.
 func TestPresentButMalformedNestedModeFieldIsCollectionFailed(t *testing.T) {
 	// live_remote01_fppd_status.json has no "current_playlist" object at
 	// all (remote mode) — inject one with a malformed "index" so the
@@ -309,11 +272,8 @@ func TestPresentButMalformedNestedModeFieldIsCollectionFailed(t *testing.T) {
 	}
 }
 
-// TestGenuinelyAbsentModeFieldStillReportsUnsupported is the non-regression
-// check: the ordinary, correct case (the field is truly absent because the
-// host is in the "wrong" mode) must still report Unsupported with the
-// mode-naming reason — the fix must narrow the bug, not remove the
-// feature.
+// A truly absent field on a host in the other mode still reports Unsupported with the
+// mode-naming reason.
 func TestGenuinelyAbsentModeFieldStillReportsUnsupported(t *testing.T) {
 	sigs, err := StatusSignals(loadTestdata(t, "live_remote01_fppd_status.json"))
 	if err != nil {

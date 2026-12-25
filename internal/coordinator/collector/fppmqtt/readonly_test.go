@@ -11,22 +11,9 @@ import (
 	"github.com/eclipse/paho.golang/paho"
 )
 
-// TestSubscriberInterfaceHasNoPublishMethod is the structural core of
-// contract section 4.5's "cannot publish, not merely does not." It
-// inspects, via reflection, the DECLARED METHOD SET of the [subscriber]
-// interface type itself — the only type this package's Collector ever
-// holds a handle to its live MQTT connection as (see buildClientConfig's
-// doc comment) — never the runtime type of any value. This is what makes
-// the assertion structural rather than a promise about today's source: no
-// call in this package can invoke Publish through a subscriber-typed
-// value without an explicit type assertion back to a publish-capable
-// concrete type, and no such assertion exists anywhere in this package
-// (grepped below, as a second, independent check).
-//
-// Before trusting this test, subscriber was widened to also embed
-// *autopaho.ConnectionManager's Publish method (a one-line change) and
-// confirmed to make this test fail; see the Step 5 Seam B report for that
-// verification.
+// The declared method set of [subscriber] has no Publish (contract section 4.5). The Collector
+// holds its connection only as that type, so publishing needs a type assertion, and a second
+// check greps that none exists.
 func TestSubscriberInterfaceHasNoPublishMethod(t *testing.T) {
 	typ := reflect.TypeOf((*subscriber)(nil)).Elem()
 	if typ.Kind() != reflect.Interface {
@@ -64,17 +51,8 @@ func methodNames(typ reflect.Type) []string {
 	return names
 }
 
-// TestNoWillMessageConfigured asserts directly on the
-// autopaho.ClientConfig this package actually builds (buildClientConfig,
-// the one function Run uses to open a connection) that WillMessage is
-// nil. An LWT is itself a publish (the broker sends it on this client's
-// behalf on an abnormal disconnect) — see doc.go — so this is part of the
-// same read-only guarantee as TestSubscriberInterfaceHasNoPublishMethod,
-// not a separate concern.
-//
-// Before trusting this test, buildClientConfig was changed to set
-// cfg.WillMessage to a non-nil value and confirmed to make this test
-// fail; see the Step 5 Seam B report for that verification.
+// buildClientConfig sets no WillMessage: a last will is a publish the broker sends on this
+// client's behalf, so it would break the read-only guarantee.
 func TestNoWillMessageConfigured(t *testing.T) {
 	c, err := New(Options{
 		BrokerURL: "tcp://127.0.0.1:1",
@@ -120,24 +98,9 @@ func TestBuildClientConfigUsesCleanStartNoSessionExpiry(t *testing.T) {
 	}
 }
 
-// mqttTopicMatches reports whether topic (a concrete, non-wildcard MQTT
-// topic name, as a real publish would carry) matches filter (an MQTT
-// subscription filter, which may contain the wildcards '+' and '#'), per
-// the MQTT specification's own matching rules: '+' matches exactly one
-// level, '#' (valid only as the final filter level) matches that level and
-// everything after it, and every other level must match literally.
-//
-// Step 5 review finding 4: the test this helper backs used to substring-
-// match the filter strings this package builds — e.g. checking whether the
-// literal text "command" appeared anywhere in a filter. That is NOT how
-// MQTT decides whether a subscription filter matches a topic: a filter of
-// "falcon/player/fpp-player/#" contains no substring "command" anywhere in
-// its own text, yet the broker WOULD deliver
-// "falcon/player/fpp-player/command/run" to a subscriber holding that
-// filter, because '#' matches every remaining level. A substring check
-// cannot see that; only real wildcard-matching semantics can, which is
-// exactly what this function implements and what
-// TestSubscriptionFiltersNeverIncludeCommandTopics now checks against.
+// mqttTopicMatches applies MQTT wildcard rules ('+' one level, a final '#' all the rest).
+// A substring check is not enough: "falcon/player/fpp-player/#" never mentions "command"
+// yet delivers ".../command/run".
 func mqttTopicMatches(filter, topic string) bool {
 	filterLevels := strings.Split(filter, "/")
 	topicLevels := strings.Split(topic, "/")
@@ -167,26 +130,8 @@ func mqttTopicMatches(filter, topic string) bool {
 	return len(filterLevels) == len(topicLevels)
 }
 
-// TestSubscriptionFiltersNeverIncludeCommandTopics enumerates every
-// subscription filter this package would ever send to a broker (via
-// subscribeAll, the only place Subscribe is ever called — see topics.go's
-// doc comment for why this is a stronger property than "the wildcard
-// happens not to be used for anything dangerous") and asserts NONE of them
-// matches — under real MQTT wildcard semantics, via mqttTopicMatches, not
-// a substring search — any of section 0's named live command topics nor
-// anything under "falcon/control/".
-//
-// Before trusting this test, topicSpecs was temporarily given an entry for
-// "command/run" and confirmed to make this test fail; see the Step 5 Seam
-// B report for that verification. Step 5 review finding 4 additionally
-// confirmed: mutating subscribeAll (mqttclient.go) to subscribe to
-// prefix+"/"+host+"/#" instead of one filter per topicSpecs entry left the
-// OLD (substring-based) version of this test green, because none of the
-// resulting filter strings contain the literal text "command" — yet that
-// mutated subscription genuinely receives
-// "falcon/player/fpp-player/command/run" from a real broker. This rewritten
-// version, using mqttTopicMatches, was re-run against that exact mutation
-// and confirmed to fail; see this package's Step 5 review-fix report.
+// No filter subscribeAll (the only Subscribe caller) sends may match, under real MQTT
+// wildcard rules, a live command topic or anything under "falcon/control/".
 func TestSubscriptionFiltersNeverIncludeCommandTopics(t *testing.T) {
 	c, err := New(Options{
 		BrokerURL: "tcp://127.0.0.1:1",
@@ -264,13 +209,8 @@ type fakeSubscriber struct {
 	subscriptions []subscribeOptionRecord
 }
 
-// subscribeOptionRecord captures the FULL subscription configuration
-// subscribeAll asks the broker for, including RetainAsPublished. Step 5
-// review finding 5: an earlier version of this record dropped
-// RetainAsPublished on the floor entirely (only Topic and QoS), so nothing
-// in this package's unit suite could ever have caught a regression to
-// RetainAsPublished: true — see TestSubscribeAllSetsRetainAsPublishedFalse
-// below for why that field is load-bearing, not cosmetic.
+// subscribeOptionRecord keeps every subscription option subscribeAll asks for, including
+// RetainAsPublished, which TestSubscribeAllSetsRetainAsPublishedFalse depends on.
 type subscribeOptionRecord struct {
 	Topic             string
 	QoS               byte
@@ -288,27 +228,9 @@ func (f *fakeSubscriber) Subscribe(_ context.Context, s *paho.Subscribe) (*paho.
 	return nil, nil
 }
 
-// TestSubscribeAllSetsRetainAsPublishedFalse is the Step 5 review finding
-// 5 regression test. RetainAsPublished:false tells the broker to set the
-// RETAIN flag on a message it forwards to THIS subscriber only when the
-// broker's own stored retained value for that topic is what's being
-// delivered (a replay on (re)subscribe) — never on an ordinary live
-// forward, regardless of whether the ORIGINAL publisher set retain=true
-// when it published. Setting RetainAsPublished:true instead would mean:
-// this fleet publishes EVERY topic retained (contract section 1.2), so the
-// broker would set the RETAIN flag on every live forward too, and
-// render.go's buildObservation treats every retained delivery as
-// [observation.MeasuredUnknownAge] — ObservedAt nil, forever
-// unknown_age, never StateCurrent. The consequence is not a subtle
-// staleness bug: it is every signal on every otherwise-healthy configured
-// host rendering as the fpp-ghost ghost renders on purpose (contract section
-// 4.2), permanently, fleet-wide.
-//
-// Before trusting this test, subscribeAll (mqttclient.go) was changed to
-// RetainAsPublished: true and confirmed to make this test fail; see this
-// package's Step 5 review-fix report for that verification. This is a
-// unit test, not the integration-tagged suite (which is out of CI, per
-// this finding's own instruction not to rely on it).
+// RetainAsPublished must be false, so RETAIN is set only on replayed retained values. This
+// fleet publishes every topic retained, so true would mark every live message retained and
+// leave every signal unknown_age, never current.
 func TestSubscribeAllSetsRetainAsPublishedFalse(t *testing.T) {
 	c, err := New(Options{
 		BrokerURL: "tcp://127.0.0.1:1",

@@ -63,12 +63,8 @@ func StatusSignals(body []byte) ([]SignalValue, error) {
 	out = append(out, numberSignalValue(doc, SignalPositionSeconds, "seconds_played", "seconds"))
 	out = append(out, numberSignalValue(doc, SignalPositionRemaining, "seconds_remaining", "seconds"))
 	out = append(out, multiSyncEnabledSignalValue(doc))
-	// "uptimeSeconds" is only the SECONDS component of FPP's
-	// days/hours/minutes/seconds uptime breakdown (0-59, wrapping every
-	// minute) — "uptimeTotalSeconds" is the actual total, true on every FPP
-	// version this package has captured (9.4, 9.5.3) and confirmed true on
-	// 10.0 as well. This collector previously read "uptimeSeconds" here
-	// and published a value that wrapped every 60 seconds.
+	// "uptimeSeconds" is only the seconds part (0-59) of FPP's days/hours/minutes/seconds
+	// breakdown; "uptimeTotalSeconds" is the total (captured on 9.4, 9.5.3 and 10.0).
 	out = append(out, numberSignalValue(doc, SignalUptimeSeconds, "uptimeTotalSeconds", "seconds"))
 	out = append(out, stringSignalValue(doc, SignalSongName, "current_song"))
 
@@ -189,11 +185,8 @@ func schedulerEnabledSignal(doc rawDoc, modeName string, modeErr error) SignalVa
 	return modeGovernedBoolResult(SignalSchedulerEnabled, v, err, modeName, modeErr, "player", "a scheduler")
 }
 
-// schedulerStatusSignalValue reads scheduler.status. This is the contract
-// section 3.3 bug fix: previously this signal reported collection_failed
-// unconditionally when "scheduler" was absent, which is wrong on a
-// remote-mode host — nothing failed, remote mode simply does not have a
-// scheduler.
+// schedulerStatusSignalValue reads scheduler.status. A remote-mode host has no scheduler,
+// so an absent "scheduler" there is not a collection failure (contract section 3.3).
 func schedulerStatusSignalValue(doc rawDoc, modeName string, modeErr error) SignalValue {
 	v, err := doc.nestedStringField("scheduler", "status")
 	return modeGovernedStringResult(SignalSchedulerStatus, v, err, modeName, modeErr, "player", "a scheduler")
@@ -401,28 +394,9 @@ func elapsedMSSignal(doc rawDoc) SignalValue {
 
 // --- mode-governed absence (contract section 3.3) --------------------------
 
-// modeAbsenceReason returns the Unsupported reason for a signal whose
-// source field is expected only when the host's FPP mode is expectedMode,
-// when that is actually why the field is missing. ok is true only when
-// ALL of the following hold:
-//
-//   - fieldErr is non-nil AND [isFieldAbsent] reports it as a genuine "key
-//     not present" failure — never a present-but-undecodable field (wrong
-//     JSON type, an explicit null, a non-integral number where an integer
-//     was wanted, and so on). Review finding: an earlier version of this
-//     function looked only at modeName/modeErr and ignored fieldErr
-//     entirely, so injecting a present-but-malformed "repeat_mode" into a
-//     real remote-mode capture reported absence="unsupported", reason
-//     "host is in remote mode; FPP does not report a repeat mode" — FPP
-//     DID report it; it just did not decode. Contract section 3.3
-//     reserves collection_failed for exactly that case, and requires the
-//     two to be distinguishable in the API.
-//   - mode_name itself was read successfully (modeErr == nil) — otherwise
-//     this package cannot even tell what mode the host is in, and
-//     guessing would be worse than the plain collection_failed behavior.
-//   - modeName is NOT expectedMode. If the host IS in expectedMode and the
-//     field is still absent, that is a genuine anomaly this package does
-//     not try to explain away as mode-governed.
+// modeAbsenceReason explains an absence by FPP mode only when fieldErr is [isFieldAbsent],
+// mode_name was read, and the host is not in expectedMode. A present but undecodable field
+// stays collection_failed, distinguishable in the API (contract section 3.3).
 func modeAbsenceReason(fieldErr error, modeName string, modeErr error, expectedMode, what string) (reason string, ok bool) {
 	if !isFieldAbsent(fieldErr) {
 		return "", false
@@ -485,27 +459,9 @@ func modeGovernedNestedInt(doc rawDoc, sig observation.SignalID, outerKey, inner
 
 // --- /api/fppd/ports ---------------------------------------------------
 
-// PortSignals decodes an /api/fppd/ports response body (REST) or a
-// port_status MQTT payload (same document, per contract section 4.3): a
-// top-level JSON array, never an object. It returns an error only when
-// body is not a JSON array at all.
-//
-// fpp.ports.count and fpp.ports.blind_count are always produced, including
-// zero for both on fpp-player's captured empty array ([]) — an empty array
-// is a measured fact about a Pi with no pixel output cape, not an absence
-// (contract section 3.2).
-//
-// Decoding is deliberately two-pass, not one: a collision between element 0
-// and element 5 is only detectable once element 5 has been seen, but on a
-// single forward pass element 0's port signals would already have been
-// emitted by then. Contract section 3.1 requires that a colliding key
-// receive NO port signals at all — including the element that would
-// otherwise "win" by appearing first (see the problems-reporting comment
-// below) — so every element's key must be resolved before any element's
-// signals are built. A single-pass version of this function was run and
-// confirmed to leak the first-seen element's signals through despite the
-// collision, contradicting that requirement; see
-// TestPortsDecodeFailedNamesDuplicateKey.
+// PortSignals decodes the ports array (REST or MQTT); it errors only if body is not an array.
+// Both counts are always produced, as measured zeros for an empty array. All keys are resolved
+// first, so colliding keys get no port signals at all, the first element included.
 func PortSignals(body []byte) ([]SignalValue, error) {
 	var elems []json.RawMessage
 	if err := json.Unmarshal(body, &elems); err != nil {

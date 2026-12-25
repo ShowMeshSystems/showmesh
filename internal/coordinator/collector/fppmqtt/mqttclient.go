@@ -128,31 +128,9 @@ type Options struct {
 	// assertions do not need real sleeps.
 	Now func() time.Time
 
-	// PushSignal, when set, is called once after every stored inbound
-	// message (see newPublishHandler) so a caller can drive an immediate
-	// out-of-band Poll instead of waiting out this Collector's own
-	// [DefaultPollInterval]. This is the fix for the one latency this
-	// package's own push-to-poll design otherwise adds on top of
-	// whatever FPP's own publish cadence already is: a message that just
-	// arrived sitting in the message store until the next scheduled Poll
-	// call.
-	//
-	// PushSignal must return immediately and must never block: it is
-	// called synchronously from the MQTT client library's own publish
-	// callback goroutine (see doc.go's "never publishes" concerns — this
-	// is the equivalent concern for read latency, not for the read-only
-	// guarantee itself), and a PushSignal that blocks would stall every
-	// subsequent inbound message on this same connection. The intended
-	// implementation is a rate-limited, coalescing nudge of a dedicated
-	// [collector.Runner] registered for this Collector (see
-	// internal/coordinator/fppmqttmanager.go) — never a direct call back
-	// into this Collector's own Poll, which stays the sole property of
-	// whatever Runner is polling it.
-	//
-	// nil (the default, and every existing caller of New before this
-	// field existed) means no push path: this Collector's evidence
-	// reaches the store only on its registered Runner's own poll cadence,
-	// exactly as before.
+	// PushSignal, if set, runs after each stored message, on the MQTT publish callback, so it must
+	// not block. Use it to nudge a coalescing, rate-limited [collector.Runner], never to call Poll
+	// directly. nil means this Collector is read only on its Runner's poll cadence.
 	PushSignal func()
 }
 
@@ -257,24 +235,9 @@ var brokerURLUserinfoPattern = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.-]*://[^
 // userinfo. See New's doc comment on why this rejection exists.
 var errBrokerURLUserinfo = errors.New("fppmqtt: BrokerURL must not include userinfo/credentials; configure Username and Password instead")
 
-// New validates opts and constructs a Collector. It does not connect to
-// anything — see [Collector.Run] for that.
-//
-// Step 5 review finding 6: SHOWMESH_FPP_MQTT_PASSWORD is redacted
-// everywhere it is meant to be (this Options' own Password field is never
-// logged — see doc.go), but a credential embedded directly in BrokerURL
-// (tcp://user:pass@host:1883) is a second door to the exact same leak:
-// buildClientConfig stores opts.BrokerURL verbatim as c.brokerURL, and
-// EVERY connection-state log line this package emits (OnConnectionUp,
-// OnConnectionDown, OnConnectError — mqttclient.go, one per connect
-// attempt and reconnect) logs "broker", c.brokerURL. A URL-embedded
-// password would therefore repeat in the log on every single reconnect
-// cycle for as long as the coordinator runs. New rejects userinfo
-// structurally, before a Collector — and therefore before c.brokerURL —
-// is ever constructed, so that log line can never carry a credential
-// this way. The REST side's fpp.New and
-// internal/coordinator/config's FPPEndpoints userinfo rule are the
-// existing precedent this mirrors.
+// New validates opts and constructs a Collector without connecting (see [Collector.Run]).
+// It rejects a BrokerURL carrying userinfo: the URL is logged on every connect and reconnect,
+// so an embedded password would leak into the log.
 func New(opts Options) (*Collector, error) {
 	if opts.BrokerURL == "" {
 		return nil, fmt.Errorf("fppmqtt: BrokerURL must not be empty")

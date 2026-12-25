@@ -6,13 +6,8 @@ import (
 	"github.com/showmeshsystems/showmesh/pkg/observation"
 )
 
-// This file is the regression proof for the FPP 9/10 support strategy
-// this package settled on: observe the version, never branch on it, and
-// keep the same decoders for both. See doc.go's "Verification status"
-// section for the bench provenance of every testdata/v10-bench/*.json file
-// this test drives through the package's UNCHANGED StatusSignals,
-// PortSignals, and SystemInfoSignals — none of those functions, or
-// anything they call, was touched to make these pass.
+// FPP 9 and 10 share one set of decoders: the version is observed, never branched on.
+// doc.go's "Verification status" gives the provenance of testdata/v10-bench/*.json.
 
 // TestV10BenchCapturesDecodeWithZeroCollectionFailed is the FPP 10 half of
 // TestStatusSignalsRealCapturesDecodeWithZeroCollectionFailed /
