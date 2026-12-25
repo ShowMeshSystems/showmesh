@@ -2362,12 +2362,14 @@ describe('Node detail · Timecode test', () => {
   }
   const button = (root: HTMLElement, name: string) => within(root).getByRole('button', { name })
   const startEnabled = (root: HTMLElement) => waitFor(() => expect(button(root, 'Start')).toBeEnabled())
-  const answer = (outcome: string, reason = '') => Promise.resolve({ outcome, reason, resolvedAt: '2026-08-30T21:07:00Z' })
+  const answer = (outcome: string, reason = '', resolvedAt: string | null = '2026-08-30T21:06:50Z') =>
+    Promise.resolve({ outcome, reason, resolvedAt, dispatchedAt: '2026-08-30T21:06:49Z' })
 
   it('starts with the saved settings, sends them, and stops', async () => {
     ready()
-    const start = vi.fn(() => answer('started'))
-    const stop = vi.fn(() => answer('stopped'))
+    // The node's report is older than these answers, as before the next one arrives.
+    const start = vi.fn(() => answer('started', '', '2026-08-30T21:06:58Z'))
+    const stop = vi.fn(() => answer('stopped', '', '2026-08-30T21:06:59Z'))
     stubs.startNodeLtcTest = start
     stubs.stopNodeLtcTest = stop
     renderScreen([ltcNode(quiet)], session)
@@ -2378,12 +2380,12 @@ describe('Node detail · Timecode test', () => {
     expect(within(root).getByLabelText('Frame rate')).toHaveValue('25')
     expect(within(root).getByText('A test ends by itself 10 minutes after it starts.')).toBeInTheDocument()
     fireEvent.click(button(root, 'Start'))
-    expect(button(root, 'Starting…')).toBeDisabled()
-    expect(start).toHaveBeenCalledWith('media-garage', { startTimecode: '10:00:00:00', frameRate: '25' })
+    await waitFor(() => expect(start).toHaveBeenCalledWith('media-garage', { startTimecode: '10:00:00:00', frameRate: '25' }))
+    expect(await within(root).findByText('The node says the test has started.')).toBeInTheDocument()
 
-    await act(async () => {})
     fireEvent.click(button(root, 'Stop'))
-    expect(stop).toHaveBeenCalledWith('media-garage')
+    await waitFor(() => expect(stop).toHaveBeenCalledWith('media-garage'))
+    expect(await within(root).findByText('The node says the test is stopped.')).toBeInTheDocument()
   })
 
   it('omits both fields when the saved settings cannot be read', async () => {
@@ -2394,9 +2396,11 @@ describe('Node detail · Timecode test', () => {
     const root = await section()
     await startEnabled(root)
 
+    expect(within(root).getByText('Leave empty to use the saved audio settings. A change applies at the next Start.')).toBeInTheDocument()
+
     fireEvent.click(button(root, 'Start'))
 
-    expect(start).toHaveBeenCalledWith('media-garage', {})
+    await waitFor(() => expect(start).toHaveBeenCalledWith('media-garage', {}))
   })
 
   it.each([
@@ -2439,15 +2443,119 @@ describe('Node detail · Timecode test', () => {
     expect(within(root).getByText('5.0 s old')).toBeInTheDocument()
   })
 
-  it('says the test ended when a show takes over, and does not offer Stop', async () => {
+  it('says the test ended when a show holds timecode, and keeps Stop', async () => {
+    ready()
+    const view = renderScreen([ltcNode(sending(true))], session)
+    const root = await section()
+    const claim = { ...signal('audio_session.ltc.claim.state', 'held'), resource: { kind: 'audio_session' as const, id: 'show-1' } }
+    view.rerender(screenTree([ltcNode([...sending(false), claim])], session))
+
+    expect(await within(root).findByText('The timecode test has ended.')).toBeInTheDocument()
+    expect(within(root).getByText('A show session is sending timecode. Stop here does not stop it.')).toBeInTheDocument()
+    expect(button(root, 'Stop')).toBeEnabled()
+  })
+
+  it('does not guess a show or an end when timecode runs with no test and no claim', async () => {
     ready()
     const view = renderScreen([ltcNode(sending(true))], session)
     const root = await section()
     view.rerender(screenTree([ltcNode(sending(false))], session))
 
-    expect(within(root).getByText('The timecode test has ended.')).toBeInTheDocument()
-    expect(within(root).getByText(/A show session is sending timecode/)).toBeInTheDocument()
+    expect(await within(root).findByText(/the source is not known/)).toBeInTheDocument()
+    expect(within(root).queryByText(/A show session/)).not.toBeInTheDocument()
+    expect(within(root).queryByText('The timecode test has ended.')).not.toBeInTheDocument()
+    await waitFor(() => expect(button(root, 'Stop')).toBeEnabled())
+  })
+
+  it('uses a report received after the node’s answer, though before the browser had it', async () => {
+    ready()
+    stubs.startNodeLtcTest = () => answer('started')
+    renderScreen([ltcNode(sending(true))], session)
+    const root = await section()
+    await startEnabled(root)
+
+    fireEvent.click(button(root, 'Start'))
+
+    expect(await within(root).findByText('The node says the test has started.')).toBeInTheDocument()
+    expect(within(root).getByText('01:00:05:12')).toBeInTheDocument()
+    expect(within(root).queryByText(/has not reported since/)).not.toBeInTheDocument()
+  })
+
+  it('discards a report received before the node’s answer', async () => {
+    ready()
+    stubs.startNodeLtcTest = () => answer('started', '', '2026-08-30T21:06:58Z')
+    renderScreen([ltcNode(sending(true))], session)
+    const root = await section()
+    await startEnabled(root)
+
+    fireEvent.click(button(root, 'Start'))
+
+    expect(await within(root).findByText(/has not reported since the last command/)).toBeInTheDocument()
+  })
+
+  it('shows an unanswered start’s sentence unchanged and waits for a newer report', async () => {
+    ready()
+    const reason = 'Node media-garage did not answer in time, so test timecode may be running. Stop the test, or it ends by itself within 10 minutes.'
+    stubs.startNodeLtcTest = () => answer('unconfirmable', reason, null)
+    renderScreen([ltcNode(quiet)], session)
+    const root = await section()
+    await startEnabled(root)
+
+    fireEvent.click(button(root, 'Start'))
+
+    expect(await within(root).findByText(reason)).toBeInTheDocument()
+    expect(within(root).getByText(/has not reported since the last command/)).toBeInTheDocument()
+  })
+
+  it('does not repeat that timecode may be running', async () => {
+    ready()
+    const reason = 'Test timecode may still be running on this node. Stop the test again.'
+    stubs.stopNodeLtcTest = () => answer('unconfirmable', reason)
+    renderScreen([ltcNode(quiet)], session)
+    const root = await section()
+
+    fireEvent.click(button(root, 'Stop'))
+
+    expect(await within(root).findByText(reason)).toBeInTheDocument()
+  })
+
+  it('allows Stop while a Start is still pending', async () => {
+    ready()
+    const stop = vi.fn(() => answer('stopped'))
+    stubs.startNodeLtcTest = () => new Promise(() => {})
+    stubs.stopNodeLtcTest = stop
+    renderScreen([ltcNode(quiet)], session)
+    const root = await section()
+    await startEnabled(root)
+
+    fireEvent.click(button(root, 'Start'))
+    await within(root).findByRole('button', { name: 'Starting…' })
+    fireEvent.click(button(root, 'Stop'))
+
+    await waitFor(() => expect(stop).toHaveBeenCalledWith('media-garage'))
+  })
+
+  it('offers neither button without permission to command audio', async () => {
+    const read = vi.fn(() => new Promise(() => {}))
+    stubs.getNodeLtcTest = read
+    renderScreen([ltcNode(quiet)], { session: signedIn([]) })
+    const root = await section()
+
+    expect(within(root).getByText('Not allowed')).toBeInTheDocument()
+    expect(button(root, 'Start')).toBeDisabled()
     expect(button(root, 'Stop')).toBeDisabled()
+    expect(read).not.toHaveBeenCalled()
+  })
+
+  it('marks an offline node’s report stale and keeps Stop', async () => {
+    ready({ allowed: false, notAllowedReason: 'Node media-garage is not online. Check the node, then try again.', testRunning: null })
+    renderScreen([{ ...ltcNode(sending(true)), controlPlane: { state: 'offline', reason: null } }], session)
+    const root = await section()
+
+    expect(await within(root).findByText(/is not online/)).toBeInTheDocument()
+    expect(within(root).getByText('Last reported running. Timecode may be running.')).toBeInTheDocument()
+    expect(button(root, 'Start')).toBeDisabled()
+    expect(button(root, 'Stop')).toBeEnabled()
   })
 
   it('says the test ended when the node stops reporting one', async () => {
@@ -2465,8 +2573,9 @@ describe('Node detail · Timecode test', () => {
     const unknown = [signal('node.audio.ltc.generator.state', 'stopped')]
     const view = renderScreen([ltcNode(unknown)], session)
     const root = await section()
-    expect(within(root).getByText(/Whether a timecode test is running is not known/)).toBeInTheDocument()
-    expect(within(root).queryByText(/not running/i)).not.toBeInTheDocument()
+    expect(await within(root).findByText('Whether a timecode test is running is not known. Stop ends one if it is.')).toBeInTheDocument()
+    expect(within(root).getByText('stopped')).toBeInTheDocument()
+    expect(within(root).queryByText('The timecode test has ended.')).not.toBeInTheDocument()
 
     view.rerender(screenTree([ltcNode(sending(true, '2026-08-30T21:00:00Z'))], session))
     expect(within(root).getByText('Last reported running. Timecode may be running.')).toBeInTheDocument()
@@ -2501,7 +2610,7 @@ describe('Node detail · Timecode test', () => {
   it('warns with the event’s sentence until a later stop is confirmed', async () => {
     ready()
     const event = (seq: number, category: string, summary: string) =>
-      ({ seq: BigInt(seq), category, summary, resource: { kind: 'node', id: 'media-garage' } }) as unknown as Model['events'][number]
+      ({ seq: BigInt(seq), category, summary, occurredAt: '2026-08-30T21:00:00Z', resource: { kind: 'node', id: 'media-garage' } }) as unknown as Model['events'][number]
     const sentence = 'Node media-garage did not confirm the automatic stop of its timecode test.'
     const unconfirmed = event(1, 'audio.ltc_test.stop_unconfirmed', sentence)
     const stop = vi.fn(() => answer('stopped'))
@@ -2509,10 +2618,30 @@ describe('Node detail · Timecode test', () => {
     const view = renderScreen([ltcNode(quiet)], { ...session, events: [unconfirmed] })
 
     expect(screen.getByText(/may still be playing a timecode test/)).toBeInTheDocument()
-    expect(screen.getByText(sentence)).toBeInTheDocument()
+    expect(screen.getByText(`${sentence} Reported ${formatDateClock('2026-08-30T21:00:00Z')}.`)).toBeInTheDocument()
 
     view.rerender(screenTree([ltcNode(quiet)], { ...session, events: [event(2, 'audio.ltc_test.stopped', 'ok'), unconfirmed] }))
     expect(screen.queryByText(/may still be playing a timecode test/)).not.toBeInTheDocument()
+  })
+
+  it('drops a warning older than a start this page saw confirmed', async () => {
+    ready()
+    const old = {
+      seq: BigInt(1),
+      category: 'audio.ltc_test.stop_unconfirmed',
+      summary: 's',
+      occurredAt: '2026-08-30T21:00:00Z',
+      resource: { kind: 'node', id: 'media-garage' },
+    } as unknown as Model['events'][number]
+    stubs.startNodeLtcTest = () => answer('started')
+    renderScreen([ltcNode(quiet)], { ...session, events: [old] })
+    const root = await section()
+    await startEnabled(root)
+    expect(screen.getByText(/may still be playing a timecode test/)).toBeInTheDocument()
+
+    fireEvent.click(button(root, 'Start'))
+
+    await waitFor(() => expect(screen.queryByText(/may still be playing a timecode test/)).not.toBeInTheDocument(), { timeout: 3000 })
   })
 
   it('shows a refused start in the coordinator’s own words', async () => {

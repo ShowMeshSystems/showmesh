@@ -998,7 +998,7 @@ export function NodeDetail() {
           key={`ltc-stop-${node.nodeId}`}
           test="timecode"
           node={node}
-          stop={{ reason: ltcStop, since: null }}
+          stop={ltcStop}
           gate={audioGate}
           link={false}
           onSettled={ltcTest.reload}

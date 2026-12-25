@@ -8,15 +8,62 @@ import { audioTestRereadKey } from './useNodeAudioTest'
 const UNCONFIRMED = 'audio.ltc_test.stop_unconfirmed'
 const CONFIRMED = 'audio.ltc_test.stopped'
 
-/** The coordinator's sentence for an unconfirmed stop that no later event here has ended. */
-export function unconfirmedLtcStop(model: Model, nodeId: string): string | null {
+/**
+ * The unconfirmed stop that no later event here has ended. A start this tab saw
+ * confirmed after it replaced that test, so the warning no longer applies.
+ */
+export function unconfirmedLtcStop(model: Model, nodeId: string): { reason: string; since: string } | null {
   let latest: Model['events'][number] | null = null
   for (const event of model.events) {
     if (event.resource.kind !== 'node' || event.resource.id !== nodeId) continue
     if (event.category !== UNCONFIRMED && event.category !== CONFIRMED) continue
     if (latest === null || BigInt(event.seq) > BigInt(latest.seq)) latest = event
   }
-  return latest?.category === UNCONFIRMED ? latest.summary : null
+  if (latest?.category !== UNCONFIRMED) return null
+  const since = latest.occurredAt ?? latest.recordedAt
+  const started = recall('start', nodeId)
+  if (started !== null && Date.parse(since) < Date.parse(started)) return null
+  return { reason: latest.summary, since }
+}
+
+/** Kept for the tab, across remounts and reloads; in memory when storage will not take it. */
+const memory = new Map<string, string>()
+const key = (kind: 'command' | 'start', nodeId: string) => `showmesh.ltcTest.${kind}.${nodeId}`
+
+function remember(kind: 'command' | 'start', nodeId: string, value: string): void {
+  try {
+    sessionStorage.setItem(key(kind, nodeId), value)
+    memory.delete(key(kind, nodeId))
+  } catch {
+    memory.set(key(kind, nodeId), value)
+  }
+}
+
+function recall(kind: 'command' | 'start', nodeId: string): string | null {
+  const held = memory.get(key(kind, nodeId))
+  if (held !== undefined) return held
+  try {
+    return sessionStorage.getItem(key(kind, nodeId))
+  } catch {
+    return null
+  }
+}
+
+/** `resolvedAt` is the coordinator's time of the node's answer; `sentAt` is browser time, for a command with none. */
+export type LtcCommandMark = { resolvedAt: string } | { sentAt: number }
+
+export const recordLtcCommand = (nodeId: string, mark: LtcCommandMark) => remember('command', nodeId, JSON.stringify(mark))
+
+export const recordLtcStart = (nodeId: string, dispatchedAt: string) => remember('start', nodeId, dispatchedAt)
+
+/** Whether this report may describe the node as it was before the last command. */
+export function predatesLtcCommand(nodeId: string, reading: LtcReading, nowMs: number): boolean {
+  const stored = recall('command', nodeId)
+  if (stored === null || reading.at === null) return false
+  const mark = JSON.parse(stored) as LtcCommandMark
+  // Both times are the coordinator's: the node sends the report after its answer.
+  if ('resolvedAt' in mark) return reading.collectedAt === null || reading.collectedAt < Date.parse(mark.resolvedAt)
+  return reading.at <= nowMs - (Date.now() - mark.sentAt)
 }
 
 /** Why this start time cannot be sent at this rate, or null. An empty rate is the saved one, which the coordinator checks. */
@@ -48,12 +95,15 @@ export type LtcReading = {
   old: boolean
   /** Null when not known. */
   testRunning: boolean | null
+  /** True only on a current claim that a show session holds timecode. */
   showHolds: boolean
   timecode: string | null
   frameRate: string | null
   reason: string | null
   /** When the node made this report, or null when there is none. */
   at: number | null
+  /** When the coordinator received it. */
+  collectedAt: number | null
 }
 
 export function ltcReading(node: Node, nowMs: number): LtcReading {
@@ -73,10 +123,11 @@ export function ltcReading(node: Node, nowMs: number): LtcReading {
     word,
     old,
     testRunning: typeof testRunning === 'boolean' ? testRunning : null,
-    showHolds: claimed || (testRunning === false && fresh(state) === 'running'),
+    showHolds: claimed,
     timecode: text('node.audio.ltc.timecode'),
     frameRate: text('node.audio.ltc.frame_rate'),
     reason: text('node.audio.ltc.generator.reason'),
     at: state === undefined ? null : reportedAt(state),
+    collectedAt: state?.collectedAt == null ? null : Date.parse(state.collectedAt),
   }
 }

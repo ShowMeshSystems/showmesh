@@ -5,12 +5,12 @@ import type { ScopeGateResult } from '../domain/session'
 import { formatDateClock } from '../domain/time'
 import { AttentionRow, Button, ButtonRow, ButtonRule } from '../kit'
 import { recordAudioTestCommand } from './audioTestCommandTime'
-import { errorNote, outcomeNote, type CommandNote } from './audioTestOutcome'
+import { errorNote, MAY_BE_RUNNING, outcomeNote, type CommandNote } from './audioTestOutcome'
 import { SILENT_TEST_DETAIL, type UnconfirmedStop } from './nodeAudioTestModel'
 
 const KINDS = {
-  audio: { state: 'Check audio', what: 'an audio test', stop: stopNodeAudioTest, mayBe: undefined },
-  timecode: { state: 'Check timecode', what: 'a timecode test', stop: stopNodeLtcTest, mayBe: 'Timecode may be running.' },
+  audio: { state: 'Check audio', what: 'an audio test', stop: stopNodeAudioTest, mayBe: undefined, since: 'First sent' },
+  timecode: { state: 'Check timecode', what: 'a timecode test', stop: stopNodeLtcTest, mayBe: MAY_BE_RUNNING, since: 'Reported' },
 }
 
 /** The standing row for a node whose test may still be running, with the two ways to quiet it. */
@@ -64,7 +64,7 @@ export function AudioTestStopWarning({
       detail={
         stop === null
           ? `${SILENT_TEST_DETAIL} Stop the test, or silence the node to stop all of its audio.`
-          : `${stop.reason}${stop.since === null ? '' : ` First sent ${formatDateClock(stop.since)}.`}`
+          : `${stop.reason}${stop.since === null ? '' : ` ${kind.since} ${formatDateClock(stop.since)}.`}`
       }
       actions={
         <>
