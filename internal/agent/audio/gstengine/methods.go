@@ -494,6 +494,19 @@ func (e *Engine) SetGain(ctx context.Context, handle agentaudio.EngineHandle, ga
 	return b.observe(e.cfg.now()), nil
 }
 
+// Mute mutes handle's mixer pads, past everything its queue still holds. It
+// holds e.mu so a swap cannot replace the branch between lookup and mute.
+func (e *Engine) Mute(ctx context.Context, handle agentaudio.EngineHandle) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	b, ok := e.handles[handle]
+	if !ok {
+		return fmt.Errorf("%w: gstengine: no branch is loaded under handle %q", agentaudio.ErrHandleNotLoaded, handle)
+	}
+	muteBranch(b)
+	return nil
+}
+
 // Fade begins a GstController-driven ramp toward fade.TargetGain,
 // replacing any fade already in progress. FadeActive clears once the
 // fade's own duration has elapsed AND Gain has actually arrived at
