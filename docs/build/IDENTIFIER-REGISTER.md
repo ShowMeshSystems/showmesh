@@ -790,6 +790,7 @@ endpoint id, not the plugin, because a host serves one brightness state.
 | `fpp.brightness.effective_output` | shipped | plugin brightness readout |
 | `fpp.brightness.fade_active` | shipped | plugin brightness readout |
 | `fpp.brightness.excluded_ranges` | shipped | the channel ranges the plugin leaves untouched under any ceiling, as reported by the plugin |
+| `fpp.plugin.version` | shipped | the plugin's own release number, from the same brightness readout |
 
 Track F seam F3 built against the existing whole-second signal rather than
 minting this one, and **reported the need instead of inventing the name**,
