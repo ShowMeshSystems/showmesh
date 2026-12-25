@@ -46,6 +46,10 @@ import {
 import { useModelContext } from '../app/ModelContext'
 import { describeApiError, evaluateScope } from '../domain/session'
 import { ageMs, effectiveServerTimeIso, formatClock, formatDateClock, formatDuration, parseIsoMs } from '../domain/time'
+import { AudioTestStopWarning } from './AudioTestStopWarning'
+import { NodeAudioTest } from './NodeAudioTest'
+import { nodesSilentDuringTest, unconfirmedStop } from './nodeAudioTestModel'
+import { audioTestRereadKey, useNodeAudioTest } from './useNodeAudioTest'
 import { nodeSignalGroups, signalRows, signalSummary } from './monitorModel'
 import { nodePlaybackStatus, type FreshReading, type SessionPlaybackRow } from './nodePlaybackModel'
 import { nodeSyncStatus, type SignalFact } from './nodeSyncModel'
@@ -822,6 +826,12 @@ export function NodeDetail() {
   const [resyncing, setResyncing] = useState(false)
   const [resyncError, setResyncError] = useState<string | null>(null)
 
+  const audioTest = useNodeAudioTest(
+    nodeId,
+    audioGate.allowed && (node?.capabilities.some((c) => c.id.startsWith('audio.')) ?? false),
+    node === undefined ? '' : audioTestRereadKey(node, model),
+  )
+
   if (node === undefined) {
     return (
       <>
@@ -861,6 +871,8 @@ export function NodeDetail() {
   const hasAudioCapability = node.capabilities.some((capability) => capability.id.startsWith('audio.'))
   const countNotNamesCapability = node.capabilities.find(reportsCountNotNames)
   const missingRoutes = missingRouteNames(node)
+  const testStop = unconfirmedStop(audioTest.state.kind === 'loaded' ? audioTest.state.test : null)
+  const testMayBePlaying = testStop !== null || nodesSilentDuringTest(model, nowIso).some((n) => n.nodeId === node.nodeId)
 
   const saveLabel = () => {
     setSavingLabel(true)
@@ -966,6 +978,10 @@ export function NodeDetail() {
         />
       )}
 
+      {testMayBePlaying && (
+        <AudioTestStopWarning key={`stop-${node.nodeId}`} node={node} stop={testStop} gate={audioGate} link={false} onSettled={audioTest.reload} />
+      )}
+
       <Section id="nd-ident" title="Identity">
         <DefinitionStrip
           items={[
@@ -1056,6 +1072,8 @@ export function NodeDetail() {
       </Section>
 
       {hasAudioCapability && <PlaybackSection node={node} nowMs={nowMs} />}
+
+      {hasAudioCapability && <NodeAudioTest key={`test-${node.nodeId}`} node={node} nowMs={nowMs} gate={audioGate} read={audioTest.state} reload={audioTest.reload} />}
 
       {hasAudioCapability && <SyncStatusSection node={node} />}
 

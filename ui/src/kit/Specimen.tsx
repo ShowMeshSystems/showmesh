@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import {
+  AttentionRow,
   BlankingPlate,
   Button,
   ButtonRow,
@@ -889,6 +890,18 @@ export function Specimen() {
               }
             />
           </Tiles>
+          <AttentionRow
+            tone="warn"
+            state="Check audio"
+            fact="An attention row may carry controls"
+            detail="They sit under the detail, for an item the operator can act on where it is listed."
+            actions={
+              <ButtonRow>
+                <Button>Stop</Button>
+                <Button variant="danger">Silence</Button>
+              </ButtonRow>
+            }
+          />
         </SpecSection>
         <SpecSection
           number="17 · Preview tile"
