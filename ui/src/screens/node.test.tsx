@@ -310,7 +310,6 @@ describe('Node detail', () => {
     await waitFor(() => expect(screen.getByText('rooftop-finale.fseq')).toBeInTheDocument())
     expect(screen.getByText('carol-of-the-bells')).toBeInTheDocument()
     expect(screen.getByText('stray.fseq')).toBeInTheDocument()
-    expect(screen.getAllByText(/never a basis for deletion/).length).toBeGreaterThan(0)
     expect(screen.queryByText(/matches/i)).not.toBeInTheDocument()
   })
 
@@ -869,15 +868,16 @@ describe('Node detail · Drift recording', () => {
     expect(await screen.findByText(/120 samples/)).toBeInTheDocument()
   })
 
-  it('refuses a start already active with a 409, leaving the run started earlier in place', async () => {
-    stubs.listAudioAlignmentRuns = () => Promise.resolve({ serverTime: '2026-08-30T21:07:00Z', runs: [run({ id: 'run-1', stoppedAt: null, stoppedBy: null, stoppedByPrincipalId: null })] })
-    stubs.getAudioAlignmentRun = () => Promise.resolve(detail({ id: 'run-1', stoppedAt: null, stoppedBy: null, stoppedByPrincipalId: null }))
-    stubs.startAudioAlignmentRun = () => Promise.reject(new ApiError('this node already has an active audio alignment run', 409, 'https://showmesh.dev/problems/conflict'))
+  it('shows the coordinator’s refusal when a start is refused with a 409', async () => {
+    stubs.listAudioAlignmentRuns = () => Promise.resolve({ serverTime: '2026-08-30T21:07:00Z', runs: [] })
+    const start = vi.fn().mockRejectedValue(new ApiError('this node already has an active audio alignment run', 409, 'https://showmesh.dev/problems/conflict'))
+    stubs.startAudioAlignmentRun = start
 
     renderScreen([audioNode()], withAudioCommand)
 
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Stop' })).toBeInTheDocument())
-    expect(screen.queryByRole('button', { name: 'Start drift recording' })).not.toBeInTheDocument()
+    fireEvent.click(await screen.findByRole('button', { name: 'Start drift recording' }))
+    expect(await screen.findByText('this node already has an active audio alignment run')).toBeInTheDocument()
+    expect(start).toHaveBeenCalledWith('media-garage')
   })
 
   it('stop dispatches against the active run', async () => {

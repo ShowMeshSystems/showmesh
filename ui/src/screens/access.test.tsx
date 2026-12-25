@@ -171,7 +171,12 @@ describe('Access', () => {
 
   it('never renders a token value from a list read, and shows the issue response’s value once, gone after dismissal', async () => {
     stubs.listPrincipals = () => Promise.resolve({ serverTime: '2026-08-30T21:07:00Z', principals: [principal()] })
-    stubs.listPrincipalTokens = () => Promise.resolve({ serverTime: '2026-08-30T21:07:00Z', tokens: [token()] })
+    let tokensCall = 0
+    stubs.listPrincipalTokens = () => {
+      tokensCall += 1
+      const tokens = tokensCall === 1 ? [token()] : [token(), token({ id: 'cred-9001', hint: 'sk...9001' })]
+      return Promise.resolve({ serverTime: '2026-08-30T21:07:00Z', tokens })
+    }
     stubs.getCurrentNightSession = () => Promise.resolve({ serverTime: '2026-08-30T21:07:00Z', session: null })
     stubs.issuePrincipalToken = () =>
       Promise.resolve({
@@ -189,6 +194,8 @@ describe('Access', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
     expect(screen.queryByText('sk-live-secret-value-shown-once')).not.toBeInTheDocument()
+    // Let the reload the issue started finish, so it cannot read the next test's stubs.
+    expect(await screen.findByText('cred-9001', { exact: false })).toBeInTheDocument()
   })
 
   it('keeps the issued value visible through the reload it triggers, even while the reload is still pending', async () => {

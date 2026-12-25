@@ -82,6 +82,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   cleanup()
   vi.unstubAllGlobals()
   vi.clearAllMocks()
@@ -231,7 +232,6 @@ describe('PreviewWall', () => {
     expect(labels()).toEqual(['B', 'A'])
     await act(async () => resolvers[0]!(response([tile('camera:a', 'A'), tile('camera:b', 'B')])))
     expect(labels()).toEqual(['B', 'A'])
-    vi.useRealTimers()
   })
 
   it('sends layout saves one at a time and only the latest queued order', async () => {
@@ -431,7 +431,6 @@ describe('PreviewWall', () => {
     expect(screen.queryByText('Live')).toBeNull()
     act(() => handlers.onFrame(Date.now()))
     expect(screen.getByText('Live')).toBeInTheDocument()
-    vi.useRealTimers()
   })
 
   it('drops the picture and closes the feed when the source is no longer found', async () => {
@@ -452,6 +451,5 @@ describe('PreviewWall', () => {
     expect(screen.queryByRole('img', { name: 'A latest frame' })).toBeNull()
     expect(screen.getByText('No picture')).toBeInTheDocument()
     expect(stubs.stopFeed).toHaveBeenCalledTimes(1)
-    vi.useRealTimers()
   })
 })
