@@ -77,31 +77,9 @@ var getResponseTypeOverrides = map[string]string{
 	"GET /nodes/{nodeId}/audio/ltc-test":   "audioLTCTestResponse",
 }
 
-// getResponseFieldExemptions is exemptWritePaths' convention mirrored for
-// reads, with one deliberate difference forced by what "exempt" has to mean
-// here: exemptWritePaths exempts a whole PATH (an entire endpoint this
-// program has a real, stated reason to never call). A required response
-// FIELD has no equivalent "never call it" escape hatch -- the CLI already
-// calls every path below, it just doesn't decode everything the contract
-// now requires -- so exempting the whole response type would silently
-// swallow every OTHER required field that type ever grows, defeating the
-// fail-closed property this whole test exists for. This table is keyed
-// "goTypeName.jsonPropertyName" instead, checked at the exact point
-// checkResponseSchema finds that one property missing on that one type: a
-// NEW required property on an already-exempted type (Snapshot, which has
-// two entries below, is the case to picture) still has no entry of its own
-// and still fails. See TestFieldExemptionsAreScopedToOneProperty for a
-// standing regression check on exactly that property, and this file's own
-// mutation-proof notes in the PR for a one-off demonstration against a live
-// mutation.
-//
-// Every entry that has ever lived here was a gap found by this test's
-// first run, not a design choice: the CLI was already failing to decode it
-// before this test existed. A future PR that closes one removes its entry
-// as part of that fix, the same way exemptWritePaths entries come out when
-// their gap closes. Empty is the table's steady state -- it exists to hold
-// a gap only for the span between this test finding it and that gap's own
-// fix landing.
+// getResponseFieldExemptions exempts one required response field, keyed
+// "goTypeName.jsonPropertyName", never a whole type, so new required fields still fail.
+// Empty is its normal state.
 var getResponseFieldExemptions = map[string]string{}
 
 // isExemptResponseField is getResponseFieldExemptions' only reader: a
@@ -117,19 +95,8 @@ func isExemptResponseField(typeName, propName string) (exempted bool, reason str
 	return exempted, reason
 }
 
-// TestFieldExemptionsAreScopedToOneProperty is the standing regression
-// check for getResponseFieldExemptions' own critical property (see its doc
-// comment above): an exemption must name a specific type AND a specific
-// property, never just a type. getResponseFieldExemptions itself is empty
-// in its steady state (every gap this test found has since been fixed), so
-// this test installs two temporary entries on a probe type name of its own
-// -- never a real type this package declares -- rather than asserting
-// against real table contents, and removes them again once done. The
-// critical assertion is the third one: a made-up property on the SAME
-// already-exempted probe type must NOT be swept in by the type name alone.
-// If this test ever fails there, the exemption mechanism has regressed
-// from per-property to per-type and every required field a real type grows
-// from here on is silently unchecked.
+// TestFieldExemptionsAreScopedToOneProperty uses a probe type and temporary entries: an
+// exemption must not cover another property of the same type.
 func TestFieldExemptionsAreScopedToOneProperty(t *testing.T) {
 	const probeType = "exemptionScopeProbeType"
 	const knownProp = "exemptionScopeKnownProperty"
@@ -631,21 +598,9 @@ func checkResponseSchema(root any, schemaNode any, typeName string, fieldPath st
 	}
 }
 
-// resolveSchemaNode resolves node -- following $ref chains via
-// resolveMapNode -- to the schema checkResponseSchema actually walks.
-// api/openapi.yaml uses "oneOf: [X, {type: null}]" throughout as its
-// nullable-object idiom (e.g. FPPInstance.instanceUuidChange): X-or-absent,
-// exactly what a pointer-typed Go field already models. Landing on that
-// shape collapses through to X's own resolved schema instead of stopping,
-// since checking X's required properties is what closes the gap that idiom
-// would otherwise leave -- before this, a required property shaped this way
-// matched neither isArraySchemaNode nor isObjectSchemaNode below and was
-// silently never checked further. Any other oneOf/anyOf shape, or any
-// allOf, is composition this walker has no merge logic for; ok is false and
-// the failure is reported directly (via t) rather than left for the caller
-// to notice a nil come back silently, matching a genuinely-unresolvable
-// $ref's existing (silent) nil handling only for that one, already-covered
-// case.
+// resolveSchemaNode follows $ref and collapses "oneOf: [X, {type: null}]" to X so X's
+// required fields are checked. Any other oneOf, anyOf or allOf fails through t; an
+// unresolvable $ref returns nil silently.
 func resolveSchemaNode(root any, node any, typeName, fieldPath string, t schemaWalkerErrorf, opKey string) (map[string]any, bool) {
 	schema := resolveMapNode(root, node, 0)
 	if schema == nil {

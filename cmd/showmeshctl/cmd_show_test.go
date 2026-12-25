@@ -65,24 +65,9 @@ func TestCmdShowGetRendersDetail(t *testing.T) {
 	}
 }
 
-// TestCmdShowSetAlwaysSendsBothFieldsFullReplacement is
-// TRACK-E-SESSION-SPEC.md section 2.1's own CLI-layer proof: "show set"
-// never read-modify-writes. Only --name is given here (no --notes at
-// all); the request body must still carry an explicit "notes":"" rather
-// than omitting the key, because config.DecodeShowPayload's "absent"
-// path and "explicit empty string" path both mean the same thing server
-// side, but a CLIENT that omitted the key entirely on every call where
-// the operator did not repeat --notes would be indistinguishable, from
-// reading this test alone, from one that carried the previous value
-// forward by NOT sending the key — the request must prove the field is
-// always sent, not rely on the coincidence that absent and empty decode
-// identically on this particular server.
-//
-// Broken and confirmed to fail: changed cmdShowSet to use fs.Visit
-// (mirroring declare's partial-update shape, cmd_discovery.go) so an
-// unset --notes omitted the key entirely — this test's JSON-body
-// assertion failed, the decoded body had no "notes" key at all. Restored
-// afterward.
+// TestCmdShowSetAlwaysSendsBothFieldsFullReplacement: "show set" never read-modify-writes,
+// so the body always carries "notes", even empty; absence must not imply "keep the
+// previous value" (TRACK-E-SESSION-SPEC.md section 2.1).
 func TestCmdShowSetAlwaysSendsBothFieldsFullReplacement(t *testing.T) {
 	var gotMethod, gotPath string
 	var gotBody []byte

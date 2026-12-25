@@ -194,16 +194,9 @@ func TestCmdResolumeDispatchesRecovery(t *testing.T) {
 	}
 }
 
-// TestMinResolumeRecoveryRestoreClientTimeoutExceedsServerBound reconciles
-// this program's own client-timeout floor against the server's write
-// deadline it is sized from — see cmd_resolume_recovery.go's own doc
-// comment on why this is two independently-chosen literals rather than
-// one shared constant (this program cannot import the coordinator's api
-// package; its own importgraph_test.go forbids the reverse). Asserts
-// STRICT inequality: a client budget merely equal to the server's deadline
-// is the Step 7 defect (CLAUDE.md), since the server ALSO spends time past
-// its own deadline computation (the post-restore audit write) before it
-// can answer.
+// TestMinResolumeRecoveryRestoreClientTimeoutExceedsServerBound requires the client floor
+// to be strictly greater than the server's deadline, since the server still writes an
+// audit entry before it can answer.
 func TestMinResolumeRecoveryRestoreClientTimeoutExceedsServerBound(t *testing.T) {
 	// This is the server's own resolumeRecoveryRestoreDeadline formula
 	// (internal/coordinator/api/resolumerecovery.go), duplicated by value:

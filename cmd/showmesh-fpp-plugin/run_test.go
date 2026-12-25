@@ -176,14 +176,9 @@ func TestCmdRunMissingMacroIDIsUsageError(t *testing.T) {
 	}
 }
 
-// TestCmdRunCorruptFailureBufferIsCountedAndLogged is the regression
-// guard for the finding that loadFailureBuffer returning an error used
-// to reset to a fresh, empty buffer silently: Dropped stayed 0, nothing
-// was printed, and every previously buffered refusal was destroyed with
-// the outbound request itself reporting nothing was ever dropped. This
-// program cannot recover how many entries an unreadable file held, so it
-// counts the corruption event itself as at least 1 dropped record and
-// says so on stderr, rather than reporting 0.
+// TestCmdRunCorruptFailureBufferIsCountedAndLogged: an unreadable buffer must not reset
+// silently. Its entry count is unknown, so it counts as at least one dropped record and
+// is reported on stderr.
 func TestCmdRunCorruptFailureBufferIsCountedAndLogged(t *testing.T) {
 	var gotRunBody createMacroRunRequest
 	srv := testCoordinator(t,

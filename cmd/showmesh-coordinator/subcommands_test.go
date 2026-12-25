@@ -1,27 +1,8 @@
 package main
 
-// This file is Step 6's test coverage for subcommands.go, ADR-024 decision
-// 9's host-level bootstrap/recovery surface and decision 1's only path to
-// mint a machine token. Before this file, the package had zero tests,
-// which was a defensible precedent when this file was startup wiring; it
-// is not a defensible precedent for security logic. See CLAUDE.md's
-// "Standing rules while building" for why a test that would pass whether
-// or not the underlying behavior is correct is treated as worse than no
-// test at all — every property-shaped test below was written against that
-// bar: the production behavior it names was broken, the test was
-// confirmed to fail, and only then was the behavior restored. See this
-// task's final report for the property-by-property mutation results.
-//
-// Argon2id cost: HashPassword is fixed at ADR-024 decision 1's production
-// parameters (64 MiB, time 2, parallelism 1) and cannot be relaxed from
-// this package without editing internal/coordinator/identity, which is out
-// of scope here. Every test below that does not need a genuine password
-// credential creates its principal with password "" — identity.svc.
-// CreatePrincipal skips HashPassword entirely when password is empty (see
-// service.go) — so the KDF cost is paid only by the tests that are
-// actually exercising a password path (bootstrap, create-admin,
-// reset-password), not by the token/audit/failure-mode tests that merely
-// need *a* principal to exist.
+// Tests for the host-level bootstrap, recovery and token subcommands (ADR-024).
+// Password hashing is slow at production parameters, so tests that need no password
+// create principals with "", which skips hashing.
 
 import (
 	"bytes"
@@ -122,14 +103,9 @@ func setupPrincipal(t *testing.T, deps *cliDeps, name string, kind identity.Kind
 	return p
 }
 
-// setupBootstrap triggers bootstrap-file generation via
-// [identity.Service.EnsureBootstrap] — the code-generation half ADR-024
-// decision 9 requires, deliberately separate from HasAnyPrincipal's own
-// pure query (a review finding: this helper used to call HasAnyPrincipal
-// for its then-undocumented generation side effect, which was itself the
-// production defect — see EnsureBootstrap's own doc comment) — and
-// returns the raw code an operator would read off the data volume. Opens
-// and closes its own store connection, like setupPrincipal.
+// setupBootstrap generates the bootstrap file through EnsureBootstrap (HasAnyPrincipal
+// is a pure query) and returns the raw code an operator would read off the data volume.
+// It opens and closes its own store connection.
 func setupBootstrap(t *testing.T, deps *cliDeps) (code string) {
 	t.Helper()
 	ctx := context.Background()
@@ -678,43 +654,15 @@ func TestEveryMutationWritesACLIAuditEntry(t *testing.T) {
 			}
 			principal = ps[0]
 		})
-		// Step 7 seam 0: identity.Service.ClaimBootstrap now writes its own
-		// "bootstrap.claim" audit entry atomically with the principal
-		// creation (ADR-024 decision 11's same-transaction rule), so
-		// subcommands.go's runBootstrapSubcommandWithDeps no longer calls
-		// auditCLIAction for this one action (see that call site's own
-		// comment). F6 review finding: an earlier version of this diff
-		// widened this assertion to expect Form "password" here, on the
-		// theory that ClaimBootstrap always hardcoded FormPassword
-		// regardless of caller — which was itself the defect (a host-shell
-		// claim and a network claim were byte-identical in the audit log).
-		// runBootstrapSubcommandWithDeps now passes identity.FormCLI
-		// through explicitly (see that call site), so this test's own name
-		// — "every mutation writes a CLI audit entry" — is true again for
-		// bootstrap too: assertAudited (plain, not assertAuditedForm) is
-		// the same check every other subtest in this test uses.
+		// ClaimBootstrap writes "bootstrap.claim" with the principal in one transaction.
+		// Its Form must be "cli" here, so a host claim is told apart from a network claim.
 		assertAudited(t, deps, "bootstrap.claim", principal)
 	})
 }
 
-// assertAudited fails the test unless deps' audit log contains exactly the
-// kind of entry auditCLIAction writes for action against principal: Form
-// "cli", Kind AuditAdmin, correct PrincipalID/PrincipalName attribution,
-// and Target set to the principal's own id. Matches on BOTH action and
-// PrincipalID — not action alone — so a caller asserting about several
-// principals sharing the same action (invalidate-all-sessions writes one
-// entry per principal) checks the entry that actually belongs to the
-// principal it named, not merely the first entry for that action found in
-// the log.
-//
-// The Form check is pinned against the literal string "cli", not against
-// identity.FormCLI — a review finding (mutation-confirmed) caught that
-// comparing e.Form to the same named constant auditCLIAction itself writes
-// is a tautology: it can never fail no matter what value FormCLI is
-// defined as, because both sides of the comparison move together. Pinning
-// the literal is what actually asserts "a CLI-attributed audit entry's
-// Form on the wire is the string \"cli\"", which is the wire-visible
-// property this test's name claims.
+// assertAudited requires a "cli" audit entry for action, matched on PrincipalID too since
+// several principals can share an action. Form is compared to the literal "cli":
+// comparing to identity.FormCLI could never fail.
 func assertAudited(t *testing.T, deps *cliDeps, action string, principal identity.Principal) {
 	t.Helper()
 	assertAuditedForm(t, deps, action, principal, "cli")
@@ -833,9 +781,7 @@ func TestBootstrapAlreadyClaimedFailsWithExitCodeOne(t *testing.T) {
 	}
 }
 
-// --- create-principal: closes review finding 10 (no way to create a
-// non-admin principal, so ADR-024 decision 7's own scenario — provisioning
-// FPP's scheduler machine principal — could not be exercised at all) ---
+// --- create-principal: non-admin principals, such as the scheduler machine account ---
 
 func TestCreatePrincipalCreatesGivenRoleAndKind(t *testing.T) {
 	deps, stdout, stderr, _, _ := newTestDeps(t)
@@ -938,9 +884,7 @@ func TestCreatePrincipalRequiresName(t *testing.T) {
 	}
 }
 
-// --- invalidate-all-sessions: closes review finding 5 (a database
-// restore resurrects revoked sessions; decision 5 states restore
-// invalidation as decided behavior with nothing implementing it) ---
+// --- invalidate-all-sessions: a database restore must not revive revoked sessions ---
 
 func TestInvalidateAllSessionsRequiresYesFlag(t *testing.T) {
 	deps, _, stderr, _, clock := newTestDeps(t)
@@ -970,13 +914,8 @@ func TestInvalidateAllSessionsRequiresYesFlag(t *testing.T) {
 	})
 }
 
-// TestInvalidateAllSessionsInvalidatesEverySessionAcrossAllPrincipals is
-// this subcommand's own core property, reproducing review finding 5's
-// exact scenario: create a session, "back up" (nothing to do here — the
-// property under test is what the RESTORE PROCEDURE is documented to run
-// immediately afterward), then run invalidate-all-sessions -yes and
-// confirm every principal's session — across MULTIPLE principals, not
-// just one — is genuinely invalid afterward.
+// TestInvalidateAllSessionsInvalidatesEverySessionAcrossAllPrincipals proves that
+// invalidate-all-sessions -yes ends the sessions of every principal, not just one.
 func TestInvalidateAllSessionsInvalidatesEverySessionAcrossAllPrincipals(t *testing.T) {
 	deps, stdout, stderr, _, clock := newTestDeps(t)
 	alice := setupPrincipal(t, deps, "alice", identity.KindHuman, identity.RoleAdmin, "pw-a")
@@ -996,9 +935,8 @@ func TestInvalidateAllSessionsInvalidatesEverySessionAcrossAllPrincipals(t *test
 		bobSecret = s2
 	})
 
-	// Sanity: both sessions genuinely authenticate before the restore
-	// scenario — otherwise the assertions below would pass for the wrong
-	// reason.
+	// Both sessions must authenticate first, or the checks below could pass for the
+	// wrong reason.
 	withServiceAfter(t, deps, func(ctx context.Context, svc identity.Service) {
 		if _, err := svc.AuthenticateSession(ctx, aliceSecret, clock.now()); err != nil {
 			t.Fatalf("alice's session does not authenticate before invalidate-all-sessions: %v", err)
@@ -1029,17 +967,9 @@ func TestInvalidateAllSessionsInvalidatesEverySessionAcrossAllPrincipals(t *test
 	assertAudited(t, deps, "session.invalidate_all", bob)
 }
 
-// TestInvalidateAllSessionsClosesARealBackupRestoreResurrection is review
-// finding 5's literal reproduction, end to end against a real data
-// directory on disk: create a session, back up the data directory (a real
-// recursive file copy — this is what "the operator backs up the data
-// volume" means in practice), reset-password (which correctly kills the
-// session by bumping its principal's generation), restore the backup
-// (overwriting the post-reset data directory with the pre-reset copy —
-// principals.generation included), and confirm the session RESURRECTS —
-// proving the vulnerability is real, not hypothetical, before proving
-// invalidate-all-sessions, run once against the restored directory as the
-// documented restore procedure requires, closes it.
+// TestInvalidateAllSessionsClosesARealBackupRestoreResurrection backs up the data
+// directory, resets the password, restores, shows the session revives, then shows
+// invalidate-all-sessions closes it.
 func TestInvalidateAllSessionsClosesARealBackupRestoreResurrection(t *testing.T) {
 	deps, _, stderr, _, clock := newTestDeps(t)
 	principal := setupPrincipal(t, deps, "alice", identity.KindHuman, identity.RoleAdmin, "original-password")
@@ -1277,13 +1207,8 @@ func TestResetPasswordRefusesTheReservedRecoveryPrincipal(t *testing.T) {
 	}
 }
 
-// TestIssueTokenRefusesTheReservedRecoveryPrincipal proves the guard added
-// to identity.Service.IssueToken and store.Store.CreateToken: the reserved
-// recovery principal holds no credential of any form, so minting it a
-// bearer token must be refused, and no token row may exist afterward.
-// This test was run against the guard removed from both layers and
-// confirmed to fail (a token WAS minted) before the guard was restored —
-// see this task's final report for that result.
+// TestIssueTokenRefusesTheReservedRecoveryPrincipal: the recovery principal holds no
+// credential, so issuing it a token must fail and leave no token row.
 func TestIssueTokenRefusesTheReservedRecoveryPrincipal(t *testing.T) {
 	deps, stdout, stderr, _, _ := newTestDeps(t)
 	principal := setupReservedRecoveryPrincipal(t, deps)

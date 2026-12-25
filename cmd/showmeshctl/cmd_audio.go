@@ -796,18 +796,9 @@ func cmdAudioNodeSet(args []string, stdout, stderr io.Writer, clock func() time.
 	defer cancel()
 	apiPath := "/api/v1/config/audio.node/" + url.PathEscape(id)
 
-	// A full-replacement PUT with --sink-backend, --pipewire-target-node,
-	// or --output-latency-* omitted would otherwise reset those fields to
-	// their zero value on any unrelated edit, and this command's own help
-	// text used to instruct operators to repeat --output-latency-* on
-	// every "set", which nobody reliably does. Read the node's current
-	// value forward instead, the same carry-forward the UI already
-	// performs on save. fetchCurrent is also reused below for If-Match
-	// resolution, and its GET runs at most once, success or failure:
-	// --force still attempts this read (a degraded read path is what
-	// --force is for, not a reason to skip it), and each carry-forward
-	// that finds it failed warns which field the write will therefore
-	// reset instead of silently dropping it.
+	// A full-replacement PUT would reset omitted fields, so carry the node's current values
+	// forward. The GET runs at most once, --force included; if it fails, each carry-forward
+	// warns which field will be reset.
 	var current *audioNodeConfigResponse
 	var currentErr error
 	fetchAttempted := false

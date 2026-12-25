@@ -39,17 +39,9 @@ type macroPriorFailureRequest struct {
 	At            time.Time `json:"at"`
 }
 
-// macroRun is the subset of MacroRun this program reads from a submit
-// response: enough to record what was accepted and to decide whether the
-// macro cache needs refreshing (cache.go's cachedRevisionFor compares
-// against MacroRevision). It deliberately does NOT decode the run's own
-// "steps" array: an earlier version of this program cached the refusal
-// statement from that array (stepId + localFallbackClass), but MacroRunStep
-// carries no per-step reason and MacroRun carries no macro-level label —
-// both of which the definition's own show.macro configuration object DOES
-// carry, and section 8.1 wants the definition's own answer, not a class
-// with no explanation attached. See showMacroConfigResponse below and
-// run.go's cache-refresh logic.
+// macroRun is the part of MacroRun read from a submit response. "steps" is not decoded:
+// refusal text comes from the show.macro definition (section 8.1), which has the label
+// and per-step reasons that steps lack.
 type macroRun struct {
 	ID            string `json:"id"`
 	MacroObjectID string `json:"macroObjectId"`

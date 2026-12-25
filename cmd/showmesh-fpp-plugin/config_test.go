@@ -15,16 +15,8 @@ import (
 // /etc/showmesh-fpp-plugin: there is deliberately no flag or environment
 // variable that does this in production.
 //
-// Also normalizes dir to mode 0700: t.TempDir() creates directories at
-// 0755 on this project's own macOS dev environment (umask-dependent, not
-// guaranteed anywhere), which is exactly the mismatch
-// ensureCredentialDirMode now repairs on every run — every test using
-// this helper would otherwise get an unrelated, unrequested repair note
-// on stderr, which broke TestCmdRunSkipsConfigFetchWhenCachedRevisionAlreadyCurrent's
-// own "stderr must be empty" assertion the first time this ran. Tests
-// that specifically want to exercise the repair mechanism (see
-// TestCmdRunRepairsCredentialDirMode and its sibling in this file) set up
-// their own directory deliberately instead of calling this helper.
+// Also sets dir to mode 0700: t.TempDir() may create 0755, which would add an unwanted
+// repair note to stderr. Tests of the repair itself set up their own directory.
 func withCredentialDir(t *testing.T, dir string) {
 	t.Helper()
 	// Only normalize the mode when dir actually exists: a few callers use

@@ -78,17 +78,9 @@ func TestCmdFPPStopPlaylistGracefullyAfterLoopFlagSetsRequestShape(t *testing.T)
 	}
 }
 
-// TestCmdFPPStopPlaylistGracefullyConfirmedButStillPlayingSurfacesReason
-// is this subcommand's own version of the task's central requirement:
-// docs/bench/fpp-command-vocabulary.md section 3.3 measured a graceful
-// stop's terminal state as bounded by show content, so its own
-// confirmation predicate can answer "confirmed" while fpp.status is only
-// "stopping gracefully" — the show is STILL RUNNING. This test proves the
-// CLI's stdout does not let that read as "the show stopped": the
-// server's own outcomeReason, which says so explicitly, must appear.
-// Broken to verify: printing a bare "confirmed: ..." with no reason (the
-// old cmd_fpp_stop_playlist.go behavior, before it surfaced the reason on
-// EVERY confirmed outcome) makes this test fail.
+// TestCmdFPPStopPlaylistGracefullyConfirmedButStillPlayingSurfacesReason: "confirmed" can
+// mean only "stopping gracefully" with the show still running, so stdout must carry the
+// server's outcomeReason.
 func TestCmdFPPStopPlaylistGracefullyConfirmedButStillPlayingSurfacesReason(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

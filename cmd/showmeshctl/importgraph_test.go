@@ -6,34 +6,12 @@ import (
 	"testing"
 )
 
-// coordinatorImportBase is the import path this program must never import,
-// exactly OR as a subpackage — every package rooted here is, by
-// construction, a coordinator package (CLAUDE.md: "showmeshctl ... must
-// never import a coordinator package").
-//
-// This used to be a hand-enumerated deny-list of four specific
-// subpackages (api/store/inventory/collector) instead of a prefix rule,
-// and that was a defect this test itself never caught: wave 2 added
-// internal/coordinator/macro and nobody added it to the list, so this
-// test passed — not because the rule held, but because macro happened to
-// transitively pull two OTHER packages that were already enumerated
-// (internal/coordinator/api and .../store). internal/coordinator/config,
-// internal/coordinator/broker, internal/coordinator/httpapi and
-// internal/coordinator/readiness would all still pass today under the old
-// list, despite every one of them being exactly the thing the standing
-// rule forbids. A prefix rule forbids a new coordinator package by
-// default the moment it exists, rather than the moment someone remembers
-// to enumerate it.
+// coordinatorImportBase must never be imported, itself or any subpackage (doc.go). A
+// prefix rule, unlike a list, forbids new coordinator packages by default.
 const coordinatorImportBase = "github.com/showmeshsystems/showmesh/internal/coordinator"
 
-// allowedCoordinatorImports is the explicit escape hatch for the
-// coordinatorImportBase prefix rule: empty today, on purpose. No
-// coordinator package is a legitimate showmeshctl dependency — this
-// program decodes the wire contract independently precisely so a
-// coordinator-side rename cannot silently rename both sides of its own
-// decode at once (doc.go). A future, deliberate exception must be listed
-// here BY NAME, so adding one is a visible, reviewable decision rather
-// than the silent gap the old enumerated list was.
+// allowedCoordinatorImports lists exceptions to that prefix rule, empty on purpose. An
+// exception must be named here so that it is visible to review.
 var allowedCoordinatorImports = map[string]bool{}
 
 // isCoordinatorImport reports whether dep is coordinatorImportBase itself

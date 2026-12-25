@@ -179,17 +179,9 @@ func TestCmdActionPutSendsTheFileContents(t *testing.T) {
 	}
 }
 
-// TestCmdActionPutAcceptsAFullActionShowResponse is the show.action half
-// of generalizing parseConfigSetPayload's fpp.endpoints-only round-trip
-// fix (cmd_config.go) to every config kind: feed "action put" the EXACT
-// bytes "action show --output json" prints (action/show/target nested
-// three levels down, under "payload", alongside kind/revision/updatedAt),
-// and prove the PUT body carries the bare payload object directly at the
-// top level, not still wrapped. A body that still had a top-level
-// "payload" key (rather than "target" at the top level) would mean the
-// wrapper reached the server unmodified — this is the same shape of
-// defect that once caused `config set` to wipe every configured
-// fpp.endpoints instance.
+// TestCmdActionPutAcceptsAFullActionShowResponse: "action put" given "action show" JSON
+// sends the bare payload, not the wrapper. A wrapper that reaches the server can wipe
+// configuration.
 func TestCmdActionPutAcceptsAFullActionShowResponse(t *testing.T) {
 	const showResponse = `{"serverTime":"2026-08-14T21:00:00Z","kind":"show.action","id":"stop-main","revision":1,
 		"payload":{"show":"halloween-2026","label":"Stop main show","description":"","safetyClass":"stop",

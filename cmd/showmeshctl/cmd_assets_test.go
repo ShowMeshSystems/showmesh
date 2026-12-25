@@ -700,16 +700,8 @@ func TestCmdAssetsManifestNodeFlagUsesSingleNodeRoute(t *testing.T) {
 	}
 }
 
-// TestCmdAssetsManifestWithoutRequireReadyAlwaysExitsOK is this
-// subcommand's own "reporting is not failing" rule: a not_ready node
-// changes the printed table but NEVER the exit code unless --require-ready
-// is passed.
-//
-// Broken and confirmed to fail: removed the "if !requireReady { return
-// exitOK }" early return in cmdAssetsManifest, so a not_ready node fell
-// through to the exit-code switch even without the flag — this test's
-// assertion failed (got exitAssetsNotReady, want exitOK). Restored
-// afterward.
+// TestCmdAssetsManifestWithoutRequireReadyAlwaysExitsOK: reporting is not failing, so a
+// not_ready node changes the exit code only with --require-ready.
 func TestCmdAssetsManifestWithoutRequireReadyAlwaysExitsOK(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

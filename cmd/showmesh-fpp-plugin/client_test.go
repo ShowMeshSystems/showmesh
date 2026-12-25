@@ -201,17 +201,8 @@ func TestFetchMacroConfigNon2xxIsAnError(t *testing.T) {
 	}
 }
 
-// TestSubmitMacroRunDoesNotDoubleEscapeMacroID is the regression guard for
-// a macro id containing characters that need escaping (a space, "&").
-// u.Path holds the DECODED path, and url.URL.String() escapes it when
-// serializing — pre-escaping macroID with url.PathEscape before assigning
-// into u.Path made String() escape the escape's own "%" characters a
-// second time, corrupting the id the server actually received. Uses a
-// real Go 1.22+ ServeMux {id} pattern and r.PathValue("id") — the same
-// mechanism the coordinator's real router uses — so this test fails the
-// same way a real double-escaped request would: not a transport error,
-// but the server receiving a WRONG id and (in production) answering 404
-// "unknown macro" for a macro id that was actually correct.
+// TestSubmitMacroRunDoesNotDoubleEscapeMacroID: u.Path takes the decoded id, since
+// String() escapes it. A real ServeMux {id} pattern shows the id the server receives.
 func TestSubmitMacroRunDoesNotDoubleEscapeMacroID(t *testing.T) {
 	const macroID = "my macro & friends"
 	var gotID string
@@ -254,13 +245,8 @@ func TestFetchMacroConfigDoesNotDoubleEscapeMacroID(t *testing.T) {
 	}
 }
 
-// TestSubmitMacroRun2xxWithEmptyRunIDIsNotOK is the regression guard for
-// the finding proved with a fake coordinator answering "202 {}": a 2xx
-// status code is not itself confirmation, and this program's own doc
-// comment on submitMacroRun says as much — an empty run id decodes with
-// no error and previously reported class ok, printing "accepted as run
-// " with a blank id and flushing a pre-seeded refused buffer entry out
-// of existence for nothing.
+// TestSubmitMacroRun2xxWithEmptyRunIDIsNotOK: a 2xx alone is not confirmation. A body of
+// {} must not report ok or flush buffered refusals.
 func TestSubmitMacroRun2xxWithEmptyRunIDIsNotOK(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusAccepted)
@@ -301,13 +287,9 @@ func TestSubmitMacroRun2xxWithMismatchedMacroIDIsNotOK(t *testing.T) {
 	}
 }
 
-// TestSubmitMacroRunDoesNotFollowRedirects proves the finding: an unset
-// CheckRedirect turned this program's POST into a GET at the redirect
-// target, still carrying the Authorization header, and reported class ok
-// off whatever JSON the redirect target happened to serve — while the
-// macro named in the ORIGINAL request never ran anywhere. redirectHit
-// proves the redirect target was never even contacted once this
-// program's own client refuses to follow it.
+// TestSubmitMacroRunDoesNotFollowRedirects: following one turns the POST into a GET that
+// keeps the Authorization header and can report ok for a macro that never ran. The
+// redirect target must never be contacted.
 func TestSubmitMacroRunDoesNotFollowRedirects(t *testing.T) {
 	var redirectTargetHit bool
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

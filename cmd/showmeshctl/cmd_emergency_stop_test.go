@@ -59,11 +59,8 @@ func TestExitCodeForEmergencyStopResultTakesTheWorstAcrossAllThreeTargetKinds(t 
 	}
 }
 
-// An empty StopOutcomes array WITHOUT noInstancesConfigured set (a
-// coordinator that predates this field, or a malformed response) used to
-// read as a silent success: exit 0, nothing printed. That is the exact
-// silent-success shape this whole feature exists to prevent, relocated to
-// the client.
+// An empty StopOutcomes without noInstancesConfigured (a malformed or older response)
+// must not exit 0 silently.
 func TestExitCodeForEmergencyStopResultTreatsUnexplainedEmptyOutcomesAsFailure(t *testing.T) {
 	got := exitCodeForEmergencyStopResult(emergencyStopResult{StopOutcomes: nil, NoInstancesConfigured: false})
 	if got != exitActionFailed {
@@ -85,9 +82,8 @@ func TestReportEmergencyStopResultWarnsAndFailsOnUnexplainedEmptyOutcomes(t *tes
 	}
 }
 
-// round 3's own second defect: the night-session step is not a follow-up
-// action, and its own failure must move the exit code even when every FPP
-// stop instance confirmed.
+// The night-session step is not a follow-up: its failure must move the exit code even
+// when every FPP stop confirmed.
 func TestExitCodeForEmergencyStopResultReflectsNightSessionFailure(t *testing.T) {
 	ns := emergencyStopNightSessionOutcome{Present: true, SessionID: "sess-1", Error: "power-down step failed: injected"}
 	result := emergencyStopResult{

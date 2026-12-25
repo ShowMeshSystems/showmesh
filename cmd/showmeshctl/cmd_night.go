@@ -10,17 +10,9 @@ import (
 	"time"
 )
 
-// This file is Track F seam F1's own showmeshctl surface (ADR-039's parity
-// rule: a capability with no CLI verb is the defect that made Resolume
-// unconnectable; the night.session config kind gets full coverage in the
-// same seam that adds its API, not a later cleanup pass): "night list",
-// "night get", "night set" (from --file or stdin, full replacement),
-// "night revisions", "night revision" (one past revision's full payload),
-// "night active" (get the pointer), "night activate" (set it), and
-// "night deactivate" (clear it back to unset — ADR-039 rule 4's
-// zero-to-one-and-back-to-zero transition, and the reason a plain
-// "activate ''" is not offered: an empty positional argument is easy to
-// type by accident, so clearing gets its own explicit verb).
+// The "night" verbs, one per night.session operation (ADR-039: every capability has a CLI
+// verb). "deactivate" is explicit so an accidental empty argument to "activate" cannot
+// clear the active session.
 
 func cmdNight(args []string, stdout, stderr io.Writer, clock func() time.Time) int {
 	if len(args) == 0 {

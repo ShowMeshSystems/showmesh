@@ -49,13 +49,8 @@ func TestCmdShowModeBareReadsCurrentMode(t *testing.T) {
 	}
 }
 
-// A show.cue edit saved mid-show is staged, invisible to every node until
-// the show restarts: an operator working through showmeshctl alone must
-// be able to see that, not just a UI viewer, per
-// this repository's API-first / CLI-parity rule. This is a regression
-// test for the coordinator/CLI response-parity gate's own finding: the
-// wire field existed before this test was written, but showmeshctl's
-// struct had no matching field, so the CLI silently dropped it.
+// A show.cue edit saved mid-show is staged until the show restarts, and showmeshctl must
+// show that as the UI does (API-first, CLI parity).
 func TestCmdShowModeGetPrintsAStagedCueActivationPin(t *testing.T) {
 	const pinnedResponse = `{"serverTime":"2026-08-23T21:00:00Z","kind":"show.mode","revision":4,
 		"payload":{"mode":"show"},"updatedAt":"2026-08-23T21:00:00Z",

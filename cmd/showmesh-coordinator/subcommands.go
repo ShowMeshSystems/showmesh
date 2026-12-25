@@ -77,23 +77,9 @@ func cliLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
 }
 
-// cliDeps bundles every subcommand's external dependencies — where its
-// output goes, where a password is read from, which data directory to
-// open, which clock stamps a claimed bootstrap code's comparison against
-// its expiry, and where its (best-effort) log warnings go — behind one
-// struct threaded through every run*Subcommand function.
-//
-// This is the only refactor this file received to add test coverage, and
-// it exists for one reason: every run*Subcommand function talked to
-// os.Stdout, os.Stderr, os.Stdin, SHOWMESH_DATA_DIR, and time.Now directly
-// before this change, none of which a test can substitute a deterministic
-// double for without either mutating process-wide globals (os.Stdout et
-// al., unsafe under `go test -race` and across parallel tests) or waiting
-// out a real 24-hour bootstrap-code expiry. Every run*Subcommand exported
-// to main.go (unchanged, still `func(args []string) int`) is now a thin
-// wrapper that builds a [defaultCLIDeps] and delegates to a
-// `*WithDeps` function carrying the actual logic — production behavior is
-// identical, only reachable now through an injectable seam.
+// cliDeps carries every subcommand's external dependencies: output, password input, data
+// directory, clock and logger. Subcommands reach the process only through it, so tests
+// can substitute each one.
 type cliDeps struct {
 	stdout  io.Writer
 	stderr  io.Writer
@@ -103,9 +89,7 @@ type cliDeps struct {
 	logger  *slog.Logger
 }
 
-// defaultCLIDeps is exactly what every production entrypoint in this file
-// used directly before the [cliDeps] refactor: os.Stdout, os.Stderr,
-// os.Stdin, dataDirFromEnv(), time.Now, and cliLogger().
+// defaultCLIDeps wires the dependencies production entrypoints use.
 func defaultCLIDeps() *cliDeps {
 	return &cliDeps{
 		stdout:  os.Stdout,
@@ -183,39 +167,9 @@ func lookupFailed(deps *cliDeps, notDone string, err error) {
 	failCommand(deps, notDone+" because that principal could not be looked up. Run list-principals to check the name or id, then try again.", err)
 }
 
-// auditCLIAction writes a best-effort AuditAdmin entry for a subcommand's
-// mutation. Best-effort — a failure is logged, not fatal — for the same
-// reason handleCreateSession's failed audit path is NOT best-effort but
-// this one is: ADR-024 decision 11's "a write that cannot be attributed
-// does not proceed" rule protects a NETWORK caller's ability to be
-// silently impersonated by a race with a failed audit write; a coordinator
-// subcommand run by an operator holding a shell on the host has already
-// proven exactly the possession this whole record treats as sufficient
-// (decision 9: "requiring filesystem access, which is equivalent to
-// owning the deployment"), so refusing to complete an otherwise-successful
-// recovery action because the audit table itself is the thing broken
-// would be the audit-gates-blackout mistake decision 11 explicitly
-// rejected, applied to the tool meant to recover from exactly that kind of
-// breakage.
-//
-// This reasoning does NOT extend to bootstrap, and runBootstrapSubcommandWithDeps
-// below deliberately never calls this function — it calls
-// identity.Service.ClaimBootstrap directly instead, which is fail-closed.
-// The argument above depends on the state change and its audit write being
-// two SEPARATE operations, one of which (the write) this function is free
-// to treat as best-effort without touching the other; as of Step 7 seam 0
-// the principal insert and the audit insert for a bootstrap claim share
-// ONE transaction (ADR-024 decision 11's same-transaction rule, via
-// [identity.Service.AuditedWrite]), so the disk-exhaustion scenario this
-// comment was originally written for fails BOTH writes regardless of
-// whether a best-effort exemption exists — the exemption would buy
-// nothing in the exact case that justified it. And creating the first
-// administrator on this coordinator with literally no record that it
-// happened is precisely the case decision 11 fail-closes on: unlike every
-// other mutation in this file, a failed bootstrap claim stays a failed
-// bootstrap claim, and the operator retries once the underlying disk/audit
-// problem is fixed (see ClaimBootstrap's own doc comment: the bootstrap
-// code itself is not consumed by a failed attempt either).
+// auditCLIAction writes a best-effort audit entry: host filesystem access already proves
+// authority (ADR-024 decision 9), so a broken audit table must not block recovery.
+// Bootstrap must not use it; it fails closed in one transaction with its audit entry.
 func auditCLIAction(ctx context.Context, deps *cliDeps, svc identity.Service, action string, p identity.Principal) {
 	err := svc.WriteAudit(ctx, identity.AuditEntry{
 		Timestamp: deps.now(), PrincipalID: p.ID, PrincipalName: p.Name,
@@ -227,21 +181,8 @@ func auditCLIAction(ctx context.Context, deps *cliDeps, svc identity.Service, ac
 	}
 }
 
-// readPassword prompts on stderr and reads a password from stdin with
-// echo suppressed when stdin is a real terminal (golang.org/x/term, pure
-// Go, no CGo — consistent with ADR-012). When stdin is not a terminal
-// (piped input, a script, a test), it falls back to reading one line: a
-// deployment automating recovery already chose not to use an interactive
-// terminal, so there is no echo to suppress and no reason to refuse the
-// input. Never logs or echoes the password itself either way.
-//
-// stdin is typed as io.Reader (deps.stdin) rather than *os.File so a test
-// can substitute a strings.Reader/bytes.Buffer; the terminal-echo-
-// suppression path only ever activates for a genuine *os.File that
-// term.IsTerminal reports true for, which production's real os.Stdin can
-// be and a test double never is, so this preserves the exact production
-// behavior of the two branches this function had before the [cliDeps]
-// refactor.
+// readPassword prompts on stderr and reads with echo off when stdin is a terminal, else
+// reads one line so scripts can pipe it. It never logs or echoes the password.
 func readPassword(prompt string, stdin io.Reader, stderr io.Writer) (string, error) {
 	if f, ok := stdin.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
 		if _, err := fmt.Fprint(stderr, prompt); err != nil {
@@ -345,29 +286,9 @@ func parseExpiry(raw string, now time.Time) (time.Time, error) {
 	return now.Add(d), nil
 }
 
-// runIssueTokenSubcommand implements `showmesh-coordinator issue-token`:
-// this record's fix for a defect found while folding in Step 6.
-// identity.Service.IssueToken was implemented and audited by this
-// package's own tests, but had exactly one caller in the whole tree — the
-// no-op stub in internal/coordinator/api/auth.go — leaving no way for an
-// operator to actually mint a token at all. ADR-024 decision 1's central
-// promise, that a human may mint a token so the audit log records a
-// person rather than a robot, and that FPP's scheduler principal and
-// showmeshctl authenticate as machine principals holding tokens, was
-// therefore unusable.
-//
-// This is a coordinator subcommand rather than an HTTP endpoint
-// deliberately, matching BUILD-PLAN Step 6's "adds no write endpoint of
-// its own" and ADR-024 decision 0's "does not decide... node enrollment
-// automation" framing: principal/token management over HTTP is a surface
-// ADR-024 did not specify, and a local subcommand matches decision 9's
-// host-level posture, where possessing filesystem access on this data
-// volume is already the proof of authority the rest of this file relies
-// on. It shares this file's SHOWMESH_DATA_DIR bypass of
-// config.LoadConfig() for the same reason bootstrap/create-admin/
-// reset-password do (see the file-level doc comment): an operator minting
-// a recovery token is often the operator with a leftover
-// SHOWMESH_API_TOKEN blocking a normal coordinator start.
+// runIssueTokenSubcommand implements `issue-token`. It is host-only, not an HTTP
+// endpoint (ADR-024 decision 9), and skips config.LoadConfig() so a leftover
+// SHOWMESH_API_TOKEN cannot block minting a recovery token.
 func runIssueTokenSubcommand(args []string) int {
 	return runIssueTokenSubcommandWithDeps(defaultCLIDeps(), args)
 }
@@ -622,23 +543,9 @@ func runBootstrapSubcommandWithDeps(deps *cliDeps, args []string) int {
 		return 1
 	}
 
-	// ClaimBootstrap (Step 7 seam 0) now writes its own "bootstrap.claim"
-	// audit entry atomically with the principal creation and the bootstrap
-	// row claim (ADR-024 decision 11's same-transaction rule) — no separate
-	// auditCLIAction call here, unlike this file's other mutating
-	// subcommands, because a second call would duplicate that entry rather
-	// than cover a gap (see auditCLIAction's own doc comment for why its
-	// best-effort reasoning does not extend to bootstrap in any case).
-	// clientAddr is "" for a host-local subcommand: there is no network
-	// client address to attribute, matching how this subcommand already
-	// has no request to read one from. identity.FormCLI, not FormPassword:
-	// this claim's credential is filesystem access to the data volume
-	// (ADR-024 decision 9), not a network-verified password, and the two
-	// must stay distinguishable in the audit log from a claim made through
-	// POST /api/v1/bootstrap — see ClaimBootstrap's own doc comment. The
-	// -device-label flag's value is threaded through so it lands in this
-	// entry's Params, exactly like every other identity.Service audit
-	// entry that records a device label.
+	// ClaimBootstrap writes its own audit entry in the same transaction (ADR-024 decision 11).
+	// FormCLI, not FormPassword: host filesystem access is the credential (decision 9), and the
+	// audit log must tell it from a network claim. clientAddr is "" as there is no request.
 	principal, err := svc.ClaimBootstrap(ctx, trimmedCode, trimmedName, password, *deviceLabel, "", identity.FormCLI, deps.now())
 	if err != nil {
 		failCommand(deps, "No administrator was created. Check the reason below and try again, or use create-admin if the bootstrap code can no longer be used.", err)
@@ -704,28 +611,9 @@ func runCreateAdminSubcommandWithDeps(deps *cliDeps, args []string) int {
 	return 0
 }
 
-// runCreatePrincipalSubcommand implements
-// `showmesh-coordinator create-principal`: this record's fix for a defect
-// found while folding in Step 6's review. runCreateAdminSubcommand's only
-// caller ever created a principal was hardcoded to
-// identity.KindHuman/identity.RoleAdmin — deliberately, since it is
-// decision 9's lockout-recovery floor, not a general provisioning tool —
-// which left NO way to create any other principal shape at all. ADR-024
-// decision 7's own scenario, "the operator rotates the scheduler machine
-// token in November", presupposes a scheduler principal exists to hold
-// that token; nothing in this binary could create one. This subcommand is
-// the general case create-admin deliberately is not: an arbitrary
-// -role/-kind pair, matching decision 1's "kind does not restrict
-// credential form, and role is independent of kind" exactly — a human may
-// get any role, a machine may get any role, including admin.
-//
-// Kept a subcommand, not an HTTP endpoint: ADR-024 decision 0 does not
-// specify principal management over the API at all (see this package's
-// existing issue-token/list-tokens/revoke-token, all subcommands for the
-// identical reason), and a general principal-creation endpoint is exactly
-// the kind of write surface a future record should decide deliberately —
-// not one this task should back into as a side effect of closing a
-// review finding.
+// runCreatePrincipalSubcommand implements `create-principal`: any role with any kind,
+// unlike create-admin, which is only the lockout-recovery floor. It is host-only
+// because ADR-024 specifies no principal management over the API.
 func runCreatePrincipalSubcommand(args []string) int {
 	return runCreatePrincipalSubcommandWithDeps(defaultCLIDeps(), args)
 }
@@ -797,27 +685,9 @@ func runCreatePrincipalSubcommandWithDeps(deps *cliDeps, args []string) int {
 	return 0
 }
 
-// runInvalidateAllSessionsSubcommand implements
-// `showmesh-coordinator invalidate-all-sessions`: ADR-024 decision 5's
-// third named generation-bump trigger, alongside a password change and an
-// administrative revoke-all — "a database restore increments it" — which
-// shipped as decided behavior with no code implementing it. A review
-// finding reproduced the gap directly: create a session, back up the data
-// directory, reset-password (which bumps generation and correctly kills
-// that session), restore the backup, and the session authenticates again,
-// because restoring rolls the ENTIRE database back to the backup's point
-// in time — including principals.generation itself. Nothing left behind
-// BY a restore can distinguish a session that was legitimately revoked
-// after the backup point from one the restore just resurrected, so
-// detecting this automatically is not attempted here (that would be the
-// "fragile mechanism" this task's spec warned against inventing) —
-// instead, exactly like bootstrap and lockout recovery, this is a
-// deliberate, host-level, operator-run action: run this once, immediately
-// after restoring a backup and before trusting the restored coordinator
-// with any traffic, and every principal's every existing session and
-// open change stream is invalidated, unconditionally, forcing a fresh
-// login. It is NOT reachable over the API, matching decision 9's posture
-// for the rest of this file exactly.
+// runInvalidateAllSessionsSubcommand ends every session and change stream. Run it after
+// restoring a backup, before serving traffic: a restore revives revoked sessions and
+// nothing can detect which. Host-only (ADR-024 decision 9).
 func runInvalidateAllSessionsSubcommand(args []string) int {
 	return runInvalidateAllSessionsSubcommandWithDeps(defaultCLIDeps(), args)
 }

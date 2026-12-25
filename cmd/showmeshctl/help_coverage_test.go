@@ -14,26 +14,9 @@ import (
 	"testing"
 )
 
-// This file is a regression guard: "showmeshctl --help" silently
-// stopped naming "cuecatalog deploy" while still naming its two siblings
-// "cuecatalog get" and "cuecatalog acknowledge" — the one command that lets
-// an operator get a node a Cue catalog from the command line at all was
-// missing from the one place task spec §3 promises "a script wrapping this
-// tool should not have to grep stderr" for. It was found only by reading
-// cmd_cuecatalog.go's own source, not by anything showmeshctl itself said.
-//
-// TestEveryRegisteredSubcommandIsInTopLevelHelp closes the blind spot
-// rather than the single symptom: it enumerates every subcommand this
-// program actually registers, straight from the dispatch code in
-// main.go's run() and every cmd_*.go file's own switch statement — never
-// from a hand-written list that could drift the identical way the
-// Commands: block itself just did — and fails naming every one that
-// printTopLevelUsage's Commands: section does not mention. It also fails,
-// separately and by name, on a dispatcher whose own routing shape this
-// walk cannot enumerate at all (dispatchesOnArgsZero) and on a
-// helpCoverageDispatchExtras entry that no longer names a real function
-// (the stale-key loop below) — both cases where children would otherwise
-// go uncollected and be missed by the Commands: comparison entirely.
+// "showmeshctl --help" must name every subcommand. They are enumerated from the dispatch
+// code, not a hand-written list; an unreadable dispatcher or a stale
+// helpCoverageDispatchExtras entry also fails.
 
 // helpAliases are switch case values that select help output for the
 // CURRENT command rather than naming a child subcommand; every dispatcher
@@ -361,14 +344,9 @@ func commandsBlock(t *testing.T, help string) string {
 	return rest[:end]
 }
 
-// TestEveryRegisteredSubcommandIsInTopLevelHelp is the reproduction and
-// regression test for a missing "cuecatalog deploy" entry: every subcommand
-// this program's own dispatch code
-// registers, enumerated from that code rather than from any hand-written
-// list, must be named in "showmeshctl --help"'s Commands: section. It also
-// fails, by name, on a dispatcher whose routing shape this walk cannot
-// read at all (see dispatchesOnArgsZero) and on a helpCoverageDispatchExtras
-// entry that no longer names a real function.
+// TestEveryRegisteredSubcommandIsInTopLevelHelp fails, by name, on any registered
+// subcommand missing from the Commands: section, on a dispatcher the walk cannot read
+// and on a stale helpCoverageDispatchExtras entry.
 func TestEveryRegisteredSubcommandIsInTopLevelHelp(t *testing.T) {
 	funcs := parseShowmeshctlFuncs(t)
 	runFn, ok := funcs["run"]
