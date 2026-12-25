@@ -32,6 +32,8 @@ const (
 	nightStopUnconfirmedFact = "FPP %s did not confirm the stop, so power down started anyway. The stop is sent again until FPP reports idle."
 	nightStopForcedFact      = "Power down was forced without waiting for FPP %s to stop. The stop is sent again until FPP reports idle."
 	nightStopEndSessionFact  = "The session ended while FPP %s was playing the show, so power down started anyway. The stop is sent until FPP reports idle."
+
+	nightStopEndSessionParkedFact = "The session ended while FPP %s was playing the show. The stop is sent until FPP reports idle."
 )
 
 // nightShutdownStopRetryBackoff bounds how often a pre-wire refusal of

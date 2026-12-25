@@ -1430,19 +1430,28 @@ func (h *handlers) nightPowerDownPresentationCommand(ctx context.Context, now ti
 	}
 	if !hasCurrent {
 		return h.nightRunExempt(ctx, now, nightCommandPowerDownPresentation, issuer, attributionDegraded, nightRecordApplied, func(ctx context.Context, tx *store.Tx, cur *store.NightSessionRecord) (nightCommandOutcome, *v1.Problem, error) {
-			return h.nightPowerDownPresentationApply(ctx, tx, cur, now, nil, nightShutdownOrdinary)
+			return h.nightPowerDownPresentationApply(ctx, tx, cur, now, nil, nightShutdownOrdinary, nightPowerDownRelease)
 		})
 	}
-	if current.State == nightStateStopped && current.PowerPhase != "" {
+	// Asking again after a restart lets the power down run, so it is checked again.
+	askAgain := current.Degraded && current.State != nightStateStopped && nightPowerDownAskedBefore(h.deps, current.ID)
+	if current.Degraded && nightPowerDownWaiting(current) {
+		rows, err := h.deps.NightSessions.ListNightCueOutboxRows(ctx, current.ID, current.Cycle)
+		if err != nil {
+			return nightCommandOutcome{}, nil, err
+		}
+		askAgain = nightPowerDownNotBegun(current, rows)
+	}
+	if current.State == nightStateStopped && current.PowerPhase != "" && !askAgain {
 		return h.nightRunExempt(ctx, now, nightCommandPowerDownPresentation, issuer, attributionDegraded, nightRecordApplied, func(ctx context.Context, tx *store.Tx, cur *store.NightSessionRecord) (nightCommandOutcome, *v1.Problem, error) {
-			return h.nightPowerDownPresentationApply(ctx, tx, cur, now, nil, nightShutdownOrdinary)
+			return h.nightPowerDownPresentationApply(ctx, tx, cur, now, nil, nightShutdownOrdinary, nightPowerDownRelease)
 		})
 	}
 
 	heldForFallback := h.nightSessionPlayerHeld(ctx, now, current)
 	_, shutdownChanged := applyNightShutdownEffect(now, current, "power-down", force)
 	var overrideAuditParams []map[string]any
-	if shutdownChanged || (force && current.State != nightStateStopped) {
+	if shutdownChanged || askAgain || (force && current.State != nightStateStopped) {
 		payload, err := h.getPinnedNightSessionPayload(ctx, current)
 		if err != nil {
 			return nightCommandOutcome{}, nil, err
@@ -1467,9 +1476,9 @@ func (h *handlers) nightPowerDownPresentationCommand(ctx context.Context, now ti
 	// whatever that state actually is.
 	return h.nightRunExempt(ctx, now, nightCommandPowerDownPresentation, issuer, attributionDegraded, nightRecordApplied, func(ctx context.Context, tx *store.Tx, cur *store.NightSessionRecord) (nightCommandOutcome, *v1.Problem, error) {
 		if force {
-			return h.nightPowerDownPresentationApplyWith(ctx, tx, nightDropUnlaunchedShowForHold(cur, heldForFallback), now, overrideAuditParams, nightShutdownForced, nightPowerDownSkipFade)
+			return h.nightPowerDownPresentationApplyWith(ctx, tx, nightDropUnlaunchedShowForHold(cur, heldForFallback), now, overrideAuditParams, nightShutdownForced, nightPowerDownSkipFade, nightPowerDownRelease)
 		}
-		return h.nightPowerDownPresentationApply(ctx, tx, nightDropUnlaunchedShowForHold(cur, heldForFallback), now, overrideAuditParams, nightShutdownOrdinary)
+		return h.nightPowerDownPresentationApply(ctx, tx, nightDropUnlaunchedShowForHold(cur, heldForFallback), now, overrideAuditParams, nightShutdownOrdinary, nightPowerDownRelease)
 	})
 }
 
@@ -1478,8 +1487,8 @@ func (h *handlers) nightPowerDownPresentationCommand(ctx context.Context, now ti
 // been made by [handlers.nightPowerDownPresentationCommand] before this
 // runs. The PowerPhase resolution below is bookkeeping, not a dispatch,
 // and consults no interlock.
-func (h *handlers) nightPowerDownPresentationApply(ctx context.Context, tx *store.Tx, current *store.NightSessionRecord, now time.Time, overrideAuditParams []map[string]any, force bool) (nightCommandOutcome, *v1.Problem, error) {
-	return h.nightPowerDownPresentationApplyWith(ctx, tx, current, now, overrideAuditParams, force, nightPowerDownFade)
+func (h *handlers) nightPowerDownPresentationApply(ctx context.Context, tx *store.Tx, current *store.NightSessionRecord, now time.Time, overrideAuditParams []map[string]any, force, release bool) (nightCommandOutcome, *v1.Problem, error) {
+	return h.nightPowerDownPresentationApplyWith(ctx, tx, current, now, overrideAuditParams, force, nightPowerDownFade, release)
 }
 
 // nightPowerDownFade and nightPowerDownSkipFade name
@@ -1489,18 +1498,34 @@ const (
 	nightPowerDownSkipFade = true // the operator's forced power down: stopped at once, stop unconfirmed
 )
 
-func (h *handlers) nightPowerDownPresentationApplyWith(ctx context.Context, tx *store.Tx, current *store.NightSessionRecord, now time.Time, overrideAuditParams []map[string]any, force, skipFade bool) (nightCommandOutcome, *v1.Problem, error) {
+// nightPowerDownRelease and nightPowerDownKeepParked name the release argument:
+// whether this request may run a power down that a restart left waiting. Only an
+// operator's own request for power may; a weather cancel may not.
+const (
+	nightPowerDownRelease    = true
+	nightPowerDownKeepParked = false
+)
+
+func (h *handlers) nightPowerDownPresentationApplyWith(ctx context.Context, tx *store.Tx, current *store.NightSessionRecord, now time.Time, overrideAuditParams []map[string]any, force, skipFade, release bool) (nightCommandOutcome, *v1.Problem, error) {
 	if current == nil {
 		return nightCommandOutcome{result: nightSyntheticInactiveSession(now), outcome: nightOutcomeIdempotentNoOp}, nil, nil
 	}
-	if current.State == nightStateStopped && current.PowerPhase != "" {
+	asked, askedAgain := *current, false
+	if release {
+		var err error
+		if asked, askedAgain, err = nightAskPowerDownAgainTx(ctx, tx, now, *current); err != nil {
+			return nightCommandOutcome{}, nil, err
+		}
+	}
+	if current.State == nightStateStopped && current.PowerPhase != "" && !askedAgain {
 		// Already stopped AND the power phase already resolved - truly
 		// nothing left to do. A session that reached stopped via
 		// fade-out-night has State==stopped but PowerPhase=="",
 		// and must still be allowed through below to resolve it.
 		return nightCommandOutcome{result: *current, outcome: nightOutcomeIdempotentNoOp}, nil, nil
 	}
-	next, changed := applyNightShutdownEffect(now, *current, "power-down", force)
+	next, changed := applyNightShutdownEffect(now, asked, "power-down", force)
+	changed = changed || askedAgain
 	var closeCycleOutcome *nightCloseCycleOutcome
 	if current.State == nightStateLive && next.State == nightStateFadingOut {
 		closeCycleOutcome = &nightCloseCycleOutcome{
@@ -1522,6 +1547,9 @@ func (h *handlers) nightPowerDownPresentationApplyWith(ctx context.Context, tx *
 	if next.State == nightStateStopped && next.PowerPhase == "" {
 		next.PowerPhase = h.nightResolvePowerPhaseTx(ctx, tx, next)
 		changed = true
+	}
+	if release {
+		nightForgetPowerDownAskedBefore(h.deps, current.ID)
 	}
 	if !changed {
 		return nightCommandOutcome{result: *current, outcome: nightOutcomeIdempotentNoOp}, nil, nil
@@ -1590,16 +1618,26 @@ func (h *handlers) nightResolvePowerPhaseTx(ctx context.Context, tx *store.Tx, r
 // nightEndSessionResolvePowerPhase lets the operator's End Session run a
 // requested power down: a stopped power down with no power phase gets
 // one, so its sequences run before the end session actions. A show still
-// playing gets the same unconfirmed stop a forced power down records.
+// playing gets the same unconfirmed stop a forced power down records. On a
+// degraded night whose power down was asked for before a restart, it waits.
 func (h *handlers) nightEndSessionResolvePowerPhase(ctx context.Context, tx *store.Tx, current *store.NightSessionRecord, out nightCommandOutcome) nightCommandOutcome {
 	if current == nil || out.result.State != nightStateStopped || out.result.ShutdownIntent != "power-down" || out.result.PowerPhase != "" {
 		return out
 	}
 	out.result.PowerPhase = h.nightResolvePowerPhaseTx(ctx, tx, out.result)
+	parked := out.result.Degraded && nightPowerDownWaiting(out.result) && nightPowerDownAskedBefore(h.deps, current.ID)
 	if nightShowRunning(*current) {
 		if id := h.nightShutdownStopTargetTx(ctx, tx, *current); id != "" {
-			out.result.BoundaryJSON = encodeNightBoundary(nightStopUnconfirmedBoundary(nightStopEndSessionFact, id, nil))
+			b := nightStopUnconfirmedBoundary(nightStopEndSessionFact, id, nil)
+			if parked {
+				b = nightStopUnconfirmedBoundary(nightStopEndSessionParkedFact, id, nil)
+				b.PowerDownWaits = true
+			}
+			out.result.BoundaryJSON = encodeNightBoundary(b)
 		}
+	}
+	if parked {
+		nightNoteParkedPowerDown(h.deps, out.result)
 	}
 	out.outcome = nightOutcomeApplied
 	out.persist = "update"
@@ -2150,6 +2188,9 @@ func mapNightSessionState(ctx context.Context, deps Dependencies, rec store.Nigh
 	}
 	out.Authorization = mapNightAuthorization(rec)
 	out.PowerPhase = mapNightPowerPhase(rec)
+	if nightPowerDownIsParked(deps, rec) {
+		out.PowerPhase.Reason = nightPowerDownParkedReason
+	}
 	out.Readiness = mapNightReadiness(ctx, deps, rec, now, maxAge)
 	out.Cues = mapNightCues(ctx, deps, rec)
 	out.BackgroundAudio = mapNightBackgroundAudio(ctx, deps, rec, now, current)

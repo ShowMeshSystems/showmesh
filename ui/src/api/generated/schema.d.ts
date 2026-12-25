@@ -3567,7 +3567,7 @@ export interface paths {
          *
          *     `force` (optional request body field) is honored only by `power-down-presentation`; any other command sent with `force: true` is refused with `400`. A forced power down does not wait for a running show or the fade: it reaches `stopped` at once, records the stop as unconfirmed, starts the power down sequences, and sends the FPP stop until FPP reports idle. Its interlock is still evaluated and can still refuse it with `409`; force never overrides a rule. The audit entry records `force: true`.
          *
-         *     `end-session` on a session whose power down was requested but has not started resolves the power down, so its sequences run before the end session actions.
+         *     `end-session` on a session whose power down was requested but has not started resolves the power down, so its sequences run before the end session actions. The exception is a degraded session whose power down was requested before the coordinator restarted and not again since. Its power down does not run, `powerPhase.reason` says so, and `power-down-presentation` runs it.
          *
          *     `interlockOverrides` (optional request body field, Track F seam F6) names configured "block" interlock rules to override for THIS command. `night:command` alone never authorizes an override: a rule is bypassed only when it declares `overridePolicy: authorized-operator` AND the caller separately holds `night:override` (RESTING-MODE.md §10.1; IDENTIFIER-REGISTER.md: starting a night must not, by itself, authorize bypassing a blocking interlock).
          *
@@ -7422,7 +7422,7 @@ export interface components {
             present: boolean;
             sessionId?: string;
             outcome?: string;
-            /** @description Present when this component completed but part of its history was not saved, such as how the stopped show ended. It is not a failure of the stop. */
+            /** @description Present when this component completed but the operator should know more: why stop and power down ran no power off actions, or that how the stopped show ended was not saved. It is not a failure of the stop. */
             reason?: string;
             error?: string;
         };
