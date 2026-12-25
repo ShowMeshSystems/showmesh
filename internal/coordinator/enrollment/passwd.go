@@ -103,6 +103,19 @@ func passwdAccepts(passwd []byte, username, password string) bool {
 	return found
 }
 
+// removePasswdEntry drops every line naming username, leaving every other line
+// byte for byte as it was.
+func removePasswdEntry(passwd []byte, username string) []byte {
+	var out bytes.Buffer
+	for _, line := range bytes.SplitAfter(passwd, []byte("\n")) {
+		user, _, _ := bytes.Cut(bytes.TrimSuffix(line, []byte("\n")), []byte(":"))
+		if string(user) != username {
+			out.Write(line)
+		}
+	}
+	return out.Bytes()
+}
+
 // upsertPasswdEntry replaces username's line in passwd with entry, or
 // appends entry, leaving every other line byte for byte as it was.
 func upsertPasswdEntry(passwd []byte, username, entry string) []byte {

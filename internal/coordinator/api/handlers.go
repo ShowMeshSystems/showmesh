@@ -183,6 +183,10 @@ type handlers struct {
 	fppPairings      *fppPairingStore
 	fppPairingClaims *fppPairingClaimLimiter
 
+	// principalAdminMu is held from an administrator lockout check through its
+	// write, and while a pairing binds to an account.
+	principalAdminMu sync.Mutex
+
 	// emergencyStopArms is the emergency-stop feature's own hard-stop arm/fire deliberate-
 	// intent gate state. See [emergencyStopArmStore]'s own doc comment
 	// for why this is in-memory, unpersisted, and a single-process
@@ -276,6 +280,9 @@ type handlers struct {
 
 	// surfaceReapplyWG owns every re-apply started by a surface geometry edit.
 	surfaceReapplyWG sync.WaitGroup
+
+	// fppConnectPushWG owns every push started by pushFPPConnectToNode.
+	fppConnectPushWG sync.WaitGroup
 
 	// nightRestingRenderWG owns every resting render dispatch goroutine, and
 	// nightRestingRenderMu guards nightRestingRenders, keyed by

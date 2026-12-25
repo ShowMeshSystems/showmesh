@@ -260,6 +260,14 @@ func TestTombstoneConfigObjectExcludesFromGetAndList(t *testing.T) {
 	if len(objs) != 1 || objs[0].ID != "node-2" {
 		t.Fatalf("ListConfigObjects after tombstoning node-1 = %+v, want only node-2", objs)
 	}
+
+	deleted, err := st.ListDeletedConfigObjects(ctx, "audio.node")
+	if err != nil {
+		t.Fatalf("list deleted config objects: %v", err)
+	}
+	if len(deleted) != 1 || deleted[0].ID != "node-1" || deleted[0].CurrentRevision != 1 {
+		t.Fatalf("ListDeletedConfigObjects = %+v, want only node-1 at revision 1", deleted)
+	}
 }
 
 // TestTombstoneConfigObjectNotFoundWhenMissingOrAlreadyDeleted covers both

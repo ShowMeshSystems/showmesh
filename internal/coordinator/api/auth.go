@@ -104,6 +104,10 @@ func (noIdentityService) SetPassword(context.Context, string, string) (identity.
 	return identity.Principal{}, errIdentityNotConfigured
 }
 
+func (noIdentityService) DeletePrincipal(context.Context, string) error {
+	return errIdentityNotConfigured
+}
+
 func (noIdentityService) SetDisabled(context.Context, string, bool) (identity.Principal, error) {
 	return identity.Principal{}, errIdentityNotConfigured
 }

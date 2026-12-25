@@ -3,6 +3,7 @@ package enrollment
 import (
 	"bytes"
 	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -345,6 +346,12 @@ func TestIntegrationNodeKeepsItsTopicsUntilTheCoordinatorTakesTheLogin(t *testin
 			if got := bytes.Contains(enrolled, []byte(block)); got != tc.want || !bytes.Equal(enrolled, script) {
 				t.Fatalf("enrolling another node kept the block = %v, want %v, and must match the script", got, tc.want)
 			}
+			if _, err := files.Remove("render-01"); err != nil {
+				t.Fatal(err)
+			}
+			if removed, _ := os.ReadFile(aclPath); bytes.Contains(removed, []byte(block)) != tc.want {
+				t.Fatalf("deleting another node's account must leave the node block as it was, want kept = %v", tc.want)
+			}
 
 			if _, _, err := files.Provision("integration"); err != nil {
 				t.Fatal(err)
@@ -354,6 +361,65 @@ func TestIntegrationNodeKeepsItsTopicsUntilTheCoordinatorTakesTheLogin(t *testin
 			}
 			if own, _ := os.ReadFile(aclPath); bytes.Contains(own, []byte(block)) {
 				t.Fatal("the coordinator's own login kept the node's topics")
+			}
+		})
+	}
+}
+
+func TestRemoveDropsOneLoginAndUndoRestoresIt(t *testing.T) {
+	passwd := "coordinator:$7$101$a$b\nrender-01:$7$101$c$d\nrender-011:$7$101$e$f\n"
+	dir := brokerDir(t, passwd, true)
+	files := NewBrokerFiles(dir)
+	read := func(name string) string {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+
+	undo, err := files.Remove("render-01")
+	if err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
+	if got, want := read("passwd"), "coordinator:$7$101$a$b\nrender-011:$7$101$e$f\n"; got != want {
+		t.Errorf("passwd = %q, want %q", got, want)
+	}
+	acl := read("acl.generated.conf")
+	if strings.Contains(acl, "user render-01\n") || !strings.Contains(acl, "user render-011\n") {
+		t.Errorf("acl = %s", acl)
+	}
+	if err := undo(); err != nil {
+		t.Fatalf("undo: %v", err)
+	}
+	if got := read("passwd"); got != passwd {
+		t.Errorf("passwd after undo = %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "acl.generated.conf")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("generated acl after undo: %v, want it gone as before", err)
+	}
+	if _, err := files.Remove("coordinator"); err == nil {
+		t.Error("Remove of a fixed role succeeded")
+	}
+}
+
+func TestFailedRemoveSaysWhetherTheLoginIsGone(t *testing.T) {
+	old := []byte("render-01:$7$101$c$d\n")
+	cause, restore := errors.New("write failed"), errors.New("restore failed")
+	for _, tc := range []struct {
+		name, passwdNow string
+		restore         error
+		notRestored     bool
+	}{
+		{"restored", "", nil, false},
+		{"restore failed, login gone", "", restore, true},
+		{"restore failed, login still there", string(old), restore, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files := NewBrokerFiles(brokerDir(t, tc.passwdNow, true))
+			err := files.failedRemove("render-01", old, cause, tc.restore)
+			if !errors.Is(err, cause) || errors.Is(err, ErrBrokerLoginNotRestored) != tc.notRestored {
+				t.Fatalf("err = %v, want not-restored %v", err, tc.notRestored)
 			}
 		})
 	}

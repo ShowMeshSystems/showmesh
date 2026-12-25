@@ -396,6 +396,8 @@ type ConfigStore interface {
 	// payloads."). *store.Store already satisfies this directly, no
 	// adapter needed, matching every other method on this interface.
 	ListConfigObjects(ctx context.Context, kind string) ([]store.ConfigObjectRecord, error)
+	// ListDeletedConfigObjects returns only deleted objects of kind.
+	ListDeletedConfigObjects(ctx context.Context, kind string) ([]store.ConfigObjectRecord, error)
 }
 
 // CommandStore is what Step 7 seam C's FPP command endpoint needs from

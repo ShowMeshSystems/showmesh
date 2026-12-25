@@ -42,6 +42,7 @@ type ConfigStore interface {
 	GetConfigObject(ctx context.Context, kind, id string) (store.ConfigObjectRecord, error)
 	GetConfigRevision(ctx context.Context, kind, id string, revision int64) (store.ConfigRevisionRecord, error)
 	ListConfigObjects(ctx context.Context, kind string) ([]store.ConfigObjectRecord, error)
+	ListDeletedConfigObjects(ctx context.Context, kind string) ([]store.ConfigObjectRecord, error)
 }
 
 // Publisher is this package's MQTT publish dependency, *broker.
@@ -267,7 +268,9 @@ func resolveForNode(ctx context.Context, cs ConfigStore, nodeID string, logger *
 // node advertising a range it no longer owns. Including every
 // show.surface object's revision regardless of ownership means a move
 // always changes at least one entry in the fingerprint, on both the
-// gaining and the losing node's push.
+// gaining and the losing node's push. A deleted surface stays in the list
+// as "show.surface/{id}@{revision}:deleted" for the same reason: without
+// it, a delete would restore the key from before the surface existed.
 //
 // Decode failures propagate (a stored payload this store already
 // validated at write time that fails to decode is a store-integrity
@@ -303,6 +306,13 @@ func nodeChannelRanges(ctx context.Context, cs ConfigStore, nodeID string) ([]fp
 			StartChannel: payload.ChannelRange.StartChannel,
 			ChannelCount: payload.ChannelRange.ChannelCount,
 		})
+	}
+	deleted, err := cs.ListDeletedConfigObjects(ctx, config.ShowSurfaceConfigKind)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, obj := range deleted {
+		revisions = append(revisions, fmt.Sprintf("show.surface/%s@%d:deleted", obj.ID, obj.CurrentRevision))
 	}
 	return out, revisions, nil
 }

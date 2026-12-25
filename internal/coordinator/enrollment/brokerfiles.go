@@ -163,6 +163,82 @@ func (b *BrokerFiles) Provision(username string) (password string, undo func() e
 	return password, undo, nil
 }
 
+// Remove drops username's login, rebuilds the generated access list, and
+// returns a function that puts both files back. Fixed roles are refused.
+func (b *BrokerFiles) Remove(username string) (undo func() error, err error) {
+	if reservedBrokerUsernames[username] {
+		return nil, unavailable("%q is one of the broker's own logins and cannot be removed.", username)
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	if err := b.Check(); err != nil {
+		return nil, err
+	}
+	read := func(name string) ([]byte, error) {
+		data, err := os.ReadFile(b.path(name))
+		if err != nil && (name != aclGeneratedFileName || !errors.Is(err, fs.ErrNotExist)) {
+			return nil, unavailable("The coordinator cannot read %s. Check the directory's owner and mode, then try again.", b.path(name))
+		}
+		return data, nil
+	}
+	oldPasswd, err := read(passwdFileName)
+	if err != nil {
+		return nil, err
+	}
+	base, err := read(aclBaseFileName)
+	if err != nil {
+		return nil, err
+	}
+	oldACL, err := read(aclGeneratedFileName)
+	if err != nil {
+		return nil, err
+	}
+	newPasswd := removePasswdEntry(oldPasswd, username)
+	newACL, err := renderACL(base, newPasswd, hasIntegrationNodeBlock(oldACL))
+	if err != nil {
+		return nil, err
+	}
+
+	restore := func() error {
+		errPasswd := writeFileAtomic(b.dir, passwdFileName, oldPasswd, passwdFileMode)
+		var errACL error
+		if oldACL != nil {
+			errACL = writeFileAtomic(b.dir, aclGeneratedFileName, oldACL, aclGeneratedFileMode)
+		} else if rmErr := os.Remove(b.path(aclGeneratedFileName)); rmErr != nil && !errors.Is(rmErr, fs.ErrNotExist) {
+			errACL = rmErr
+		}
+		return errors.Join(errPasswd, errACL)
+	}
+	fail := func(cause error) error {
+		return b.failedRemove(username, oldPasswd, cause, restore())
+	}
+	if err := writeFileAtomic(b.dir, passwdFileName, newPasswd, passwdFileMode); err != nil {
+		return nil, fail(err)
+	}
+	if err := writeFileAtomic(b.dir, aclGeneratedFileName, newACL, aclGeneratedFileMode); err != nil {
+		return nil, fail(err)
+	}
+	return func() error {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		return restore()
+	}, nil
+}
+
+// failedRemove reports a failed removal, marking it
+// [ErrBrokerLoginNotRestored] when username's login is gone and stayed gone.
+func (b *BrokerFiles) failedRemove(username string, oldPasswd []byte, cause, restoreErr error) error {
+	if restoreErr == nil {
+		return cause
+	}
+	now, err := os.ReadFile(b.path(passwdFileName))
+	if passwdHasUser(oldPasswd, username) && (err != nil || !passwdHasUser(now, username)) {
+		return errors.Join(ErrBrokerLoginNotRestored, cause, restoreErr)
+	}
+	return errors.Join(cause, restoreErr)
+}
+
 // randomBrokerPassword matches the scripts' random_password: 24 random
 // bytes, base64 with + and / replaced by - and _.
 func randomBrokerPassword() (string, error) {
