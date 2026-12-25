@@ -190,11 +190,11 @@ func Run() int {
 		return 1
 	}
 
-	// The broker can deliver before hub exists, so inv gets a closure that does nothing
-	// until hub is assigned after api.New.
-	var hub *api.Hub
+	// The broker can deliver before the hub exists. A notification that early is
+	// dropped: no stream can be open yet, and the hub's own tick reads the store.
+	hubRef := lateRef[api.Hub]{name: "hub", logger: logger}
 	notifyHub := func() {
-		if hub != nil {
+		if hub := hubRef.Get(); hub != nil {
 			hub.Notify()
 		}
 	}
@@ -222,13 +222,14 @@ func Run() int {
 	// fppConnectStatus holds the coordinator's own channel-range push outcomes.
 	fppConnectStatus := fppconnectpush.NewStatusStore()
 
-	// A hello can arrive before bm is assigned, so onHello does nothing until it is.
-	// The hello pushes converge a node that was offline during a config write.
-	var bm *broker.BrokerManager
+	// A hello can arrive before NewBrokerManager returns, so onHello does nothing until
+	// then. The hello pushes converge a node that was offline during a config write.
+	helloBroker := lateRef[broker.BrokerManager]{name: "broker manager", logger: logger}
 	// helloAPI is set once the API exists; its startup pass covers hellos
 	// that arrive before then.
 	var helloAPI atomic.Pointer[api.API]
 	onHello := func(nodeID string) {
+		bm := helloBroker.Get()
 		if bm == nil {
 			return
 		}
@@ -241,11 +242,12 @@ func Run() int {
 		}
 	}
 
-	// assetSync needs bm, which needs inv, so this closure reads assetSync on each call.
-	// A report that arrives before assetSync exists is ignored.
-	var assetSync *assetsync.Service
+	// assetSync needs bm, which needs inv, so the callbacks read it through assetSyncRef.
+	// A message that arrives before it exists is ignored: assetSync keeps its re-sync
+	// intents and dispatched fetches in memory, so there is nothing yet to match.
+	assetSyncRef := lateRef[assetsync.Service]{name: "asset sync", logger: logger}
 	resyncIntentTrigger := inventory.ResyncIntentTriggerFunc(func(nodeID string, reportedAt time.Time) {
-		if assetSync != nil {
+		if assetSync := assetSyncRef.Get(); assetSync != nil {
 			assetSync.TriggerIfResyncIntentPrecedes(nodeID, reportedAt)
 		}
 	})
@@ -272,7 +274,7 @@ func Run() int {
 	// The same forward reference for bm's single message handler. SubscribeResult is
 	// added by hand and must match assetsync.Service.Subscriptions.
 	assetSyncHandler := func(m broker.Message) {
-		if assetSync != nil {
+		if assetSync := assetSyncRef.Get(); assetSync != nil {
 			assetSync.HandleMessage(m)
 		}
 	}
@@ -291,7 +293,7 @@ func Run() int {
 		}
 		return ids, nil
 	}
-	bm, err = broker.NewBrokerManager(ctx, cfg, logger, subs, func(m broker.Message) {
+	bm, err := broker.NewBrokerManager(ctx, cfg, logger, subs, func(m broker.Message) {
 		inv.HandleMessage(m)
 		assetSyncHandler(m)
 	}, reconnectNodeLister)
@@ -300,6 +302,7 @@ func Run() int {
 		_ = st.Close()
 		return 1
 	}
+	helloBroker.Set(bm)
 
 	// The store migration for asset settings (ADR-039). SHOWMESH_ASSET_DIR is never
 	// migrated (decision 2) and is still read from cfg.
@@ -330,7 +333,8 @@ func Run() int {
 
 	// assetSync is constructed even when sync is disabled: Run keeps looping and picks
 	// up a later settings change without a restart (ADR-039 decision 6).
-	assetSync = assetsync.NewService(st, bm, logger, toAssetSyncSettings(assetSettings))
+	assetSync := assetsync.NewService(st, bm, logger, toAssetSyncSettings(assetSettings))
+	assetSyncRef.Set(assetSync)
 	// Seeded with the boot-resolved settings so a deferred migration (or a
 	// store read failing before the source's first successful read) keeps
 	// the reconciler answering these values rather than the defaults.
@@ -704,7 +708,8 @@ func Run() int {
 	apiDeps.CueActivationPinStatus = cueActivationLoop
 
 	apiInst := api.New(apiDeps, apiOpts)
-	hub = apiInst.Hub
+	hub := apiInst.Hub
+	hubRef.Set(hub)
 
 	// Lets fallbackReconcile deploy a cue catalog without importing api.
 	fallbackReconcile.SetCatalogDeployer(apiInst)
@@ -747,12 +752,27 @@ func Run() int {
 		logger.Warn("resolved audio test stops left stranded by a prior process", "count", n)
 	}
 
+	// Every background loop starts through spawnBackground, which counts it in
+	// backgroundWG so shutdown can wait for it.
+	var backgroundWG sync.WaitGroup
+	spawnBackground := func(fn func()) {
+		backgroundWG.Add(1)
+		go func() {
+			defer backgroundWG.Done()
+			fn()
+		}()
+	}
+
 	// Catches rows stranded after startup. It is safe beside live requests only because
 	// it skips rows younger than actionInvokeReconcileMinAge.
-	go api.RunActionInvokeReconciliationLoop(ctx, apiDeps, time.Now, logger)
+	spawnBackground(func() {
+		api.RunActionInvokeReconciliationLoop(ctx, apiDeps, time.Now, logger)
+	})
 
 	// Times out re-sync requests a node never answers.
-	go api.RunResyncRequestReconciliationLoop(ctx, apiDeps, time.Now, logger)
+	spawnBackground(func() {
+		api.RunResyncRequestReconciliationLoop(ctx, apiDeps, time.Now, logger)
+	})
 
 	// Must run before any FPP collector starts: it reads the last report the
 	// previous process stored. The night loop below decides, from new
@@ -790,15 +810,19 @@ func Run() int {
 	newFPPCollector := func(id, url string) (collector.Collector, error) {
 		return fpp.New(id, url, fpp.Options{HTTPClient: fppHTTPClient})
 	}
-	go reconcileFPPCollectors(ctx, fppRunner, fppEndpoints, newFPPCollector, fppCollectorReconcileInterval, logger,
-		func(id string) { connections.Forget(observation.ResourceFPP, id) })
+	spawnBackground(func() {
+		reconcileFPPCollectors(ctx, fppRunner, fppEndpoints, newFPPCollector, fppCollectorReconcileInterval, logger,
+			func(id string) { connections.Forget(observation.ResourceFPP, id) })
+	})
 
 	// A second pass for brightness. Each pass removes only ids it added itself, so the
 	// two never remove each other's collectors.
 	newFPPBrightnessCollector := func(id, url string) (collector.Collector, error) {
 		return fppbrightness.New(id, url, fppbrightness.Options{HTTPClient: fppHTTPClient, OnReading: observeBrightness})
 	}
-	go reconcileFPPCollectors(ctx, fppRunner, fppEndpoints, newFPPBrightnessCollector, fppCollectorReconcileInterval, logger)
+	spawnBackground(func() {
+		reconcileFPPCollectors(ctx, fppRunner, fppEndpoints, newFPPBrightnessCollector, fppCollectorReconcileInterval, logger)
+	})
 
 	// Readiness is the broker and the store (ADR-011). Do not add the FPP collector: an
 	// FPP switched off must not fail /readyz and restart-loop the container.
@@ -807,16 +831,7 @@ func Run() int {
 	// Mount must happen before ListenAndServe.
 	srv.Mount("/api/", apiInst.Handler)
 
-	// Start these loops before the HTTP listener, through spawnBackground, which
-	// counts each in backgroundWG so shutdown can wait for it.
-	var backgroundWG sync.WaitGroup
-	spawnBackground := func(fn func()) {
-		backgroundWG.Add(1)
-		go func() {
-			defer backgroundWG.Done()
-			fn()
-		}()
-	}
+	// Start these loops before the HTTP listener.
 	spawnBackground(func() {
 		hub.Run(ctx)
 	})
@@ -1004,6 +1019,27 @@ func Run() int {
 
 	logger.Info("showmesh-coordinator exited cleanly")
 	return 0
+}
+
+// lateRef holds a value that callbacks may ask for before startup has built it.
+// Get returns nil until Set, and logs the first such call at debug level.
+type lateRef[T any] struct {
+	name   string
+	logger *slog.Logger
+	value  atomic.Pointer[T]
+	early  sync.Once
+}
+
+func (r *lateRef[T]) Set(v *T) { r.value.Store(v) }
+
+func (r *lateRef[T]) Get() *T {
+	v := r.value.Load()
+	if v == nil {
+		r.early.Do(func() {
+			r.logger.Debug("a callback ran before startup finished and was skipped", "waiting_for", r.name)
+		})
+	}
+	return v
 }
 
 // macroExecutorStopReserve keeps part of the shutdown deadline for the disconnects,
