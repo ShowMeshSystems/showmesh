@@ -16,8 +16,18 @@ import {
 import { describeApiError, type ScopeGateResult } from '../domain/session'
 import { formatDuration } from '../domain/time'
 import { Button, ButtonRow, ButtonRule, DefinitionStrip, Field, Freshness, RuledStrip, Select } from '../kit'
+import { lastAudioTestCommand, recordAudioTestCommand } from './audioTestCommandTime'
 import { errorNote, outcomeNote, type CommandNote } from './audioTestOutcome'
-import { audioTestFileLabel, isOld, NODE_AUDIO_TEST_SESSION_ID, testReport, testSessionState } from './nodeAudioTestModel'
+import {
+  audioTestFileLabel,
+  engineReading,
+  isOld,
+  isTestOver,
+  NODE_AUDIO_TEST_SESSION_ID,
+  reportedAt,
+  testReport,
+  testSessionState,
+} from './nodeAudioTestModel'
 import { nodePlaybackStatus, type SessionPlaybackRow } from './nodePlaybackModel'
 import { TestSection } from './TestSection'
 
@@ -110,34 +120,42 @@ function useAssetNames(held: string): Asset[] {
 }
 
 type Playback =
-  | { kind: 'idle' }
+  | { kind: 'idle'; ageMs: number }
   | { kind: 'failed'; reason: string | null }
   | { kind: 'active'; state: 'playing' | 'paused' | 'other'; word: string; row: SessionPlaybackRow }
   | { kind: 'unknown' }
   | { kind: 'stale'; word: string | null }
 
-/** `sinceMs` is when the last command from this page settled, or null while one that can start sound is running. */
+/** `sinceMs` is when the last command from this tab settled, or null while one that can start sound is running. */
 function testPlayback(node: Node, nowMs: number, sinceMs: number | null): Playback {
   const status = nodePlaybackStatus(node, nowMs)
   const row = [...status.sessions, ...status.unusedSessions].find((r) => r.sessionId === NODE_AUDIO_TEST_SESSION_ID)
   const entry = testSessionState(node)
   const word = entry === undefined || entry.value === null ? null : String(entry.value)
-  if (row !== undefined && entry !== undefined && word !== null && node.controlPlane.state === 'online' && !isOld(entry, nowMs) && !['stopped', 'completed', 'ready', 'failed'].includes(word)) {
-    return { kind: 'active', state: word === 'playing' || word === 'paused' ? word : 'other', word, row }
-  }
   // A reading that has gone old, or an offline node, says nothing about now.
   if (entry !== undefined && (node.controlPlane.state !== 'online' || isOld(entry, nowMs))) return { kind: 'stale', word }
-  const report = testReport(node, sinceMs ?? Number.POSITIVE_INFINITY, nowMs)
+  const since = sinceMs ?? Number.POSITIVE_INFINITY
+  if (entry !== undefined && word !== null && !isTestOver(word)) {
+    // A reading no newer than the last command describes the test as it was before it.
+    if (row === undefined || reportedAt(entry) <= since) return { kind: 'unknown' }
+    return { kind: 'active', state: word === 'playing' || word === 'paused' ? word : 'other', word, row }
+  }
+  const report = testReport(node, since, nowMs)
   if (report === 'old') return { kind: 'stale', word }
   if (report !== 'over') return { kind: 'unknown' }
-  if (word !== 'failed') return { kind: 'idle' }
+  if (word !== 'failed') {
+    const seen = entry ?? engineReading(node)
+    return { kind: 'idle', ageMs: seen === undefined ? 0 : Math.max(0, nowMs - reportedAt(seen)) }
+  }
   const reason = node.audio.find((e) => e.resource.id === NODE_AUDIO_TEST_SESSION_ID && e.signal === 'audio_session.state.reason')
   return { kind: 'failed', reason: reason?.state === 'current' && reason.value !== null ? String(reason.value) : null }
 }
 
 /** What the node itself reports for its test, never what was pressed here. */
 function PlaybackReading({ playback }: { playback: Playback }) {
-  if (playback.kind === 'idle') return <RuledStrip absence="empty" label="Idle" fact="No audio test is playing on this node." />
+  if (playback.kind === 'idle') {
+    return <RuledStrip absence="empty" label="Idle" fact={`The node reported no audio test ${formatDuration(playback.ageMs)} ago.`} />
+  }
   if (playback.kind === 'failed') {
     return <RuledStrip absence="failed" label="Failed" fact={playback.reason ?? 'The last audio test failed. Play the file again.'} />
   }
@@ -179,8 +197,6 @@ export function NodeAudioTest({ node, model, nowMs, gate }: { node: Node; model:
   const [chosen, setChosen] = useState('')
   const [running, setRunning] = useState<ReadonlySet<Verb>>(new Set())
   const [note, setNote] = useState<CommandNote | null>(null)
-  // Browser time the last command settled; converted to the coordinator's clock below.
-  const [settledAt, setSettledAt] = useState<number | null>(null)
 
   const test = state.kind === 'loaded' ? state.test : null
   const files = test?.files ?? []
@@ -194,17 +210,20 @@ export function NodeAudioTest({ node, model, nowMs, gate }: { node: Node; model:
 
   const starting = running.has('play') || running.has('resume')
   const quieting = running.has('stop') || running.has('silence')
-  const sinceMs = settledAt === null ? 0 : nowMs - (Date.now() - settledAt)
+  // Stored in browser time; converted to the coordinator's clock here.
+  const commandAt = lastAudioTestCommand(node.nodeId)
+  const sinceMs = commandAt === null ? 0 : nowMs - (Date.now() - commandAt)
   const playback = testPlayback(node, nowMs, starting ? null : sinceMs)
 
   const run = (verb: Verb, command: () => Promise<{ outcome: string; reason: string }>) => {
     setRunning((prev) => new Set(prev).add(verb))
     setNote(null)
+    recordAudioTestCommand(node.nodeId)
     command()
       .then((result) => setNote(outcomeNote(result)))
       .catch((err: unknown) => setNote(errorNote(err)))
       .finally(() => {
-        setSettledAt(Date.now())
+        recordAudioTestCommand(node.nodeId)
         setRunning((prev) => {
           const next = new Set(prev)
           next.delete(verb)
@@ -215,8 +234,8 @@ export function NodeAudioTest({ node, model, nowMs, gate }: { node: Node; model:
   }
 
   const blocked = !gate.allowed ? gate.reason : test === null ? 'The file list has not been read yet.' : test.allowed ? null : test.notAllowedReason
-  const paused = (playback.kind === 'active' && playback.state === 'paused') || (playback.kind === 'stale' && playback.word === 'paused')
-  const pauseBlocked = !gate.allowed ? gate.reason : playback.kind === 'idle' || playback.kind === 'failed' ? 'No audio test is playing.' : null
+  // Pause gives way to Resume only on a reading that shows the test paused now.
+  const paused = playback.kind === 'active' && playback.state === 'paused'
   const unsupported = state.kind === 'unsupported'
 
   return (
@@ -259,13 +278,14 @@ export function NodeAudioTest({ node, model, nowMs, gate }: { node: Node; model:
             >
               {running.has('play') ? 'Starting…' : 'Play'}
             </Button>
-            {paused ? (
+            {!paused && (
+              <Button disabled={!gate.allowed || running.has('pause')} title={gate.allowed ? undefined : gate.reason} onClick={() => run('pause', () => pauseNodeAudioTest(node.nodeId))}>
+                {running.has('pause') ? 'Pausing…' : 'Pause'}
+              </Button>
+            )}
+            {(paused || running.has('resume')) && (
               <Button disabled={blocked !== null || starting || quieting} title={blocked ?? undefined} onClick={() => run('resume', () => resumeNodeAudioTest(node.nodeId))}>
                 {running.has('resume') ? 'Resuming…' : 'Resume'}
-              </Button>
-            ) : (
-              <Button disabled={pauseBlocked !== null || running.has('pause')} title={pauseBlocked ?? undefined} onClick={() => run('pause', () => pauseNodeAudioTest(node.nodeId))}>
-                {running.has('pause') ? 'Pausing…' : 'Pause'}
               </Button>
             )}
             <Button

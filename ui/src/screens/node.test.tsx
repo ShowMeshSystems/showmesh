@@ -1505,12 +1505,14 @@ describe('Node detail · Audio test', () => {
   afterEach(() => {
     vi.useRealTimers()
     cleanup()
+    sessionStorage.clear()
     for (const name of ['getNodeAudioTest', 'playNodeAudioTest', 'pauseNodeAudioTest', 'resumeNodeAudioTest', 'stopNodeAudioTest', 'silenceAudioNode', 'listAssets'] as const) {
       stubs[name] = () => new Promise(() => {})
     }
   })
 
   const audio = { session: signedIn(['audio:command']) }
+  const idle = /^The node reported no audio test .+ ago\.$/
 
   function response(overrides: Record<string, unknown> = {}) {
     return {
@@ -1585,7 +1587,7 @@ describe('Node detail · Audio test', () => {
     expect(button(root, 'Stop')).toBeEnabled()
     // With no report at all, the page claims neither playing nor idle.
     expect(within(root).getByText('Not known yet')).toBeInTheDocument()
-    expect(within(root).queryByText('No audio test is playing on this node.')).not.toBeInTheDocument()
+    expect(within(root).queryByText(idle)).not.toBeInTheDocument()
     expect(button(root, 'Pause')).toBeEnabled()
   })
 
@@ -1663,7 +1665,7 @@ describe('Node detail · Audio test', () => {
     renderScreen([reported(state)], audio)
     const root = await section()
 
-    expect(within(root).getByText('No audio test is playing on this node.')).toBeInTheDocument()
+    expect(within(root).getByText(idle)).toBeInTheDocument()
   })
 
   it('marks an old report as old', async () => {
@@ -1762,7 +1764,7 @@ describe('Node detail · Audio test', () => {
     stubs.playNodeAudioTest = () => command('started')
     const view = renderScreen([reported('completed')], audio)
     const root = await section()
-    expect(within(root).getByText('No audio test is playing on this node.')).toBeInTheDocument()
+    expect(within(root).getByText(idle)).toBeInTheDocument()
 
     fireEvent.change(await within(root).findByLabelText('File to play'), { target: { value: 'sha256:aaaaaaaaaaaa1111' } })
     fireEvent.click(button(root, 'Play'))
@@ -1772,7 +1774,7 @@ describe('Node detail · Audio test', () => {
     expect(button(root, 'Stop')).toBeEnabled()
 
     view.rerender(screenTree([reported('completed', '2026-08-30T21:07:05Z')], audio))
-    expect(within(root).getByText('No audio test is playing on this node.')).toBeInTheDocument()
+    expect(within(root).getByText(idle)).toBeInTheDocument()
   })
 
   it('offers Silence beside Stop and holds Play while either is in flight', async () => {
@@ -1918,5 +1920,127 @@ describe('Node detail · Audio test', () => {
     renderScreen([{ ...reported('stopped'), controlPlane: { state: 'offline', reason: null } }], { events: [event(1, 'audio.test.stop_unconfirmed')] })
 
     expect(screen.getByText(warning)).toBeInTheDocument()
+  })
+
+  const noButton = (root: HTMLElement, name: string) => expect(within(root).queryByRole('button', { name })).not.toBeInTheDocument()
+
+  it.each(['started', 'unconfirmable'])('stops reading as paused once Resume answers %s, until the node reports again', async (outcome) => {
+    ready()
+    stubs.resumeNodeAudioTest = () => command(outcome, outcome === 'started' ? '' : 'The node did not answer in time.')
+    const view = renderScreen([reported('paused')], audio)
+    const root = await section()
+    await within(root).findByLabelText('File to play')
+
+    fireEvent.click(button(root, 'Resume'))
+
+    await waitFor(() => expect(within(root).queryByRole('button', { name: /^Resum/ })).not.toBeInTheDocument())
+    expect(within(root).getByText('Not known yet')).toBeInTheDocument()
+    expect(within(root).queryByText('paused')).not.toBeInTheDocument()
+    expect(button(root, 'Pause')).toBeEnabled()
+
+    view.rerender(screenTree([reported('playing', '2026-08-30T21:07:05Z')], audio))
+    expect(within(root).getByText('playing')).toBeInTheDocument()
+  })
+
+  it('keeps Pause, not Resume, for a paused reading that has gone old', async () => {
+    ready()
+    renderScreen([reported('paused', '2026-08-30T21:05:00Z')], audio)
+    const root = await section()
+
+    expect(button(root, 'Pause')).toBeEnabled()
+    noButton(root, 'Resume')
+  })
+
+  it('stops showing a test as playing live once Stop is confirmed', async () => {
+    ready()
+    stubs.stopNodeAudioTest = () => command('stopped')
+    renderScreen([reported('playing')], audio)
+    const root = await section()
+
+    fireEvent.click(button(root, 'Stop'))
+
+    await waitFor(() => expect(button(root, 'Stop')).toBeEnabled())
+    expect(within(root).getByText('Not known yet')).toBeInTheDocument()
+    expect(within(root).queryByText('playing')).not.toBeInTheDocument()
+  })
+
+  it('remembers the last command after leaving the page and coming back', async () => {
+    ready()
+    stubs.stopNodeAudioTest = () => command('unconfirmable', 'The node did not answer in time.')
+    const view = renderScreen([reported('completed')], audio)
+    fireEvent.click(button(await section(), 'Stop'))
+    await waitFor(async () => expect(button(await section(), 'Stop')).toBeEnabled())
+    view.unmount()
+
+    renderScreen([reported('completed')], audio)
+    const root = await section()
+
+    expect(within(root).getByText('Not known yet')).toBeInTheDocument()
+    expect(within(root).queryByText(idle)).not.toBeInTheDocument()
+    expect(button(root, 'Pause')).toBeEnabled()
+  })
+
+  it('never reads a loaded file as idle', async () => {
+    ready()
+    renderScreen([reported('ready')], audio)
+    const root = await section()
+
+    expect(within(root).getByText('ready')).toBeInTheDocument()
+    expect(within(root).queryByText(idle)).not.toBeInTheDocument()
+  })
+
+  it.each(['playing', 'paused', 'stopped'])('reads an offline node reporting %s as old', async (state) => {
+    ready()
+    renderScreen([{ ...reported(state), controlPlane: { state: 'offline', reason: null } }], audio)
+    const root = await section()
+
+    expect(within(root).getByText(`Last reported ${state}. A test may be playing.`)).toBeInTheDocument()
+    noButton(root, 'Resume')
+  })
+
+  it('reads an offline node with no test session as old, not idle', async () => {
+    ready()
+    renderScreen([{ ...audioNode([engine()]), controlPlane: { state: 'offline', reason: null } }], audio)
+    const root = await section()
+
+    expect(within(root).getByText('Stale')).toBeInTheDocument()
+    expect(within(root).queryByText(idle)).not.toBeInTheDocument()
+  })
+
+  it('ignores an older read that fails after a newer one answered', async () => {
+    let failFirst: (reason: unknown) => void = () => {}
+    stubs.getNodeAudioTest = () => new Promise((_resolve, reject) => (failFirst = reject))
+    const view = renderScreen([audioNode()], audio)
+    const root = await section()
+
+    stubs.getNodeAudioTest = () => Promise.resolve(response())
+    view.rerender(screenTree([audioNode()], { ...audio, weatherDelayFrames: 1 }))
+    await within(root).findByLabelText('File to play')
+    await act(async () => failFirst(new Error('coordinator unreachable')))
+
+    expect(within(root).queryByText('coordinator unreachable')).not.toBeInTheDocument()
+  })
+
+  it('rereads when the page becomes visible again', async () => {
+    const read = vi.fn(() => Promise.resolve(response()))
+    stubs.getNodeAudioTest = read
+    renderScreen([audioNode()], audio)
+    await within(await section()).findByLabelText('File to play')
+
+    await act(async () => void document.dispatchEvent(new Event('visibilitychange')))
+
+    expect(read).toHaveBeenCalledTimes(2)
+  })
+
+  it('rereads when only the night session’s state changes', async () => {
+    const read = vi.fn(() => Promise.resolve(response()))
+    stubs.getNodeAudioTest = read
+    const night = (state: string) => ({ ...audio, nightSession: { id: 'night-1', state } as unknown as Model['nightSession'] })
+    const view = renderScreen([audioNode()], night('preshow'))
+    await within(await section()).findByLabelText('File to play')
+
+    view.rerender(screenTree([audioNode()], night('live')))
+
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2))
   })
 })

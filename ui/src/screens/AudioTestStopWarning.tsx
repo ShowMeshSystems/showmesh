@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { silenceAudioNode, stopNodeAudioTest, type Node } from '../api'
 import type { ScopeGateResult } from '../domain/session'
 import { AttentionRow, Button, ButtonRow, ButtonRule } from '../kit'
+import { recordAudioTestCommand } from './audioTestCommandTime'
 import { errorNote, outcomeNote, type CommandNote } from './audioTestOutcome'
 import { TEST_STOP_WARNING_DETAIL, type TestStopWarning } from './nodeAudioTestModel'
 
@@ -15,10 +16,14 @@ export function AudioTestStopWarning({ node, cause, gate, link }: { node: Node; 
   const run = (which: 'stop' | 'silence', command: () => Promise<{ outcome: string; reason: string }>) => {
     setBusy((prev) => ({ ...prev, [which]: true }))
     setMessage(null)
+    recordAudioTestCommand(node.nodeId)
     command()
       .then((result) => setMessage(outcomeNote(result) ?? (which === 'stop' ? 'The node says the test is stopped.' : 'The node says its audio is silenced.')))
       .catch((err: unknown) => setMessage(errorNote(err)))
-      .finally(() => setBusy((prev) => ({ ...prev, [which]: false })))
+      .finally(() => {
+        recordAudioTestCommand(node.nodeId)
+        setBusy((prev) => ({ ...prev, [which]: false }))
+      })
   }
 
   return (

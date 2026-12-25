@@ -24,12 +24,16 @@ export function testSessionState(node: Node): ObservationEntry | undefined {
   )
 }
 
-function engineReading(node: Node): ObservationEntry | undefined {
+export function engineReading(node: Node): ObservationEntry | undefined {
   return node.audio.find((e) => e.resource.kind === 'node' && e.signal === 'node.audio.engine.state')
 }
 
+export function isTestOver(word: string): boolean {
+  return OVER_STATES.has(word)
+}
+
 /** The earlier of the node's sample time and the coordinator's receipt, so neither clock can make a reading look newer. */
-function reportedAt(entry: ObservationEntry): number {
+export function reportedAt(entry: ObservationEntry): number {
   const observed = parseIsoMs(entry.observedAt) ?? 0
   return Math.min(observed, parseIsoMs(entry.collectedAt) ?? observed)
 }
@@ -53,7 +57,7 @@ export function testReport(node: Node, sinceMs: number, nowMs: number): TestRepo
   if (isOld(state, nowMs)) return 'old'
   if (reportedAt(state) <= sinceMs) return 'none'
   const word = String(state.value)
-  return OVER_STATES.has(word) || word === 'ready' ? 'over' : 'not_over'
+  return OVER_STATES.has(word) ? 'over' : 'not_over'
 }
 
 /** Why a node is listed: the coordinator said its stop went unconfirmed, or its last report had the test on and has gone old. */
