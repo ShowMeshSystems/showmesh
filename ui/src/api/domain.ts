@@ -201,6 +201,8 @@ export type AlignedAudioStartResult = Omit<
 // aliased here separately for call sites (DomainBadges.tsx,
 // NodesList.tsx) that only ever need the declaration block on its own.
 export type NodeDeclaration = components['schemas']['NodeDeclaration']
+export type NodeDeletePreview = components['schemas']['NodeDeletePreviewResponse']
+export type NodeDeleteObject = components['schemas']['NodeDeleteObject']
 export type DiscoveryRun = components['schemas']['DiscoveryRun']
 export type DiscoveryProposal = components['schemas']['DiscoveryProposal']
 
@@ -387,6 +389,8 @@ export type ConfigShowSurfaceOutput = components['schemas']['ConfigShowSurfaceOu
 export type ConfigShowActive = components['schemas']['ConfigShowActive']
 export type ShowActiveConfigResponse = components['schemas']['ShowActiveConfigResponse']
 export type Asset = components['schemas']['Asset']
+export type NodeAudioTestFile = components['schemas']['NodeAudioTestFile']
+export type NodeAudioTestResponse = components['schemas']['NodeAudioTestResponse']
 export type AssetResponse = components['schemas']['AssetResponse']
 export type AssetsListResponse = components['schemas']['AssetsListResponse']
 export type NodeAssetManifest = components['schemas']['NodeAssetManifest']

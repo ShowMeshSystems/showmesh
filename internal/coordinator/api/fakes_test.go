@@ -220,6 +220,10 @@ func (f *fakeCommandStore) GetCommand(_ context.Context, id string) (store.Comma
 	return rec, nil
 }
 
+func (f *fakeCommandStore) GetLatestCommandByIdempotencyKeyPrefix(context.Context, string) (store.CommandRecord, error) {
+	return store.CommandRecord{}, store.ErrCommandNotFound
+}
+
 func (f *fakeCommandStore) GetLatestCommandByTargetAction(_ context.Context, targetKind, targetID, action string) (store.CommandRecord, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

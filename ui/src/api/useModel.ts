@@ -160,6 +160,7 @@ type SchemaReleaseSettingsConfigResponse = components['schemas']['ReleaseSetting
 type SchemaConfigReleaseSettingsPutPayload = components['schemas']['ConfigReleaseSettingsPutPayload']
 type SchemaFallbackProgramResponse = components['schemas']['FallbackProgramResponse']
 type SchemaNodeDeclarationResponse = components['schemas']['NodeDeclarationResponse']
+type NodeDeletePreview = components['schemas']['NodeDeletePreviewResponse']
 type SchemaConfigObjectsListResponse = components['schemas']['ConfigObjectsListResponse']
 type SchemaAudioNodeListResponse = components['schemas']['AudioNodeListResponse']
 type SchemaShowActionConfigResponse = components['schemas']['ShowActionConfigResponse']
@@ -472,8 +473,12 @@ export function getAudioNodeConfigRevisions(id: string): Promise<ConfigRevisions
   return store.getAudioNodeConfigRevisions(id)
 }
 
-export function deleteAudioNode(id: string): Promise<void> {
-  return store.deleteAudioNode(id)
+export function previewAudioNodeDelete(id: string): Promise<NodeDeletePreview> {
+  return store.previewAudioNodeDelete(id)
+}
+
+export function deleteAudioNode(id: string, previewFingerprint?: string): Promise<void> {
+  return store.deleteAudioNode(id, previewFingerprint)
 }
 
 // Long-run program-to-LTC drift recordings. Same thin pass-through pattern.
@@ -727,6 +732,30 @@ export function stopAudioSession(nodeId: string, sessionId: string, revision: bi
   return store.stopAudioSession(nodeId, sessionId, revision)
 }
 
+export function getNodeAudioTest(nodeId: string): Promise<components['schemas']['NodeAudioTestResponse']> {
+  return store.getNodeAudioTest(nodeId)
+}
+
+export function playNodeAudioTest(nodeId: string, contentHash: string): Promise<AudioSessionCommandResult> {
+  return store.playNodeAudioTest(nodeId, contentHash)
+}
+
+export function pauseNodeAudioTest(nodeId: string): Promise<AudioSessionCommandResult> {
+  return store.pauseNodeAudioTest(nodeId)
+}
+
+export function resumeNodeAudioTest(nodeId: string): Promise<AudioSessionCommandResult> {
+  return store.resumeNodeAudioTest(nodeId)
+}
+
+export function stopNodeAudioTest(nodeId: string): Promise<AudioSessionCommandResult> {
+  return store.stopNodeAudioTest(nodeId)
+}
+
+export function silenceAudioNode(nodeId: string): Promise<components['schemas']['AudioNodeSilenceResponse']['command']> {
+  return store.silenceAudioNode(nodeId)
+}
+
 export function muteAudioSessionOutput(
   nodeId: string,
   sessionId: string,
@@ -837,8 +866,12 @@ export function declareNode(nodeId: string, label: string, notes: string): Promi
   return store.declareNode(nodeId, label, notes)
 }
 
-export function deleteNodeDeclaration(nodeId: string): Promise<void> {
-  return store.deleteNodeDeclaration(nodeId)
+export function previewNodeDelete(nodeId: string): Promise<NodeDeletePreview> {
+  return store.previewNodeDelete(nodeId)
+}
+
+export function deleteNodeDeclaration(nodeId: string, previewFingerprint?: string): Promise<void> {
+  return store.deleteNodeDeclaration(nodeId, previewFingerprint)
 }
 
 // Step 9 (STEP-9-SPEC.md sections 5, 6): show.action / show.macro

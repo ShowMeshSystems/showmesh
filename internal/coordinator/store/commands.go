@@ -325,6 +325,22 @@ func (t *Tx) GetLatestCommandByTargetAction(ctx context.Context, targetKind, tar
 	return getLatestCommandByTargetAction(ctx, t.tx, targetKind, targetID, action)
 }
 
+// GetLatestCommandByIdempotencyKeyPrefix returns the most recently created
+// command whose idempotency key starts with prefix, or [ErrCommandNotFound].
+func (s *Store) GetLatestCommandByIdempotencyKeyPrefix(ctx context.Context, prefix string) (CommandRecord, error) {
+	guardNotInTx(ctx, "Store.GetLatestCommandByIdempotencyKeyPrefix")
+	row := s.db.QueryRowContext(ctx, `SELECT`+commandColumns+`FROM commands
+		WHERE idempotency_key >= ? AND idempotency_key < ? ORDER BY created_at DESC LIMIT 1`, prefix, prefix+"\U0010FFFF")
+	rec, err := scanCommand(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return CommandRecord{}, ErrCommandNotFound
+	}
+	if err != nil {
+		return CommandRecord{}, fmt.Errorf("store: get latest command by idempotency key prefix: %w", err)
+	}
+	return rec, nil
+}
+
 // CommandOutcomeUpdate is [Store.UpdateCommandOutcome]'s input: every
 // field a command's lifecycle mutates after insertion. Pointer fields left
 // nil leave that column untouched — a dispatch-only update sets

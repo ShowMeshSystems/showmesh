@@ -5,6 +5,7 @@ import {
   clearRenderSurface,
   declareNode,
   deleteNodeDeclaration,
+  previewNodeDelete,
   getAudioAlignmentRun,
   getShowSurface,
   getNodeAssetManifest,
@@ -32,7 +33,6 @@ import {
   ButtonRow,
   ConfirmDialog,
   DefinitionStrip,
-  Field,
   Freshness,
   Input,
   RuledStrip,
@@ -46,6 +46,11 @@ import {
 import { useModelContext } from '../app/ModelContext'
 import { describeApiError, evaluateScope } from '../domain/session'
 import { ageMs, effectiveServerTimeIso, formatClock, formatDateClock, formatDuration, parseIsoMs } from '../domain/time'
+import { AudioTestStopWarning } from './AudioTestStopWarning'
+import { NodeAudioTest } from './NodeAudioTest'
+import { nodesSilentDuringTest, unconfirmedStop } from './nodeAudioTestModel'
+import { NodeDeletePanel } from './NodeDeletePanel'
+import { audioTestRereadKey, useNodeAudioTest } from './useNodeAudioTest'
 import { nodeSignalGroups, signalRows, signalSummary } from './monitorModel'
 import { nodePlaybackStatus, type FreshReading, type SessionPlaybackRow } from './nodePlaybackModel'
 import { nodeSyncStatus, type SignalFact } from './nodeSyncModel'
@@ -811,16 +816,18 @@ export function NodeDetail() {
     setLabelError(null)
   }, [node?.nodeId, node?.label])
 
-  const [confirmText, setConfirmText] = useState('')
-  const [removing, setRemoving] = useState(false)
-  const [removeError, setRemoveError] = useState<string | null>(null)
-
   const [runningDiscovery, setRunningDiscovery] = useState(false)
   const [discoveryError, setDiscoveryError] = useState<string | null>(null)
   const [discoveryNote, setDiscoveryNote] = useState<string | null>(null)
 
   const [resyncing, setResyncing] = useState(false)
   const [resyncError, setResyncError] = useState<string | null>(null)
+
+  const audioTest = useNodeAudioTest(
+    nodeId,
+    audioGate.allowed && (node?.capabilities.some((c) => c.id.startsWith('audio.')) ?? false),
+    node === undefined ? '' : audioTestRereadKey(node, model),
+  )
 
   if (node === undefined) {
     return (
@@ -861,6 +868,8 @@ export function NodeDetail() {
   const hasAudioCapability = node.capabilities.some((capability) => capability.id.startsWith('audio.'))
   const countNotNamesCapability = node.capabilities.find(reportsCountNotNames)
   const missingRoutes = missingRouteNames(node)
+  const testStop = unconfirmedStop(audioTest.state.kind === 'loaded' ? audioTest.state.test : null)
+  const testMayBePlaying = testStop !== null || nodesSilentDuringTest(model, nowIso).some((n) => n.nodeId === node.nodeId)
 
   const saveLabel = () => {
     setSavingLabel(true)
@@ -899,17 +908,6 @@ export function NodeDetail() {
       })
   }
 
-  const remove = () => {
-    setRemoving(true)
-    setRemoveError(null)
-    deleteNodeDeclaration(node.nodeId)
-      .then(() => navigate('/monitor/fleet'))
-      .catch((err: unknown) => {
-        setRemoving(false)
-        setRemoveError(describeApiError(err))
-      })
-  }
-
   const resync = () => {
     setResyncing(true)
     setResyncError(null)
@@ -922,14 +920,6 @@ export function NodeDetail() {
   const manifestData = manifestState.kind === 'loading' ? null : manifestState.manifest
   const surfaces = surfacesState.kind === 'loading' ? [] : surfacesState.surfaces
   const editingSurface = editing === null || editing === 'new' ? null : (surfaces.find((s) => s.id === editing) ?? null)
-  const canRemove = confirmText === node.nodeId && gate.allowed && !removing
-  const orphanText =
-    surfacesState.kind !== 'loading' && surfaces.length > 0
-      ? ` and leaves ${surfaces.map((surface) => surface.payload.name).join(', ')} rendering nowhere until ${
-          surfaces.length === 1 ? 'it is' : 'they are'
-        } pointed at another node`
-      : ''
-
   return (
     <div className="sm-node-drawer">
       <p className="sm-eyebrow">Node</p>
@@ -964,6 +954,10 @@ export function NodeDetail() {
           }
           detail="Everything below is its last known state."
         />
+      )}
+
+      {testMayBePlaying && (
+        <AudioTestStopWarning key={`stop-${node.nodeId}`} node={node} stop={testStop} gate={audioGate} link={false} onSettled={audioTest.reload} />
       )}
 
       <Section id="nd-ident" title="Identity">
@@ -1056,6 +1050,8 @@ export function NodeDetail() {
       </Section>
 
       {hasAudioCapability && <PlaybackSection node={node} nowMs={nowMs} />}
+
+      {hasAudioCapability && <NodeAudioTest key={`test-${node.nodeId}`} node={node} nowMs={nowMs} gate={audioGate} read={audioTest.state} reload={audioTest.reload} />}
 
       {hasAudioCapability && <SyncStatusSection node={node} />}
 
@@ -1357,26 +1353,18 @@ The asset list has not been received.{' '}
         )}
       </Section>
 
-      <Section id="nd-danger" title="Remove this node">
-        <div className="sm-panel">
-          <p className="sm-small sm-muted">
-            Removes this node from inventory{orphanText}. Files on its disk stay.
-          </p>
-          <Field label={`Type ${node.nodeId} to confirm`} help="Type the node id exactly.">
-            {(props) => <Input {...props} value={confirmText} onChange={(e) => setConfirmText(e.target.value)} />}
-          </Field>
-          {removeError !== null && <RuledStrip absence="failed" label="Refused" fact={removeError} />}
-          <ButtonRow>
-            <Button
-              variant="danger"
-              disabled={!canRemove}
-              title={!gate.allowed ? gate.reason : confirmText !== node.nodeId ? 'Type the node id exactly to enable this.' : undefined}
-              onClick={remove}
-            >
-              {removing ? 'Removing…' : 'Remove declaration'}
-            </Button>
-          </ButtonRow>
-        </div>
+      <Section id="nd-danger" title="Delete this node">
+        <NodeDeletePanel
+          key={node.nodeId}
+          nodeId={node.nodeId}
+          actionLabel="Delete node"
+          intro="Deletes this node. The list shows everything that changes. Files on its disk stay."
+          emptyFact="Nothing else names this node."
+          gate={gate}
+          load={previewNodeDelete}
+          remove={deleteNodeDeclaration}
+          onDeleted={() => navigate('/monitor/fleet')}
+        />
       </Section>
     </div>
   )

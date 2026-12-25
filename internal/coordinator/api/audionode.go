@@ -346,22 +346,11 @@ func (h *handlers) handleGetAudioNodeRevisions(w http.ResponseWriter, r *http.Re
 	h.handleGetShowConfigRevisions(w, r, config.AudioNodeConfigKind)
 }
 
-// handleDeleteAudioNode serves DELETE /api/v1/config/audio.node/{id}: a
-// tombstone (showconfig.go's deleteConfigObjectRevision), not a hard
-// delete. This is the motivating case this whole seam exists for: an
-// operator who mis-declared a node's audio placement, or decommissioned a
-// node, can now remove it instead of it sitting in
-// "showmeshctl audio node list" forever at a live revision. Nothing else
-// in this codebase's own reference graph names an audio.node id from an
-// object OTHER than show.action's target.audioNodeId and show.cue's
-// outputs (config's own reference graph); this delete does not refuse
-// against either. A show.action or show.cue naming this id afterward
-// reports the gap through the existing ADR-029 binding-check surface
-// (actionbinding.go's checkAudioActionBinding, unchanged by this seam),
-// never a crash.
+// handleDeleteAudioNode serves DELETE /api/v1/config/audio.node/{id}. It
+// deletes the node's audio settings and takes the node out of everything
+// that plays audio on it ([planNodeDelete]); the node itself stays.
 func (h *handlers) handleDeleteAudioNode(w http.ResponseWriter, r *http.Request) {
 	now := h.now()
-	ac := authFromContext(r.Context())
 	id := r.PathValue("id")
 	if verr := config.ValidateAudioNodeObjectID(id); verr != nil {
 		writeProblem(w, h.logger, now, mapValidationError(verr))
@@ -372,16 +361,24 @@ func (h *handlers) handleDeleteAudioNode(w http.ResponseWriter, r *http.Request)
 		writeProblem(w, h.logger, now, *problem)
 		return
 	}
-	if problem := decodeConfigDeleteConfirmBody(r); problem != nil {
+	req, problem := decodeAudioNodeDeleteBody(r)
+	if problem != nil {
 		writeProblem(w, h.logger, now, *problem)
 		return
 	}
 
-	_, err := h.deleteConfigObjectRevision(r, now, ac, config.AudioNodeConfigKind, id, precondition, nil)
-	if h.writeConfigDeleteResponse(w, now, config.AudioNodeConfigKind, id, err) {
+	check := func(ctx context.Context, tx *store.Tx) error {
+		obj, err := tx.GetConfigObject(ctx, config.AudioNodeConfigKind, id)
+		if err != nil {
+			return err
+		}
+		return checkRevisionPrecondition(config.AudioNodeConfigKind, id, precondition, obj.CurrentRevision, false)
+	}
+	if err := h.deleteNode(r, now, id, false, req.PreviewFingerprint, "config.delete", config.AudioNodeConfigKind+"/"+id, check); err != nil {
+		h.writeNodeDeleteError(w, now, id, err)
 		return
 	}
-	h.writeInternalError(w, now, "delete audio.node config object", err)
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // outputLatencyValueUsPtr reports p.ValueUs as a pointer for a measured

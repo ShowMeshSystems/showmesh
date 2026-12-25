@@ -519,7 +519,8 @@ func Run() int {
 			IdleConnTimeout:     90 * time.Second,
 		},
 	}
-	fppRunner := collector.NewRunner(&fppSink{st: st, notify: notifyHub, logger: logger}, logger)
+	connections := newConnectionEvents(st, notifyHub, logger)
+	fppRunner := collector.NewRunner(&fppSink{st: st, notify: notifyHub, logger: logger, connections: connections}, logger)
 
 	// Track B seam B2b: renderStore (built above, already wired into inv)
 	// gets its own read side here — a Collector sharing this same
@@ -638,6 +639,7 @@ func Run() int {
 	// even for a coordinator that connects Resolume later with no restart.
 	ensureResolumeRecoveryPrincipal(ctx, identitySvc, logger)
 	resolumeMgr := newResolumeManager(cfg, fppRunner, resolumeCompositionWire.store, st, identitySvc, logger, notifyHub)
+	resolumeMgr.connections = connections
 	// The FIRST reconcile runs synchronously, here, BEFORE the HTTP server
 	// (further down) ever opens its listener — see resolumeMgr.Run's own
 	// doc comment for why: a request served the instant the listener opens
@@ -1271,11 +1273,11 @@ func Run() int {
 	// own doc comment (resyncrequest_reconcile.go).
 	go api.RunResyncRequestReconciliationLoop(ctx, apiDeps, time.Now, logger)
 
-	// Track F seam F2 invariant 4: an ambiguous restart never launches a
-	// show by guess — see api.ReconcileNightSessionOnStartup's own doc
-	// comment. Same synchronous, non-fatal, before-ListenAndServe shape as
-	// the three sweeps immediately above and for the identical reason.
-	if rerr := api.ReconcileNightSessionOnStartup(ctx, apiDeps, time.Now, logger); rerr != nil {
+	// Must run before any FPP collector starts: it reads the last report the
+	// previous process stored. The night loop below decides, from new
+	// reports, whether the night carries on. Non-fatal like the sweeps above.
+	nightRestart, rerr := api.ReconcileNightSessionOnStartup(ctx, apiDeps, time.Now, logger)
+	if rerr != nil {
 		logger.Warn("failed to reconcile night session at startup", "error", rerr)
 	}
 	// fppHTTPClient and fppRunner were already constructed above (before
@@ -1324,7 +1326,8 @@ func Run() int {
 	newFPPCollector := func(id, url string) (collector.Collector, error) {
 		return fpp.New(id, url, fpp.Options{HTTPClient: fppHTTPClient})
 	}
-	go reconcileFPPCollectors(ctx, fppRunner, fppEndpoints, newFPPCollector, fppCollectorReconcileInterval, logger)
+	go reconcileFPPCollectors(ctx, fppRunner, fppEndpoints, newFPPCollector, fppCollectorReconcileInterval, logger,
+		func(id string) { connections.Forget(observation.ResourceFPP, id) })
 
 	// The brightness collectors follow the same endpoint list through a
 	// second pass of the same loop: it keys everything by the collector id
@@ -1464,6 +1467,7 @@ func Run() int {
 	// unconditionally like every other reconcile loop above — a session
 	// only ever exists once an operator configures and starts one.
 	nightLoop := api.NewNightLoop(apiDeps, apiOpts)
+	nightLoop.CheckRestart(nightRestart)
 	spawnBackground(func() {
 		nightLoop.Run(ctx)
 	})
@@ -1530,6 +1534,9 @@ func Run() int {
 	// fppRunner.Run.
 	spawnBackground(func() {
 		fppMQTTRunner.Run(ctx)
+	})
+	spawnBackground(func() {
+		connections.Run(ctx)
 	})
 
 	// resolumeMgr.Run owns Track G seam G-2's own reconcile loop: it keeps

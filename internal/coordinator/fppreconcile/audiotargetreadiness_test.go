@@ -2,6 +2,7 @@ package fppreconcile
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -117,15 +118,15 @@ func TestAudioTargetReadinessRefusesUnresolvableUntargetedOutput(t *testing.T) {
 }
 
 // TestAudioTargetReadinessPassesTheReferenceInstallation proves the shape
-// ADR-045 exists to allow is ready: one program+ltc node, one program node
-// named by a targeted output.
+// ADR-045 exists to allow is ready: one program+ltc node and one program
+// node, both playing the cue's audio.
 func TestAudioTargetReadinessPassesTheReferenceInstallation(t *testing.T) {
 	st := openTestStore(t)
 	putShow(t, st, "show-1", "Show One")
 	putAudioNode(t, st, "m4")
 	putProgramOnlyAudioNode(t, st, "pi")
 	putCueWithOutputs(t, st, "cue-1", "show-1", config.ShowCueOutputs{
-		Audio: &config.ShowCueAudioOutput{Asset: "a", Targets: []string{"pi"}},
+		Audio: &config.ShowCueAudioOutput{Asset: "a", Targets: []string{"pi", "m4"}},
 		LTC:   &config.ShowCueLTCOutput{},
 	})
 
@@ -415,5 +416,129 @@ func TestAudioTargetReadinessExcludeNodesNarrowsShowAudioNodes(t *testing.T) {
 	}
 	if cond != "" {
 		t.Fatalf("condition = %q (%s), want ready: excludeNodes only narrows the show's own list", cond, reason)
+	}
+}
+
+func TestAudioTargetReadinessPassesWithNoAudioNode(t *testing.T) {
+	for name, outputs := range map[string]config.ShowCueOutputs{
+		"audio":        {Audio: &config.ShowCueAudioOutput{Asset: "a"}},
+		"LTC":          {Audio: &config.ShowCueAudioOutput{Asset: "a"}, LTC: &config.ShowCueLTCOutput{}},
+		"announcement": {Audio: &config.ShowCueAudioOutput{Asset: "a"}, Announcement: &config.ShowCueAnnouncementOutput{Policy: "duck"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			st := openTestStore(t)
+			putShow(t, st, "show-1", "Show One")
+			putCueWithOutputs(t, st, "cue-1", "show-1", outputs)
+			ready := func(when string) {
+				t.Helper()
+				cond, reason, warnings, err := audioTargetReadiness(context.Background(), st, nil, playlistWithCue("show-1", "cue-1"))
+				if err != nil || cond != "" || len(warnings) > 0 {
+					t.Errorf("%s: condition = %q (%s), warnings %q, err %v; want ready", when, cond, reason, warnings, err)
+				}
+			}
+			ready("never set up")
+			putAudioNode(t, st, "m4")
+			if err := st.InTx(context.Background(), func(ctx context.Context, tx *store.Tx) error {
+				_, err := tx.TombstoneConfigObject(ctx, config.AudioNodeConfigKind, "m4")
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			ready("deleted")
+		})
+	}
+}
+
+func TestAudioTargetReadinessRefusesTimecodeOnANodeWithNoLTCRoute(t *testing.T) {
+	for name, target := range map[string]string{"named node": "pi", "default node": ""} {
+		t.Run(name, func(t *testing.T) {
+			st := openTestStore(t)
+			putShow(t, st, "show-1", "Show One")
+			putProgramOnlyAudioNode(t, st, "pi")
+			putCueWithOutputs(t, st, "cue-1", "show-1", config.ShowCueOutputs{
+				Audio: &config.ShowCueAudioOutput{Asset: "a"}, LTC: &config.ShowCueLTCOutput{Target: target},
+			})
+			cond, reason, _, err := audioTargetReadiness(context.Background(), st, nil, playlistWithCue("show-1", "cue-1"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cond != ReadinessAudioTargetUnresolved || !strings.Contains(reason, "node pi, which has no LTC output") {
+				t.Errorf("condition = %q (%s), want %q naming pi", cond, reason, ReadinessAudioTargetUnresolved)
+			}
+		})
+	}
+}
+
+func TestAudioTargetReadinessWarnsWhenAnotherNodeSendsTheTimecode(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		targets []string
+		cond    ReadinessCondition
+	}{
+		{"audio also on the node with an LTC output", []string{"pi", "barn"}, ""},
+		{"audio only on the node without one", []string{"pi"}, ReadinessAudioTargetUnresolved},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := openTestStore(t)
+			putShow(t, st, "show-1", "Show One")
+			putProgramOnlyAudioNode(t, st, "pi")
+			putAudioNode(t, st, "barn")
+			putCueWithOutputs(t, st, "cue-1", "show-1", config.ShowCueOutputs{
+				Audio: &config.ShowCueAudioOutput{Asset: "a", Targets: tc.targets}, LTC: &config.ShowCueLTCOutput{Target: "pi"},
+			})
+			cond, reason, warnings, err := audioTargetReadiness(context.Background(), st, nil, playlistWithCue("show-1", "cue-1"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cond != tc.cond {
+				t.Fatalf("condition = %q (%s), want %q", cond, reason, tc.cond)
+			}
+			const want = "Cue cue-1's timecode comes from node barn at the default start offset, not the cue's own, because node pi has no LTC output. Set the cue's LTC to barn."
+			if got := slices.Contains(warnings, want); got != (tc.cond == "") {
+				t.Errorf("warnings = %q, want the timecode warning only on a pass", warnings)
+			}
+		})
+	}
+}
+
+func TestAudioTargetReadinessChecksTheTimecodeNodePlaysTheAudio(t *testing.T) {
+	for _, tc := range []struct {
+		name, target string
+		audio        []string
+		reason, warn string
+	}{
+		{"no node playing the audio has an LTC output", "", []string{"shed"},
+			"Cue cue-1 sends its LTC to node yard, which does not play the cue's audio. Add yard to the cue's audio, or remove the LTC from the cue.", ""},
+		{"another node playing the audio has one", "yard", []string{"shed", "barn"}, "",
+			"Cue cue-1's timecode comes from node barn at the default start offset, not the cue's own, because node yard does not play the cue's audio. Set the cue's LTC to barn."},
+		{"the timecode node plays the audio", "", []string{"shed", "yard"}, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := openTestStore(t)
+			putShow(t, st, "show-1", "Show One")
+			putAudioNode(t, st, "yard")
+			putProgramOnlyAudioNode(t, st, "shed")
+			raw, err := config.EncodeAudioNodePayload(config.AudioNodePayload{
+				ProgramRoute: "usb-interface", LTCRoute: "usb-interface", ProgramChannels: []int{1, 2}, LTCChannel: 3, Role: config.AudioNodeRoleProgram,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			putConfig(t, st, config.AudioNodeConfigKind, "barn", raw)
+			putCueWithOutputs(t, st, "cue-1", "show-1", config.ShowCueOutputs{
+				Audio: &config.ShowCueAudioOutput{Asset: "a", Targets: tc.audio}, LTC: &config.ShowCueLTCOutput{Target: tc.target},
+			})
+			cond, reason, warnings, err := audioTargetReadiness(context.Background(), st, nil, playlistWithCue("show-1", "cue-1"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if reason != tc.reason || (cond == ReadinessAudioTargetUnresolved) != (tc.reason != "") {
+				t.Errorf("condition = %q (%s), want %q", cond, reason, tc.reason)
+			}
+			if warned := slices.ContainsFunc(warnings, func(w string) bool { return strings.Contains(w, "timecode comes from") }); warned != (tc.warn != "") ||
+				warned && !slices.Contains(warnings, tc.warn) {
+				t.Errorf("warnings = %q, want %q", warnings, tc.warn)
+			}
+		})
 	}
 }

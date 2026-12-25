@@ -169,6 +169,7 @@ func reconcileFPPCollectors(
 	newCollector func(id, url string) (collector.Collector, error),
 	interval time.Duration,
 	logger *slog.Logger,
+	onRemove ...func(endpointID string),
 ) {
 	live := map[string]string{}            // endpoint id -> url currently being polled
 	liveCollectorID := map[string]string{} // endpoint id -> the Runner key its collector was added under
@@ -212,6 +213,9 @@ func reconcileFPPCollectors(
 				} else {
 					logger.Info("fpp endpoint removed from configuration; stopping its collector", "instance_id", id)
 				}
+			}
+			for _, fn := range onRemove {
+				fn(id)
 			}
 			delete(live, id)
 			delete(liveCollectorID, id)

@@ -108,6 +108,9 @@ const (
 	nightEventAndCycleUnsavedReason = "The event history has no entry for this command, and the night's history does not show how this show ended. Check the disk space on the coordinator."
 )
 
+// nightCycleRestartedReason is recorded at startup for the show the session was still playing.
+const nightCycleRestartedReason = "The coordinator restarted while the show was in progress."
+
 // nightCycleEndingLostReason is recorded at startup for a show whose ending was never saved.
 const nightCycleEndingLostReason = "The show ended, but how it ended was not saved. The end time is approximate."
 

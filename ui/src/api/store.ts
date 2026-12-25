@@ -60,6 +60,8 @@ import {
   ACTION_INVOKE_REQUEST_TIMEOUT_MS,
   ApiClient,
   AUDIO_COMMAND_REQUEST_TIMEOUT_MS,
+  NODE_AUDIO_TEST_PLAY_REQUEST_TIMEOUT_MS,
+  NODE_AUDIO_TEST_RESUME_REQUEST_TIMEOUT_MS,
   FPP_COMMAND_REQUEST_TIMEOUT_MS,
   NIGHT_PREPARE_SITE_STOP_REQUEST_TIMEOUT_MS,
   NIGHT_READINESS_REQUEST_TIMEOUT_MS,
@@ -197,6 +199,8 @@ type SchemaRenderApplyRequest = components['schemas']['RenderApplyRequest']
 type SchemaRenderSurfaceRequest = components['schemas']['RenderSurfaceRequest']
 // First audio-dispatch slice: pause/resume/stop/output.mute/output.unmute.
 type SchemaAudioSessionCommandResponse = components['schemas']['AudioSessionCommandResponse']
+type SchemaNodeAudioTestResponse = components['schemas']['NodeAudioTestResponse']
+type SchemaAudioNodeSilenceResponse = components['schemas']['AudioNodeSilenceResponse']
 type SchemaAudioSessionNoParams = components['schemas']['AudioSessionNoParamsRequest']['params']
 // Keyed by path so one command's params cannot be sent to another. scheduledAtNs stays bigint to keep every digit.
 type AudioSessionParamsByPath = {
@@ -229,6 +233,9 @@ type SchemaObservationsResponse = components['schemas']['ObservationsResponse']
 // BUILD-PLAN Step 7 seam B (RES-008 D2/D6).
 type SchemaDiscoveryRunResponse = components['schemas']['DiscoveryRunResponse']
 type SchemaNodeDeclarationResponse = components['schemas']['NodeDeclarationResponse']
+type SchemaNodeDeletePreviewResponse = components['schemas']['NodeDeletePreviewResponse']
+type SchemaDeleteNodeDeclarationRequest = components['schemas']['DeleteNodeDeclarationRequest']
+type SchemaAudioNodeDeleteRequest = components['schemas']['AudioNodeDeleteRequest']
 // Step 9 (STEP-9-SPEC.md sections 5, 6): show.action/show.macro
 // configuration objects and the macro run surface.
 type SchemaConfigObjectsListResponse = components['schemas']['ConfigObjectsListResponse']
@@ -1696,13 +1703,26 @@ export class ApiStore {
 
   /**
    * `DELETE /api/v1/config/audio.node/{id}` (ADR-018). `config:write` only.
-   * Always sends `{"confirm":true}`, the server's own required body.
+   * Always sends `{"confirm":true}`, plus the preview fingerprint when given.
    */
-  async deleteAudioNode(id: string): Promise<void> {
+  async deleteAudioNode(id: string, previewFingerprint?: string): Promise<void> {
     const controller = this.beginSideCall()
     try {
-      const body: SchemaConfigObjectDeleteRequest = { confirm: true }
+      const body: SchemaAudioNodeDeleteRequest = { confirm: true, ...(previewFingerprint !== undefined ? { previewFingerprint } : {}) }
       await this.client.deleteJson(`/config/audio.node/${encodeURIComponent(id)}`, body, controller.signal)
+    } finally {
+      this.endSideCall(controller)
+    }
+  }
+
+  /** `GET /api/v1/config/audio.node/{id}/delete-preview`. `config:write` only. */
+  async previewAudioNodeDelete(id: string): Promise<SchemaNodeDeletePreviewResponse> {
+    const controller = this.beginSideCall()
+    try {
+      return await this.client.getJson<SchemaNodeDeletePreviewResponse>(
+        `/config/audio.node/${encodeURIComponent(id)}/delete-preview`,
+        controller.signal,
+      )
     } finally {
       this.endSideCall(controller)
     }
@@ -2107,6 +2127,68 @@ export class ApiStore {
       const resp = await this.client.postJson<SchemaAudioSessionCommandResponse>(
         `/nodes/${encodeURIComponent(nodeId)}/audio/sessions/${encodeURIComponent(sessionId)}/${path}`,
         body,
+        controller.signal,
+        AUDIO_COMMAND_REQUEST_TIMEOUT_MS,
+      )
+      return resp.command
+    } finally {
+      this.endSideCall(controller)
+    }
+  }
+
+  /** `GET /nodes/{nodeId}/audio/test`. Requires audio:command. */
+  async getNodeAudioTest(nodeId: string): Promise<SchemaNodeAudioTestResponse> {
+    const controller = this.beginSideCall()
+    try {
+      return await this.client.getJson<SchemaNodeAudioTestResponse>(`/nodes/${encodeURIComponent(nodeId)}/audio/test`, controller.signal)
+    } finally {
+      this.endSideCall(controller)
+    }
+  }
+
+  private async dispatchNodeAudioTest(
+    nodeId: string,
+    verb: 'play' | 'pause' | 'resume' | 'stop',
+    body: object,
+    timeoutMs: number,
+  ): Promise<AudioSessionCommandResult> {
+    const controller = this.beginSideCall()
+    try {
+      const resp = await this.client.postJson<SchemaAudioSessionCommandResponse>(
+        `/nodes/${encodeURIComponent(nodeId)}/audio/test/${verb}`,
+        body,
+        controller.signal,
+        timeoutMs,
+      )
+      return resp.command
+    } finally {
+      this.endSideCall(controller)
+    }
+  }
+
+  async playNodeAudioTest(nodeId: string, contentHash: string): Promise<AudioSessionCommandResult> {
+    return this.dispatchNodeAudioTest(nodeId, 'play', { contentHash }, NODE_AUDIO_TEST_PLAY_REQUEST_TIMEOUT_MS)
+  }
+
+  async pauseNodeAudioTest(nodeId: string): Promise<AudioSessionCommandResult> {
+    return this.dispatchNodeAudioTest(nodeId, 'pause', {}, AUDIO_COMMAND_REQUEST_TIMEOUT_MS)
+  }
+
+  async resumeNodeAudioTest(nodeId: string): Promise<AudioSessionCommandResult> {
+    return this.dispatchNodeAudioTest(nodeId, 'resume', {}, NODE_AUDIO_TEST_RESUME_REQUEST_TIMEOUT_MS)
+  }
+
+  async stopNodeAudioTest(nodeId: string): Promise<AudioSessionCommandResult> {
+    return this.dispatchNodeAudioTest(nodeId, 'stop', {}, AUDIO_COMMAND_REQUEST_TIMEOUT_MS)
+  }
+
+  /** `POST /nodes/{nodeId}/audio/silence`: stops every audio session on the node. Requires audio:command. */
+  async silenceAudioNode(nodeId: string): Promise<SchemaAudioNodeSilenceResponse['command']> {
+    const controller = this.beginSideCall()
+    try {
+      const resp = await this.client.postJson<SchemaAudioNodeSilenceResponse>(
+        `/nodes/${encodeURIComponent(nodeId)}/audio/silence`,
+        { idempotencyKey: randomUUIDv4() },
         controller.signal,
         AUDIO_COMMAND_REQUEST_TIMEOUT_MS,
       )
@@ -4387,6 +4469,19 @@ export class ApiStore {
     }
   }
 
+  /** `GET /api/v1/nodes/{nodeId}/declaration/delete-preview`. `config:write` only. */
+  async previewNodeDelete(nodeId: string): Promise<SchemaNodeDeletePreviewResponse> {
+    const controller = this.beginSideCall()
+    try {
+      return await this.client.getJson<SchemaNodeDeletePreviewResponse>(
+        `/nodes/${encodeURIComponent(nodeId)}/declaration/delete-preview`,
+        controller.signal,
+      )
+    } finally {
+      this.endSideCall(controller)
+    }
+  }
+
   /**
    * `DELETE /api/v1/nodes/{nodeId}/declaration`. The server itself
    * requires `{"confirm":true}` in the body (BUILD-PLAN Step 7 seam B
@@ -4395,14 +4490,11 @@ export class ApiStore {
    * being made, in addition to, never instead of, the server's own
    * check.
    */
-  async deleteNodeDeclaration(nodeId: string): Promise<void> {
+  async deleteNodeDeclaration(nodeId: string, previewFingerprint?: string): Promise<void> {
     const controller = this.beginSideCall()
     try {
-      await this.client.deleteJson(
-        `/nodes/${encodeURIComponent(nodeId)}/declaration`,
-        { confirm: true },
-        controller.signal,
-      )
+      const body: SchemaDeleteNodeDeclarationRequest = { confirm: true, ...(previewFingerprint !== undefined ? { previewFingerprint } : {}) }
+      await this.client.deleteJson(`/nodes/${encodeURIComponent(nodeId)}/declaration`, body, controller.signal)
     } finally {
       this.endSideCall(controller)
     }

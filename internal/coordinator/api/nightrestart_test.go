@@ -15,12 +15,13 @@ import (
 // resume from fresh evidence, and only genuinely ambiguous evidence
 // degrades.
 
-func nightRestartFixture(t *testing.T, now time.Time, rec store.NightSessionRecord, obs []observation.Observation) (*store.Store, Dependencies) {
+func nightRestartFixture(t *testing.T, now time.Time, rec store.NightSessionRecord, obs []observation.Observation, payload config.NightSessionPayload) (*store.Store, Dependencies) {
 	t.Helper()
 	_, st, _ := newTestIdentityServiceWithStore(t, func() time.Time { return now })
 	if err := st.CreateNightSession(context.Background(), rec, now); err != nil {
 		t.Fatalf("create night session: %v", err)
 	}
+	seedNightSessionRevision(t, st, payload)
 	deps := Dependencies{
 		NightSessions: st, Config: st,
 		Observations: &fakeObservationLister{obs: obs},
@@ -45,11 +46,29 @@ func nightRestartAnchor(purpose, playlist string, dispatchedAt time.Time) nightC
 	}
 }
 
+// mustReconcile restarts the coordinator over deps one second before now and
+// lets the new process judge the session at now.
 func mustReconcile(t *testing.T, deps Dependencies, now time.Time) {
 	t.Helper()
-	if err := ReconcileNightSessionOnStartup(context.Background(), deps, func() time.Time { return now }, testLogger()); err != nil {
+	ctx := context.Background()
+	clock := func() time.Time { return now.Add(-time.Second) }
+	restart, err := ReconcileNightSessionOnStartup(ctx, deps, clock, testLogger())
+	if err != nil {
 		t.Fatalf("reconcile: %v", err)
 	}
+	restart.LastAliveAt = now.Add(-2 * time.Second)
+	loop := NewNightLoop(deps, Options{Clock: clock, Logger: testLogger(), NightLoopInterval: time.Hour})
+	loop.CheckRestart(restart)
+	for _, at := range []time.Time{now, now.Add(nightRestartEvidenceWindow)} {
+		rec, ok, err := deps.NightSessions.GetCurrentNightSession(ctx)
+		if err != nil || !ok {
+			t.Fatalf("read session: ok=%v err=%v", ok, err)
+		}
+		if rec.Degraded || loop.h.nightCheckRestart(ctx, at, rec) != nightRestartWait {
+			return
+		}
+	}
+	t.Fatal("the restart check was still waiting after its window")
 }
 
 // A restart while the show playlist is still playing observes without
@@ -62,7 +81,7 @@ func TestReconcileOnStartup_LivePlaybackResumesObservation(t *testing.T) {
 		State: nightStateLive, StateEnteredAt: started, Cycle: 1,
 		ContentAnchorJSON: encodeNightContentAnchor(nightRestartAnchor(nightAnchorPurposeShow, "halloween-show", started)),
 	}
-	st, deps := nightRestartFixture(t, now, rec, nightPlayingObservations("player-01", "halloween-show", now))
+	st, deps := nightRestartFixture(t, now, rec, nightPlayingObservations("player-01", "halloween-show", now), nightShutdownPayload())
 
 	mustReconcile(t, deps, now)
 
@@ -91,7 +110,7 @@ func TestReconcileOnStartup_LivePlaybackCompletedDuringTheRestartAdvances(t *tes
 		statusObservation("player-01", fppStatusValueIdle, now),
 		playlistNameObservation("player-01", "", now),
 	}
-	st, deps := nightRestartFixture(t, now, rec, obs)
+	st, deps := nightRestartFixture(t, now, rec, obs, nightShutdownPayload())
 
 	mustReconcile(t, deps, now)
 	if got := mustGetCurrentSession(t, st); got.Degraded {
@@ -115,7 +134,7 @@ func TestReconcileOnStartup_ExactRestingItemResumes(t *testing.T) {
 		State: nightStateRestingIntershow, StateEnteredAt: started, Cycle: 1,
 		ContentAnchorJSON: encodeNightContentAnchor(nightRestartAnchor(nightAnchorPurposeRestingOneShot, "halloween-resting", started)),
 	}
-	st, deps := nightRestartFixture(t, now, rec, nightPlayingObservations("player-01", "halloween-resting", now))
+	st, deps := nightRestartFixture(t, now, rec, nightPlayingObservations("player-01", "halloween-resting", now), nightShutdownPayload())
 
 	mustReconcile(t, deps, now)
 
@@ -142,7 +161,7 @@ func TestReconcileOnStartup_EndOfNightRepeatResumesWithoutStartingAShow(t *testi
 	}
 	obs := append(nightPlayingObservations("player-01", "halloween-resting", now),
 		repeatModeObservation("player-01", true, now))
-	st, deps := nightRestartFixture(t, now, rec, obs)
+	st, deps := nightRestartFixture(t, now, rec, obs, nightShutdownPayload())
 
 	mustReconcile(t, deps, now)
 
@@ -177,7 +196,7 @@ func TestReconcileOnStartup_AmbiguousEvidenceDegradesWithRecoveryAction(t *testi
 				ContentAnchorJSON: encodeNightContentAnchor(nightRestartAnchor(nightAnchorPurposeRestingOneShot, "halloween-resting", started)),
 			},
 			obs:  nightPlayingObservations("player-01", "something-else", now),
-			want: "FPP is not playing what the night expects",
+			want: "found FPP player-01 playing something-else, not halloween-resting",
 		},
 		{
 			name: "no current status evidence at all",
@@ -187,7 +206,7 @@ func TestReconcileOnStartup_AmbiguousEvidenceDegradesWithRecoveryAction(t *testi
 				ContentAnchorJSON: encodeNightContentAnchor(nightRestartAnchor(nightAnchorPurposeRestingRepeat, "halloween-resting", started)),
 			},
 			obs:  nil,
-			want: "cannot tell if the end of night playlist is still playing",
+			want: "FPP player-01 has not reported what it is playing",
 		},
 		{
 			name: "no usable anchor for the persisted state",
@@ -199,19 +218,22 @@ func TestReconcileOnStartup_AmbiguousEvidenceDegradesWithRecoveryAction(t *testi
 			want: "cannot tell if the show is still playing",
 		},
 		{
-			name: "caught mid-transition",
+			name: "paused on its way to resting",
 			rec: store.NightSessionRecord{
 				ID: "sess-1", ConfigObjectID: "halloween-main", ConfigRevision: 1,
 				State: nightStateTransitionToResting, StateEnteredAt: started, Cycle: 1,
 			},
-			obs:  nightPlayingObservations("player-01", "halloween-resting", now),
-			want: "restarted mid-change",
+			obs: []observation.Observation{
+				statusObservation("player-01", fppStatusValuePaused, now),
+				playlistNameObservation("player-01", "halloween-resting", now),
+			},
+			want: "found FPP player-01 paused",
 		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			st, deps := nightRestartFixture(t, now, tc.rec, tc.obs)
+			st, deps := nightRestartFixture(t, now, tc.rec, tc.obs, nightShutdownPayload())
 			mustReconcile(t, deps, now)
 
 			got := mustGetCurrentSession(t, st)
@@ -239,14 +261,12 @@ func TestReconcileOnStartup_StrandedNonRetryableCueBecomesAmbiguous(t *testing.T
 		State: nightStateRestingIntershow, StateEnteredAt: started, Cycle: 1,
 		ContentAnchorJSON: encodeNightContentAnchor(nightRestartAnchor(nightAnchorPurposeRestingOneShot, "halloween-resting", started)),
 	}
-	st, deps := nightRestartFixture(t, now, rec, nightPlayingObservations("player-01", "halloween-resting", now))
-
-	putNightAction(t, st, "act-blackout", blackoutResolumeAction())
 	payload := nightShutdownPayload()
 	payload.EnterShow = config.NightSessionEnterShow{Cues: []config.NightSessionCue{
 		{Name: "blackout", Role: config.NightSessionCueRoleProjection, Action: "act-blackout", OnFailure: config.NightSessionCueOnFailureContinue},
 	}}
-	seedNightSessionRevision(t, st, payload)
+	st, deps := nightRestartFixture(t, now, rec, nightPlayingObservations("player-01", "halloween-resting", now), payload)
+	putNightAction(t, st, "act-blackout", blackoutResolumeAction())
 
 	dispatchedAt := started.Add(5 * time.Second)
 	if err := st.InsertNightCueOutboxRow(context.Background(), store.NightCueOutboxRecord{

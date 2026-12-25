@@ -481,9 +481,10 @@ func (h *handlers) nightRestingStopped(ctx context.Context, now time.Time, paylo
 
 // nightRestoreShowGain sets the gain to 100 so the show plays at the ceiling.
 // After any fade-out it waits for the resting playlist to be seen stopped, or
-// for the start, so the resting look is never lit again.
+// for the start, so the resting look is never lit again. After a restart the
+// fade-out is not remembered, so one is assumed.
 func (h *handlers) nightRestoreShowGain(ctx context.Context, now time.Time, rec store.NightSessionRecord, payload config.NightSessionPayload, afterStart bool) {
-	if !afterStart && (h.lights().fadeOutRan(rec) || h.nightRenderFadeSent(rec, "out")) && !h.nightRestingStopped(ctx, now, payload) {
+	if !afterStart && (h.nightPredatesStart(rec) || h.lights().fadeOutRan(rec) || h.nightRenderFadeSent(rec, "out")) && !h.nightRestingStopped(ctx, now, payload) {
 		return
 	}
 	if nightRenderFadesConfigured(payload) {

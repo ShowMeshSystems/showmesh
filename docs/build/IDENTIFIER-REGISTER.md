@@ -1691,8 +1691,13 @@ categories predate this section and are not yet listed.
 | `night.state.changed` | shipped | the night moved from one state to the next |
 | `night.degraded` | shipped | the night became degraded, with the reason |
 | `night.recovered` | shipped | the night left degraded |
+| `night.resumed` | shipped | the night carried on after a coordinator restart |
 | `audio.test.stop_unconfirmed` | shipped | Node audio test: a node did not confirm that its test stopped, so it may still be playing |
 | `audio.test.stopped` | shipped | Node audio test: a node confirmed the stop after an earlier one went unconfirmed |
+| `fpp.lost` | shipped | an FPP player stopped answering |
+| `fpp.returned` | shipped | that FPP player answers again |
+| `resolume.lost` | shipped | a Resolume instance stopped answering |
+| `resolume.returned` | shipped | that Resolume instance answers again |
 
 ## Research record numbers
 
