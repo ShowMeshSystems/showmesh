@@ -324,8 +324,7 @@ func TestNestingDepthBoundary(t *testing.T) {
 	}
 }
 
-// TestCanonicalizeRejectsInvalidUTF8InStrings is finding 6's regression
-// test: an invalid UTF-8 lead byte, a truncated multi-byte sequence, and
+// TestCanonicalizeRejectsInvalidUTF8InStrings: an invalid lead byte, a truncated sequence and
 // an overlong encoding must all be refused, never silently coerced.
 func TestCanonicalizeRejectsInvalidUTF8InStrings(t *testing.T) {
 	cases := []struct {

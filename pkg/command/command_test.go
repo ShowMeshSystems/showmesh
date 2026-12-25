@@ -7,16 +7,9 @@ import (
 	"time"
 )
 
-// TestMinClientTimeoutForConfirmationExceedsServerDeadline is Step 7 seam
-// C review defect 1's own guard: before this fix, the server's default
-// confirmation deadline (20s) and the CLI's client timeout (10s) were two
-// independent literals that silently disagreed, making "unconfirmed" and
-// exit 9 unreachable at default settings. Broken to verify: with
-// ClientTimeoutMargin temporarily set to a negative value larger in
-// magnitude than DefaultFPPCommandConfirmDeadline (simulated here by
-// calling the underlying arithmetic directly rather than mutating the
-// package constant, which Go does not allow), this assertion fails — see
-// the second sub-test.
+// TestMinClientTimeoutForConfirmationExceedsServerDeadline: a client timeout at or below the
+// server's confirmation deadline makes "unconfirmed" and exit 9 unreachable. The second
+// sub-test proves the assertion can fail, using the arithmetic with a negative margin.
 func TestMinClientTimeoutForConfirmationExceedsServerDeadline(t *testing.T) {
 	got := MinClientTimeoutForConfirmation(DefaultFPPCommandConfirmDeadline)
 	if got <= DefaultFPPCommandConfirmDeadline {

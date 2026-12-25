@@ -604,14 +604,9 @@ func transform(raw *rawComposition) (*Composition, error) {
 		}
 
 		for _, rc := range d.Clips {
-			// Emptiness is checked BEFORE either index is parsed
-			// (finding I): an empty clip slot is excluded regardless of
-			// what its layerIndex/columnIndex attributes say, so a
-			// malformed index on a slot this package was going to
-			// discard anyway must never cost the operator the rest of
-			// the file. Real compositions are mostly empty slots (226 of
-			// 252 measured in the bench capture), so this ordering is
-			// the common case, not an edge case.
+			// Check emptiness BEFORE parsing either index: an empty slot is discarded anyway, so a
+			// malformed index on it must not reject the file. Most slots in a real composition are empty
+			// (226 of 252 measured in the bench capture).
 			if isEmptyInnerXML(rc.InnerXML) {
 				continue
 			}
@@ -763,15 +758,9 @@ func parseRequiredInt(s *string, what string) (int, error) {
 	return n, nil
 }
 
-// parseOptionalInt parses s as a base-10 integer, returning 0 for an empty
-// string (an absent width/height attribute) AND for a present but
-// non-numeric one — the canvas size is useful metadata, not a
-// correctness-critical index (unlike a layer or clip index, which
-// [parseRequiredInt] guards), so any way s fails to parse degrades to 0
-// rather than rejecting the whole file. This has no error return at all
-// (unlike an earlier version of this function) specifically so this
-// behaviour cannot silently regress into "blank degrades, malformed
-// rejects": there is no error path left for a caller to mishandle.
+// parseOptionalInt parses s as a base-10 integer, returning 0 when s is empty or non-numeric.
+// Canvas size is metadata, not an index (see [parseRequiredInt]), so there is deliberately no
+// error return: a bad value can never reject the file.
 func parseOptionalInt(s string) int {
 	n, err := strconv.Atoi(s)
 	if err != nil {

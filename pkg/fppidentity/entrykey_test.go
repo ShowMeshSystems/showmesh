@@ -214,11 +214,9 @@ func TestDeriveEntryKeyFromCanonicalizedDefinition(t *testing.T) {
 	}
 }
 
-// TestDeriveEntryKeyRejectsInvalidUTF8 is finding 6's regression test on
-// the entryKey path specifically: DeriveEntryKey builds its object
-// directly from Go strings, never through the JSON parser, so a caller
-// passing an invalid-UTF-8 playlist name must still be refused rather
-// than silently hashed.
+// TestDeriveEntryKeyRejectsInvalidUTF8: DeriveEntryKey builds its object from Go strings, not
+// through the JSON parser, so it must itself refuse an invalid UTF-8 playlist name rather
+// than silently hash it.
 func TestDeriveEntryKeyRejectsInvalidUTF8(t *testing.T) {
 	id := EntryIdentity{
 		InstanceUUID: testUUID,

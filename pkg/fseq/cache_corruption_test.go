@@ -11,28 +11,9 @@ import (
 	"github.com/klauspost/compress/zstd"
 )
 
-// TestChannelRangeDoesNotReturnCorruptedCacheAfterFailedDecode is the
-// regression test for F5. readCompressedFrame only updates f.cachedBlock on
-// a SUCCESSFUL decodeBlock, but zstd.Decoder.DecodeAll appends into
-// f.cachedData's existing backing array in place when capacity allows (the
-// common case: consecutive blocks of a real file decode to the same size).
-// So a failed decode of a NEW block can overwrite the bytes behind the OLD,
-// still-"cached" block while f.cachedBlock keeps naming that old block —
-// and a subsequent seek back to it skips decodeBlock entirely and returns
-// the half-overwritten bytes as if nothing had gone wrong.
-//
-// This builds its own two-block file (rather than reusing fixtures_test.go's
-// buildFixture) because that helper's synthetic content is a simple linear
-// ramp, which zstd compresses to a couple hundred bytes and decodes back in
-// one shot — a corruption there is rejected before anything is written, and
-// never reproduces the bug. Real block content (and this test's) has enough
-// entropy that a 200,000-byte block spans multiple internal zstd blocks
-// (the format's 128 KiB block cap), so corrupting only the back half of
-// block 1's compressed bytes lets DecodeAll write a real 128 KiB of output
-// before failing on the next internal block — confirmed empirically before
-// writing this test (klauspost/compress v1.19.2, scratch probe): the first
-// internal block decodes and is appended, the second is rejected, and the
-// shared destination buffer's earlier (block 0) bytes are left changed.
+// TestChannelRangeDoesNotReturnCorruptedCacheAfterFailedDecode: zstd DecodeAll appends into
+// the cached buffer, so a failed decode can overwrite the still-cached block. The content
+// must span several 128 KiB zstd blocks for partial output to be written before the error.
 func TestChannelRangeDoesNotReturnCorruptedCacheAfterFailedDecode(t *testing.T) {
 	const channelCount = 2000
 	const framesPerBlock = 100 // 2000 * 100 = 200,000 bytes/block, > 128 KiB
@@ -120,10 +101,8 @@ func TestChannelRangeDoesNotReturnCorruptedCacheAfterFailedDecode(t *testing.T) 
 		t.Fatalf("ChannelRange(frame %d) into a corrupted block succeeded, want an error", framesPerBlock)
 	}
 
-	// Seek back to block 0. Before the fix this skips decodeBlock (bi ==
-	// f.cachedBlock) and returns whatever is left in the shared buffer,
-	// silently, with no error — exactly the "wrong pixels, no error"
-	// failure mode this fix exists to close.
+	// Seek back to block 0. A cache that still names block 0 after block 1 failed to decode would
+	// return the overwritten bytes with no error.
 	if err := f.ChannelRange(0, 0, channelCount, dst); err != nil {
 		t.Fatalf("ChannelRange(frame 0) (re-read after failed block 1 decode): %v", err)
 	}

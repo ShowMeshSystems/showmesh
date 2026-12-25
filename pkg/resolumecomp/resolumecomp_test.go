@@ -329,13 +329,9 @@ func TestParse_WrittenByString_TripwireFormat(t *testing.T) {
 	}
 }
 
-// TestParse_DeckWithNoUniqueIDIsRejected is review finding C: a <Deck> with
-// no uniqueId must reject the whole parse with ErrMissingDeckID rather than
-// silently producing a deck clip with an empty DeckID — the wire encoding
-// ADR-032 decision 6 reserves exclusively for a persistent clip. Before
-// this fix, transform() assigned DeckID: d.ID unvalidated, so this fixture
-// would have parsed "successfully" into a clip indistinguishable, on the
-// wire, from one living outside any deck.
+// TestParse_DeckWithNoUniqueIDIsRejected: a <Deck> with no uniqueId must reject the whole
+// parse with ErrMissingDeckID, because an empty DeckID is reserved on the wire for a
+// persistent clip (ADR-032 decision 6).
 func TestParse_DeckWithNoUniqueIDIsRejected(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("testdata", "deck-missing-id.avc"))
 	if err != nil {
@@ -350,13 +346,9 @@ func TestParse_DeckWithNoUniqueIDIsRejected(t *testing.T) {
 	}
 }
 
-// TestParse_MalformedIndexOnEmptyClipSlotDoesNotRejectFile is review
-// finding I's second bullet: parseRequiredInt used to run BEFORE the
-// isEmptyInnerXML check, so a malformed index on a slot this package was
-// always going to discard anyway rejected the entire file. Real
-// compositions are mostly empty slots (226 of 252 measured in the bench
-// capture), so this fixture's first <Clip> (empty, non-numeric layerIndex)
-// must be silently skipped, and its second (non-empty, valid) must survive.
+// TestParse_MalformedIndexOnEmptyClipSlotDoesNotRejectFile: an empty clip slot with a
+// non-numeric index is skipped and the valid clip after it survives. Real compositions are
+// mostly empty slots, so one bad discarded slot must not cost the whole file.
 func TestParse_MalformedIndexOnEmptyClipSlotDoesNotRejectFile(t *testing.T) {
 	c := mustParseTestdata(t, "malformed-index-empty-slot.avc")
 
@@ -368,12 +360,8 @@ func TestParse_MalformedIndexOnEmptyClipSlotDoesNotRejectFile(t *testing.T) {
 	}
 }
 
-// TestParse_MalformedIndexOnNonEmptyClipStillRejects is the control for the
-// fix above: a malformed index on a clip that is NOT an empty slot (this
-// package's existing bad-layerindex.avc fixture, whose <Clip> carries real
-// content) must still reject the whole parse. The reordering in transform()
-// must not have accidentally made ErrMalformedIndex unreachable for a real,
-// non-empty clip.
+// TestParse_MalformedIndexOnNonEmptyClipStillRejects is the control: a malformed index on a
+// <Clip> with real content must still reject the whole parse with ErrMalformedIndex.
 func TestParse_MalformedIndexOnNonEmptyClipStillRejects(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("testdata", "bad-layerindex.avc"))
 	if err != nil {
@@ -388,15 +376,9 @@ func TestParse_MalformedIndexOnNonEmptyClipStillRejects(t *testing.T) {
 	}
 }
 
-// TestParseOptionalInt_NonNumericDegradesRatherThanErrors is review finding
-// I's first bullet: parseOptionalInt's doc says a missing or blank canvas
-// value degrades to 0 rather than rejecting the file, but before this fix a
-// PRESENT, non-numeric value took a different path entirely — it aborted
-// the whole parse with a raw, unwrapped strconv error matching none of this
-// package's sentinels. This directly exercises parseOptionalInt (the unit
-// the doc comment describes) rather than routing through a full composition
-// fixture, so the assertion is exactly the function whose behavior and doc
-// disagreed.
+// TestParseOptionalInt_NonNumericDegradesRatherThanErrors: a present but non-numeric canvas
+// value degrades to 0 like a blank one. It tests parseOptionalInt directly, so the assertion
+// is on exactly the function whose doc makes that promise.
 func TestParseOptionalInt_NonNumericDegradesRatherThanErrors(t *testing.T) {
 	cases := []struct {
 		name string

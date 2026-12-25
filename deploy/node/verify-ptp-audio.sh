@@ -130,13 +130,9 @@ echo ""
 # clock; this check proves that against the live process table rather than
 # assuming the installed units are the only things running.
 echo "--- Clock writer uniqueness ---"
-# resolve_clock_target canonicalizes a phc2sys -c value to the actual clock
-# device it names, so two writers spelled differently (an interface name
-# and its own /dev/ptpN, or a device reached through a symlink) still key
-# to the same group instead of hiding a second writer under a different
-# string (re-review finding H, PR #454). CLOCK_REALTIME and an unresolvable
-# token are returned as given: this narrows the spelling gap, it does not
-# close every one (see PTP-AUDIO.md).
+# resolve_clock_target maps a phc2sys -c value to its clock device, so two writers spelled
+# differently (interface, /dev/ptpN, symlink) group together. CLOCK_REALTIME and unresolved
+# tokens pass through; this does not close every spelling gap (see PTP-AUDIO.md).
 resolve_clock_target() {
   local raw="$1"
   if [ "$raw" = "CLOCK_REALTIME" ]; then
@@ -402,23 +398,9 @@ print("CONNECT_OK")'
 fi
 echo ""
 
-# --- 5. PipeWire: does the ALSA node's driver election actually land on
-#    the PTP driver, not just "is this node capable of driving" ---
-#
-# A node's own node.driver property (true for a node that CAN act as a
-# driver, false otherwise) says nothing about which driver a follower
-# node actually got assigned to: this repository's own bench found, on
-# real node hardware (showmesh-node-01), a case where the ALSA sink's own
-# node.driver read false while it was in fact driving its own group, with
-# showmesh-ptp-driver sitting unused in a different one -- exactly the
-# false-positive this check used to produce. Every node pw-dump reports
-# also carries node.driver-id: the object id of the node ACTUALLY driving
-# it, confirmed against a real pw-dump capture in this repository's own
-# bench (a synthetic sink's node.driver-id matched showmesh-ptp-driver's
-# own object id once both were placed in the same node.group). Comparing
-# node.driver-id to showmesh-ptp-driver's own id is the one reading that
-# actually answers "who is driving this node," not merely "could this
-# node drive something."
+# A node's node.driver only says it CAN drive, and can read false while it drives its group.
+# Compare the ALSA sink's node.driver-id (the node actually driving it) with
+# showmesh-ptp-driver's object id.
 echo "--- PipeWire driver election ---"
 export PIPEWIRE_RUNTIME_DIR=/run/pipewire
 export XDG_RUNTIME_DIR=/run/pipewire
@@ -440,14 +422,8 @@ else
   elif [ -z "$DUMP" ]; then
     bad "pw-dump returned nothing. Check that PipeWire has started and that this user can reach /run/pipewire, then run this script again."
   else
-    # pw-dump's output is fed on stdin, never as an argument or environment
-    # variable to python3: a real node's pw-dump output can exceed the
-    # process argument/environment size limit (ARG_MAX), which fails
-    # execve with E2BIG before python even starts -- confirmed on
-    # showmesh-node-01, where this used to fail the whole check with
-    # "Argument list too long" and then, uncaught, this check reported the
-    # specific and wrong diagnosis that the driver was missing from the
-    # graph, when it was in fact present and driving the card.
+    # Feed pw-dump on stdin, never as an argument or environment variable: real output can exceed
+    # ARG_MAX, and execve then fails with E2BIG before python starts.
     READING="$(printf '%s' "$DUMP" | python3 "$DRIVER_ELECTION_PY" "$ALSA_MATCH" 2>&1)"
     PY_RC=$?
     if [ "$PY_RC" -ne 0 ]; then
@@ -525,11 +501,8 @@ else
     > "$LOG" 2>&1
   RC=$?
   if [ "$RC" -ne 0 ] && [ "$RC" -ne 124 ]; then
-    # The pipeline itself never ran to completion, so grepping $LOG below
-    # for skew/slaving lines would read whatever error text is in there
-    # instead -- almost certainly zero matches, which used to print the
-    # confident, wrong "OK: no skew lines" even though this check never
-    # actually exercised the signal path it claims to have exercised.
+    # The pipeline never ran to completion, so grepping $LOG for skew lines would find none and
+    # prove nothing. Report that the check could not run.
     err "gst-launch-1.0 through pipewiresink exited $RC before completing. Read $LOG for what it printed."
   else
     SLEW_LINES="$(grep -c -E 'slave|skew|resync' "$LOG" || true)"
