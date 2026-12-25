@@ -394,13 +394,26 @@ func TestStopStep_AStopPressedDuringAStartKeepsItsHold(t *testing.T) {
 }
 
 func TestStopStep_AStopPressedDuringAWeatherDelayResumeKeepsItsHold(t *testing.T) {
-	for _, heldBefore := range []bool{false, true} {
-		t.Run(fmt.Sprintf("held before %v", heldBefore), func(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		setup      func(*resumeHarness)
+		heldBefore bool
+	}{
+		{"live", (*resumeHarness).createLiveSession, false},
+		{"live and held before", (*resumeHarness).createLiveSession, true},
+		{"degraded and held before", func(r *resumeHarness) {
+			r.createSession(store.NightSessionRecord{State: nightStateLive, StateEnteredAt: r.now, Cycle: 3, Degraded: true, DegradedReason: "The coordinator restarted."})
+		}, true},
+		{"transition to resting and held before", func(r *resumeHarness) {
+			r.createSession(store.NightSessionRecord{State: nightStateTransitionToResting, StateEnteredAt: r.now, Cycle: 3})
+		}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			r := newResumeHarness(t)
 			r.fastConfirm()
-			r.createLiveSession()
+			tc.setup(r)
 			setWeatherDelayActive(t, r.st)
-			if heldBefore {
+			if tc.heldBefore {
 				r.levelOneStop()
 			}
 			gate, events := newStartGate(), &recordingWeatherDelayEvents{}

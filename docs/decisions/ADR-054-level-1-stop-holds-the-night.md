@@ -81,7 +81,8 @@ the first entry.
    resume wins too.** `start-night` is refused in `preshow`, also when the stop was
    pressed during its readiness pass. A weather delay resume still ends the delay,
    but it keeps the hold and starts no show, and its answer and Activity entry say
-   so. This is an exception to decision 5.
+   so. If the start was already saved, the stop holds the night again. This is an
+   exception to decision 5.
 
 5. **Precedence.** A weather delay that starts while the night is held takes
    precedence: the loop runs the weather delay tick. When the weather delay

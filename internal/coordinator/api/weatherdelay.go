@@ -702,7 +702,7 @@ func (h *handlers) weatherDelayResumeNodeIDs(ctx context.Context, now time.Time,
 // live show; resume starts that show again from the top as a new cycle.
 const weatherDelayInterruptedCycleReason = "A weather delay stopped the show before its last sequence played. The show starts again from the top when the delay ends."
 
-const weatherDelayResumeStoppedMessage = "The weather delay ended, but a stop kept the show from starting, so check the night's state and run Resume show if it is still held."
+const weatherDelayResumeStoppedMessage = "The weather delay ended, but Stop was pressed, so no show was started. Check the night's state, then start or resume the show if it is still wanted."
 
 // weatherDelayResumeNightSession returns an active night session to where
 // it should be after a delay: a show that was live or about to start goes

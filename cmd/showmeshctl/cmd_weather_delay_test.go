@@ -29,7 +29,7 @@ func TestCmdWeatherDelayStatusPrintsHeldPlayers(t *testing.T) {
 }
 
 func TestCmdWeatherDelayResumePrintsThatAStopKeptTheShowStopped(t *testing.T) {
-	const msg = "The weather delay ended, but a stop kept the show from starting, so check the night's state and run Resume show if it is still held."
+	const msg = "The weather delay ended, but Stop was pressed, so no show was started. Check the night's state, then start or resume the show if it is still wanted."
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = fmt.Fprintf(w, `{"serverTime":"2026-10-31T20:30:00Z","result":{"kind":"resume","idempotencyKey":"k","active":false,"revision":2,"targets":[],"message":%q}}`, msg)
