@@ -111,7 +111,10 @@ func deliverSilence(t *testing.T, h *CommandHandler, r *startRaceRig) *fakePubli
 	before := receipt.With(context.Background(), r.clock.now())
 	stop := deliver(t, h, r.clock, nodeSilenceCmd("stop"))
 	deadline := time.Now().Add(10 * time.Second)
-	for !r.mgr.StoppedSinceReceived(before) {
+	for {
+		if _, stopped := r.mgr.StoppedSinceReceived(before, cueActivationAudioSessionID); stopped {
+			break
+		}
 		if time.Now().After(deadline) {
 			t.Fatal("the node never recorded the silence")
 		}

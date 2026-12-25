@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/showmeshsystems/showmesh/internal/agent/audio"
-	"github.com/showmeshsystems/showmesh/internal/agent/receipt"
 	pkgaudio "github.com/showmeshsystems/showmesh/pkg/audio"
 	"github.com/showmeshsystems/showmesh/pkg/cueactivation"
 	"github.com/showmeshsystems/showmesh/pkg/cuecatalog"
@@ -209,8 +208,8 @@ func activateAudio(ctx context.Context, mgr *audio.Manager, assetDir string, act
 	}
 
 	// A stopped start must not cut a bed that began after the stop.
-	if mgr.StoppedSinceReceived(ctx) {
-		return "", nil, operatorErrorf("%s", receipt.StoppedReason)
+	if reason, stopped := mgr.StoppedSinceReceived(ctx, cueAudioSessionID(announcement)); stopped {
+		return "", nil, operatorErrorf("%s", reason)
 	}
 
 	// A resting or preshow bed must never keep playing once any show
@@ -220,11 +219,10 @@ func activateAudio(ctx context.Context, mgr *audio.Manager, assetDir string, act
 		mgr.CutBackgroundBed(ctx)
 	}
 
-	id := cueActivationAudioSessionID
+	id := cueAudioSessionID(announcement)
 	sourceRole := pkgaudio.SourceRoleShow
 	var mixPolicy *pkgaudio.MixPolicy
 	if announcement != nil {
-		id = pkgaudio.SessionID(cueactivation.AnnouncementSessionID)
 		sourceRole = pkgaudio.SourceRoleAnnouncement
 		mp, err := announcementMixPolicy(announcement.Policy)
 		if err != nil {
@@ -530,4 +528,12 @@ func cueAudioFailure(cueID, what, reason string) error {
 		return withOperatorReason(technical, "Cue %q: %s", cueID, reason)
 	}
 	return withOperatorReason(technical, "Cue %q's audio %s. Check this node's log.", cueID, what)
+}
+
+// cueAudioSessionID is the session a cue's audio plays on.
+func cueAudioSessionID(announcement *cuecatalog.AnnouncementOutput) pkgaudio.SessionID {
+	if announcement != nil {
+		return pkgaudio.SessionID(cueactivation.AnnouncementSessionID)
+	}
+	return cueActivationAudioSessionID
 }

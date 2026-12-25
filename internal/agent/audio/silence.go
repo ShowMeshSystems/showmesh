@@ -65,8 +65,10 @@ func (m *Manager) SilenceAll(ctx context.Context) ([]SessionSilenceOutcome, int,
 // the one it started. Its own final engine-wide sweep excepts the handles
 // (loaded and staged) those excluded sessions currently own, so their
 // audio survives it exactly as their own per-session stop above was
-// never run against them.
+// never run against them. A start on any other session received before this
+// silence is refused.
 func (m *Manager) SilenceAllExcept(ctx context.Context, excludeIDs ...pkgaudio.SessionID) ([]SessionSilenceOutcome, int, string) {
+	m.RefuseEarlierStartsExcept(ctx, excludeIDs...)
 	outcomes := m.silenceSessions(ctx, m.liveSessionsExcept(excludeIDs...))
 	testErr := m.endLTCTest(ctx, 0)
 	released, sweepReason := m.releaseEveryEngineBranchExceptSessions(ctx, excludeIDs...)
