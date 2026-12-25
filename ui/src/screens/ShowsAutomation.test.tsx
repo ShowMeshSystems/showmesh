@@ -13,6 +13,7 @@ import {
   type SessionResponse,
 } from '../api'
 import { initialModel } from '../api/domain'
+import { makeFPPInstance } from '../api/test-support/fixtures'
 import { ModelContext } from '../app/ModelContext'
 import { compositionFixture } from './resolumeComposition.fixture'
 
@@ -34,6 +35,8 @@ const stubs = vi.hoisted(() => ({
   submitMacroRun: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
   invokeAction: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
   listIntegrationBrokers: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
+  listObservations: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
+  listFPPPlaylistDefinitions: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
 }))
 
 const initialStubs = { ...stubs }
@@ -62,6 +65,8 @@ vi.mock('../api', async () => {
     submitMacroRun: (...args: never[]) => stubs.submitMacroRun(...args),
     invokeAction: (...args: never[]) => stubs.invokeAction(...args),
     listIntegrationBrokers: (...args: never[]) => stubs.listIntegrationBrokers(...args),
+    listObservations: (...args: never[]) => stubs.listObservations(...args),
+    listFPPPlaylistDefinitions: (...args: never[]) => stubs.listFPPPlaylistDefinitions(...args),
   }
 })
 
@@ -206,6 +211,8 @@ function renderWorkspace(model: Partial<Model> = {}, path = '/shows/winter-ridge
 describe('Shows · Automation tab', () => {
   afterEach(() => {
     stubs.listIntegrationBrokers = () => new Promise(() => {})
+    stubs.listObservations = () => new Promise(() => {})
+    stubs.listFPPPlaylistDefinitions = () => new Promise(() => {})
     cleanup()
     vi.restoreAllMocks()
   })
@@ -1223,5 +1230,115 @@ describe('Shows · Automation tab', () => {
       expect(params.media).toEqual(storedParams.media)
       expect(params.sourceRole).toBe('announcement')
     })
+  })
+})
+
+describe('Shows · Automation: session and playlist are chosen', () => {
+  afterEach(() => {
+    stubs.listIntegrationBrokers = () => new Promise(() => {})
+    stubs.listObservations = () => new Promise(() => {})
+    stubs.listFPPPlaylistDefinitions = () => new Promise(() => {})
+    cleanup()
+    vi.restoreAllMocks()
+  })
+
+  const sessions = (...ids: string[]) => () => Promise.resolve({ observations: ids.map((id) => ({ resource: { kind: 'audio_session', id }, signal: 'audio_session.state', value: 'playing' })) })
+  const playlists = (...names: string[]) => () => Promise.resolve({ definitions: names.map((playlistName) => ({ instanceUuid: 'uuid-barn', playlistName })) })
+
+  async function edit(target: ConfigShowActionTarget) {
+    stubs.getShow = showHead
+    stubs.listConfigObjects = (kind: string) => withContents(kind, [], [actionSummary()])
+    stubs.listAssets = assetsEmpty
+    stubs.getShowAction = (id: string) => Promise.resolve(actionResponse(id, 1, actionPayload({ target })))
+    stubs.listActionBindings = () => Promise.resolve([binding()])
+    const sent: ConfigShowActionTarget[] = []
+    stubs.putShowAction = (id: string, payload: { target: ConfigShowActionTarget }) => {
+      sent.push(payload.target)
+      return Promise.resolve(actionResponse(id, 2, actionPayload({ target: payload.target })))
+    }
+    renderWorkspace({ session: signedIn(['config:write']), fpp: [makeFPPInstance('barn-player', { instanceUuid: 'uuid-barn' })] })
+    fireEvent.click(await screen.findByRole('row', { name: 'Edit Start Preshow Playlist' }))
+    const aside = screen.getByRole('dialog')
+    const save = async () => {
+      const button = await within(aside).findByRole('button', { name: 'Save action' })
+      await waitFor(() => expect(button).not.toBeDisabled())
+      fireEvent.click(button)
+      await waitFor(() => expect(sent).toHaveLength(1))
+      return sent[0]!
+    }
+    return { aside, save }
+  }
+
+  const audio: ConfigShowActionTarget = { integration: 'audio', audioSessionId: 's1', audioAction: 'audio.session.start' }
+  const start = (playlist: string): ConfigShowActionTarget => ({ integration: 'fpp', instanceId: 'barn-player', primitive: 'startPlaylist', params: { playlist } })
+
+  it('offers reported and authored sessions and saves the chosen one', async () => {
+    stubs.listObservations = sessions('bed')
+    const { aside, save } = await edit(audio)
+    await within(aside).findByRole('option', { name: 'bed, reported by a node' })
+    expect(within(aside).getByRole('option', { name: 's1, from action Start Preshow Playlist' })).toBeInTheDocument()
+    fireEvent.change(within(aside).getByLabelText('Session'), { target: { value: 'bed' } })
+    expect((await save()).audioSessionId).toBe('bed')
+  })
+
+  it('never offers the audio test session', async () => {
+    stubs.listObservations = sessions('node-test', 'bed')
+    const { aside } = await edit(audio)
+    await within(aside).findByRole('option', { name: 'bed, reported by a node' })
+    expect(within(aside).queryByRole('option', { name: /node-test/ })).not.toBeInTheDocument()
+  })
+
+  it('saves an MQTT action whose broker is missing with that broker', async () => {
+    stubs.listIntegrationBrokers = () => Promise.resolve({ brokers: [{ id: 'other', builtIn: false }], editsBlocked: '' })
+    const publish = { topic: 'sign/set', payload: 'on', qos: 0 as const, retain: false }
+    const { aside, save } = await edit({ integration: 'mqtt', broker: 'lot-a', publish, expect: { kind: 'none' } })
+    await within(aside).findByText('Broker lot-a no longer exists. Pick another one.')
+    expect(await save()).toEqual({ integration: 'mqtt', broker: 'lot-a', publish, expect: { kind: 'none' } })
+  })
+
+  it('accepts a session id that does not exist yet', async () => {
+    stubs.listObservations = sessions('bed')
+    const { aside, save } = await edit(audio)
+    await within(aside).findByRole('option', { name: 'Other, type an id' })
+    const select = within(aside).getByLabelText('Session') as HTMLSelectElement
+    fireEvent.change(select, { target: { value: select.options[select.options.length - 1]!.value } })
+    fireEvent.change(within(aside).getByLabelText('New session id'), { target: { value: 'porch' } })
+    expect(within(aside).getByText('No known session has this id.')).toBeInTheDocument()
+    expect((await save()).audioSessionId).toBe('porch')
+  })
+
+  it('takes a typed session id when the list cannot be read', async () => {
+    stubs.listObservations = () => Promise.reject(new ApiError('The store is busy.', 500))
+    const { aside, save } = await edit(audio)
+    await within(aside).findByText(/The session list could not be read/)
+    fireEvent.change(within(aside).getByLabelText('Session'), { target: { value: 'porch' } })
+    expect((await save()).audioSessionId).toBe('porch')
+  })
+
+  it('offers the player\'s playlists and saves the chosen one', async () => {
+    stubs.listFPPPlaylistDefinitions = playlists('Preshow', 'Main')
+    const { aside, save } = await edit(start('Preshow'))
+    await within(aside).findByRole('option', { name: 'Main' })
+    fireEvent.change(within(aside).getByLabelText('Playlist name'), { target: { value: 'Main' } })
+    expect((await save()).params).toMatchObject({ playlist: 'Main' })
+  })
+
+  it('keeps a saved playlist that is not known, marked, and saves it unchanged', async () => {
+    stubs.listFPPPlaylistDefinitions = playlists('Main')
+    const { aside, save } = await edit(start('Retired'))
+    await within(aside).findByRole('option', { name: 'Main' })
+    expect(within(aside).getByLabelText('Playlist name')).toHaveDisplayValue('Retired, not found')
+    expect((await save()).params).toMatchObject({ playlist: 'Retired' })
+  })
+
+  it.each([
+    ['cannot be read', () => Promise.reject(new ApiError('The store is busy.', 500)), /The playlist list could not be read/],
+    ['is empty', playlists(), /No playlists are known for this player/],
+  ])('takes a typed playlist name when the list %s', async (_name, list, message) => {
+    stubs.listFPPPlaylistDefinitions = list
+    const { aside, save } = await edit(start('Preshow'))
+    await within(aside).findByText(message)
+    fireEvent.change(within(aside).getByLabelText('Playlist name'), { target: { value: 'Typed' } })
+    expect((await save()).params).toMatchObject({ playlist: 'Typed' })
   })
 })
