@@ -907,8 +907,11 @@ reports it as degraded attribution. Starting a weather delay and stops sent by
 the night loop report it only in the log. The row is not needed first: a repeated stop does no harm, and the row is written before the wait
 for confirmation begins. The cost is that a coordinator that dies between the
 send and the write leaves no record of that stop, so a macro's stop step with
-no row is recorded after a restart as not known to be sent. Every other command still
-writes its dispatch entry first.
+no row is recorded after a restart as not known to be sent. A node Silence
+(`audio.node.silence`) and a surface blackout (`render.surface.blackout`) are
+sent before their records in the same way, a lost record being reported as
+degraded attribution for the Silence and in the outcome reason for the
+blackout. Every other command still writes its dispatch entry first.
 
 `config:write` and `principal:write` are unaffected: the paragraph above
 keeping them fail-closed is not one of the five paths this amendment
