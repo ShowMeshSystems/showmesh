@@ -30,7 +30,8 @@ func newLiveNightRig(t *testing.T) *nightEventRig {
 	if err := rig.st.UpdateNightSession(ctx, rec, time.Now()); err != nil {
 		t.Fatalf("make the session live: %v", err)
 	}
-	if err := rig.st.OpenNightCycleOutcome(ctx, rec.ID, rec.Cycle, time.Now()); err != nil {
+	// The rig's clock stands still from its creation, so the show starts before that.
+	if err := rig.st.OpenNightCycleOutcome(ctx, rec.ID, rec.Cycle, time.Now().Add(-time.Minute)); err != nil {
 		t.Fatalf("open cycle: %v", err)
 	}
 	return rig
@@ -278,6 +279,23 @@ func TestNightStopHistory_StartupTreatsAHeldShowAsStopped(t *testing.T) {
 	row, hold := rig.onlyCycle(t), rig.session(t).StopHold
 	if hold == nil || row.EndedAt == nil || !row.EndedAt.Equal(hold.At) || row.Outcome != store.NightCycleOutcomeUnknown {
 		t.Fatalf("cycle row = %+v, hold = %+v, want it unknown and ended at the hold", row, hold)
+	}
+}
+
+func TestNightStopHistory_StartupNeverEndsAShowBeforeItStarted(t *testing.T) {
+	ctx := context.Background()
+	rig := newLiveNightRig(t)
+	started := rig.onlyCycle(t).ShowStartedAt
+	rec := rig.session(t)
+	rec.State, rec.StateEnteredAt = nightStateStopped, started.Add(-time.Second)
+	if err := rig.st.UpdateNightSession(ctx, rec, time.Now()); err != nil {
+		t.Fatalf("stop the session before its show was recorded: %v", err)
+	}
+	if err := reconcileOpenNightCycleOutcomesOnStartup(ctx, Dependencies{NightSessions: rig.st}.withDefaults(), started.Add(time.Hour), testLogger()); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	if row := rig.onlyCycle(t); row.EndedAt == nil || !row.EndedAt.Equal(started) {
+		t.Fatalf("cycle row = %+v, want it ended at its start, %v", row, started)
 	}
 }
 
