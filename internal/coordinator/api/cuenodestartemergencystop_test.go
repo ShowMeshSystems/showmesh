@@ -106,6 +106,7 @@ func newCueNodeStopRig(t *testing.T, actions []string, players ...string) *cueNo
 	r.token = mustIssueToken(t, r.setup.svc, mustCreatePrincipal(t, r.setup.svc, "admin-1", identity.RoleAdmin).ID)
 	deps := r.setup.deps()
 	deps.ResolumeActions, deps.Audio, deps.NightSessions = r.resolume, r.audio, st
+	deps.WeatherDelay = st
 	opts := Options{Clock: fixedClock(now), Logger: testLogger()}
 	r.loop, r.api = NewCueActivationLoop(deps, opts), New(deps, opts)
 	return r
@@ -170,13 +171,18 @@ func (r *cueNodeStopRig) assertNoNodeStart() {
 // heldNodeStarts counts the cue.activate outcomes audited as held by the stop.
 func (r *cueNodeStopRig) heldNodeStarts() int {
 	r.t.Helper()
+	return r.heldNodeStartsFor(wantCueNodeStartStopped)
+}
+
+func (r *cueNodeStopRig) heldNodeStartsFor(reason string) int {
+	r.t.Helper()
 	entries, err := r.setup.svc.ListAudit(context.Background(), 0, 500)
 	if err != nil {
 		r.t.Fatalf("list audit: %v", err)
 	}
 	n := 0
 	for _, e := range entries {
-		if e.Action == "cue.activate" && e.Target == "node:"+cueStopNode && e.Kind == identity.AuditOutcome && e.Outcome == outcomeWordRefused && e.OutcomeReason == wantCueNodeStartStopped {
+		if e.Action == "cue.activate" && e.Target == "node:"+cueStopNode && e.Kind == identity.AuditOutcome && e.Outcome == outcomeWordRefused && e.OutcomeReason == reason {
 			n++
 		}
 	}

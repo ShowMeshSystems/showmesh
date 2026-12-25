@@ -587,6 +587,21 @@ func (h *handlers) sendAudioSessionCommand(ctx context.Context, now time.Time, i
 		}
 	}
 
+	if h.audioStartHeld(ctx, in.Action) {
+		// Recorded as refused, not left open, because an open step is sent again.
+		held, _ := json.Marshal(audioSessionResultPayload{Outcome: outcomeWordRefused, Reason: audioStartStoppedReason})
+		markUndispatched("resolved", outcomeWordRefused, audioStartStoppedReason, string(held))
+		h.writeBestEffortAuditBounded(bgCtx, now, degradedAttributionReasonPostDispatch, identity.AuditEntry{
+			Timestamp: now, PrincipalID: in.IssuerID, PrincipalName: in.IssuerName,
+			Form: in.IssuerForm, CredentialID: in.IssuerCredentialID, ClientAddr: in.ClientAddr,
+			Action: in.Action, Target: in.NodeID, IdempotencyKey: in.IdempotencyKey,
+			Kind: identity.AuditOutcome, CommandID: commandID,
+			Outcome: outcomeWordRefused, OutcomeReason: audioStartStoppedReason,
+		})
+		p := nightStateRejectedProblem(audioStartStoppedReason)
+		return v1.AudioSessionCommandResult{}, &p, nil
+	}
+
 	msg, err := h.deps.AudioPublisher.AwaitResponse(bgCtx, broker.ResponseRequest{
 		PublishTopic: cmdTopic, PublishPayload: rawEnv,
 		PublishQoS: mqttproto.CmdDeliveryPolicy.QoS, PublishRetain: mqttproto.CmdDeliveryPolicy.Retain,

@@ -20,6 +20,7 @@ import (
 	"github.com/showmeshsystems/showmesh/pkg/cueactivation"
 	"github.com/showmeshsystems/showmesh/pkg/cueauth"
 	"github.com/showmeshsystems/showmesh/pkg/cuecatalog"
+	"github.com/showmeshsystems/showmesh/pkg/fppidentity"
 )
 
 // This file is Track H seam H4's own activation trigger: the periodic,
@@ -322,6 +323,10 @@ func (h *handlers) cueActivationTick(ctx context.Context, now time.Time, pin *cu
 }
 
 func (h *handlers) cueActivationTickOne(ctx context.Context, now time.Time, obs store.FPPPlaylistEntryObservationRecord, pin *cueactivate.ShowPin, held *cueHeldTracker) {
+	ctx, ok := h.withCueEntryStopCount(ctx, obs)
+	if !ok {
+		return
+	}
 	// ADR-048 decision 4: while the player's plugin runs the show from its
 	// fallback program, what the coordinator last started is no longer
 	// known, and nothing is started, stopped or cleared for that player.
@@ -341,6 +346,10 @@ func (h *handlers) cueActivationTickOne(ctx context.Context, now time.Time, obs 
 	if err != nil {
 		h.logWarn("cue activation loop: decide failed", "instanceUuid", obs.InstanceUUID, "error", err)
 		return
+	}
+	// A stop report never starts a cue. What it clears or stops is unchanged.
+	if obs.Action == string(fppidentity.ActionStop) {
+		dec.Activations = nil
 	}
 	held.observe(obs.InstanceUUID, dec)
 	if dec.State == cueactivate.StateActivated {
