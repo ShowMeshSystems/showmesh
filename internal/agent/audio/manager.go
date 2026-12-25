@@ -146,6 +146,10 @@ type Manager struct {
 	// The timecode test's timings, fixed by NewManager and shortened only by
 	// this package's own tests.
 	ltcTestLimit, ltcTestConfirm, ltcTestStopRetry time.Duration
+
+	// silenceReceivedAt is when the newest node silence was received. A
+	// start received before it does not play. Guarded by mu.
+	silenceReceivedAt time.Time
 }
 
 // NewManager builds a Manager. decoder is [RealDecoder]{} in production
@@ -511,6 +515,9 @@ func (m *Manager) Prepare(ctx context.Context, id pkgaudio.SessionID, invocation
 	defer s.mu.Unlock()
 
 	res := s.dispatch(invocation, revision, func() pkgaudio.OutcomeResult {
+		if refused, stopped := m.refuseStopped(ctx); stopped {
+			return refused
+		}
 		dispatchedAt := m.now()
 		item, ok := s.currentItemLocked()
 		if !ok {
@@ -602,6 +609,9 @@ func (m *Manager) start(ctx context.Context, id pkgaudio.SessionID, invocation p
 
 	res := s.dispatch(invocation, revision, func() pkgaudio.OutcomeResult {
 		timing.queued = lap()
+		if refused, stopped := m.refuseStopped(ctx); stopped {
+			return refused
+		}
 		if startPoint != nil {
 			if err := s.applyResumePointLocked(*startPoint); err != nil {
 				return pkgaudio.OutcomeResult{Outcome: pkgaudio.OutcomeRefused, Reason: err.Error()}
@@ -646,6 +656,7 @@ func (m *Manager) start(ctx context.Context, id pkgaudio.SessionID, invocation p
 				return m.gateAvailability(pkgaudio.OutcomeResult{Outcome: pkgaudio.OutcomeFailed, Reason: m.engineFailureReason(err)})
 			}
 		}
+		own := s.handle
 		var position time.Duration
 		if explicitPosition != nil {
 			position = *explicitPosition
@@ -725,6 +736,9 @@ func (m *Manager) start(ctx context.Context, id pkgaudio.SessionID, invocation p
 		}
 
 		timing.duck = lap()
+		if refused, stopped := m.refuseLoadedStartLocked(ctx, s, own); stopped {
+			return refused
+		}
 		dispatchedAt := m.now()
 		// This call can still fail for a real engine reason
 		// (ClassifyFault below covers those), but never with
@@ -923,6 +937,14 @@ func (m *Manager) promote(ctx context.Context, fromID, toID pkgaudio.SessionID, 
 			relCancel()
 			return pkgaudio.OutcomeResult{Outcome: pkgaudio.OutcomeRefused, Reason: "The audio changed during the switch. Prepare and start it again."}
 		}
+		if refused, stopped := m.refuseStopped(ctx); stopped {
+			relCtx, relCancel := boundedObserveContext(ctx)
+			if err := m.engine.Release(relCtx, handle); err != nil {
+				m.logf("audio session %s: engine release of a stopped promoted handle failed: %v", toID, err)
+			}
+			relCancel()
+			return refused
+		}
 		// Release whatever handle to already holds before taking the
 		// staged one, or it survives in the engine, unaddressable by
 		// any session.
@@ -979,6 +1001,9 @@ func (m *Manager) promote(ctx context.Context, fromID, toID pkgaudio.SessionID, 
 			}
 		}
 
+		if refused, stopped := m.refuseLoadedStartLocked(ctx, to, handle); stopped {
+			return refused
+		}
 		dispatchedAt := m.now()
 		obs, err := to.mgr.engine.Start(ctx, to.handle, position)
 		if err != nil {
@@ -1357,6 +1382,9 @@ func (m *Manager) Advance(ctx context.Context, id pkgaudio.SessionID, invocation
 	defer s.mu.Unlock()
 
 	res := s.dispatch(invocation, revision, func() pkgaudio.OutcomeResult {
+		if refused, stopped := m.refuseStopped(ctx); stopped {
+			return refused
+		}
 		return m.gateAvailability(s.advanceLocked(ctx, true, time.Time{}))
 	})
 	return res.outcome
