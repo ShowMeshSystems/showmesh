@@ -378,7 +378,8 @@ describe('Access', () => {
     stubs.listPrincipalTokens = () => Promise.resolve({ serverTime: '2026-08-30T21:07:00Z', tokens: [] })
     stubs.getCurrentNightSession = () => Promise.resolve({ serverTime: '2026-08-30T21:07:00Z', session: nightSession({ attributionDegraded: false }) })
     renderScreen()
-    await waitFor(() => expect(screen.getByText('Audit store')).toBeInTheDocument())
+    await screen.findByRole('row', { name: 'View credentials for erbartos' })
+    await act(async () => {})
     expect(screen.queryByText(/no user recorded/)).not.toBeInTheDocument()
   })
 
@@ -445,6 +446,8 @@ describe('Access', () => {
     }
     renderScreen()
     await waitFor(() => expect(screen.getByText('Administration')).toBeInTheDocument())
+    // The panel resets its role draft in a mount effect; run it before choosing a role.
+    await act(async () => {})
 
     fireEvent.click(screen.getByRole('button', { name: 'operator' }))
     fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
