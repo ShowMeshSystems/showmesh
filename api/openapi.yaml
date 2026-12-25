@@ -1300,7 +1300,7 @@ paths:
       operationId: dispatchAudioSessionApply
       summary: Dispatch audio.session.apply to a node's playback session
       description: >-
-        Behind `audio:command`. Merges the request body onto the session's desired state, creating the session if it does not already exist - `revision` and `idempotencyKey` go through the node's own revision/idempotency ledger for this session, so a stale or replayed revision is refused rather than applied out of order. A `200` response is never itself
+        Behind `audio:command`. Merges the request body onto the session's desired state, creating the session if it does not already exist (`node-test` is reserved for audio tests: apply, prepare, start, resume, seek and advance refuse it with a `400`) - `revision` and `idempotencyKey` go through the node's own revision/idempotency ledger for this session, so a stale or replayed revision is refused rather than applied out of order. A `200` response is never itself
         success: `command.outcome` is the only place that is decided, and
         `"unconfirmable"` remains a real, expected outcome whenever
         the node's own evidence does not corroborate the dispatched
@@ -2312,6 +2312,270 @@ paths:
             command first claimed the key; (2) the SAME action against a
             DIFFERENT node - also a conflict, never a replay. Mint a
             fresh `idempotencyKey` for a genuinely new request.
+          headers:
+            ShowMesh-API-Version:
+              $ref: "#/components/headers/ShowMesh-API-Version"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /nodes/{nodeId}/audio/test:
+    get:
+      operationId: getNodeAudioTest
+      summary: The audio files a node holds, and whether a test may play now
+      description: >-
+        Behind `audio:command`. Lists the audio files the node's own last file
+        report says it holds, and whether POST
+        /nodes/{nodeId}/audio/test/play would be allowed now. The test itself
+        is the playback session named by `sessionId`, so its state is in the
+        node's `audio_session.*` observations.
+      parameters:
+        - name: nodeId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          headers:
+            ShowMesh-API-Version:
+              $ref: "#/components/headers/ShowMesh-API-Version"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NodeAudioTestResponse"
+        "400":
+          $ref: "#/components/responses/InvalidParameter"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: >-
+            This coordinator does not know the node.
+          headers:
+            ShowMesh-API-Version:
+              $ref: "#/components/headers/ShowMesh-API-Version"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /nodes/{nodeId}/audio/test/play:
+    post:
+      operationId: playNodeAudioTest
+      summary: Play one audio file the node holds, as a test
+      description: >-
+        Behind `audio:command`. Plays one file once from its beginning,
+        replacing any test already on the node. It mixes with other audio
+        rather than lowering it, never sends timecode, and does not start again
+        after the node's agent restarts. A `200` response is not itself
+        success: `command` is the last command the node was sent, and the test
+        is playing only when its `outcome` is `started`.
+      parameters:
+        - name: nodeId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NodeAudioTestPlayRequest"
+      responses:
+        "200":
+          description: OK
+          headers:
+            ShowMesh-API-Version:
+              $ref: "#/components/headers/ShowMesh-API-Version"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AudioSessionCommandResponse"
+        "400":
+          $ref: "#/components/responses/InvalidParameter"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: >-
+            This coordinator does not know the node, or the node does not hold the file.
+          headers:
+            ShowMesh-API-Version:
+              $ref: "#/components/headers/ShowMesh-API-Version"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "409":
+          description: >-
+            A test may not start now, and `detail` says why: show mode is on or
+            could not be read, a night session is open or could not be read, a
+            weather delay is active, the node is not online, or the node reports
+            other active audio, has no current audio report, or lists as many
+            audio sessions as one report can hold. Also returned when
+            show mode or a night began while the test was starting; the test is
+            then stopped.
+          headers:
+            ShowMesh-API-Version:
+              $ref: "#/components/headers/ShowMesh-API-Version"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /nodes/{nodeId}/audio/test/pause:
+    post:
+      operationId: pauseNodeAudioTest
+      summary: Pause the node's audio test
+      description: >-
+        Behind `audio:command`. Takes no body. Never refused for the show mode or an open night.
+        Read `command.outcome` for what the node answered.
+      parameters:
+        - name: nodeId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          headers:
+            ShowMesh-API-Version:
+              $ref: "#/components/headers/ShowMesh-API-Version"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AudioSessionCommandResponse"
+        "400":
+          $ref: "#/components/responses/InvalidParameter"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "409":
+          description: >-
+            The idempotency key was already used for a different command.
+          headers:
+            ShowMesh-API-Version:
+              $ref: "#/components/headers/ShowMesh-API-Version"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /nodes/{nodeId}/audio/test/resume:
+    post:
+      operationId: resumeNodeAudioTest
+      summary: Resume the node's paused audio test
+      description: >-
+        Behind `audio:command`. Takes no body. Refused for the same reasons as POST /nodes/{nodeId}/audio/test/play.
+        Read `command.outcome` for what the node answered.
+      parameters:
+        - name: nodeId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          headers:
+            ShowMesh-API-Version:
+              $ref: "#/components/headers/ShowMesh-API-Version"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AudioSessionCommandResponse"
+        "400":
+          $ref: "#/components/responses/InvalidParameter"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: >-
+            This coordinator does not know the node.
+          headers:
+            ShowMesh-API-Version:
+              $ref: "#/components/headers/ShowMesh-API-Version"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "409":
+          description: >-
+            A test may not start now, and `detail` says why: show mode is on or
+            could not be read, a night session is open or could not be read, a
+            weather delay is active, the node is not online, or the node reports
+            other active audio, has no current audio report, or lists as many
+            audio sessions as one report can hold. Also returned when
+            show mode or a night began while the test was starting; the test is
+            then stopped.
+          headers:
+            ShowMesh-API-Version:
+              $ref: "#/components/headers/ShowMesh-API-Version"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /nodes/{nodeId}/audio/test/stop:
+    post:
+      operationId: stopNodeAudioTest
+      summary: Stop the node's audio test
+      description: >-
+        Behind `audio:command`. Takes no body. Never refused for the show mode or an open night. The coordinator also
+        stops a running test itself when a night opens or show mode turns on.
+        If a node does not confirm that stop, a warning event with category
+        `audio.test.stop_unconfirmed` is recorded, and the stop is sent again
+        when the node reconnects.
+        Read `command.outcome` for what the node answered.
+      parameters:
+        - name: nodeId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          headers:
+            ShowMesh-API-Version:
+              $ref: "#/components/headers/ShowMesh-API-Version"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AudioSessionCommandResponse"
+        "400":
+          $ref: "#/components/responses/InvalidParameter"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "409":
+          description: >-
+            The idempotency key was already used for a different command.
           headers:
             ShowMesh-API-Version:
               $ref: "#/components/headers/ShowMesh-API-Version"
@@ -15313,6 +15577,69 @@ components:
             unaffected: it is always computed over the full series.
         summary:
           $ref: "#/components/schemas/AudioAlignmentRunSummary"
+    NodeAudioTestFile:
+      type: object
+      description: One audio file a node holds.
+      required: [contentHash, name, filename, sizeBytes]
+      additionalProperties: false
+      properties:
+        contentHash:
+          type: string
+          description: The hash of the bytes the node holds. Send it to play the file.
+        name:
+          type: string
+          description: The uploaded file's own name, or `filename` when no upload is on record.
+        filename:
+          type: string
+          description: The file's name on the node, which differs from `name` for a converted file.
+        sizeBytes:
+          type: integer
+    NodeAudioTestResponse:
+      type: object
+      description: The body of a successful (200) response from GET /nodes/{nodeId}/audio/test.
+      required:
+        [serverTime, nodeId, sessionId, allowed, notAllowedReason,
+         filesReportedAt, filesReason, files]
+      additionalProperties: false
+      properties:
+        serverTime:
+          type: string
+          format: date-time
+        nodeId:
+          type: string
+        sessionId:
+          type: string
+          description: The playback session every test on this node uses.
+        allowed:
+          type: boolean
+          description: Whether a test may play or resume now.
+        notAllowedReason:
+          type: string
+          description: Why a test may not play now. Empty when `allowed` is true.
+        filesReportedAt:
+          type: [string, "null"]
+          format: date-time
+          description: When the node last reported its files, or null when it never has.
+        filesReason:
+          type: string
+          description: Why `files` may be missing or out of date. Empty when the node's report was complete.
+        files:
+          type: array
+          items:
+            $ref: "#/components/schemas/NodeAudioTestFile"
+    NodeAudioTestPlayRequest:
+      type: object
+      description: The body of POST /nodes/{nodeId}/audio/test/play.
+      required: [contentHash]
+      additionalProperties: false
+      properties:
+        contentHash:
+          type: string
+          minLength: 1
+          description: >-
+            A `contentHash` from GET /nodes/{nodeId}/audio/test. The hash of
+            the uploaded file is accepted too when the node holds the file
+            converted from it.
     AudioNodeSilenceRequest:
       type: object
       description: >-
@@ -20924,7 +21251,7 @@ components:
             minLength: 1
         audioSessionId:
           type: string
-          description: "audio-only: the target pkg/audio session id."
+          description: "audio-only: the target pkg/audio session id. `node-test` is reserved for audio tests and refused."
           minLength: 1
         audioAction:
           type: string

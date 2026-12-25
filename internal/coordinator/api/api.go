@@ -1901,6 +1901,20 @@ func (a *API) AutoDeployCueCatalog(ctx context.Context, now time.Time, nodeID st
 	a.h.AutoDeployCueCatalog(ctx, now, nodeID)
 }
 
+// StopNodeAudioTestsIfClosed stops audio tests left running by an earlier
+// process, when a night is open or show mode is on. It returns at once.
+func (a *API) StopNodeAudioTestsIfClosed(ctx context.Context) {
+	if a.h.nodeAudioTestClosedReason(ctx) != "" {
+		a.h.stopNodeAudioTests(ctx)
+	}
+}
+
+// NodeHello stops nodeID's audio test when the node reconnects while a night
+// is open or show mode is on. It returns at once.
+func (a *API) NodeHello(ctx context.Context, nodeID string) {
+	a.h.stopNodeAudioTestOnHello(ctx, nodeID)
+}
+
 // New builds an [API] from deps and opts. It does not start anything: no
 // goroutine runs until the caller starts [API.Hub].Run, and no HTTP
 // request is served until the caller mounts [API.Handler] on a listening
@@ -2045,6 +2059,13 @@ func New(deps Dependencies, opts Options) *API {
 	// audio.node.silence (audionodesilence.go): the unconditional
 	// per-node emergency stop, no sessionId. Same audio:command scope.
 	mux.HandleFunc("POST /api/v1/nodes/{nodeId}/audio/silence", h.writeGuard(&scopeAudioCommand, h.handleAudioNodeSilence))
+
+	// Play one held audio file on a node as a test (nodeaudiotest.go).
+	mux.HandleFunc("GET /api/v1/nodes/{nodeId}/audio/test", h.requireScope(scopeAudioCommand, h.handleGetNodeAudioTest))
+	mux.HandleFunc("POST /api/v1/nodes/{nodeId}/audio/test/play", h.writeGuard(&scopeAudioCommand, h.handlePlayNodeAudioTest))
+	mux.HandleFunc("POST /api/v1/nodes/{nodeId}/audio/test/pause", h.writeGuard(&scopeAudioCommand, h.handlePauseNodeAudioTest))
+	mux.HandleFunc("POST /api/v1/nodes/{nodeId}/audio/test/resume", h.writeGuard(&scopeAudioCommand, h.handleResumeNodeAudioTest))
+	mux.HandleFunc("POST /api/v1/nodes/{nodeId}/audio/test/stop", h.writeGuard(&scopeAudioCommand, h.handleStopNodeAudioTest))
 
 	// Long-run program-to-LTC drift recording, coordinator-side only.
 	// Start/stop are audio:command; reads are observation:read.

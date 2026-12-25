@@ -168,6 +168,8 @@ func cmdAudio(args []string, stdout, stderr io.Writer, clock func() time.Time) i
 		return cmdAudioOutput(rest, stdout, stderr, clock)
 	case "silence":
 		return cmdAudioSilence(rest, stdout, stderr, clock)
+	case "test":
+		return cmdAudioTest(rest, stdout, stderr, clock)
 	case "alignment-run":
 		return cmdAudioAlignmentRun(rest, stdout, stderr, clock)
 	default:
@@ -203,6 +205,9 @@ Subcommands:
   silence <node-id>            dispatch audio.node.silence: the unconditional
                                 per-node emergency stop (see
                                 "showmeshctl audio silence --help")
+  test list|play|pause|resume|stop
+                                play one audio file on a node as a test (see
+                                "showmeshctl audio test --help")
   alignment-run start|stop|list|get
                                 a long-run program-to-LTC drift recording
                                 (see "showmeshctl audio alignment-run --help")
