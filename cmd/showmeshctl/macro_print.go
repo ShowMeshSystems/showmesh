@@ -146,25 +146,9 @@ func printMacroRunsTable(w io.Writer, resp macroRunsListResponse) {
 	_ = tw.Flush()
 }
 
-// macroRunOutcomeGlyph renders a run's own state plus its two STEP-9-SPEC.md
-// section 2.3 booleans as one column: never a single green-tick-shaped
-// word for every case, per section 2.3's own requirement that "a run that
-// completed without confirmation must not render the same as" a run that
-// confirmed. Mirrors format.go's stateGlyph/scopesStateGlyph convention of
-// making the non-clean case visually loud rather than a bare lowercase
-// word blending into the column.
-//
-// A finished run whose Completed or Confirmed pointer is nil is its own,
-// FOURTH case, deliberately never folded into "ABORTED": collapsing "the
-// coordinator did not report this" into a definite negative would assert
-// something absent evidence never claimed (this project's own recurring
-// rule — absence of evidence is not evidence of absence). A prior version
-// of this function computed `c := completed != nil && *completed`, which
-// silently read a nil pointer as false and rendered a run the coordinator
-// never actually reported as aborted as an outright ABORT, even though the
-// exit-code sibling of this function (exitCodeForMacroRun) already treated
-// nil specially and refused to guess. See exitCodeForMacroRun's own doc
-// comment for the matching exit-code case.
+// macroRunOutcomeGlyph renders state, completed and confirmed as one column, with
+// unclean cases loud (STEP-9-SPEC.md section 2.3). A finished run with a nil pointer is
+// its own case, never "ABORTED": absent evidence is not a negative.
 func macroRunOutcomeGlyph(state string, completed, confirmed *bool, reason string) string {
 	if state != "finished" {
 		return "running"
@@ -209,13 +193,8 @@ func printMacroRunDetail(w io.Writer, run macroRun) {
 	}
 	_ = tw.Flush()
 
-	// Each step's own command evidence (macroRunStepCommand: state/id/
-	// reason, plus the dispatched fppCommandResult detail when retained)
-	// is decoded off the wire and, until this fix, discarded before
-	// reaching the operator — indistinguishable in the text renderer from
-	// evidence that was never sent at all, which is exactly what this
-	// API's "absent evidence is stated, never omitted" rule forbids. See
-	// printMacroRunStepCommand.
+	// Each step's command evidence is printed, since absent evidence is stated, never
+	// omitted. See printMacroRunStepCommand.
 	for _, st := range run.Steps {
 		printMacroRunStepCommand(w, st)
 	}

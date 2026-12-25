@@ -14,20 +14,9 @@ import (
 	"time"
 )
 
-// This file is Step 9 wave 3's own showmeshctl surface (STEP-9-SPEC.md
-// section 9): "macro list", "macro show <id>", and "macro run <id>",
-// against the show.macro configuration kind and the run submission route
-// (STEP-9-SPEC.md section 6.6). "macro put" (Track G seam G-6) closes the
-// Class 2 gap this file's own help text used to describe: PUT
-// /config/show.macro/{id} shipped in Step 9 and the Operator UI has called
-// it since Track E merged, but this program refused it until now.
-//
-// "macro run" is deliberately asynchronous by default (ADR-031 decision 1,
-// section 2.1): it prints the accepted run's id and initial state and
-// returns immediately, exactly the way "showmeshctl discover" does not
-// wait for anything either. --follow opts into watching, on the terms
-// macro_client.go's followMacroRun documents — an IDLE timeout, never a
-// total one.
+// "macro list", "show", "run" and "put". "run" is asynchronous by default (ADR-031
+// decision 1); --follow watches with an idle timeout, never a total one (see
+// followMacroRun).
 
 func cmdMacro(args []string, stdout, stderr io.Writer, clock func() time.Time) int {
 	if len(args) == 0 {

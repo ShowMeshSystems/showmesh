@@ -7,11 +7,8 @@ import (
 	"time"
 )
 
-// The help text an operator reads while a session is degraded has to match
-// what the server actually accepts. It previously claimed end-session was
-// the only command that ran against a degraded session, which would have
-// sent an operator looking for a recovery path when three shutdown
-// commands were available the whole time.
+// Help read during a degraded session must match what the server accepts, so an operator
+// knows every command that still runs.
 
 // nightHelpFor captures one lifecycle subcommand's usage text.
 func nightHelpFor(t *testing.T, sub string) string {
@@ -65,8 +62,7 @@ func TestNightDirectionalCommandHelpSaysItSurvivesDegradation(t *testing.T) {
 	}
 }
 
-// fade-out-night no longer reaches stopped on acceptance, and its help
-// must not imply that it does.
+// fade-out-night does not reach stopped on acceptance, and its help must not imply it.
 func TestNightFadeOutHelpDescribesTheConfirmedStop(t *testing.T) {
 	help := nightHelpFor(t, "fade-out")
 	for _, want := range []string{"fading-out", "idle", "stopped"} {

@@ -100,13 +100,8 @@ func cmdNode(args []string, stdout, stderr io.Writer, clock func() time.Time) in
 	}
 	printClockSkew(stderr, serverTime, clock())
 
-	// --output json prints the response body AS THE COORDINATOR SENT IT
-	// (the owner ruling this package now follows): the wrapped
-	// {"serverTime":..., "node":{...}} shape contract section 6.10 pins,
-	// not the unwrapped node object this used to print. A script that
-	// read .id from this command's JSON output must now read .node.id --
-	// this is a deliberate, breaking re-nesting for existing scripted
-	// consumers, not merely new fields appearing.
+	// --output json prints the coordinator's body as sent, wrapped as
+	// {"serverTime":..., "node":{...}}, so scripts read .node.id.
 	if g.output == outputJSON {
 		if err := printJSONBody(stdout, body); err != nil {
 			return reportError(stderr, "node", err)
@@ -117,15 +112,8 @@ func cmdNode(args []string, stdout, stderr io.Writer, clock func() time.Time) in
 	return exitOK
 }
 
-// decodeSingleNode decodes the body of GET /api/v1/nodes/{id} against the
-// contract §6.10-pinned wrapped shape ({"serverTime":…, "node": {…}}) —
-// and ONLY that shape. Step 3's wiring pass fixed the API side to always
-// wrap it (contract §6.2's "every response body carries serverTime" has no
-// exception), so this decoder no longer tolerates a bare, serverTime-less
-// object as a fallback: a client that quietly tolerated a server contract
-// violation is how the contract stops being a contract, because the
-// violation becomes invisible and the next one is easier. This CLI's job
-// is to notice a violation loudly, not paper over it — see doc.go.
+// decodeSingleNode decodes only the wrapped {"serverTime", "node"} shape. Tolerating a
+// bare node object would hide a server contract violation.
 func decodeSingleNode(body []byte) (n node, serverTime time.Time, err error) {
 	var wrapped nodeResponse
 	if jsonErr := json.Unmarshal(body, &wrapped); jsonErr != nil {

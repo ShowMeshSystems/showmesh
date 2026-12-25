@@ -16,30 +16,9 @@ import (
 	"time"
 )
 
-// This file is Track D seam D-2a's showmeshctl surface: `resolume
-// composition upload` and `resolume composition show`, over
-// POST/GET /api/v1/config/resolume/composition. Per this program's own
-// independence rule (doc.go, importgraph_test.go), every wire type below
-// is this file's own transcription of the contract, not a shared struct
-// with the coordinator's internal types.
-//
-// This is the FIRST upload this CLI has ever issued, and the first
-// non-JSON request body: every prior write (config set, discover,
-// declare, undeclare, the eight "fpp <verb>" commands) sends
-// application/json. A composition file is opened, validated, and read
-// entirely client-side before any request is attempted — see
-// cmdResolumeCompositionUpload — so a missing or unreadable path is a
-// usage error, never a transport failure the server had any chance to
-// see.
-//
-// ADR-032 decision 7 governs `upload`'s own output: the coordinator's
-// parse result is rendered as what was found (composition name, Arena
-// version, canvas size, deck names with clip counts, layer/clip/
-// persistent counts) so an operator can recognise their own show, never
-// as a bare success indicator. ADR-032 decision 6 governs `show`: a
-// Resolume clip id resolves over the live API only while its own deck is
-// selected (30/30 measured against 0/10 for other decks), so this program
-// never prints a clip without the deck it belongs to.
+// `resolume composition upload|show` (ADR-032). The file is read and checked before any
+// request, output reports what was parsed rather than bare success, and a clip is never
+// printed without its deck, since clip ids resolve only while that deck is selected.
 
 // resolumeArenaVersion is the Arena build that wrote a composition file
 // (the "writtenBy" object on the wire).
@@ -77,18 +56,9 @@ type resolumeDeckSummary struct {
 	ClipCount     int    `json:"clipCount"`
 }
 
-// resolumeCompositionSummary is the "composition" object common to both
-// the upload response and the stored-composition read: what the
-// coordinator parsed, in terms an operator recognises (ADR-032 decision
-// 7), never a bare success flag.
-//
-// Review finding A: an earlier version of this type was missing
-// sizeBytes and columnCount, two fields the wire contract
-// (ResolumeCompositionSummary, internal/coordinator/api/v1/types.go)
-// actually sends. Both are decoded here now — the CLI is the "the show is
-// broken and the UI is down" path (ADR-030), and it must not silently
-// discard fields the operator might need to confirm they uploaded the
-// right file.
+// resolumeCompositionSummary is what the coordinator parsed, never a bare success flag
+// (ADR-032 decision 7). Every wire field is decoded, so an operator can confirm the
+// right file was uploaded.
 type resolumeCompositionSummary struct {
 	Name                string                `json:"name"`
 	SourceFilename      string                `json:"sourceFilename"`
@@ -122,38 +92,16 @@ type resolumeCompositionUploadResponse struct {
 	Composition resolumeCompositionSummary `json:"composition"`
 }
 
-// resolumeLayerGroup is one element of the stored id map's layerGroups.
-//
-// Review finding A: an earlier version of this type declared {id, name}.
-// The coordinator's own wire type (ResolumeCompositionLayerGroup,
-// internal/coordinator/api/v1/types.go) sends {id, index} — there is no
-// "name" on a layer group anywhere in the .avc format (pkg/resolumecomp's
-// LayerGroup carries no Name field either) — so decoding into a "name"
-// field silently produced an empty string this program then printed,
-// while Index (the position ResolumeCompositionLayer.LayerGroupIndex
-// actually refers to) was dropped on the floor entirely.
+// resolumeLayerGroup is one stored layer group, {id, index}. It has no name in the .avc
+// format; ResolumeCompositionLayer.LayerGroupIndex refers to Index.
 type resolumeLayerGroup struct {
 	ID    string `json:"id"`
 	Index int    `json:"index"`
 }
 
-// resolumeLayer is one element of the stored id map's layers. Layer ids
-// are deck-independent (ADR-032 decision 6: only clip ids need their own
-// deck resolved before selection), so this type carries no deck
-// reference.
-//
-// Review finding A: an earlier version declared {id, name} — the same
-// invented-field mistake as [resolumeLayerGroup]. That was wrong at the
-// time (a layer's own name attribute is a literal "Layer", never the
-// operator's), but ADR-037 decision 7 made "name" real: the server now
-// reads a layer's actual name from the composition file's own nested
-// Param and sends it here as "name", never blank — see Name and
-// NameGenerated below. layerGroupIndex is exactly half of the
-// "structural id map" ADR-032 decision 1 exists to store: which group a
-// layer belongs to. LayerGroupIndex is a pointer, matching the server's
-// own [omitempty] rule (internal/coordinator/api/v1/types.go's
-// ResolumeCompositionLayer): absent, not sent as null, when the
-// composition has no layer groups at all.
+// resolumeLayer is one stored layer; layer ids do not depend on a deck (ADR-032 decision 6).
+// LayerGroupIndex is nil when the composition has no layer groups (the key is omitted,
+// not null).
 type resolumeLayer struct {
 	ID              string `json:"id"`
 	Index           int    `json:"index"`
@@ -182,33 +130,9 @@ type resolumeColumn struct {
 	NameGenerated bool   `json:"nameGenerated"`
 }
 
-// resolumeClip is one element of clips or persistentClips. DeckID is a
-// pointer, not a plain string: a persistent clip carries no "deckId" key
-// on the wire at all (ADR-032 decision 6 — "PersistentClips ... live
-// outside any deck and resolve regardless of selection"), and this
-// program must be able to tell "no deck" apart from "deck with an empty
-// id" rather than collapsing both to "".
-//
-// TransportTypeIndex, Width and Height are pointers, matching the
-// server's own [omitempty] *int fields (internal/coordinator/api/v1/types.go's
-// ResolumeCompositionClip) — review finding B: an earlier version of this
-// type declared these as plain ints, so a clip with NO TransportType
-// param (the key entirely absent from the response) decoded to the exact
-// same 0 this program would print for a clip whose TransportType really
-// is index 0, a measured zero indistinguishable from an absent one. This
-// is the same class of defect CLAUDE.md records for FPP's own `ma`
-// telemetry ("a JSON null is not an absent key") applied to a plain
-// missing key rather than an explicit null.
-//
-// TransportTypeIndex is printed exactly as received, never translated.
-// ADR-032's own bench capture establishes only that the option labels are
-// not present in the composition file and vary per clip over the live
-// API — this program does not know what any particular index means and
-// must never imply that it does by inventing a label for it.
-// Ambiguous is the ADR-037 amendment (2026-08-16): true when no reference
-// this program can build — including one naming this clip's own layer —
-// can ever resolve it, because another clip shares its exact (deck, layer,
-// label) triple. See printAmbiguousClips for where this is surfaced.
+// resolumeClip is one clip. DeckID and the *int fields are pointers so an omitted key never
+// reads as "" or 0. TransportTypeIndex is printed untranslated (labels are not in the file).
+// Ambiguous means no reference can resolve it: another clip shares its deck, layer and label.
 type resolumeClip struct {
 	ID                 string  `json:"id"`
 	DeckID             *string `json:"deckId"`
@@ -536,27 +460,9 @@ func postComposition(ctx context.Context, c *client, apiPath, contentType string
 	return respBody, nil
 }
 
-// printResolumeCompositionRawJSON writes raw — the coordinator's own
-// response bytes for a resolume composition read or write — to w
-// unmodified: no decode into this program's own structs, no re-marshal,
-// no reformatting. This is the fix for a defect measured live: the
-// coordinator omits "deckId" entirely from a persistent clip (ADR-032
-// decision 6), but decoding into resolumeClip (DeckID *string) and
-// handing the result to this program's general-purpose printJSON
-// (printers.go) re-marshaled that absence as an explicit
-// `"deckId": null` — a key the server never sent, invented by this
-// program's own zero-value encoding. This command's own help text calls
-// `show --json`'s output "the raw document"; printJSON's documented
-// behavior (main.go's --output json flag help: "re-serializes this CLI's
-// OWN decoded structs, not the coordinator's raw response bytes") is
-// right for every other command in this program, which only promises
-// forward-compatible decoding, never a byte-for-byte echo — but it is
-// wrong for this one, because a client may ignore a field it does not
-// recognize, it may not invent one the server did not send. A newline is
-// appended only if raw does not already end in one, matching printJSON's
-// own json.Encoder.Encode behavior (which always terminates its output
-// with "\n") closely enough that both output modes are equally
-// pipeline-friendly.
+// printResolumeCompositionRawJSON writes the coordinator's bytes unmodified: re-encoding
+// would turn an omitted key such as "deckId" into an invented null. A trailing newline is
+// added only if missing.
 func printResolumeCompositionRawJSON(w io.Writer, raw []byte) error {
 	if _, err := w.Write(raw); err != nil {
 		return err
@@ -662,20 +568,8 @@ func cmdResolumeCompositionShow(args []string, stdout, stderr io.Writer, clock f
 	const apiPath = "/api/v1/config/resolume/composition"
 	raw, err := c.getRaw(ctx, apiPath, nil)
 	if err != nil {
-		// A composition that has never been uploaded is a normal,
-		// expected state — the plain one-line message names the remedy
-		// rather than reading as a scary failure — but this command still
-		// exits exitNotFound, matching cmdConfigGet's identical
-		// unset-configuration case exactly (config.go's server-side doc
-		// comment, and this file's own doc comment above
-		// resolumeCompositionNotUploadedMessage): two configuration
-		// commands answering the same server condition with different
-		// exit codes is a defect in exactly the tool an operator reaches
-		// for when the show is already broken and the UI is down, and a
-		// distinct exit code is what makes the state scriptable. Any
-		// OTHER error (unreachable coordinator, malformed response, an
-		// unrelated 4xx/5xx) still reports exactly as every other read in
-		// this program does.
+		// Never uploaded is a normal state, but still exits exitNotFound like the same
+		// case in cmdConfigGet, so scripts see one code. Other errors report as usual.
 		var ce *cliError
 		if errors.As(err, &ce) && ce.code == exitNotFound {
 			_, _ = fmt.Fprintln(stdout, resolumeCompositionNotUploadedMessage)
@@ -842,17 +736,9 @@ func printAmbiguousClips(w io.Writer, resp resolumeCompositionResponse) {
 	_ = tw.Flush()
 }
 
-// printResolumeCompositionIDMap renders the id map's structural relations
-// — which group a layer belongs to, which deck a column belongs to — as
-// real tables, not just counts.
-//
-// Review finding A: an earlier version of this function printed only "N
-// layer groups, N layers, N columns (see --json for these by id)", so the
-// layer-to-group and column-to-deck relations — the structural half of
-// the id map ADR-032 decision 1 exists to store — never appeared in the
-// default text output at all, only in --json. The CLI is the "the show is
-// broken and the UI is down" path (ADR-030); it must not make the id map
-// readable only in JSON.
+// printResolumeCompositionIDMap prints which group each layer and which deck each column
+// belongs to (ADR-032 decision 1). Text output must show this, not only --json, since the
+// CLI is the fallback when the UI is down (ADR-030).
 func printResolumeCompositionIDMap(w io.Writer, resp resolumeCompositionResponse) {
 	_, _ = fmt.Fprintf(w, "\nlayer groups (%d):\n", len(resp.LayerGroups))
 	if len(resp.LayerGroups) == 0 {
@@ -907,13 +793,8 @@ func formatGeneratedName(name string, generated bool) string {
 	return name
 }
 
-// formatIntPtr renders an optional integer field for a text table: the
-// value if present, or an explicit "(not present)" if the pointer is nil.
-// This is review finding B's rendering half — see [resolumeClip]'s own
-// doc comment for why TransportTypeIndex, Width and Height are pointers
-// in the first place: a measured zero and an absent key must never render
-// identically, the same rule CLAUDE.md records for FPP's own `ma`
-// telemetry.
+// formatIntPtr renders nil as "(not present)", so an omitted key never looks like a
+// measured zero.
 func formatIntPtr(p *int) string {
 	if p == nil {
 		return "(not present)"

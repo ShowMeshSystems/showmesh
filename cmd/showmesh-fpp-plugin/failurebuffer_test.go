@@ -97,16 +97,8 @@ func TestFailureBufferLoadSaveRoundTrip(t *testing.T) {
 	}
 }
 
-// TestAsPriorFailuresExcludesNonWireClasses is the regression guard for
-// the coordinator's own request: this program's classLocalError must
-// never be able to leak into priorFailures on the wire. No production
-// call site ever constructs a bufferedFailure with a non-wire class
-// (reportLocalError, the only path that produces classLocalError, never
-// touches this buffer at all — run.go), so this test constructs one
-// directly, bypassing append entirely, to simulate what a future defect
-// in this package would look like: something that got a non-wire class
-// into the buffer anyway. asPriorFailures is the actual wire boundary,
-// and this asserts it excludes the entry rather than forwarding it.
+// TestAsPriorFailuresExcludesNonWireClasses builds an entry with a non-wire class by hand,
+// bypassing append: asPriorFailures is the wire boundary and must exclude it.
 func TestAsPriorFailuresExcludesNonWireClasses(t *testing.T) {
 	now := time.Now().UTC()
 	b := failureBuffer{Failures: []bufferedFailure{

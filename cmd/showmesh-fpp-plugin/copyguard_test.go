@@ -73,13 +73,8 @@ func copyGuardTargetFiles(t *testing.T) []string {
 	return files
 }
 
-// TestOperatorFacingStringsCarryNoInternalCitation is this package's
-// regression guard, verified per this project's standing rule ("break the
-// behavior, confirm the test fails, restore"): temporarily reintroducing a
-// citation like "STEP-9-SPEC.md section 8.1" into run.go's
-// reportDegraded and rerunning this test turns it from passing to
-// failing, naming the exact file, line, and offending substring — checked
-// by hand while writing this file, then reverted.
+// TestOperatorFacingStringsCarryNoInternalCitation fails on an internal citation in this
+// package's operator-facing strings, naming the file, line and substring.
 func TestOperatorFacingStringsCarryNoInternalCitation(t *testing.T) {
 	exemptions := copyGuardExemptionSet()
 	for _, path := range copyGuardTargetFiles(t) {

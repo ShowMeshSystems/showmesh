@@ -479,13 +479,9 @@ func cmdActionInvoke(args []string, stdout, stderr io.Writer, clock func() time.
 	return reportActionInvocationResult(stdout, resp.Result)
 }
 
-// reportActionInvocationResult prints result's outcome, leading with the
-// outcome word and the reason, and returns the matching exit code.
-// "unconfirmable" is printed with its own distinct word, never merged
-// into "confirmed" — an operator who cannot tell the two apart at a
-// glance stops reading them (ADR-029 decision 4). result.Outcome is nil
-// while result.State is "pending" — a real lifecycle state, not a blank
-// outcome this command used to special-case.
+// reportActionInvocationResult prints the outcome and reason and returns the exit code.
+// "unconfirmable" stays distinct from "confirmed" (ADR-029 decision 4). Outcome is nil
+// while State is "pending".
 func reportActionInvocationResult(stdout io.Writer, result actionInvocationResult) int {
 	label := result.Label
 	if label == "" {

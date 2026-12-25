@@ -165,37 +165,9 @@ func TestCmdRenderSettingsRevisionsListsNewestFirst(t *testing.T) {
 	}
 }
 
-// TestCmdRenderProbeIsRoutedNotUnknown proves "render probe" reaches
-// cmdRenderProbe rather than falling through to "unknown subcommand" —
-// this is the specific regression this seam existed to fix: the operation
-// shipped in the agent and coordinator with no CLI verb reaching it at
-// all. Wrong arg count is enough to prove routing without a real server:
-// cmdRenderProbe's own usage error is distinguishable from cmdRender's
-// generic "unknown subcommand" message.
-// TestCmdRenderStatusRendersSupersededVerdictAndAuthTuple is this project's
-// own showmeshctl parity coverage: `render status` renders every render.*
-// signal generically (printRenderStatus), so no code change was needed for
-// it to show a superseded verdict or the new surface.content.show/
-// surface.content.generation signals — this pins that down, rather than
-// leaving it as an unverified architectural claim.
-//
-// The fixture below is rebuilt from a response the coordinator can
-// actually emit, not hand-invented: pairing "state":"current" with a
-// non-null "reason" on surface.pipeline.state used to be a combination
-// internal/coordinator/api's own mapEvidence (mapping.go) could never
-// produce — it dropped Reason outright whenever state was "current", so a
-// fixture pairing them proved nothing about the real wire shape. mapEvidence
-// now delivers an authored o.Reason regardless of freshness state, since a
-// superseded verdict's freshness reads "current" — the node's own evidence
-// is fresh — even though what the VALUE means changed at read time (see
-// rendersuperseded.go's applySupersededVerdict). This reason string is
-// exactly what that code emits for a surface whose held (show, generation)
-// no longer matches the coordinator's active resolution (confirmed against
-// internal/coordinator/api's own TestNodeRenderObservationsReachRealAPISuperseded,
-// run by hand against this exact scenario). It deliberately carries no
-// surface.content.catalog_revision signal, so the emitted reason has no
-// revision-mismatch clause appended either — one real, reproducible shape,
-// not two ORed possibilities spliced by hand.
+// TestCmdRenderStatusRendersSupersededVerdictAndAuthTuple: `render status` prints every
+// render.* signal generically. The fixture is a shape the coordinator emits: a superseded
+// verdict is "current" and still carries a reason (rendersuperseded.go).
 func TestCmdRenderStatusRendersSupersededVerdictAndAuthTuple(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/nodes/render-01" {
@@ -236,6 +208,8 @@ func TestCmdRenderStatusRendersSupersededVerdictAndAuthTuple(t *testing.T) {
 	}
 }
 
+// TestCmdRenderProbeIsRoutedNotUnknown: "render probe" reaches cmdRenderProbe. A wrong
+// argument count is enough, since its usage error differs from "unknown subcommand".
 func TestCmdRenderProbeIsRoutedNotUnknown(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	code := cmdRender([]string{"probe"}, &stdout, &stderr, time.Now)

@@ -14,37 +14,14 @@ func fixtureMacroConfig(revision int, label string, steps ...configShowMacroStep
 	}
 }
 
-// wantNoCacheStatement reconstructs the EXACT text localPolicyStatement's
-// no-cache branch must render for macroID. Used for an exact-equality
-// assertion rather than a substring search, per the reviewer finding this
-// file was rewritten to answer: a mutation that hardcodes the
-// none-fallback's own plain-text sentence ("nothing runs locally if the
-// coordinator is unreachable" — localFallbackClassPlainText's own output
-// for "none") into the no-cache branch contains NEITHER the word
-// "unknown" NOR any of the three enum tokens the old guard searched for,
-// so a substring check for either one passes on that exact mutation. Only
-// an exact match on the real sentence — or, equivalently, asserting the
-// absence of any per-step line, which this file's tests also do — catches
-// it. See TestLocalPolicyStatementNoCache's own doc comment for the
-// mutation this was run against to confirm that.
+// wantNoCacheStatement is the exact no-cache sentence for macroID. Compare for equality:
+// a substring check passes if the "none" fallback sentence is substituted for it.
 func wantNoCacheStatement(macroID string) string {
 	return fmt.Sprintf("Macro %q local policy unknown: no cached definition.", macroID)
 }
 
-// TestLocalPolicyStatementNoCache asserts EXACT equality against the
-// real no-cache sentence (wantNoCacheStatement), not a substring search.
-// The previous version of this test searched for the three enum tokens
-// ("coordinator-required", "\"none\"", "silence") and separately for the
-// word "unknown", and BOTH checks silently passed when the no-cache
-// branch was replaced with the hardcoded default text section 8.1
-// forbids substituting ("nothing runs locally if the coordinator is
-// unreachable"): that sentence contains none of the enum tokens (it is
-// prose, not an enum value) and does not contain the word "unknown"
-// either. Verified by hand: temporarily replacing this function's
-// `return fmt.Sprintf(...)` in cache.go with
-// `return "No local execution when the coordinator is unreachable"` and
-// rerunning this test turns it from passing to failing — confirmed, then
-// reverted.
+// TestLocalPolicyStatementNoCache asserts the exact no-cache sentence, so the default
+// "nothing runs locally" text cannot be substituted for it (section 8.1).
 func TestLocalPolicyStatementNoCache(t *testing.T) {
 	dir := t.TempDir()
 	got := localPolicyStatement(dir, "unknown-macro", time.Now())

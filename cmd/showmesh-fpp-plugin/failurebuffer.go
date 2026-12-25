@@ -89,17 +89,9 @@ func (b *failureBuffer) pruneByCount() {
 	b.Failures = b.Failures[excess:]
 }
 
-// isWireFailureClass reports whether class is one of the three values
-// api/openapi.yaml's MacroPriorFailureRequest.class enum actually accepts
-// (refused | rejected | unreachable). classLocalError deliberately is not
-// among them: it names an attempt that never reached the coordinator at
-// all, which is not a fact the coordinator's own priorFailures handling
-// has any use for, and — per the coordinator-side defect this guard
-// mirrors, where a caller-supplied class string became an unbounded
-// coalescing key — sending an arbitrary string here would let a future
-// local-only class this program adds later become exactly that same
-// coalescing key again, on the wire, for a coordinator this program does
-// not own.
+// isWireFailureClass reports whether class is in MacroPriorFailureRequest.class's enum.
+// Other classes, classLocalError included, stay off the wire: an arbitrary string could
+// become an unbounded coalescing key on the coordinator.
 func isWireFailureClass(class string) bool {
 	switch class {
 	case classRefused, classRejected, classUnreachable:

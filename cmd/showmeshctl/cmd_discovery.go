@@ -9,18 +9,9 @@ import (
 	"time"
 )
 
-// This file implements BUILD-PLAN Step 7 seam B's three showmeshctl
-// subcommands: `discover` (POST /api/v1/discovery/runs), `declare` (POST
-// /api/v1/nodes/{nodeId}/declaration), and `undeclare` (DELETE
-// /api/v1/nodes/{nodeId}/declaration). These are the first WRITE
-// subcommands this program has ever had — doc.go's own claim ("there is no
-// write or command subcommand, matching the API it talks to") is now
-// narrower than it once was; see this task's report.
-//
-// Every write below is a real HTTP POST/DELETE, gated by config:write on
-// the coordinator side (ADR-024 decision 4) exactly like any other client:
-// this program holds no special privilege, and a --token minted for a
-// principal without config:write gets the identical 403 a curl call would.
+// `discover`, `declare` and `undeclare`: node discovery and declaration writes (RES-008
+// D2/D6). The coordinator gates them on config:write like any other client (ADR-024
+// decision 4).
 
 func cmdDiscover(args []string, stdout, stderr io.Writer, clock func() time.Time) int {
 	fs, g := newFlagSet("showmeshctl discover", stderr)
@@ -100,14 +91,8 @@ func cmdDeclare(args []string, stdout, stderr io.Writer, clock func() time.Time)
 	}
 	nodeID := rest[0]
 
-	// DEFECT 6: only a flag the operator ACTUALLY passed on this
-	// invocation becomes part of the request body. fs.Visit calls back
-	// only for flags set explicitly (the standard library's own
-	// documented distinction from fs.VisitAll, which would visit every
-	// flag regardless), so a bare `showmeshctl declare roof-01` after an
-	// earlier `showmeshctl declare -label "Roof controller" roof-01` sends
-	// `{}` — leaving the previously set label untouched — rather than the
-	// `{"label":"","notes":""}` that used to erase it unconditionally.
+	// Only flags actually passed go in the body (fs.Visit), so a bare `declare` never
+	// erases a previously set label or notes.
 	var body declareNodeRequest
 	fs.Visit(func(f *flag.Flag) {
 		switch f.Name {

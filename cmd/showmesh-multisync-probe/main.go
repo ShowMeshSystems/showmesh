@@ -201,15 +201,9 @@ func run(cfg runConfig) int {
 	return 0
 }
 
-// discoverResponsePing builds the Ping packet this probe answers discover
-// requests with when -respond-discover is enabled. Leaving these fields at
-// their zero values, as an earlier version of this tool did, means that even
-// once the response reaches the right destination port, FPP's MultiSync UI
-// displays this probe as version 0.0 with an empty hostname and hardware
-// string. multisync.NewListener already fills in Hostname (via os.Hostname)
-// and SystemType (multisync.SystemTypeShowMesh) when left at the zero value,
-// but the fields only this tool can reasonably supply, real version
-// information and a hardware identity string, are populated here.
+// discoverResponsePing builds the Ping sent for -respond-discover. Version and hardware
+// are set here so FPP does not show the probe as version 0.0 with no hardware;
+// multisync.NewListener fills Hostname and SystemType.
 func discoverResponsePing() multisync.PingPacket {
 	hostname, err := os.Hostname()
 	if err != nil || hostname == "" {

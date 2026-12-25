@@ -6,24 +6,8 @@ import (
 	"time"
 )
 
-// This file is Step 7 seam C's proof that the write endpoint it built has
-// an actual, working non-UI caller — the exact failure Step 6 shipped
-// three times (BUILD-PLAN: "a capability that compiles, tests green, and
-// has no caller"). It is also this contract's honest client: a `200` from
-// the coordinator is never printed or exited as unqualified success,
-// see [reportFPPCommandResult] in cmd_fpp_command.go.
-//
-// The request/response plumbing this file used to own directly —
-// minStopPlaylistClientTimeout, effectiveStopPlaylistTimeout,
-// newIdempotencyKey, reportFPPCommandResult, exitCodeForCommandResult —
-// moved to cmd_fpp_command.go under generalized names
-// (minFPPCommandClientTimeout, effectiveFPPCommandTimeout, ...) when Step 8
-// added seven more "fpp <verb>" subcommands sharing the identical timeout
-// derivation and outcome-reporting rules; see that file's own doc comment
-// for why one shared copy is correct rather than eight independently
-// drifting ones. This subcommand's own wire shape, behavior, and exit
-// codes are UNCHANGED by that move — cmd_fpp_stop_playlist_test.go is
-// updated only to follow the rename, not to assert anything new.
+// "fpp stop-playlist": a 200 from the coordinator is never printed or exited as
+// unqualified success. Shared dispatch and outcome reporting is in cmd_fpp_command.go.
 
 // cmdFPPStopPlaylist implements "showmeshctl fpp stop-playlist
 // <instance-id>": POST /api/v1/fpp/{instanceId}/commands with

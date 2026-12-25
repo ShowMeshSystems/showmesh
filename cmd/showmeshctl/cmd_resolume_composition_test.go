@@ -13,14 +13,9 @@ import (
 	"time"
 )
 
-// testResolumeCompositionUploadResponse is shaped EXACTLY like the
-// coordinator's real wire type (v1.ResolumeCompositionUploadResponse and
-// v1.ResolumeCompositionSummary, internal/coordinator/api/v1/types.go) —
-// review finding A's own fix: an earlier version of this fixture included
-// only the fields the CLI's OWN (then-wrong) types happened to decode,
-// which is exactly how the mismatch stayed invisible. sizeBytes,
-// columnCount and decks[].closed are real server fields this fixture
-// previously omitted entirely.
+// testResolumeCompositionUploadResponse follows the coordinator's real wire type
+// (internal/coordinator/api/v1/types.go), including every field, not only those the CLI
+// decodes, so a mismatch in the CLI's types shows.
 const testResolumeCompositionUploadResponse = `{
 	"revision": 3,
 	"activatedAt": "2026-08-14T19:47:37.605065Z",
@@ -142,11 +137,8 @@ func TestCmdResolumeCompositionUploadRendersParsedSummary(t *testing.T) {
 	}
 }
 
-// TestCmdResolumeCompositionUploadMissingFileFailsBeforeRequest is the
-// task's own flagged "vacuous if written carelessly" case: a missing path
-// must fail as a usage error, and — this is the part a careless test
-// would not check — must never let a single byte reach the network. The
-// handler below fails the test outright if it is ever invoked at all.
+// TestCmdResolumeCompositionUploadMissingFileFailsBeforeRequest: a missing path is a
+// usage error and nothing reaches the network, so the handler fails if it is called.
 func TestCmdResolumeCompositionUploadMissingFileFailsBeforeRequest(t *testing.T) {
 	reached := false
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -217,25 +209,9 @@ func TestCmdResolumeCompositionShowNothingStored(t *testing.T) {
 	}
 }
 
-// testResolumeCompositionResponse is shaped EXACTLY like the coordinator's
-// real wire type (v1.ResolumeCompositionResponse,
-// internal/coordinator/api/v1/types.go) — review finding A's own fix.
-// layerGroups is {id, index} and columns is {id, deckId, index}: neither
-// carries a "name" on the wire at all — there is no name for a layer
-// group or a column anywhere in the .avc format. An earlier version of
-// this fixture invented a "name" field for all three (including layers),
-// which is exactly the defect this fixture exists to catch: it silently
-// agreed with the CLI's own wrong types instead of the server's real
-// contract. layers now genuinely does carry {id, index, layerGroupIndex,
-// name, nameGenerated} (ADR-037 decision 7): layer-1 has an operator-
-// authored name, layer-2 has none in the source file and so carries a
-// coordinator-generated one with nameGenerated:true.
-//
-// layer-2 has NO layerGroupIndex (the composition-has-no-groups-for-this-
-// layer case, omitted rather than sent as null) and clip-2/clip-p1 omit
-// width/height/transportTypeIndex individually, exercising review finding
-// B's per-field omission (a clip with no such param at all) independent of
-// whether the composition has groups at all.
+// testResolumeCompositionResponse follows the server's wire type: layer groups and columns
+// have no name, and layer-2 has a generated name and no layerGroupIndex. clip-2 and
+// clip-p1 omit width, height and transportTypeIndex, to test per-field omission.
 const testResolumeCompositionResponse = `{
 	"revision": 3,
 	"activatedAt": "2026-08-14T19:47:37.605065Z",
@@ -267,25 +243,9 @@ const testResolumeCompositionResponse = `{
 	]
 }`
 
-// TestCmdResolumeCompositionShowJSONEmitsRawDocument proves `--json`
-// prints the full stored document (revision, composition summary, and
-// the id map's clips with their deckId) unmodified — the form another
-// tool would consume. It also decodes stdout back into this program's own
-// resolumeCompositionResponse and checks EVERY field of the id map
-// (layerGroups.index, layers.index and layerGroupIndex, columns.deckId
-// and index), not only the clip/deckId assertions this test had before —
-// review finding A: those three types used to declare {id, name}, a
-// field the server never sends, while dropping index/layerGroupIndex/
-// deckId — the fields that actually carry the structural relations ADR-032
-// decision 1 exists to store. Before this fix, testResolumeCompositionResponse
-// (this test's own fixture) was built with a "name" field on all three,
-// which is exactly how the mismatch between this program's types and the
-// server's real contract stayed invisible: the fixture agreed with the
-// wrong code instead of the real one. It is now built from the server's
-// actual shape (see that constant's own doc comment), so decoding it with
-// the CORRECT types below is the same check `showmeshctl`'s own
-// independence rule (doc.go, importgraph_test.go) exists to get: an
-// independent transcription is supposed to break on drift.
+// TestCmdResolumeCompositionShowJSONEmitsRawDocument: `--json` prints the stored document
+// unmodified. Every id map field is checked against an independently written type, so
+// drift from the server's contract breaks the test.
 func TestCmdResolumeCompositionShowJSONEmitsRawDocument(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -365,8 +325,7 @@ func TestCmdResolumeCompositionShowJSONEmitsRawDocument(t *testing.T) {
 		t.Errorf("columns[1] = %+v, want deckId:deck-b index:1", got.Columns[1])
 	}
 
-	// Review finding B: an absent transportTypeIndex/width/height must
-	// decode to nil, not a plausible-looking 0.
+	// An absent transportTypeIndex, width or height must decode to nil, not 0.
 	if got.Clips[1].TransportTypeIndex != nil || got.Clips[1].Width != nil || got.Clips[1].Height != nil {
 		t.Errorf("clips[1] (clip-2, no transportType/width/height in the fixture) = %+v, want all three nil", got.Clips[1])
 	}
@@ -390,18 +349,9 @@ func TestCmdResolumeCompositionShowJSONEmitsRawDocument(t *testing.T) {
 // catch.
 const testResolumeCompositionPersistentClipNoDeckIDResponse = `{"revision":7,"activatedAt":"2026-08-14T00:00:00Z","futureField":"unmodeled-by-this-cli-build","composition":{"name":"X","sourceFilename":"x.avc","contentHash":"sha256:abc","writtenBy":{"product":"Arena","major":7,"minor":23,"micro":2,"revision":1},"canvas":{"width":100,"height":100},"decks":[],"layerCount":0,"layerGroupCount":0,"clipCount":0,"persistentClipCount":1},"decks":[],"layerGroups":[],"layers":[],"columns":[],"clips":[],"persistentClips":[{"id":"clip-p1","layerIndex":0,"columnIndex":0,"name":"Countdown","transportTypeIndex":0,"sourcePath":"/media/countdown.mp4","width":10,"height":10}]}`
 
-// TestCmdResolumeCompositionShowJSONOmitsKeyTheServerOmitted is this
-// task's own named deliverable: a key the server never sent (here,
-// "deckId" on the composition's one clip, a persistent one) must not
-// appear anywhere in the CLI's JSON output, under EITHER spelling of the
-// JSON flag. Before this fix, decoding into resolumeClip's
-// `DeckID *string` field and re-marshaling it (printJSON) turned that
-// absence into an invented `"deckId":null` — a key the coordinator never
-// sent, which is exactly what this test would have caught: "printJSON
-// re-serializes this CLI's OWN decoded structs, not the coordinator's raw
-// response bytes" (main.go's own --output json documentation) is the
-// right behavior for the rest of this program, and the wrong one for a
-// subcommand whose own help text calls its output "the raw document".
+// TestCmdResolumeCompositionShowJSONOmitsKeyTheServerOmitted: a key the server never sent
+// ("deckId" on a persistent clip) must not appear under either JSON flag, so the output
+// is the raw bytes rather than a re-encoded struct.
 func TestCmdResolumeCompositionShowJSONOmitsKeyTheServerOmitted(t *testing.T) {
 	cases := []struct {
 		name string
@@ -463,13 +413,8 @@ func TestCmdResolumeCompositionShowJSONIsVerbatimServerBytes(t *testing.T) {
 	}
 }
 
-// TestCmdResolumeCompositionUploadJSONIsVerbatimServerBytes is the
-// upload-side half of the same check (the task's own "check whether
-// --output json on the other new subcommand has the same problem"):
-// stdout must be the coordinator's exact response bytes, including a
-// top-level field (again "futureField") resolumeCompositionUploadResponse
-// does not model, which a decode-then-re-marshal implementation would
-// silently drop.
+// TestCmdResolumeCompositionUploadJSONIsVerbatimServerBytes: upload's stdout is the
+// coordinator's exact bytes, including a field this CLI does not model.
 func TestCmdResolumeCompositionUploadJSONIsVerbatimServerBytes(t *testing.T) {
 	const respBody = `{"revision":9,"activatedAt":"2026-08-14T00:00:00Z","futureField":"unmodeled-by-this-cli-build","composition":{"name":"X","sourceFilename":"x.avc","contentHash":"sha256:abc","writtenBy":{"product":"Arena","major":7,"minor":23,"micro":2,"revision":1},"canvas":{"width":100,"height":100},"decks":[],"layerCount":0,"layerGroupCount":0,"clipCount":0,"persistentClipCount":0}}`
 
@@ -719,14 +664,8 @@ func TestCmdResolumeCompositionShowPrintsLayerNames(t *testing.T) {
 	}
 }
 
-// TestTopLevelHelpDoesNotClaimResolumeCompositionShowIsOpenRead is review
-// finding E: the top-level command list (main.go's printTopLevelUsage)
-// used to describe "resolume composition show" as "(open read)", while the
-// subcommand's own usage text (printResolumeCompositionUsage, this file)
-// correctly says every subcommand "requires the config:write scope (admin
-// only)". An operator skimming the front page of `showmeshctl help` would
-// be told the opposite of what the gate actually does. This test locks in
-// that the front page and the subcommand agree.
+// TestTopLevelHelpDoesNotClaimResolumeCompositionShowIsOpenRead keeps the top-level help
+// in step with the subcommand: every composition subcommand requires config:write.
 func TestTopLevelHelpDoesNotClaimResolumeCompositionShowIsOpenRead(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	code := run([]string{"help"}, &stdout, &stderr, time.Now)

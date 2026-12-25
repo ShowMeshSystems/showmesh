@@ -9,18 +9,8 @@ import (
 	"time"
 )
 
-// fppWriteSubcommands routes "showmeshctl fpp <verb> ..." to its own flag
-// set and handler before this function's own flag set ever parses args —
-// the same way "showmeshctl session" and "showmeshctl audit" are
-// top-level subcommands with their own flags rather than flags of some
-// other command. Every verb here lives under "fpp" — not as its own
-// top-level verb — because each is FPP-specific in the same way "fpp
-// [id]" already is, and because BUILD-PLAN's own framing named the first
-// of them that way: "showmeshctl fpp stop-playlist <instanceId>".
-// stop-playlist (Step 7 seam C) is the only one of the eight
-// docs/bench/fpp-command-vocabulary.md section 4 primitives that predates
-// this map; the other seven are Step 8's own addition, dispatched
-// identically.
+// fppWriteSubcommands routes "fpp <verb>" to its own flag set before this function parses
+// args. The verbs live under "fpp" because each is FPP-specific.
 var fppWriteSubcommands = map[string]func(args []string, stdout, stderr io.Writer, clock func() time.Time) int{
 	"stop-playlist":            cmdFPPStopPlaylist,
 	"start-playlist":           cmdFPPStartPlaylist,

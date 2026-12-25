@@ -98,18 +98,9 @@ type resolumeRecoveryConfigResponse struct {
 	Source                 string                        `json:"source"`
 }
 
-// minResolumeRecoveryRestoreClientTimeout is "resolume recovery restore"'s
-// own minimum request budget, composed from the SAME terms the server's
-// own resolumeRecoveryRestoreDeadline is (internal/coordinator/api/resolumerecovery.go),
-// duplicated by value — this program cannot import the coordinator, the
-// identical reasoning minResolumeActionClientTimeout's own doc comment
-// states — plus resolumeRecoveryClientMargin strictly on top. Reconciled
-// against the server's own bound by
-// TestMinResolumeRecoveryRestoreClientTimeoutExceedsServerBound, which
-// asserts strict inequality: a client floor merely EQUAL to the server's
-// worst case is the Step 7 defect — a 5s post-restore audit write on the
-// server side alone could still answer after a client with zero margin
-// had already given up.
+// minResolumeRecoveryRestoreClientTimeout copies the terms of the server's
+// resolumeRecoveryRestoreDeadline and adds resolumeRecoveryClientMargin: it must be
+// strictly greater, since the server still writes an audit entry before answering.
 const (
 	// resolumeRecoveryMaxLayers duplicates resolume.MaxRestoreLayers by
 	// value — the SAME clamp both a restore itself and the server's own
