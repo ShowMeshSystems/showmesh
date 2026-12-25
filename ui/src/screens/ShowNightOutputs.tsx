@@ -138,7 +138,12 @@ export function ShowNightOutputs() {
                   <td className="sm-table__wrap">
                     <div>
                       <Status status={row.status} /> {row.playing !== null && <span className="sm-data">{row.playing}</span>}
-                      {row.detail !== null && <p className="sm-small sm-muted">{row.detail}</p>}
+                      {row.detail !== null && (
+                        <>
+                          <br />
+                          <span className="sm-small sm-muted">{row.detail}</span>
+                        </>
+                      )}
                     </div>
                   </td>
                   <td className="sm-table__wrap sm-small sm-muted">{row.age}</td>
