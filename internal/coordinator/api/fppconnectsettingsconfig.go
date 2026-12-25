@@ -24,6 +24,10 @@ import (
 
 const maxFPPConnectSettingsConfigRequestBodyBytes = 4 * 1024
 
+// fppConnectNodeListTimeout bounds the node list read a push to every node
+// starts with. The read runs before the response, so a stuck one delays it.
+const fppConnectNodeListTimeout = 2 * time.Second
+
 // resolveFPPConnectSettings reads the fppconnect.settings configuration
 // kind's current value, mirroring resolveAudioSettings exactly.
 func resolveFPPConnectSettings(ctx context.Context, cs ConfigStore) (payload config.FPPConnectSettingsPayload, configured bool, err error) {
@@ -222,7 +226,10 @@ func (h *handlers) pushFPPConnectToAllNodes(ctx context.Context, now time.Time) 
 	if h.deps.Nodes == nil {
 		return
 	}
-	views, err := h.deps.Nodes.Snapshot(ctx, now)
+	// The write has committed, so a caller that hangs up must not stop the push.
+	listCtx, cancelList := context.WithTimeout(context.WithoutCancel(ctx), fppConnectNodeListTimeout)
+	defer cancelList()
+	views, err := h.deps.Nodes.Snapshot(listCtx, now)
 	if err != nil {
 		h.logWarn("failed to list nodes for fppconnect config push", "error", err)
 		return

@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -99,8 +100,12 @@ func TestA404RecordsEverySignalAbsentWithThePluginReason(t *testing.T) {
 			if o.Absence != observation.StateUnsupported {
 				t.Errorf("%s state = %q, want unsupported", sig, o.Absence)
 			}
-			if o.Reason != absentOn404Reason {
-				t.Errorf("%s reason = %q, want %q", sig, o.Reason, absentOn404Reason)
+			want := absentOn404Reason
+			if sig == SignalPluginVersion {
+				want = versionAbsentOn404Reason
+			}
+			if o.Reason != want {
+				t.Errorf("%s reason = %q, want %q", sig, o.Reason, want)
 			}
 			if o.Value != nil {
 				t.Errorf("%s carried a value on a 404: %v", sig, o.Value)
@@ -216,8 +221,12 @@ func TestAnAllZeroDocumentWithNoTimestampIsAbsentNotAZeroCeiling(t *testing.T) {
 		if o.Absence != observation.StateCollectionFailed || o.Value != nil {
 			t.Errorf("%s = %+v, want collection_failed with no value", o.Signal, o)
 		}
-		if o.Reason != absentOnUnreadReason {
-			t.Errorf("%s reason = %q, want %q", o.Signal, o.Reason, absentOnUnreadReason)
+		want := absentOnUnreadReason
+		if o.Signal == SignalPluginVersion {
+			want = versionUnreadReason
+		}
+		if o.Reason != want {
+			t.Errorf("%s reason = %q, want %q", o.Signal, o.Reason, want)
 		}
 	}
 }
@@ -308,5 +317,44 @@ func TestPollHandsTheReadingToOnReading(t *testing.T) {
 			}
 			tc.check(t, got[0])
 		})
+	}
+}
+
+func TestPollReadsThePluginVersion(t *testing.T) {
+	for _, tc := range []struct {
+		name, field string
+		value       any
+		absence     observation.State
+	}{
+		{"present", `"0.7.0"`, "0.7.0", ""},
+		{"leading v is dropped", `"v0.7.0"`, "0.7.0", ""},
+		{"development build", `"dev"`, "dev", ""},
+		{"absent", "", nil, observation.StateNotCollected},
+		{"wrong type", `7`, nil, observation.StateCollectionFailed},
+		{"empty", `""`, nil, observation.StateCollectionFailed},
+		{"too long", `"` + strings.Repeat("1", maxPluginVersionLen+1) + `"`, nil, observation.StateCollectionFailed},
+		{"control characters", `"0.7.0\n"`, nil, observation.StateCollectionFailed},
+	} {
+		body := okBody
+		if tc.field != "" {
+			body = strings.TrimSuffix(okBody, "}") + `,"pluginVersion":` + tc.field + "}"
+		}
+		c := newCollector(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(body)) })
+		obs, _ := c.Poll(context.Background())
+		got := bySignal(obs)
+		if v := got[SignalPluginVersion]; v.Value != tc.value || v.Absence != tc.absence {
+			t.Errorf("%s: value = %v, absence = %q, want %v, %q", tc.name, v.Value, v.Absence, tc.value, tc.absence)
+		}
+		if ceiling := got[SignalCeiling]; ceiling.Value != int64(60) {
+			t.Errorf("%s: ceiling = %v, want 60: the version must not cost another signal", tc.name, ceiling.Value)
+		}
+	}
+}
+
+func TestPollSaysANotFoundPlayerHasNoPluginLoaded(t *testing.T) {
+	c := newCollector(t, http.NotFound)
+	obs, _ := c.Poll(context.Background())
+	if got := bySignal(obs)[SignalPluginVersion]; got.Reason != versionAbsentOn404Reason || got.Absence != observation.StateUnsupported {
+		t.Fatalf("reason = %q, absence = %q", got.Reason, got.Absence)
 	}
 }

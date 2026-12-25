@@ -112,13 +112,15 @@ func printSystemVersions(w io.Writer, resp systemVersionsResponse) {
 	_, _ = fmt.Fprintln(tw, "COMPONENT\tID\tVERSION\tSTATUS")
 	_, _ = fmt.Fprintf(tw, "coordinator\t-\t%s\t-\n", resp.Coordinator.Version)
 	var warnings []string
-	row := func(kind string, c systemComponentVersion) {
-		status := "matches"
+	row := func(kind, accepted string, c systemComponentVersion) {
+		status := accepted
 		switch {
 		case c.Mismatch:
 			status = "mismatch"
 		case c.Version == nil:
 			status = stringOrDash(c.Reason)
+		case c.Reason != nil:
+			status = "not checked"
 		}
 		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", kind, c.ID, stringOrDash(c.Version), status)
 		if c.Warning != nil {
@@ -126,10 +128,10 @@ func printSystemVersions(w io.Writer, resp systemVersionsResponse) {
 		}
 	}
 	for _, n := range resp.Nodes {
-		row("node", n)
+		row("node", "matches", n)
 	}
 	for _, p := range resp.Plugins {
-		row("fpp plugin", p)
+		row("fpp plugin", "supported", p)
 	}
 	_ = tw.Flush()
 

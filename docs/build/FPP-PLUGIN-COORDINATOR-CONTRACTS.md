@@ -757,7 +757,8 @@ credential, on the same accepted posture as section 2.2's route. It never
 refuses a request, so a well-formed call always gets `200` with
 `application/json`.
 
-Response body, every field always present:
+Response body, every field always present except where its row says an older
+plugin omits it:
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -772,6 +773,7 @@ Response body, every field always present:
 | `ceilingTarget` | integer | The ceiling's target, 0 to 100: where a fade in progress is going, or the ceiling itself when nothing fades. A plugin older than section 2.8 omits it. |
 | `ceilingFadeEndMillis` | number | The plugin's clock when the ceiling fade in progress ends, or `0` when the ceiling is not fading. A plugin older than section 2.8 omits it. |
 | `ceilingChangedAtMillis` | number | The plugin's clock when the ceiling was last deliberately set, by the FPP action (which the plugin page fader, FPP scheduler entries and the coordinator all use). A peer's state adopted over MultiSync brings the peer's own value. `0` when it never has been. A restart's safe-ceiling settle and a restore from the plugin's persisted state leave it unchanged. A plugin older than section 2.8 omits it. |
+| `pluginVersion` | string | Optional. The plugin's release number without a leading `v`, such as `0.7.0`, or `dev` for an unversioned build. At most 64 printable ASCII characters, no spaces. An older plugin omits it. |
 
 Example: `{"schemaVersion":1,"ceiling":60,"transitionGain":75,"effectiveOutput":45,"fadeActive":false,"weatherGateClosed":false,"updatedAtMillis":1790000000000}`
 
@@ -790,6 +792,9 @@ Coordinator behavior:
   reason.
 - A field missing from an otherwise valid body reads not collected for that
   signal alone.
+- `pluginVersion` fills `fpp.plugin.version`. A value that is not a string, is
+  empty or breaks the bounds above reads collection failed for that signal
+  alone.
 - A plugin that cannot render the document must answer `500`, never `200` with
   zeros. The collector also treats a `200` whose `updatedAtMillis` is `0` as
   collection failed for all four signals, with the reason "This player's

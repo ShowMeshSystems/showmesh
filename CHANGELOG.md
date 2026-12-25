@@ -11,6 +11,12 @@ not the public API version (`/api/v1` moves independently).
 
 ## Unreleased
 
+### FPP
+
+- The version list shows each FPP's ShowMesh plugin version, and readiness
+  warns when a plugin is older than 0.6.0 or from another season. Plugin
+  releases up to 0.6.0 do not report a version and are listed that way.
+
 ### Companion
 
 - The coordinator records what each ShowMesh Companion reports about its

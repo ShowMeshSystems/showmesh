@@ -524,18 +524,29 @@ func (e *Engine) Fade(ctx context.Context, handle agentaudio.EngineHandle, fade 
 	return b.observe(e.cfg.now()), nil
 }
 
-// Release discards handle. Releasing an already-released or never-loaded
-// handle is not an error.
+// Release discards handle, first letting a completed fade to silence be
+// heard to its end; see [branch.awaitFadeOut] for the bound. Releasing an
+// already-released or never-loaded handle is not an error.
 func (e *Engine) Release(ctx context.Context, handle agentaudio.EngineHandle) error {
 	e.mu.Lock()
 	b, ok := e.handles[handle]
 	if ok {
 		delete(e.handles, handle)
+		// Parked while it can still be heard, so a stop or Close finds it.
+		e.retiringBranches[b] = struct{}{}
 	}
 	e.mu.Unlock()
 	if !ok {
 		return nil
 	}
+	if !b.awaitFadeOut(ctx) {
+		// The caller is out of time with nothing torn down yet.
+		e.retireAsync(b)
+		return ctx.Err()
+	}
+	e.mu.Lock()
+	delete(e.retiringBranches, b)
+	e.mu.Unlock()
 	return b.teardown(ctx)
 }
 
@@ -671,6 +682,7 @@ func (e *Engine) ReleaseAll(ctx context.Context, except ...agentaudio.EngineHand
 		if _, own := targeted[b]; own {
 			continue
 		}
+		muteBranch(b)
 		parked = append(parked, b)
 	}
 	e.mu.Unlock()
@@ -1002,6 +1014,8 @@ func (b *branch) doTeardown(ctx context.Context) error {
 	// turn with it.
 	stateCtx, cancel := context.WithTimeout(ctx, teardownTimeout)
 	defer cancel()
+	b.detachFromPipelineState()
+	b.freeStreamingThreads()
 	if err := b.setElementsState(stateCtx, gst.StateNull); err != nil {
 		slog.Warn("gstengine: branch teardown did not reach NULL in time; leaving its elements in the pipeline rather than removing them concurrently with the abandoned state change", "branch", b.id, "error", err)
 		b.engine.markTeardownDeferred()
