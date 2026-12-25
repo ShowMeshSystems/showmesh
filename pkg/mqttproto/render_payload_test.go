@@ -7,10 +7,8 @@ import (
 	"time"
 )
 
-// This file covers F8: NewRenderEnvelope must refuse to build an envelope
-// carrying a RenderPayload its own decoder (DecodeRenderPayload, via
-// RenderPayload.Validate) would reject, rather than publishing it and
-// letting the receiver discover the defect.
+// NewRenderEnvelope must refuse to build an envelope carrying a RenderPayload that
+// DecodeRenderPayload (via RenderPayload.Validate) would reject, rather than publish it.
 
 // TestNewRenderEnvelopeRejectsInvalidPayload proves the producer-side guard:
 // a non-running surface with an empty Reason must never make it into a
@@ -96,12 +94,8 @@ func TestNewRenderEnvelopeAcceptsValidPayload(t *testing.T) {
 	}
 }
 
-// TestRenderPayloadValidateRejectsNilSurfaces proves the absent/null vs
-// explicitly-empty distinction this field's own doc comment claims but
-// nothing previously enforced: a zero-value RenderPayload (Surfaces == nil,
-// exactly what an absent or literal-null "surfaces" key decodes to) must be
-// refused, never silently treated as "this node holds no surfaces" —
-// CLAUDE.md's most-repeated defect shape in this codebase.
+// TestRenderPayloadValidateRejectsNilSurfaces: nil Surfaces (an absent or null "surfaces"
+// key) must be refused, never treated as "this node holds no surfaces".
 func TestRenderPayloadValidateRejectsNilSurfaces(t *testing.T) {
 	p := RenderPayload{GstLaunchAvailable: true, Surfaces: nil}
 	err := p.Validate()
@@ -124,10 +118,8 @@ func TestRenderPayloadValidateAcceptsExplicitlyEmptySurfaces(t *testing.T) {
 	}
 }
 
-// TestRenderPayloadValidateRejectsIdleWithNoIdleMode proves finding 7's
-// wire-side rule: a surface reporting Drawing == RenderDrawingIdle with an
-// empty IdleMode must be refused, matching Reason's and TransportReason's
-// identical required-whenever-the-flag-says-so pattern one field up.
+// TestRenderPayloadValidateRejectsIdleWithNoIdleMode: Drawing == RenderDrawingIdle with an
+// empty IdleMode must be refused, matching the rule for Reason and TransportReason.
 func TestRenderPayloadValidateRejectsIdleWithNoIdleMode(t *testing.T) {
 	p := RenderPayload{
 		Surfaces: []RenderSurfaceReport{

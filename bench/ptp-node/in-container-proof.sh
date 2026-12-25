@@ -137,11 +137,8 @@ if grep -qi 'ptpTimescale' /etc/showmesh/ptp4l.conf; then
 else
   echo "OK: generated ptp4l.conf correctly never sets ptpTimescale (applied separately, at runtime, via pmc)"
 fi
-# Regression guard against the actual finding on real hardware, not just
-# the generator: a config file that DOES set ptpTimescale must make ptp4l
-# refuse to start outright ("failed to parse configuration file"). Run
-# before the real ptp4l starts below, so there is no port/socket conflict
-# with it.
+# On real hardware, a config that sets ptpTimescale makes ptp4l refuse to start ("failed to
+# parse configuration file"). Run this before the real ptp4l starts, to avoid a port conflict.
 BAD_CONF="$(mktemp)"
 cat /etc/showmesh/ptp4l.conf > "$BAD_CONF"
 echo "ptpTimescale 1" >> "$BAD_CONF"
@@ -279,14 +276,9 @@ fi
 
 echo ""
 echo "--- step 4b: the actual permission fix -- same-user connect works, a different unprivileged user's does not ---"
-# This is the property node-01 got wrong before install-ptp-audio.sh ran
-# PipeWire as the SAME user as the agent: connect() to a Unix socket needs
-# the WRITE bit, not read+execute, and a socket owned by one unprivileged
-# user denies every OTHER unprivileged user by default regardless of its
-# mode bits being loose in other ways. bench-other exists only to be that
-# other user; it is never added to any group PipeWire's own socket might
-# be group-writable to, so this proves the ownership fix itself, not
-# merely that some group happened to include it.
+# connect() on a Unix socket needs the WRITE bit, so a socket owned by another unprivileged
+# user refuses the agent. bench-other is that other user, in no group the socket could be
+# writable to, so this proves PipeWire must run as the agent's own user.
 CONNECT_PY='import socket, sys
 s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 try:
@@ -387,17 +379,9 @@ fi
 
 echo ""
 echo "--- step 7: driver-election.py against a pw-dump padded past ARG_MAX ---"
-# verify-ptp-audio.sh used to pass pw-dump's own output to python3 as a
-# command-line argument (by way of an environment variable, which shares
-# the same OS exec size limit): fine in this container's small graph, but
-# a real node with a real sound card produces pw-dump output large enough
-# to exceed ARG_MAX outright (confirmed on showmesh-node-01: "Argument
-# list too long"). This container has no sound card, so there is nothing
-# here that naturally produces output that large; pad a real capture from
-# this container's own graph with synthetic filler objects until it does,
-# and feed it to the exact parser verify-ptp-audio.sh now runs -- on
-# stdin, never as an argument or environment variable -- to prove the
-# fix, not just the mechanism the fix replaced.
+# A real sound card's pw-dump output can exceed ARG_MAX, so verify-ptp-audio.sh must feed its
+# parser on stdin, never as an argument or environment variable. Pad this container's capture
+# past that size with filler objects and feed it to the exact parser.
 REAL_DUMP="$(sudo -u showmesh PIPEWIRE_RUNTIME_DIR=/run/pipewire XDG_RUNTIME_DIR=/run/pipewire pw-dump 2>/dev/null)"
 ARG_MAX_BYTES="$(getconf ARG_MAX)"
 PADDED_DUMP="$(python3 -c "
@@ -433,14 +417,9 @@ fi
 
 echo ""
 echo "--- step 8: verify-ptp-audio.sh's duplicate-writer check, against real processes on this host ---"
-# The actual node-01 incident: a stray hand-run phc2sys alongside the
-# installed unit fought the same PHC, and every other check verify-ptp-audio.sh
-# runs stayed green throughout. This step proves the fix -- that check
-# reads the live process table, not the installed units -- with inert
-# fake binaries (no real ptp4l/phc2sys protocol run here, only comm/argv),
-# so it needs no PHC and cannot collide with the real ptp4l already running
-# from step 3 above except by DESIGN in the ptp4l case below, which mirrors
-# the incident's own shape: one legitimate process plus a stray one.
+# A stray hand-run phc2sys can fight the installed unit for the PHC while every other check
+# stays green, so verify-ptp-audio.sh reads the live process table. Inert fake binaries stand
+# in here (only comm and argv matter), beside the real ptp4l from step 3.
 FAKEBIN=/tmp/showmesh-bench-fakebin
 mkdir -p "$FAKEBIN"
 cat > "$FAKEBIN/phc2sys" <<'EOF'
@@ -498,14 +477,9 @@ fi
 
 echo ""
 echo "--- step 8b: the duplicate-writer check with ZERO phc2sys processes still runs the ptp4l half ---"
-# The fake phc2sys processes above are already killed and reaped, so this
-# container now has none running -- exactly the PHC-less-node shape that
-# made PHC2SYS_TARGETS a totally empty associative array. Under set -u,
-# bash's own "${#PHC2SYS_TARGETS[@]}" on that empty array throws "unbound
-# variable" (confirmed against a real bash 5.1), which used to abort the
-# whole script before it ever reached the real ptp4l on $IFACE below. This
-# is the regression guard: without it, this comes back the moment someone
-# adds another optional process class.
+# The fake phc2sys processes are reaped, so none is running, as on a node with no PHC.
+# Under set -u, "${#PHC2SYS_TARGETS[@]}" on an empty associative array can abort with
+# "unbound variable", so the script must still reach the ptp4l check on $IFACE.
 VERIFY_NO_PHC2SYS_OUT="$(/repo/deploy/node/verify-ptp-audio.sh --play 0 2>&1 || true)"
 echo "$VERIFY_NO_PHC2SYS_OUT"
 if echo "$VERIFY_NO_PHC2SYS_OUT" | grep -qi "unbound variable"; then
@@ -571,12 +545,9 @@ fi
 
 echo ""
 echo "--- step 10: verify-ptp-audio.sh's servo-health check on a converged-but-wrong 50ms offset ---"
-# Re-review finding F on PR #454: eight samples holding one servo state
-# with a modest freq/delay used to print "servo settled" even 50ms out of
-# sync, because offset itself was never tested. Fakes systemctl (report
-# phc2sys-showmesh.service active) and journalctl (return this fixture) on
-# PATH so the actual shell script runs its real thresholds end to end, not
-# just servo-health.py in isolation (step 9 above already proves the parser).
+# One servo state with modest freq/delay can still be 50ms out of sync, so offset must be
+# tested. Fake systemctl and journalctl on PATH so the actual script applies its real
+# thresholds end to end (step 9 above only proves the parser).
 FAKESYSTEMD=/tmp/showmesh-bench-fakesystemd
 mkdir -p "$FAKESYSTEMD"
 cat > "$FAKESYSTEMD/systemctl" <<'EOF'
@@ -608,11 +579,8 @@ fi
 
 echo ""
 echo "--- step 11: verify-ptp-audio.sh's servo-health check on an empty journal read ---"
-# Re-review finding G on PR #454: journalctl exiting 0 with no output (the
-# shape a caller outside systemd-journal/adm actually gets, not a crash)
-# used to land in the info() branch, touching neither PASS, FAIL nor ERR,
-# so the script exited 0 having produced no answer. This instrument
-# failure must exit 2.
+# A caller outside systemd-journal/adm gets exit 0 and no output from journalctl. That is an
+# instrument failure, not a pass: verify-ptp-audio.sh must exit 2.
 cat > "$FAKESYSTEMD/journalctl" <<'EOF'
 #!/bin/bash
 exit 0

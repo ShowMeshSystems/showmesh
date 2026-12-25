@@ -1,30 +1,7 @@
 #!/usr/bin/env bash
-#
-# Runs the `integration`-tagged Go test suite in internal/coordinator/broker
-# against real, throwaway Mosquitto containers. Backs `make
-# test-integration-broker`.
-#
-# Review finding 5 on commit 9dcab74: this package's own retained-message
-# trap (RetainAsPublished/RETAIN handling — see response.go's package doc
-# comment and response_integration_test.go's TestIntegrationRetainedResponseDoesNotConfirm
-# and TestIntegrationLiveAnswerPublishedWithRetainTrueStillConfirms) and its
-# reconnect-resubscribe behavior (TestIntegrationReconnectResubscribesResponseWaiterTopic)
-# are proved only against a real broker, and until this script and its
-# Makefile/CI wiring existed, nothing ever invoked them: not `make check`,
-# not any of the other `test-integration-*` scripts, not CI. A `go test
-# -tags=integration` command sitting in a doc comment is not the same thing
-# as a command anyone actually runs.
-#
-# Unlike test-integration.sh / test-integration-fpp.sh /
-# test-integration-fppmqtt.sh, this script does NOT start a broker itself:
-# internal/coordinator/broker/response_integration_test.go's own
-# startTestMosquitto (and the reconnect test's equivalent inline logic)
-# start and tear down a fresh, throwaway Mosquitto container per test, via
-# `docker` directly, and skip (not fail) if docker is unavailable — see that
-# file's requireDocker. This script's job is narrower: prove docker actually
-# is available before handing off to `go test`, so a laptop or CI runner
-# missing docker fails loudly here rather than the suite quietly skipping
-# everything and this script still reporting success.
+# Backs `make test-integration-broker`: the retained-message and reconnect tests need a real
+# broker. Each test starts its own Mosquitto via docker and skips without it, so this script
+# checks docker first and fails loudly rather than report success for skipped tests.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

@@ -20,20 +20,9 @@ import (
 	"github.com/showmeshsystems/showmesh/pkg/mqttproto"
 )
 
-// publishHelloBurst connects one throwaway MQTT client directly to the test
-// broker (bypassing per-connection agent-subprocess overhead entirely —
-// see TestSlowSSEConsumerGetsResetAndDisconnected's doc comment for why
-// that overhead defeated an earlier version of that test) and publishes n
-// hello messages for n distinct, never-before-seen synthetic node IDs, at
-// QoS 0 (fire-and-forget: no PUBACK round trip to wait on between
-// messages) and RETAIN=false, back to back as fast as this process can
-// call Publish. The goal is many genuine coordinator-side inventory writes
-// landing within a window tight enough that internal/coordinator/api.Hub's
-// own render pass (triggered by the first one) is still running — or has
-// only just finished — by the time several more have already arrived, so
-// a single render() call's diff finds many changed nodes at once. Fails t
-// immediately on any connect or publish error; callers do not need to
-// check a returned error.
+// publishHelloBurst publishes hello for n never-seen node IDs from one test-only MQTT client,
+// QoS 0 and not retained, back to back, so that many inventory writes land close together.
+// It fails t on any connect or publish error, so callers have no error to check.
 func publishHelloBurst(t *testing.T, n int) {
 	t.Helper()
 	// ADR-024 decision 10: the broker no longer allows anonymous
@@ -223,32 +212,16 @@ func TestAPICloseReadsEnforcedWhenSet(t *testing.T) {
 	// The stream too, per contract section 6.8's explicit "enforce it on
 	// /api/v1/stream too".
 	streamStatus, _ := readStreamFor(t, coord, map[string]string{"Authorization": ""}, 500*time.Millisecond)
-	// Step 3 review finding 4.6: this comment used to claim that setting an
-	// empty Authorization value results in no header being sent at all.
-	// That is wrong — net/http's http.Header.Write emits every header key
-	// it holds regardless of value, so req.Header.Set("Authorization", "")
-	// does put a literal "Authorization:" line on the wire with an empty
-	// value, not an absent one. What this actually exercises is a present
-	// but empty/malformed bearer credential, which the server correctly
-	// rejects the same way it rejects a genuinely absent header or a wrong
-	// token (both covered elsewhere in this test) — 401 either way, just
-	// for a different reason than "no header at all".
+	// net/http sends a header set to "" as an empty "Authorization:" line, not an absent one, so
+	// this exercises a present but empty bearer credential, which must also answer 401.
 	if streamStatus != http.StatusUnauthorized {
 		t.Errorf("GET /api/v1/stream with no valid token: status = %d, want 401", streamStatus)
 	}
 }
 
-// TestAPIStreamOpensSuccessfullyWithCloseReadsEnabled is Step 3 review
-// finding 4.5's first missing-coverage item, carried forward under
-// ADR-024: every other test in this package that combines auth with
-// /api/v1/stream only ever proves the 401 case
-// (TestAPICloseReadsEnforcedWhenSet above). Nothing proved the stream
-// actually opens and delivers real frames when a real credential IS
-// presented correctly — the endpoint contract section 6.8 itself calls
-// out as "most likely to be special-cased later" because a browser
-// EventSource cannot set an Authorization header at all (the reason this
-// contract reads the stream with fetch rather than EventSource in the
-// first place).
+// TestAPIStreamOpensSuccessfullyWithCloseReadsEnabled proves that with reads closed and a
+// valid credential, /api/v1/stream opens and delivers real frames, not only that it answers
+// 401 without one. The stream is read with fetch because EventSource cannot set headers.
 func TestAPIStreamOpensSuccessfullyWithCloseReadsEnabled(t *testing.T) {
 	requireBroker(t)
 	dataDir := t.TempDir()
@@ -271,15 +244,9 @@ func TestAPIStreamOpensSuccessfullyWithCloseReadsEnabled(t *testing.T) {
 	}
 }
 
-// TestAPIFPPWireCarriesCollectionFailedAndLastPollError is Step 3 review
-// finding 4.5's third and fourth missing-coverage items together:
-// collection_failed was pinned nowhere on the wire (no golden file, no
-// OpenAPI-validated response contained it) and lastPollError was null in
-// every golden file and every assertion this project had, leaving its
-// non-nil branch unverified. A real coordinator with a real, syntactically
-// valid but never-answering FPP endpoint (the same "127.0.0.1:1" trick
-// TestClassifyRequestErrorUnreachable in cmd/showmeshctl uses) reliably
-// produces both once its collector's first poll completes.
+// TestAPIFPPWireCarriesCollectionFailedAndLastPollError pins collection_failed and a non-null
+// lastPollError on the wire, using a real coordinator with a valid but never-answering FPP
+// endpoint (127.0.0.1:1), which produces both once the first poll completes.
 func TestAPIFPPWireCarriesCollectionFailedAndLastPollError(t *testing.T) {
 	requireBroker(t)
 	instanceID := "unreachable-" + uniqueSuffix()
@@ -382,12 +349,9 @@ func TestAPIVersionNegotiation(t *testing.T) {
 	}
 }
 
-// TestEventsGaplessAndDuplicateFreeAcrossSnapshotBoundary is Task F spec
-// item 9: take a snapshot, cause events (via a real control-plane
-// transition — see internal/coordinator/inventory's recordLivenessTransition,
-// this session's fix for "nothing ever called AppendEvent outside a test"),
-// fetch from latestEventSeq, and assert exactly the events that happened
-// after the snapshot: no gap, no duplicate.
+// TestEventsGaplessAndDuplicateFreeAcrossSnapshotBoundary takes a snapshot, causes real
+// control-plane transitions, fetches from latestEventSeq, and requires exactly the events
+// that happened after the snapshot: no gap, no duplicate.
 func TestEventsGaplessAndDuplicateFreeAcrossSnapshotBoundary(t *testing.T) {
 	requireBroker(t)
 	coord := startCoordinator(t, t.TempDir(), "coord-"+uniqueSuffix())
@@ -449,92 +413,9 @@ func TestEventsGaplessAndDuplicateFreeAcrossSnapshotBoundary(t *testing.T) {
 	}
 }
 
-// TestSlowSSEConsumerGetsResetAndDisconnected is Task F spec item 4, closed
-// at the process level per its own instruction: the API package's own unit
-// suite proved the reset mechanism (a white-box test) and a direct
-// signal-injection test, but left "the wiring... not proven" because an
-// end-to-end flood test was found genuinely flaky (TCP buffering and the
-// drain goroutine outracing the test).
-//
-// This test makes the overflow deterministic BY CONSTRUCTION instead of by
-// racing a flood: it starts the coordinator with an artificially tiny
-// per-subscriber buffer (SHOWMESH_TEST_STREAM_SUBSCRIBER_BUFFER — see
-// internal/coordinator/api's envStreamSubscriberBufferOverride, added
-// specifically so this test could exist deterministically), opens a real
-// stream connection, deliberately does not read its body, and arranges for
-// a SINGLE render pass to carry hundreds of changed resources into that
-// buffer of 2. See the comments in the test body for how that single large
-// pass is produced.
-//
-// THREE EARLIER VERSIONS OF THIS TEST WERE WRONG, and all three failures
-// are worth recording because they are exactly the shape of mistake this
-// project's standing rule warns about:
-//
-//  1. A version driving a raw net.Conn and treating "the request line and
-//     headers were sent with Connection: keep-alive" as license to detect
-//     closure via a raw byte-level Read returning any error. It never
-//     failed loudly — it just hung until the read deadline, every time,
-//     because net/http's chunked-encoding framing means the SSE response
-//     can end (its final "0\r\n\r\n" chunk written) while the underlying
-//     TCP connection is kept alive for a next request that never comes.
-//     A raw socket read cannot see that the logical response ended; only
-//     something that understands HTTP framing (net/http's own Transport,
-//     via resp.Body) can. Discovered by comparing a raw-socket capture
-//     against an http.Client capture of the identical scenario side by
-//     side — the http.Client one correctly saw stream.reset followed by
-//     EOF on resp.Body in under a second; the raw one never did.
-//
-//  2. An even earlier version used real showmesh-agent subprocesses to
-//     produce the burst. Real process spawns and MQTT handshakes are slow
-//     and spread out enough in wall-clock time that
-//     internal/coordinator/api.Hub's render pass (triggered promptly by
-//     internal/coordinator/inventory's onChange hook) kept draining each
-//     change individually — the tiny buffer was never actually exceeded,
-//     so the test always "passed" for the wrong reason until a stricter
-//     timeout-vs-close distinction (finding 1, above) exposed that it
-//     never actually observed a close at all.
-//
-//  3. A version that opened the stream, fired a 200-message hello burst
-//     over MQTT while not reading the body, and expected the overflow to
-//     follow. It passed on macOS and failed 3 runs in 20 on Linux, which
-//     is what CI caught. NOT slowness — the passing runs finished in well
-//     under a tenth of the 20s bound — and NOT a coordinator defect:
-//     reproduced in a Linux container and instrumented, the failing runs
-//     showed the handler writing the whole burst successfully, every
-//     single write completing in under 20ms, and Hub.broadcast's overflow
-//     branch never executing even once.
-//
-//     What that version actually depended on was the number of frames ONE
-//     render pass produces, which is not something an MQTT burst
-//     controls: the coordinator ingests hello messages one at a time and
-//     internal/coordinator/inventory's onChange pokes the hub after each,
-//     so a pass carries however many happened to arrive while the
-//     previous pass was running. Instrumenting render() to count frames
-//     per pass measured that directly. On Linux, one failing run: 165
-//     passes of 1 frame, 16 of 2, exactly one of 3. On macOS, three
-//     passing runs: 109 of 1, 49 of 2, 29 of 3, 4 of 4. A buffer of 2
-//     that an idle handler is draining survives the Linux distribution
-//     and not the macOS one. That is the entire difference between the
-//     two platforms, and it is a property of scheduling, not of
-//     correctness.
-//
-//     The obvious explanation — that "the client is not reading" fills
-//     the socket and blocks the handler, and that Linux simply buffers
-//     more — was TESTED AND REFUTED rather than assumed. A handler
-//     writing to a client that reads nothing at all got 4.0 MB into the
-//     kernel on Linux and 1.5 MB on macOS before one write blocked (993
-//     KB and 457 KB respectively even with the client's SO_RCVBUF pinned
-//     at 1 KB, because the sender's own send buffer autotunes), against a
-//     burst whose entire wire volume is ~110–135 KB. Neither platform
-//     ever came close to blocking, which is exactly what the "no write
-//     took over 20ms" instrumentation showed. Not reading the body is
-//     worth far less as back-pressure than it looks.
-//
-//     So version 3 was environment-dependent in both directions: it
-//     passed whether or not the coordinator was correct, and failed
-//     whether or not the coordinator was correct. Enlarging the burst or
-//     widening the bound would only have moved the coincidence, which is
-//     why neither was done.
+// TestSlowSSEConsumerGetsResetAndDisconnected forces overflow by construction: a tiny
+// per-subscriber buffer and one render pass carrying hundreds of changes. Unread bodies and
+// MQTT bursts depend on scheduling, and only an HTTP body read can tell that a stream ended.
 func TestSlowSSEConsumerGetsResetAndDisconnected(t *testing.T) {
 	requireBroker(t)
 
@@ -559,35 +440,9 @@ func TestSlowSSEConsumerGetsResetAndDisconnected(t *testing.T) {
 	waitForNodeCount(t, seed, burst)
 	seed.shutdown()
 
-	// PHASE 2 starts a SECOND coordinator over that same database. This is
-	// what makes the overflow structural rather than statistical: a hub is
-	// built fresh with an empty lastRendered map (see
-	// internal/coordinator/api/stream.go), so the FIRST render pass it ever
-	// runs finds every one of those nodes different from nothing and hands
-	// Hub.broadcast that entire batch in one tight loop. Hundreds of frames
-	// pushed into a channel of capacity 2, by a loop doing nothing but
-	// channel sends, against a handler that must JSON-encode, write and
-	// flush each frame it takes out — the producer outruns the consumer by
-	// orders of magnitude, and it does so for reasons internal to the
-	// process rather than because of anything a kernel chose to buffer.
-	//
-	// It is pointed at a port nothing listens on, so it has no broker at
-	// all (the same closedPort resilience_test.go uses for ADR-012's "must
-	// start and stay up with no broker reachable"). That is not
-	// incidental: on the shared test broker, OTHER tests' retained hello
-	// and last-will messages are delivered to any coordinator the instant
-	// it subscribes, each one poking the hub through
-	// internal/coordinator/inventory's onChange. A first render pass
-	// triggered that way — milliseconds into startup, long before this
-	// test can open a connection — would consume the one moment this test
-	// needs and populate lastRendered with nobody watching. Found exactly
-	// that way: an earlier draft of this phase passed 20 runs out of 20 on
-	// its own and failed in the full suite, where other tests' retained
-	// state exists.
-	//
-	// With no broker, nothing can poke this hub, so its first render is
-	// its own StreamTickInterval tick and the timing is a property of the
-	// coordinator rather than of whatever else is on the broker.
+	// A fresh hub has an empty lastRendered map, so its first render pushes every stored node at
+	// once into a buffer of 2. No broker is reachable, so nothing (such as other tests' retained
+	// messages) can trigger that pass before this test is connected to watch it.
 	coord := startCoordinatorWithConfig(t, coordinatorConfig{
 		dataDir: dataDir, clientID: "coord-" + uniqueSuffix(),
 		brokerURL:              fmt.Sprintf("tcp://127.0.0.1:%d", closedPort(t)),
@@ -617,33 +472,12 @@ func TestSlowSSEConsumerGetsResetAndDisconnected(t *testing.T) {
 		t.Fatalf("stream status = %d, want 200", resp.StatusCode)
 	}
 
-	// Deliberately do not read resp.Body: this is the "slow consumer" the
-	// test names. It is no longer what CREATES the overflow — failure 3
-	// above measured how little that is worth on its own — but it is the
-	// scenario, and a handler that is also blocked on a write can only
-	// drain more slowly still.
+	// Deliberately do not read resp.Body: this is the slow consumer the test names. It does not
+	// by itself create the overflow; the single large render pass does.
 
-	// NOW read: per failure 1 above, only a proper HTTP-body read can tell
-	// "the stream ended" (a completed chunked body) apart from "the
-	// connection is idle but still open for keep-alive reuse". A read
-	// TIMEOUT and an actual end of response are not the same outcome, and
-	// conflating them would be exactly the "test that passes whether or
-	// not the bug is present" this project's standing rule warns against.
-	// Only the body read RETURNING counts as proof the coordinator ended
-	// the stream; a timeout fails the test with an explicit message
-	// instead of silently passing.
-	//
-	// Step 3 review finding 1.2: an earlier version of this test read into
-	// a bare byte counter and asserted only that the read eventually
-	// ended, never looking at the bytes themselves. Confirmed by mutation:
-	// replacing the reset arm in internal/coordinator/api/stream.go with a
-	// bare `return` (so the connection is simply closed with no
-	// stream.reset frame at all) left that version green, because a bare
-	// close also ends the body. Keep the full body instead of discarding
-	// it, and require it to actually contain the "event: stream.reset"
-	// frame naming "subscriber_too_slow" — the one thing that
-	// distinguishes "the coordinator told this client why" from "the
-	// connection merely died".
+	// Only a returning body read proves the coordinator ended the stream; a timeout fails the
+	// test. A bare close also ends the body, so the body must contain the "event: stream.reset"
+	// frame naming "subscriber_too_slow".
 	type readResult struct {
 		body bytes.Buffer
 		err  error
@@ -675,17 +509,9 @@ func TestSlowSSEConsumerGetsResetAndDisconnected(t *testing.T) {
 			t.Fatalf("stream body contained a stream.reset frame but never named reason \"subscriber_too_slow\"; body:\n%s", body)
 		}
 	case <-time.After(20 * time.Second):
-		// Different faults produce this same timeout and they have
-		// different fixes, so report the one piece of evidence that
-		// narrows it rather than leaving the reader to guess.
-		// Hub.broadcast logs a line at the moment it finds a subscriber's
-		// frames buffer full AND queues the stream.reset, so from out here
-		// the two are not separable: absent, either the overflow condition
-		// was never created (a harness fault — failure 3 in this
-		// function's doc comment is exactly that) or the detection itself
-		// is broken; present, the hub detected the slow subscriber and
-		// then failed to deliver the reset or to close the connection,
-		// which is squarely a defect in internal/coordinator/api.
+		// The hub logs when it finds a buffer full and queues stream.reset. No log line means the
+		// overflow never happened or was not detected; a log line means the reset or close failed,
+		// which is a defect in internal/coordinator/api.
 		overflowed := strings.Contains(coord.logs.String(), "subscriber buffer overflowed")
 		t.Fatalf("stream was not closed by the coordinator within the 20s wait bound; "+
 			"a non-draining subscriber with a buffer of 2 receiving a render pass of %d changes must be disconnected per contract section 6.4 "+

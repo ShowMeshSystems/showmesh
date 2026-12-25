@@ -92,10 +92,8 @@ func TestDeriveHealthCallsWhenCurrentOnlyWhenCurrent(t *testing.T) {
 	}
 }
 
-// TestAggregateHealthEmptyIsUnknown pins finding 1.7's fix: zero members is
-// zero evidence, and ADR-011 makes "unknown" the honest answer for that,
-// not the vacuously-healthy result an earlier version of AggregateHealth
-// returned.
+// TestAggregateHealthEmptyIsUnknown: zero members is zero evidence, so ADR-011 requires
+// "unknown", not a vacuously healthy result.
 func TestAggregateHealthEmptyIsUnknown(t *testing.T) {
 	if got := AggregateHealth(nil); got != HealthUnknown {
 		t.Errorf("AggregateHealth(nil) = %q, want unknown", got)
@@ -194,13 +192,9 @@ func TestAggregateHealthSuppressedExcludedFromComputation(t *testing.T) {
 	}
 }
 
-// TestAggregateHealthAllSuppressedIsUnknown is finding 1.7's other named
-// gap: a suppressed child is real evidence excluded from the computation by
-// policy (see AggregateHealth's doc comment), but when EVERY child is
-// excluded that way, nothing counted towards the result at all — the same
-// "no current evidence" case the empty-list test above proves, reached by
-// a different route. Before the fix this returned healthy, unguarded
-// anywhere in the one caller this package has today.
+// TestAggregateHealthAllSuppressedIsUnknown: suppressed children are excluded by policy (see
+// AggregateHealth), so when every child is suppressed nothing counts and the result must be
+// "unknown", as for an empty list.
 func TestAggregateHealthAllSuppressedIsUnknown(t *testing.T) {
 	members := []AggregateMember{
 		{Health: HealthSuppressed, Critical: true},

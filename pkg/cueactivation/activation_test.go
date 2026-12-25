@@ -178,12 +178,9 @@ func TestScheduleProbeSessionIDIsNeverAnotherWellKnownSessionID(t *testing.T) {
 	}
 }
 
-// TestScheduleProbeSessionRevisionIsAdditiveNotMultiplicative guards the
-// exact overflow finding 5 exists to close: a timestamp multiplied by a
-// step count (rather than added to it) overflows uint64 well before this
-// century ends, and a wrap-around would put the probe session's own
-// revision out of reach of any plain nanosecond value a later real
-// activity might present.
+// TestScheduleProbeSessionRevisionIsAdditiveNotMultiplicative: the step count is added to the
+// timestamp, never multiplied. A product wraps uint64 and puts the probe revision out of
+// reach of any later plain nanosecond value.
 func TestScheduleProbeSessionRevisionIsAdditiveNotMultiplicative(t *testing.T) {
 	now := time.Date(2026, 8, 23, 20, 0, 0, 0, time.UTC)
 	apply := ScheduleProbeSessionRevision(now, ScheduleProbeSessionStepApply)

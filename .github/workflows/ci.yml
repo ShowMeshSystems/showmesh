@@ -404,28 +404,9 @@ jobs:
 
       - name: "Suite results (this log names which suites ran and which failed)"
         if: always()
-        # The steps above each carry continue-on-error, so a failure
-        # in an early one (Vet, or the audio engine test) no longer skips
-        # the ones after it -- this is the actual defect this job is
-        # fixing: an engine failure previously hid the rest of the Go
-        # packages, including a coordinator end-to-end test that had never
-        # once executed. continue-on-error also forces each of those
-        # steps' own `conclusion` to report success no matter what
-        # happened -- GitHub's own step list and job-view API show that
-        # forced `conclusion`, not the real result -- so this reads
-        # `outcome` instead, which still carries the real pass/fail.
-        # Each step belongs to one `part`. On that leg it must succeed, or
-        # be skipped on a documentation-only or UI-only pull request; on
-        # every other leg it must be skipped. Anything else fails this step,
-        # so an unexecuted suite cannot silently read as a passing one.
-        #
-        # Every step's name is printed next to its outcome, on both
-        # success and failure, both to stdout/stderr and to
-        # GITHUB_STEP_SUMMARY, because the step list itself now shows a
-        # green tick on a failed suite (the `conclusion` problem above):
-        # this step's own summary and log are where the real result
-        # actually lives, so both need the full list, not just the job's
-        # pass/fail verdict.
+        # The steps above use continue-on-error, so read `outcome` (the real result), not the forced
+        # `conclusion`. Each step must succeed on its own `part` (or be skipped there for docs or UI
+        # only changes) and be skipped elsewhere. Every outcome is printed and summarised.
         run: |
           failed=false
           suite="${{ needs.changed-files.outputs.docs_only != 'true' && needs.changed-files.outputs.ui_only != 'true' }}"
@@ -511,17 +492,9 @@ jobs:
     # and `ui_only` reads as empty (not 'true') when `changed-files` failed,
     # so a classifier error runs the full suite rather than skipping it.
     if: always()
-    # SIGKILL-based liveness checks poll with generous, worst-case bounds
-    # (see test/integration/kill_test.go), so this job legitimately needs
-    # more headroom than the unit-test job; kept as its own job (rather than
-    # a step in `test` above) specifically so a broker problem here is
-    # distinguishable from a unit test failure at a glance, per the Step 2
-    # round 2 Task E spec.
-    #
-    # Raised from 10 when Track B landed: this job runs render tests that
-    # drive real gst-launch-1.0 pipelines, where before they failed fast on
-    # the missing binary. The Debian image below adds its own apt and module
-    # download on top of that.
+    # SIGKILL liveness checks poll with worst-case bounds (test/integration/kill_test.go) and
+    # render tests drive real gst-launch-1.0 pipelines, so this job needs more headroom. It is
+    # separate from `test` so a broker problem is distinguishable at a glance.
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -579,14 +552,9 @@ jobs:
     # `if: always()` keeps it running and reporting even if `changed-files`
     # failed, in which case ui_only reads empty and the suite runs.
     if: always()
-    # This is the only place the retained-versus-live observation-time rule
-    # (contract section 4.2) is exercised against a real broker connection
-    # rather than a directly-injected publish handler call, and that rule
-    # has been the source of three separate defects in this project's
-    # history — see scripts/test-integration-fppmqtt.sh's own comments. A
-    # separate job from `integration` above for the same reason that job is
-    # split from `test`: a broker or wiring problem here should be
-    # distinguishable from the ADR-008 control-plane suite at a glance.
+    # Only here is the retained-versus-live observation-time rule (contract section 4.2) tested
+    # against a real broker. Separate from `integration` so a broker or wiring problem is
+    # distinguishable from the ADR-008 control-plane suite.
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
@@ -621,17 +589,9 @@ jobs:
     # `if: always()` keeps it running and reporting even if `changed-files`
     # failed, in which case ui_only reads empty and the suite runs.
     if: always()
-    # internal/coordinator/broker's own retained-message trap and its
-    # reconnect-resubscribe behavior (see
-    # internal/coordinator/broker/response_integration_test.go) are proved
-    # only against a real broker. Review finding 5 on commit 9dcab74 found
-    # this suite existed and ran nowhere: not in `make check`, not in any
-    # script, not in CI — a separate job from `integration`/
-    # `integration-fppmqtt` for the same reason those are split from `test`:
-    # a broker or wiring problem here should be distinguishable from either
-    # at a glance. One of this suite's own tests kills and restarts a real
-    # broker container mid-test, so this job's timeout is wider than the
-    # other two integration jobs.
+    # The broker package's retained-message and reconnect-resubscribe behavior is proved only
+    # against a real broker, so CI must run it. Its own job so failures stand out, with a wider
+    # timeout because one test kills and restarts the broker container.
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
@@ -841,25 +801,9 @@ jobs:
 
       - name: "Suite results (this log names which steps ran and which failed)"
         if: always()
-        # The five steps above each carry continue-on-error, so a failure in
-        # an early one (Lint, say) no longer skips the ones after it, and in
-        # particular no longer skips Generated API types are up to date,
-        # which has caught committed drift between api/openapi.yaml and
-        # ui/src/api/generated/schema.d.ts before. continue-on-error also
-        # forces each of those steps' own `conclusion` to report success no
-        # matter what happened, so this reads `outcome` instead, which still
-        # carries the real pass/fail. `skipped` is accepted because every
-        # one of those steps carries the same docs_only guard the rest of
-        # this job does: on a documentation-only pull request they
-        # legitimately do not run, and that must not turn this job red.
-        # Anything other than success or skipped fails this step, so an
-        # unexecuted step cannot silently read as a passing one.
-        #
-        # Every step's name is printed next to its outcome, both to
-        # stdout/stderr and to GITHUB_STEP_SUMMARY, because the step list
-        # itself now shows a green tick on a failed step (the `conclusion`
-        # problem above): this step's own summary and log are where the
-        # real result actually lives.
+        # The steps above use continue-on-error, so read `outcome`, the real result, not `conclusion`.
+        # Anything but success or skipped (the docs_only guard) fails this step, so a step that did not
+        # run cannot read as passing. Every outcome is printed and summarised.
         run: |
           failed=false
           echo '```' >> "$GITHUB_STEP_SUMMARY"

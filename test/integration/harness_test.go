@@ -54,24 +54,9 @@ const (
 	// the production-code half of this knob.
 	envHeartbeatOverride = "SHOWMESH_TEST_HEARTBEAT_INTERVAL"
 
-	// envStalenessOverride must already be set in the process environment
-	// before `go test` starts (exactly like envHeartbeatOverride's own
-	// constraint, and the package doc comment's "make... `go test
-	// -tags=integration ./test/integration/...` also work unmodified
-	// against a broker started that way"): it is read here so tests can
-	// size their own wait bounds against whatever value is actually in
-	// effect (see testStalenessWindow below), AND forwarded verbatim into
-	// every showmesh-coordinator subprocess's environment by
-	// startCoordinatorWithConfig — internal/coordinator/inventory reads it
-	// exactly once, at that subprocess's own package initialization (see
-	// that package's envStalenessWindowOverride), and a subprocess with an
-	// explicit, non-inherited environment never sees this test binary's
-	// own environment variable unless something forwards it. This
-	// forwarding was itself missing until Step 3 review finding 4.12's own
-	// tests exposed it — every coordinator subprocess before that ran with
-	// the real 30s production StalenessWindow regardless of this
-	// override, silently, because nothing before depended on the
-	// coordinator's own staleness computation happening quickly.
+	// envStalenessOverride must be set before `go test` starts. It is read here to size wait
+	// bounds AND forwarded to every coordinator subprocess, which has its own explicit
+	// environment and reads it once at package initialization.
 	envStalenessOverride = "SHOWMESH_TEST_STALENESS_WINDOW"
 
 	// envTestMQTTCoordinatorUsername and envTestMQTTCoordinatorPassword name
@@ -215,24 +200,9 @@ func parseDurationEnv(key string, def time.Duration) time.Duration {
 	return d
 }
 
-// TestMain resolves the broker address once, probes it (skipping every
-// test with a clear message rather than failing if nothing answers — see
-// probeBroker), and resolves the showmesh-agent, showmesh-coordinator, and
-// showmeshctl binaries once for every test in this package to exec: each
-// is either built here (the default) or, when envAgentBin/envCoordinatorBin/
-// envShowmeshctlBin names one, taken as already built (see resolveBinary).
-//
-// Building the real showmesh-coordinator binary here — rather than wiring
-// internal/coordinator/{store,inventory,broker} together in-process, which
-// is what this package did before Step 3 landed a read API to observe the
-// coordinator through — is the single highest-value change Step 3's wiring
-// task made to this suite. In-process wiring tests the components; it does
-// not test coordinator.Run, and Step 2's worst defect (a shutdown-ordering
-// bug the unit suite asserted correctly against a fake while the real
-// wiring did the opposite) survived specifically because nothing exercised
-// the real process. A "coordinator restart" in this package is now a real
-// process restart against the same SQLite file and the same broker — see
-// startCoordinator and testCoordinator.shutdown.
+// TestMain probes the broker (skipping every test if nothing answers) and resolves the three
+// binaries once, built here or taken from envAgentBin and friends. Tests run the real
+// coordinator binary, so coordinator.Run and process restarts are exercised.
 func TestMain(m *testing.M) {
 	brokerURL = os.Getenv(envBrokerURL)
 	if brokerURL == "" {
@@ -323,32 +293,9 @@ func requireBroker(t *testing.T) {
 	}
 }
 
-// envRequireTestDeps names which dependencies the harness that invoked
-// `go test` actually guarantees, as a comma-separated list of the depXxx
-// constants below (for example "broker" or "broker,fpp"). A dependency
-// guard for something on that list becomes a hard test failure instead of
-// a skip. docs/build/LESSONS.md: "make test-integration-fpp had been
-// silently skipping its main test on every single run since Step 6 landed
-// allow_anonymous false ... a skip *looks* like a considered decision, and
-// a dependency guard is exactly the kind of considered decision a
-// reviewer nods past." Every scripts/test-integration*.sh sets this before
-// invoking `go test`, so a missing dependency under a `make
-// test-integration*` target whose entire job is to supply that dependency
-// fails loudly instead of reporting a quiet, green skip. Run by hand with
-// this unset, the skip stays the convenient, laptop-friendly default.
-//
-// It is a LIST rather than a boolean, and that is the whole point of this
-// second revision: the first one was a plain truthy flag, and CI failed on
-// it immediately. `make test-integration` starts a broker and no fppd, so
-// under a boolean flag it demanded an FPP it never supplies and turned
-// three legitimately-skipping tests into failures. A harness may only be
-// held to the dependencies it actually provides.
-//
-// Worth recording alongside that: this passed locally and failed on CI
-// for the oldest reason in this project. A bench fppd happened to be
-// running on the developer's own localhost:8090, so the FPP guards found a
-// live FPP and never fired. The environment differed from the deployment
-// environment, and the result reported success on exactly that difference.
+// envRequireTestDeps lists (comma separated) the depXxx dependencies the invoking harness
+// supplies; a missing listed one fails instead of skipping. It is a list, not a flag, because
+// each harness supplies different ones. Unset, a missing dependency skips.
 const envRequireTestDeps = "SHOWMESH_REQUIRE_TEST_DEPS"
 
 // Dependency names carried in envRequireTestDeps. Each names something a
@@ -777,20 +724,9 @@ func findFreePort(t *testing.T) int {
 	return l.Addr().(*net.TCPAddr).Port
 }
 
-// createAdminAndIssueToken provisions a real administrator principal and
-// mints a real bearer token for it against dataDir, using the coordinator
-// binary's own host-level subcommands (ADR-024 decision 9's path:
-// `create-admin` then `issue-token`, both run BEFORE any coordinator
-// subprocess is started against this same dataDir, so there is no
-// concurrent-SQLite-access question to reason about). This is this
-// package's ADR-024 replacement for the retired SHOWMESH_API_TOKEN shared
-// secret: TestAPITokenEnforcedWhenSet and TestAPIStreamOpensSuccessfullyWithAuthEnabled
-// used to set coordinatorConfig.apiToken, which set SHOWMESH_API_TOKEN —
-// a coordinator carrying ADR-024 now refuses to start at all with that
-// variable set (config.checkAPITokenRetired), which is why this suite was
-// red at HEAD. Every caller that needs a real, scoped credential against
-// a closed-reads coordinator calls this once, before starting it, and
-// passes the returned token as coordinatorConfig.bearerToken.
+// createAdminAndIssueToken creates an administrator and returns a bearer token for it, using
+// `create-admin` and `issue-token` (ADR-024 decision 9). Call it before starting a
+// coordinator on dataDir, then pass the token as coordinatorConfig.bearerToken.
 func createAdminAndIssueToken(t *testing.T, dataDir, name, password string) (token string) {
 	t.Helper()
 
@@ -944,12 +880,9 @@ type testCoordinator struct {
 	cmd      *exec.Cmd
 	httpAddr string // host:port this coordinator's HTTP server listens on
 
-	// token is [coordinatorConfig.bearerToken] carried onto this handle —
-	// a real per-principal bearer token minted via
-	// [createAdminAndIssueToken] before this coordinator started, ADR-024's
-	// replacement for ADR-021's single shared SHOWMESH_API_TOKEN secret
-	// this field used to hold directly. Attached by getRaw/readStreamFor
-	// exactly the way any real client would present it, per-request.
+	// token is [coordinatorConfig.bearerToken], a per-principal bearer token minted by
+	// [createAdminAndIssueToken] before this coordinator started (ADR-024). getRaw and
+	// readStreamFor attach it to each request.
 	token string
 
 	logs   *syncBuffer
@@ -1023,24 +956,9 @@ func startCoordinatorWithConfig(t *testing.T, cfg coordinatorConfig) *testCoordi
 		// startup variable into release.settings on first start, so the check is stored off.
 		"SHOWMESH_RELEASE_CHECK=false",
 	}
-	// Step 3 review finding 4.12's own tests exposed this gap while being
-	// built: envStalenessOverride's doc comment above says it "must
-	// already be set in the process environment before go test starts,
-	// because internal/coordinator/inventory reads it exactly once, at
-	// package initialization" — true for that package's own init, but
-	// that package now runs inside a SEPARATE showmesh-coordinator
-	// SUBPROCESS with its own explicit, non-inherited environment (this
-	// list), not inside this test binary's process. Every coordinator
-	// subprocess this harness ever started was silently running with the
-	// real 30s production StalenessWindow regardless of
-	// SHOWMESH_TEST_STALENESS_WINDOW, because nothing forwarded it here —
-	// invisible to every prior test in this package, since none of them
-	// depended on the COORDINATOR's own staleness computation happening
-	// quickly (waitOffline's bound already pads generously enough to cover
-	// the full 30s default either way). Forwarded here the same way
-	// startAgent already forwards envHeartbeatOverride to the agent
-	// subprocess, so a test that actually needs a fast staleness window on
-	// the coordinator side does not have to wait out the real 30 seconds.
+	// The coordinator subprocess gets only this explicit environment, so the staleness override
+	// must be forwarded here, as startAgent forwards envHeartbeatOverride. Otherwise it silently
+	// runs with the production StalenessWindow.
 	if raw := os.Getenv(envStalenessOverride); raw != "" {
 		env = append(env, envStalenessOverride+"="+raw)
 	}
@@ -1215,15 +1133,9 @@ func (tc *testCoordinator) getRawWithHeaders(t *testing.T, path string, headers 
 	return resp.StatusCode, b
 }
 
-// ready reports whether /readyz currently answers 200. Used in place of
-// the pre-Step-3 harness's direct access to a live *broker.BrokerManager
-// (coord.bm.State().Connected): that handle no longer exists once the
-// coordinator is a subprocess, and /readyz is the coordinator's own,
-// intentional way of saying the same thing to any external observer — its
-// Ready verdict is exactly readiness.Aggregate{brokerManager,
-// store}.Readiness() (internal/coordinator/coordinator.go), so this is not
-// a weaker substitute, it is the same fact observed the way ADR-014 says
-// every fact about this process must be observable.
+// ready reports whether /readyz currently answers 200. Its verdict is
+// readiness.Aggregate{brokerManager, store}.Readiness(), so this observes broker connection
+// state the way any external observer would (ADR-014).
 func (tc *testCoordinator) ready(t *testing.T) bool {
 	t.Helper()
 	status, _ := tc.getRaw(t, "/readyz")

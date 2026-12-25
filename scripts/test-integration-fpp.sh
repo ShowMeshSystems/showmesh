@@ -1,41 +1,7 @@
 #!/usr/bin/env bash
-#
-# Starts (if not already running) the bench/fpp-multisync fpp-master
-# container — a real fppd, not a fake — and runs the `integration`-tagged
-# suite in internal/coordinator/collector/fpp against it. Backs `make
-# test-integration-fpp`. Mirrors test-integration.sh's shape (same build
-# tag convention, same "never fail for want of the dependency" discipline
-# in the Go tests themselves) with one deliberate difference: this script
-# does NOT tear the fpp-master container down afterward.
-#
-# That asymmetry with test-integration.sh's throwaway Mosquitto is
-# intentional, not an oversight: bench/fpp-multisync/docker-compose.yml
-# builds fppd from FalconChristmas/fpp source (README.md: "a full source
-# build"), so destroying and rebuilding it on every run would turn a
-# multi-second test into a multi-minute one for no benefit — the container
-# is meant to be left running across a session the way the rest of this
-# session's work already found it. Run `docker compose -f
-# bench/fpp-multisync/docker-compose.yml down` yourself when you are done
-# with the bench for the session.
-#
-# Step 3 review finding 4.2 added a second thing this script runs:
-# test/integration's TestFPPSuccessPathThroughRealCoordinator, which points
-# a real showmesh-coordinator SUBPROCESS at this same live fppd and proves
-# the FPP success path end to end (collector -> sink -> store -> apiwiring
-# -> mapping -> JSON), not merely through the collector package alone. That
-# test lives in test/integration, which needs an MQTT broker to start a
-# coordinator at all — this script now also starts one, throwaway, exactly
-# like test-integration.sh's own Mosquitto (same pinned image, same shipped
-# config, a different container name and port so the two scripts never
-# collide if run at the same time), and tears THAT one down on exit. The
-# fpp-master asymmetry above is unchanged: only the broker this script adds
-# is throwaway.
-#
-# SHOWMESH_FPP_TEST_PREBUILT=1 layers docker-compose.prebuilt.yml on top of
-# the base compose file, so fpp-master comes from CI's pinned GHCR image
-# instead of a source build. That mode recreates the bench container from
-# that image, replacing a source-built one if it is running. Unset (the
-# default) this script's behavior is unchanged.
+# Backs `make test-integration-fpp`: the collector suite and the coordinator FPP tests against
+# bench/fpp-multisync's fpp-master, left running because a source build is slow. The broker is
+# throwaway. SHOWMESH_FPP_TEST_PREBUILT=1 uses CI's pinned image and recreates fpp-master.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -96,17 +62,9 @@ if [ "${SHOWMESH_FPP_TEST_PREBUILT:-}" = "1" ]; then
 else
   echo "test-integration-fpp: checking for a running $fpp_master_container"
   if [ -z "$(docker compose "${COMPOSE_ARGS[@]}" ps -q fpp-master)" ]; then
-    # --force-recreate, not a plain `up -d`: verified live, this image
-    # crash-loops (an apache/php pid file left in the container's own
-    # writable layer trips up its entrypoint on a second start of the SAME
-    # container) if it is merely started/recreated-in-place after having
-    # been stopped rather than removed. --force-recreate discards that
-    # writable-layer state while keeping the already-built image (no
-    # rebuild) and the named media volume (so a previously-set
-    # MultiSyncEnabled value survives). See
-    # internal/coordinator/collector/fpp/integration_test.go's cleanup for
-    # the same finding, hit the same way, during this collector's own
-    # development.
+    # --force-recreate, not a plain `up -d`: this image crash-loops on a second start of the same
+    # container (a stale apache/php pid file in its writable layer). Recreating keeps the built
+    # image and the named media volume, so a set MultiSyncEnabled value survives.
     echo "test-integration-fpp: not running; starting it (a first build is a full FPP source build and can take several minutes)"
     docker compose "${COMPOSE_ARGS[@]}" up -d --force-recreate fpp-master
   fi
@@ -267,25 +225,9 @@ export SHOWMESH_TEST_AGENT_BIN="$FPP_BIN_DIR/showmesh-agent"
 export SHOWMESH_TEST_COORDINATOR_BIN="$FPP_BIN_DIR/showmesh-coordinator"
 export SHOWMESH_TEST_SHOWMESHCTL_BIN="$FPP_BIN_DIR/showmeshctl"
 
-# ADR-024 decision 10 (Step 6): the shipped mosquitto.conf sets
-# allow_anonymous false and requires both password_file and acl_file to
-# exist before it will even start — mosquitto refuses to start at all
-# without them (see test-integration.sh's own comment on the identical
-# requirement, and deploy/README.md's "generate-credentials.sh is not
-# optional" note). This script's own broker predates that decision (it
-# was added under Step 3, before Step 6 landed) and was never updated to
-# seed either file, which this seam found by actually running this
-# script rather than by reading it: the container exited immediately on
-# every run ("Unable to open pwfile"), the wait loop below silently timed
-# out, and TestFPPSuccessPathThroughRealCoordinator skipped itself via its
-# own "no MQTT broker reachable" guard — never failing, so nothing before
-# this fix ever reported the gap. Fixed the same way test-integration.sh
-# already does it: create (not run) the container, seed password_file
-# with the coordinator credential test/integration/harness_test.go reads
-# (envTestMQTTCoordinatorUsername/Password) and acl_file from the
-# committed deploy/mosquitto/acl.conf verbatim (this script needs no
-# per-node or burst-publisher credential: the FPP e2e test launches only
-# a coordinator subprocess, never an agent), then start it.
+# The shipped mosquitto.conf will not start without password_file and acl_file (ADR-024
+# decision 10), so create the container, seed both with the coordinator credential and the
+# committed acl.conf, then start it. Otherwise the FPP e2e test skips for want of a broker.
 random_password() {
   head -c 24 /dev/urandom | base64 | tr -d '\n' | tr '+/' '-_'
 }
@@ -325,34 +267,9 @@ if [ "$broker_ready" -ne 1 ]; then
 fi
 
 
-# Step 7 seam C review: this filter used to name only
-# TestFPPSuccessPathThroughRealCoordinator, so when the review's own
-# fpp_command_test.go added TestFPPCommandAgainstRealCoordinatorAndBenchFPP
-# and TestCLIStopPlaylistTimeoutSurvivesServerConfirmDeadline (the write
-# path's own "verified against the running stack" acceptance criterion),
-# neither was reachable from this script — the exact defect this project
-# already shipped once, recorded in docs/build/LESSONS.md as "a test can
-# report success while running at all": a script's -run pattern silently
-# excluding a real test is invisible in green CI output, because
-# `go test -run <pattern>` exits 0 when a pattern matches nothing, the
-# identical shape as a skip nobody reads. Broadened to an alternation
-# naming all three FPP-write tests explicitly (never a bare wildcard,
-# which would silently start matching an unrelated future test this
-# script was never meant to gate), and RAN_COUNT below turns "matched
-# nothing" from a silent, exit-0 no-op into a loud failure.
-#
-# Step 8 extended this the identical way: fpp_command_test.go gained one
-# more real-stack test (the parameterized-command replay/conflict
-# criterion), and fpp_command_primitives_test.go — new in this step —
-# gained eight, one per BUILD-PLAN acceptance criterion for the primitive
-# command vocabulary (docs/bench/fpp-command-vocabulary.md section 4).
-# Named explicitly here for the identical reason the seven above already
-# are.
-#
-# Step 9's macro_run_submit_timeout_test.go is fppd-dependent too and is
-# named here because this script is the only harness that supplies an
-# fppd: left out, the workflow's path filter would trigger a run that
-# never executes the file that triggered it.
+# Name every fppd-dependent test explicitly: this is the only harness that supplies an fppd,
+# and a wildcard would pull in unrelated tests. `go test -run` exits 0 when it matches
+# nothing, so RAN_COUNT below fails the run in that case.
 FPP_RUN_PATTERN='^(TestFPPSuccessPathThroughRealCoordinator|TestFPPCommandAgainstRealCoordinatorAndBenchFPP|TestCLIStopPlaylistTimeoutSurvivesServerConfirmDeadline|TestFPPCommandReplayOnParameterizedCommandDispatchesNothingAuditsAsReplayAndRefusesParamConflict|TestRemainingFPPPrimitivesConfirmAgainstBenchFPP|TestStopPlaylistGracefullyConfirmsWhileShowStillRunning|TestNextPlaylistItemAtLastItemEndsPlaylistAndConfirms|TestUnconfirmedFPPCommandReportsStatedReasonNeverSuccessful|TestStartAndStopPlaylistConfirmOnlyOnPostDispatchEvidenceTimed|TestIfBusyRefusesReplacesAndAllowsSamePlaylist|TestFPPCommandParamsAbsentNullEmptyDistinctionEndToEnd|TestCollectorReadOnlyPostureUnchangedByCommandSurface|TestCLIMacroRunSubmitTimeoutFloorCoversRealSubmissionLatency)$'
 
 # Step 8's own additions each make at least one real, unshrunk wait against

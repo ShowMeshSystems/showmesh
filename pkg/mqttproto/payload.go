@@ -498,11 +498,9 @@ const (
 // ResultEvidence is the evidence backing a [ResultPayload]'s outcome: what
 // was observed, and when. Per ADR-003, an outcome must be backed by a
 // distinct post-execution observation, not by the fact that a command
-// merely arrived — this project has previously shipped a defect where a
-// command was reported confirmed 179 microseconds after its own dispatch
-// by comparing against a stale pre-dispatch reading; ResultEvidence exists
-// so a result payload always carries the observation it was actually
-// judged against, not merely a boolean.
+// merely arrived: a reading taken before dispatch confirms nothing, so a
+// result payload always carries the observation it was judged against,
+// not merely a boolean.
 type ResultEvidence struct {
 	// Signal names what was observed, e.g. "node.agent.echo_value".
 	Signal string `json:"signal"`
@@ -638,8 +636,7 @@ type AssetInventoryEntry struct {
 // enumerated (could not be read, did not exist, or any file's hash could not
 // be computed) — never true off a partial walk. A wrong true here is
 // indistinguishable, downstream, from a coordinator manufacturing absence
-// from ambiguous evidence, which this project has already shipped and fixed
-// once in a different subsystem.
+// from ambiguous evidence.
 type AssetInventoryPayload struct {
 	Complete bool   `json:"complete"`
 	Reason   string `json:"reason"`
@@ -710,7 +707,7 @@ const maxRenderSurfaces = 8
 
 // maxRenderHeldFiles and maxRenderHeldEvents bound
 // [RenderPayload.FPPConnectHeld] and [RenderPayload.FPPConnectHeldEvents]
-// (review round 3 finding 2): an unbounded held-file list, or an unbounded
+// because an unbounded held-file list, or an unbounded
 // evidence log, could otherwise ride every render report past
 // [maxEnvelopeSize] once enough files or events accumulate. Conservative,
 // unmeasured guesses at "far more than a real show's node ever holds or
@@ -869,7 +866,7 @@ type RenderSurfaceReport struct {
 	// writer is currently active for this surface. This is the evidence
 	// this build contract names explicitly: PipelineState=="running" alone
 	// cannot tell an operator "rendering content" from "emitting black at
-	// 40fps," and this field is what can (Track B finding 7).
+	// 40fps," and this field is what can.
 	Drawing string `json:"drawing"`
 
 	// IdleMode is the configured idle output ([RenderIdleOutputBlack],
@@ -1048,23 +1045,19 @@ type RenderPayload struct {
 	Surfaces []RenderSurfaceReport `json:"surfaces"`
 
 	// MultiSyncListening is true once this node's UDP 32320 MultiSync
-	// listener has successfully bound and is running, false otherwise —
-	// Track B finding 7's second half. Before this field existed, a bind
-	// failure (port in use, permission, wrong interface) was ONLY a log
-	// line: the timeline stayed StateUnknown forever, every surface's
-	// frame writer drew idle output at full configured rate, and every
+	// listener has successfully bound and is running, false otherwise.
+	// Without it a bind failure (port in use, permission, wrong interface)
+	// is only a log line: the timeline stays StateUnknown, every surface's
+	// frame writer draws idle output at full configured rate, and every
 	// other reported field (PipelineState=="running", FramesWritten
-	// climbing, FramesDropped==0) looked completely healthy. This field
-	// is what makes that a stated degradation instead of a silent one.
+	// climbing, FramesDropped==0) looks completely healthy. This field
+	// makes that a stated degradation instead of a silent one.
 	MultiSyncListening bool `json:"multiSyncListening"`
 
 	// MultiSyncReason is the bind error (or "not yet attempted" before the
-	// listener's first try) whenever MultiSyncListening is false. Not
-	// enforced as required by Validate: this field was added after
-	// SchemaNodeRenderV1 first shipped, and a hard requirement here would
-	// reject every payload built before this field existed — including
-	// this package's own existing fixtures in internal/coordinator, a
-	// concurrently-developed package this fix must not collide with.
+	// listener's first try) whenever MultiSyncListening is false. Validate
+	// does not require it: it is additive to SchemaNodeRenderV1, and a hard
+	// requirement would reject payloads from publishers that omit it.
 	// Publishers should always set it when MultiSyncListening is false
 	// (see internal/agent/multisyncstatus.go); an empty reason on a
 	// non-listening node is a real gap, just not one this wire boundary
@@ -1110,10 +1103,10 @@ type RenderPayload struct {
 	// Surfaces' identical rule. Every file FC2's chunked upload receiver
 	// (ADR-044) currently holds, bound or not, is here, up to
 	// [maxRenderHeldFiles]: FPPConnectHeldCount states the true total
-	// separately, so a publisher that must cut this list down (review
-	// round 3 finding 2: an unbounded list here could otherwise ride
-	// every render report past [maxEnvelopeSize] once enough files
-	// accumulate) never has to also hide how many exist. This is the
+	// separately, so a publisher that must cut this list down (an unbounded
+	// list here could otherwise ride every render report past
+	// [maxEnvelopeSize] once enough files accumulate) never has to also
+	// hide how many exist. This is the
 	// only place an unbound held file is surfaced to an operator: ADR-044
 	// decision 8 requires an unresolvable upload be "reported as an
 	// unbound held file the operator can claim," and xLights never
@@ -1152,14 +1145,12 @@ type RenderPayload struct {
 	// FPPConnectHeldEventsTotal is the true total number of events this
 	// node currently holds, independent of FPPConnectHeldEvents' own
 	// length, mirroring FPPConnectHeldCount's identical relationship to
-	// FPPConnectHeld one field up (review round 8 finding 2): the two can
-	// differ once a publisher trims the list, whether for
-	// [maxRenderHeldEvents]'s own count cap or for the envelope's overall
-	// size budget, and neither trim previously left any trace a consumer
-	// could read; len(FPPConnectHeldEvents) alone could not distinguish
-	// "this node has exactly this many events" from "this node has more,
-	// and some were cut to fit." A consumer that only needs "how many
-	// events exist" reads this field rather than
+	// FPPConnectHeld one field up: the two differ once a publisher trims
+	// the list, whether for [maxRenderHeldEvents]'s own count cap or for
+	// the envelope's overall size budget, and len(FPPConnectHeldEvents)
+	// alone cannot distinguish "this node has exactly this many events"
+	// from "this node has more, and some were cut to fit." A consumer that
+	// only needs "how many events exist" reads this field rather than
 	// len(FPPConnectHeldEvents).
 	FPPConnectHeldEventsTotal int `json:"fppConnectHeldEventsTotal"`
 }
@@ -1277,11 +1268,11 @@ type RenderFPPConnectHeldEvent struct {
 
 	// Entries is the set of file names (sequenceName/mediaName) the
 	// posted playlist body named, set only for "unknown"/"ambiguous", and
-	// capped independently of this whole event log's own length (review
-	// round 3 finding 2: a single POST /api/playlist/{name} body, up to 1
-	// MiB with no per-entry count limit, could otherwise name tens of
-	// thousands of distinct values and carry every one of them onto every
-	// render report forever). EntriesTruncated states how many were cut.
+	// capped independently of this whole event log's own length (a single
+	// POST /api/playlist/{name} body, up to 1 MiB with no per-entry count
+	// limit, could otherwise name tens of thousands of distinct values and
+	// carry every one of them onto every render report forever).
+	// EntriesTruncated states how many were cut.
 	Entries []string `json:"entries,omitempty"`
 
 	// EntriesTruncated is how many additional names the posted body
@@ -1308,9 +1299,7 @@ func (p RenderPayload) Validate() error {
 	// this field's own doc comment: this package's encoder always emits
 	// "surfaces":[] for a node with none, never omits or nulls the key).
 	// Accepting nil here would treat "no assertion was made" the same as
-	// "this node affirmatively holds no surfaces", which is exactly the
-	// absent-key-as-empty-value defect this project has shipped before —
-	// see CLAUDE.md's recurring absent/null/empty lesson.
+	// this node affirmatively holds no surfaces".
 	if p.Surfaces == nil {
 		return fmt.Errorf("%w: surfaces (a node reports \"surfaces\":[] when it holds none; the key must never be absent or null)", ErrPayloadMissingField)
 	}
@@ -1370,8 +1359,7 @@ func (p RenderPayload) Validate() error {
 	// required (see FPPConnectHeld's own doc comment): a nil or short
 	// slice always passes trivially, so this never rejects a payload
 	// built before either field existed, only one that is genuinely too
-	// large to be safe regardless of when the field was introduced
-	// (review round 3 finding 2).
+	// large to be safe regardless of when the field was introduced.
 	if len(p.FPPConnectHeld) > maxRenderHeldFiles {
 		return fmt.Errorf("%w: %d fppConnectHeld entries, max %d", ErrPayloadTooLarge, len(p.FPPConnectHeld), maxRenderHeldFiles)
 	}

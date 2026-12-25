@@ -10,18 +10,9 @@ import (
 	v1 "github.com/showmeshsystems/showmesh/internal/coordinator/api/v1"
 )
 
-// waitOnline polls coord for nodeID to reach controlPlane.state "online",
-// bounded generously relative to the (possibly heavily compressed)
-// testHeartbeatInterval: per a review finding surfaced while this suite was
-// being built, a freshly connected agent publishes hello and its online
-// Last Will immediately but no heartbeat until its ticker first fires a
-// full HeartbeatInterval later, so a node legitimately reads `unknown` for
-// up to one interval after connecting even though the coordinator already
-// has live presence evidence. 10 intervals (or 10s, whichever is larger)
-// leaves ample room for that plus MQTT round-trip, broker startup latency,
-// and (post-Step-3) an HTTP round trip to the coordinator subprocess,
-// without hiding an actual liveness bug behind a timeout that is simply
-// too generous.
+// waitOnline polls until nodeID reads "online". A new agent sends no heartbeat until one full
+// HeartbeatInterval, so it can read `unknown` that long; the bound is 10 intervals or 10s,
+// whichever is larger, to cover that plus broker and HTTP latency.
 func waitOnline(t *testing.T, coord *testCoordinator, nodeID string) v1.Node {
 	t.Helper()
 	bound := 10 * testHeartbeatInterval
@@ -112,33 +103,9 @@ func TestAgentAppearsInInventoryWithCapabilities(t *testing.T) {
 	}
 }
 
-// waitOffline polls coord for nodeID to reach controlPlane.state "offline"
-// (not merely "stop being online") and returns its view.
-//
-// This is bounded to cover two independent delays discovered empirically
-// while building this harness against a real broker, not just ordinary
-// message latency:
-//
-//  1. The broker's own detection of a dead TCP connection. A SIGKILL'd
-//     process usually has its socket torn down by the OS almost
-//     immediately, but the worst case is bounded by
-//     internal/agent/mqtt.go's keepAliveSeconds (a fixed 30s, NOT affected
-//     by the heartbeat-interval override this suite uses to compress
-//     everything else): MQTT brokers conventionally allow up to ~1.5x a
-//     negotiated keepalive before deciding a session is dead and firing its
-//     Will.
-//  2. A transient "unknown" disagreement window even once the Will lands.
-//     Per internal/coordinator/inventory/liveness.go's deriveLiveness, an
-//     offline last-will observed while a LIVE heartbeat is still within
-//     StalenessWindow reads as unknown, not offline, until that heartbeat
-//     evidence itself ages past the window — by design, so a momentary
-//     out-of-order arrival is never reported as a confident offline. A node
-//     killed shortly after publishing a heartbeat visibly passes through
-//     this state before settling on offline. Waiting for merely "not
-//     online" (which this package's first draft did) stops inside that
-//     window and is not the same assertion as "offline" — that was the
-//     actual cause of this package's first observed failures against a
-//     real broker, not a liveness bug.
+// waitOffline waits for "offline", not merely "not online": a Will can take 1.5x the 30s
+// keepalive, and while a live heartbeat is within StalenessWindow the node reads `unknown`
+// (deriveLiveness in inventory/liveness.go).
 func waitOffline(t *testing.T, coord *testCoordinator, nodeID string) v1.Node {
 	t.Helper()
 	bound := 45*time.Second + testStalenessWindow
@@ -205,17 +172,9 @@ func TestAgentCleanShutdownGoesOfflinePromptly(t *testing.T) {
 	if !ok || online {
 		t.Fatalf("lastWill evidence value = %v (ok=%v), want false", view.Evidence.LastWill.Value, ok)
 	}
-	// The wire API has no path today for the raw LWT disconnect-reason text
-	// ("clean shutdown" vs. "unexpected disconnect ...", stored in
-	// store.LWTRecord.Reason) to reach a client: mapping.go's
-	// lastWillObservation renders only the Online bool as the evidence
-	// Value, and [v1.ControlPlane.Reason] carries inventory's own derived
-	// LivenessReason, not the agent's disconnect-reason string. See this
-	// task's report — flagged as a genuine gap, not fixed here, because
-	// closing it touches contract-pinned shapes and existing, separately
-	// tested inventory behavior. This test therefore checks what the API
-	// actually exposes: the boolean flipped promptly, and *some*
-	// human-readable reason accompanies the non-online state.
+	// The API exposes no agent disconnect-reason text: [v1.ControlPlane.Reason] carries
+	// inventory's derived LivenessReason. So check only that the state flipped promptly and that
+	// some human-readable reason accompanies it.
 	if view.ControlPlane.Reason == nil || strings.TrimSpace(*view.ControlPlane.Reason) == "" {
 		t.Errorf("controlPlane.reason = %v, want a non-empty explanation once state is not online", view.ControlPlane.Reason)
 	}

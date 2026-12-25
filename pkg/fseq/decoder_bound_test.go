@@ -29,13 +29,9 @@ func maliciousZstdFrame(declaredSize uint64) []byte {
 	return frame
 }
 
-// TestOpenZstdBoundsDecoderToDeclaredBlockSize is the regression test for
-// F4: a block whose zstd frame header declares a FrameContentSize far
-// larger than this file's own block table implies must be refused with a
-// typed error, never attempted as an allocation. Before the fix,
-// zstd.NewReader(nil) used klauspost/compress's 64 GiB default and
-// DecodeAll pre-allocated the declared size before this package's own
-// post-decode size check ever ran.
+// TestOpenZstdBoundsDecoderToDeclaredBlockSize: a frame declaring a FrameContentSize far
+// beyond the block table must get a typed error, never an allocation. klauspost/compress
+// defaults to a 64 GiB limit and pre-allocates the declared size.
 func TestOpenZstdBoundsDecoderToDeclaredBlockSize(t *testing.T) {
 	const channelCount = 4
 	const frameCount = 1
@@ -169,15 +165,9 @@ func TestOpenRejectsBlockFirstFrameAtOrPastFrameCount(t *testing.T) {
 	}
 }
 
-// TestDecodeBlockRejectsMultiFrameBlock is the regression test for the
-// pre-decode size check reading only a block's FIRST zstd frame. It builds
-// a block shaped [valid frame, correct FCS][second frame declaring an 8
-// GiB size] — the first frame alone passes decodeBlock's FrameContentSize
-// check, and DecodeAll loops over every concatenated frame in its input,
-// so without a whole-block frame-count check the second frame's
-// declaration reaches the decoder with the memory bound defect 1 would
-// otherwise have left wide open. RES-017 establishes exactly one zstd
-// frame per block, so a second frame is refused outright.
+// TestDecodeBlockRejectsMultiFrameBlock: DecodeAll decodes every concatenated frame, so
+// checking only the first frame's size lets a second declare 8 GiB. RES-017 establishes one
+// zstd frame per block, so a second frame is refused.
 func TestDecodeBlockRejectsMultiFrameBlock(t *testing.T) {
 	const channelCount = 4
 	const frameCount = 1
