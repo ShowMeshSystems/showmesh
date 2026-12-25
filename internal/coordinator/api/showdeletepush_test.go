@@ -16,16 +16,36 @@ import (
 	"github.com/showmeshsystems/showmesh/internal/coordinator/store"
 )
 
-// countingNodeLister counts the reads a push to every node starts with. The
-// read happens inside the request, so a zero after the response is final.
+// countingNodeLister counts the reads a push to every node starts with, and
+// fails one whose context has ended, as the real store does. The read happens
+// inside the request, so a zero after the response is final.
 type countingNodeLister struct {
 	fakeNodeLister
-	reads int
+	reads       int
+	hasDeadline bool
 }
 
 func (l *countingNodeLister) Snapshot(ctx context.Context, now time.Time) ([]inventory.NodeView, error) {
 	l.reads++
+	_, l.hasDeadline = ctx.Deadline()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return l.fakeNodeLister.Snapshot(ctx, now)
+}
+
+// afterWriteIdentity runs after once a write transaction has ended.
+type afterWriteIdentity struct {
+	identity.Service
+	after func()
+}
+
+func (a *afterWriteIdentity) AuditedWrite(ctx context.Context, fn func(context.Context, *store.Tx) (identity.AuditEntry, error)) error {
+	err := a.Service.AuditedWrite(ctx, fn)
+	if a.after != nil {
+		a.after()
+	}
+	return err
 }
 
 // refusingPublisher fails every publish and reports each attempt's topic.
@@ -43,11 +63,13 @@ type showDeleteFixture struct {
 	api   *API
 	st    *store.Store
 	nodes *countingNodeLister
+	hook  *afterWriteIdentity
 	token string
 }
 
-// newShowDeleteFixture stores two shows, the first of them active, through an
-// API that publishes nothing, then returns one that publishes to pub.
+// newShowDeleteFixture stores two shows, the first of them active and each
+// with a surface on render-01, through an API that publishes nothing, then
+// returns one that publishes to pub.
 func newShowDeleteFixture(t *testing.T, pub RenderPublisher) showDeleteFixture {
 	t.Helper()
 	svc, st, _ := newTestIdentityServiceWithStore(t, fixedClock(testNow))
@@ -57,13 +79,22 @@ func newShowDeleteFixture(t *testing.T, pub RenderPublisher) showDeleteFixture {
 	mustPutShow(t, setup, token, "halloween-2026", `{"name":"Halloween 2026"}`)
 	mustPutShow(t, setup, token, "christmas-2026", `{"name":"Christmas 2026"}`)
 	mustPutShowActive(t, setup, token, "halloween-2026")
+	mustDeclareNode(t, st, "render-01")
+	putSurfaceBody(t, setup, token, validSurfaceBodyNDI)
+	christmasSurface := strings.NewReplacer("halloween-2026", "christmas-2026", `"startChannel": 1`, `"startChannel": 5001`,
+		"ShowMesh Garage", "ShowMesh Porch").Replace(validSurfaceBodyNDI)
+	req := newJSONRequest(t, http.MethodPut, "/api/v1/config/show.surface/porch", christmasSurface, map[string]string{"Authorization": "Bearer " + token})
+	if resp, body := doRawRequest(t, setup.Handler, req); resp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT porch: status = %d, want 200; body: %s", resp.StatusCode, body)
+	}
 
 	nodes := &countingNodeLister{}
 	nodes.setViews([]inventory.NodeView{{NodeID: "render-01"}, {NodeID: "render-02"}})
-	deps := showObjectsTestDeps(svc, st)
+	hook := &afterWriteIdentity{Service: svc}
+	deps := showObjectsTestDeps(hook, st)
 	deps.RenderPublisher = pub
 	deps.Nodes = nodes
-	return showDeleteFixture{api: New(deps, opts), st: st, nodes: nodes, token: token}
+	return showDeleteFixture{api: New(deps, opts), st: st, nodes: nodes, hook: hook, token: token}
 }
 
 func (f showDeleteFixture) deleteShow(t *testing.T, id, ifMatch string) int {
@@ -76,6 +107,8 @@ func (f showDeleteFixture) deleteShow(t *testing.T, id, ifMatch string) int {
 	return resp.StatusCode
 }
 
+// A show delete removes the show's name and leaves its surfaces, so their
+// channel ranges stay.
 func TestDeleteShowPushesTheRemainingShowsToEveryNode(t *testing.T) {
 	pub := &fakeRenderPublisher{}
 	f := newShowDeleteFixture(t, pub)
@@ -89,7 +122,12 @@ func TestDeleteShowPushesTheRemainingShowsToEveryNode(t *testing.T) {
 	if strings.Join(got, ",") != "render-01,render-02" {
 		t.Fatalf("pushed nodes = %v, want render-01 and render-02 once each", got)
 	}
+	wantRanges := map[string]string{"render-01": "0-3599,5000-8599", "render-02": ""}
 	for i, env := range pub.payload {
+		node := strings.Split(pub.topics[i], "/")[2]
+		if got := env.Payload.Params["channelRanges"]; got != wantRanges[node] {
+			t.Errorf("push to %s: channelRanges = %v, want %q", node, got, wantRanges[node])
+		}
 		names, err := json.Marshal(env.Payload.Params["showNames"])
 		if err != nil {
 			t.Fatal(err)
@@ -97,6 +135,27 @@ func TestDeleteShowPushesTheRemainingShowsToEveryNode(t *testing.T) {
 		if string(names) != `["Halloween 2026"]` {
 			t.Errorf("push %d: showNames = %s, want only Halloween 2026", i, names)
 		}
+	}
+}
+
+func TestDeleteShowPushesWhenTheRequestEndsAfterTheCommit(t *testing.T) {
+	pub := &fakeRenderPublisher{}
+	f := newShowDeleteFixture(t, pub)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f.hook.after = cancel
+
+	req := newJSONRequest(t, http.MethodDelete, "/api/v1/config/show/christmas-2026", `{"confirm":true}`, map[string]string{"Authorization": "Bearer " + f.token})
+	doRawRequest(t, f.api.Handler, req.WithContext(ctx))
+	if ctx.Err() == nil {
+		t.Fatal("the request was never cancelled")
+	}
+	if _, err := f.st.GetConfigObject(context.Background(), config.ShowConfigKind, "christmas-2026"); !errors.Is(err, store.ErrConfigObjectNotFound) {
+		t.Fatalf("read deleted show: err = %v, want not found", err)
+	}
+	waitForPublishCount(t, pub, "fppconnect.configure", 2)
+	if !f.nodes.hasDeadline {
+		t.Error("the node list read has no time limit")
 	}
 }
 
