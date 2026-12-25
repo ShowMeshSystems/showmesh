@@ -119,7 +119,8 @@ func (h *handlers) weatherDelayRunCancelNightShutdown(ctx context.Context, rec s
 
 	now := h.now()
 	issuer := identity.AuditEntry{Timestamp: now, PrincipalID: weatherDelayCancelShutdownPrincipalID, PrincipalName: "weather delay cancel night"}
-	outcome := h.nightEmergencyPowerDown(ctx, now, issuer)
+	outcome, nightEvents := h.nightEmergencyPowerDown(ctx, now, issuer)
+	h.recordNightEvents(ctx, nightEvents)
 
 	h.writeBestEffortAuditBounded(ctx, now, degradedAttributionReasonPostDispatch, identity.AuditEntry{
 		Timestamp: now, PrincipalID: issuer.PrincipalID, PrincipalName: issuer.PrincipalName,

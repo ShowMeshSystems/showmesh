@@ -14,6 +14,10 @@ const (
 	eventCategoryNightRecovered    = "night.recovered"
 )
 
+// nightEventWriteLimit bounds the event writes inside a night session transaction.
+// The store has one connection, so a stuck write would hold up an emergency stop.
+const nightEventWriteLimit = 250 * time.Millisecond
+
 // nightUpdateSessionTx is the only way this package updates a night session. It
 // records what the update changed for the operator in the same transaction.
 func (h *handlers) nightUpdateSessionTx(ctx context.Context, tx *store.Tx, next store.NightSessionRecord, now time.Time, withEvents bool) error {
@@ -44,13 +48,35 @@ func (h *handlers) appendNightChangeEventsTx(ctx context.Context, tx *store.Tx, 
 	if !withEvents {
 		return nil
 	}
-	for _, ev := range nightChangeEvents(prev, next, now) {
+	return h.appendNightEventsTx(ctx, tx, nightChangeEvents(prev, next, now))
+}
+
+func (h *handlers) appendNightEventsTx(ctx context.Context, tx *store.Tx, events []store.EventRecord) error {
+	ctx, cancel := context.WithTimeout(ctx, nightEventWriteLimit)
+	defer cancel()
+	for _, ev := range events {
 		if _, err := tx.AppendEvent(ctx, ev); err != nil {
-			h.logWarn("night events: failed to append a night change event", "category", ev.Category, "sessionId", next.ID, "error", err)
+			h.logWarn("night events: failed to append a night change event", "category", ev.Category, "error", err)
 			return errNightEventUnsaved
 		}
 	}
 	return nil
+}
+
+// recordNightEvents saves events whose change is already committed. An emergency
+// stop calls it after dispatch, because a stop outranks its history.
+func (h *handlers) recordNightEvents(ctx context.Context, events []store.EventRecord) {
+	if len(events) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dbWriteTimeout)
+	defer cancel()
+	err := h.deps.NightSessions.InTx(ctx, func(ctx context.Context, tx *store.Tx) error {
+		return h.appendNightEventsTx(ctx, tx, events)
+	})
+	if err != nil {
+		h.logWarn("night events: a stop's night change was not recorded", "error", err)
+	}
 }
 
 // nightSessionInTx runs fn in one transaction. When an event stops it from
@@ -88,7 +114,7 @@ func nightChangeEvents(prev, next store.NightSessionRecord, now time.Time) []sto
 			"sessionId": next.ID, "reason": reason,
 		}))
 	case prev.Degraded && !next.Degraded:
-		out = append(out, nightEventRecord(now, eventCategoryNightRecovered, "informational", "The night is no longer degraded.", map[string]any{
+		out = append(out, nightEventRecord(now, eventCategoryNightRecovered, "informational", "A new night replaced the degraded one.", map[string]any{
 			"sessionId": next.ID,
 		}))
 	}

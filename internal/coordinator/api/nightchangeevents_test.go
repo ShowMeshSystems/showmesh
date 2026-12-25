@@ -2,10 +2,12 @@ package api
 
 import (
 	"context"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -37,12 +39,12 @@ func createNightChangeSession(t *testing.T, st *store.Store, state string) store
 }
 
 // Every write of a night session has to pass the one place that records its events.
+// It looks at every mention of the store methods, so a method value counts too.
 func TestNightSessionIsWrittenOnlyWhereItsEventsAreRecorded(t *testing.T) {
 	files, err := filepath.Glob("*.go")
 	if err != nil || len(files) == 0 {
 		t.Fatalf("list package files: %v (%d found)", err, len(files))
 	}
-	write := regexp.MustCompile(`\.(Create|Update)NightSession\(`)
 	seen := 0
 	for _, f := range files {
 		if strings.HasSuffix(f, "_test.go") {
@@ -52,7 +54,7 @@ func TestNightSessionIsWrittenOnlyWhereItsEventsAreRecorded(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		n := len(write.FindAll(src, -1))
+		n := nightSessionWriteMentions(t, src)
 		if f == "nightchangeevents.go" {
 			seen = n
 		} else if n > 0 {
@@ -62,6 +64,28 @@ func TestNightSessionIsWrittenOnlyWhereItsEventsAreRecorded(t *testing.T) {
 	if seen != 2 {
 		t.Fatalf("nightchangeevents.go has %d session writes, want 2, so this check no longer matches the code", seen)
 	}
+
+	for _, body := range []string{"tx.UpdateNightSession(ctx)", "write := tx.UpdateNightSession; write(ctx)", "(*store.Tx).CreateNightSession(tx, ctx)"} {
+		if n := nightSessionWriteMentions(t, []byte("package p\nfunc f() { "+body+" }")); n != 1 {
+			t.Errorf("%q: found %d session writes, want 1", body, n)
+		}
+	}
+}
+
+func nightSessionWriteMentions(t *testing.T, src []byte) int {
+	t.Helper()
+	file, err := parser.ParseFile(token.NewFileSet(), "", src, 0)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	n := 0
+	ast.Inspect(file, func(node ast.Node) bool {
+		if sel, ok := node.(*ast.SelectorExpr); ok && (sel.Sel.Name == "CreateNightSession" || sel.Sel.Name == "UpdateNightSession") {
+			n++
+		}
+		return true
+	})
+	return n
 }
 
 func TestNightChangeEvents_DegradedOnceThenRecoveredByANewNight(t *testing.T) {
@@ -87,7 +111,7 @@ func TestNightChangeEvents_DegradedOnceThenRecoveredByANewNight(t *testing.T) {
 	next := mustNightCommand(t, rig.api, rig.token, nightCommandPrepareSite)
 
 	recovered := nightEventsByCategory(t, rig.st, eventCategoryNightRecovered)
-	if len(recovered) != 1 || eventDetails(t, recovered[0])["sessionId"] != next.Session.ID {
+	if len(recovered) != 1 || recovered[0].Summary != "A new night replaced the degraded one." || eventDetails(t, recovered[0])["sessionId"] != next.Session.ID {
 		t.Fatalf("recovered events = %+v, want one for session %s", recovered, next.Session.ID)
 	}
 	changed := nightEventsByCategory(t, rig.st, eventCategoryNightStateChanged)

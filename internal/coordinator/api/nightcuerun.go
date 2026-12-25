@@ -81,6 +81,7 @@ var errNightCueSessionMoved = errors.New("api: the night session moved out from 
 func (h *handlers) nightCommitFirstCue(ctx context.Context, now time.Time, rec store.NightSessionRecord, phase, cueName string, actionRevision int64) (bool, error) {
 	committed := false
 	err := h.nightSessionInTx(ctx, func(ctx context.Context, tx *store.Tx, withEvents bool) error {
+		committed = false
 		cur, ok, gerr := tx.GetCurrentNightSession(ctx)
 		if gerr != nil {
 			return gerr

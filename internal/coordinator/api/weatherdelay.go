@@ -701,6 +701,7 @@ func (h *handlers) weatherDelayResumeNightSession(ctx context.Context, now time.
 		closeCycleID string
 	)
 	err := h.nightSessionInTx(ctx, func(ctx context.Context, tx *store.Tx, withEvents bool) error {
+		closeCycle, closeCycleID = 0, ""
 		cur, ok, err := tx.GetCurrentNightSession(ctx)
 		if err != nil {
 			return err

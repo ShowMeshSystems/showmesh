@@ -98,7 +98,7 @@ type nightAppliedEvent int
 const (
 	nightRecordApplied nightAppliedEvent = iota
 	nightOmitApplied
-	nightOmitEvents // no event of any kind: a run repeated because an event could not be saved
+	nightOmitEvents // no event of any kind: a run repeated without them, or a stop that records its own after dispatch
 )
 
 // nightEventUnsavedReason tells the operator an applied command left no event.

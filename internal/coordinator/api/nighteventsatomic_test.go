@@ -190,7 +190,12 @@ func (r *nightEventRig) dropTrigger(t *testing.T, name string) {
 
 func (r *nightEventRig) execRaw(t *testing.T, stmt string) {
 	t.Helper()
-	raw, err := sql.Open("sqlite", "file:"+filepath.Join(r.storeDir, "showmesh.db"))
+	execRawSQL(t, r.storeDir, stmt)
+}
+
+func execRawSQL(t *testing.T, storeDir, stmt string) {
+	t.Helper()
+	raw, err := sql.Open("sqlite", "file:"+filepath.Join(storeDir, "showmesh.db"))
 	if err != nil {
 		t.Fatalf("open raw connection: %v", err)
 	}
@@ -345,11 +350,11 @@ func TestNightEvents_EventFailureThatRollsBackNeverFailsAGatedCommand(t *testing
 
 func TestNightEvents_EmergencyStopRecordsNoAppliedEvent(t *testing.T) {
 	ctx := context.Background()
-	for name, run := range map[string]func(*handlers) v1.EmergencyStopNightSessionOutcome{
-		"power down": func(h *handlers) v1.EmergencyStopNightSessionOutcome {
+	for name, run := range map[string]func(*handlers) (v1.EmergencyStopNightSessionOutcome, []store.EventRecord){
+		"power down": func(h *handlers) (v1.EmergencyStopNightSessionOutcome, []store.EventRecord) {
 			return h.nightEmergencyPowerDown(ctx, testNow, identity.AuditEntry{})
 		},
-		"end session": func(h *handlers) v1.EmergencyStopNightSessionOutcome {
+		"end session": func(h *handlers) (v1.EmergencyStopNightSessionOutcome, []store.EventRecord) {
 			return h.nightEmergencyEndSession(ctx, testNow, identity.AuditEntry{})
 		},
 	} {
@@ -361,7 +366,7 @@ func TestNightEvents_EmergencyStopRecordsNoAppliedEvent(t *testing.T) {
 			}, testNow); err != nil {
 				t.Fatalf("create night session: %v", err)
 			}
-			if out := run(h); out.Outcome != nightOutcomeApplied {
+			if out, _ := run(h); out.Outcome != nightOutcomeApplied {
 				t.Fatalf("outcome = %+v, want applied", out)
 			}
 			if got := len(nightEventsByCategory(t, st, eventCategoryNightCommandApplied)); got != 0 {
