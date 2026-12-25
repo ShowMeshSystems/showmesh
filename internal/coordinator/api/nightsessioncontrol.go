@@ -155,8 +155,9 @@ type nightCommandOutcome struct {
 	// wants closed alongside persist: the operator commands that stop a
 	// live show (nightPowerDownPresentationApply, nightEndSessionDecide)
 	// describe it as data here rather than calling tx.CloseNightCycleOutcome
-	// directly (decidewriteboundary_test.go enforces this). nightRunExempt
-	// writes it after the stop has committed, so it can never undo the stop.
+	// directly (decidewriteboundary_test.go enforces this). The runners never
+	// write it either: the caller passes it to nightCloseCommandCycle once
+	// everything that stops, silences or darkens has gone out.
 	closeCycleOutcome *nightCloseCycleOutcome
 
 	// reason, when non-empty, is reported to the caller as
@@ -422,6 +423,13 @@ func (h *handlers) handleNightCommand(w http.ResponseWriter, r *http.Request) {
 		h.refuseNightCommand(w, ctx, now, cmd, *problem)
 		return
 	}
+	if out.closeCycleOutcome != nil {
+		if nightFirstStopPending(out.result) {
+			h.nightWakeLoop()
+			h.nightWaitStopSent(ctx, out.result.ID)
+		}
+		out.cycleUnsaved = !h.nightCloseCommandCycle(ctx, out.closeCycleOutcome)
+	}
 	// The session's own flag stays set once any command loses its audit
 	// entry; the command's flag is about this command alone.
 	attributionDegraded = attributionDegraded || out.auditUnsaved
@@ -487,7 +495,8 @@ func (h *handlers) nightDecideGatedCommand(ctx context.Context, tx *store.Tx, cm
 // a best-effort (never-blocking) audit write (ADR-024 decision 11's
 // exemption, extended here to fade-out-night, power-down-presentation,
 // request-final-show, and end-session). *attributionDegraded reports
-// whether that audit write failed.
+// whether that audit write failed. The caller must hand a returned
+// closeCycleOutcome to nightCloseCommandCycle.
 func (h *handlers) nightRunExempt(ctx context.Context, now time.Time, cmd string, issuer identity.AuditEntry, attributionDegraded *bool, applied nightAppliedEvent,
 	decide func(ctx context.Context, tx *store.Tx, current *store.NightSessionRecord) (nightCommandOutcome, *v1.Problem, error),
 ) (nightCommandOutcome, *v1.Problem, error) {
@@ -552,7 +561,6 @@ func (h *handlers) nightRunExempt(ctx context.Context, now time.Time, cmd string
 		return nightCommandOutcome{}, problem, nil
 	}
 	out.eventUnsaved = eventFailed
-	out.cycleUnsaved = !h.nightCloseCommandCycle(ctx, out.closeCycleOutcome)
 
 	issuer.Timestamp = now
 	issuer.Action = "night." + cmd
@@ -582,14 +590,17 @@ func (h *handlers) nightRunExempt(ctx context.Context, now time.Time, cmd string
 	return out, nil, nil
 }
 
+// nightCycleCloseTimeout is how long one close may hold the store's only connection.
+const nightCycleCloseTimeout = 2 * time.Second
+
 // nightCloseCommandCycle records how a stopped show ended and reports whether that
-// was saved. It runs only after the stop has committed, and still runs when the
-// caller has disconnected, because nothing repeats it.
+// was saved. Call it after everything that stops, silences or darkens has gone out.
+// It still runs when the caller has disconnected, because nothing repeats it.
 func (h *handlers) nightCloseCommandCycle(ctx context.Context, c *nightCloseCycleOutcome) bool {
 	if c == nil {
 		return true
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dbWriteTimeout)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), nightCycleCloseTimeout)
 	defer cancel()
 	err := h.deps.NightSessions.CloseNightCycleOutcome(ctx, c.sessionID, c.cycle, c.endedAt, c.outcome, c.reason)
 	if err != nil && !errors.Is(err, store.ErrNightCycleOutcomeNotFound) {
@@ -2610,8 +2621,9 @@ func nightAmbiguousProblem(detail string) v1.Problem {
 
 // reconcileOpenNightCycleOutcomesOnStartup closes every night_cycle_outcomes
 // row this build finds still open. The cycle its session is still playing was
-// interrupted by the restart. Any other open row belongs to a show that ended
-// without its ending being saved, so it closes as unknown. Runs unconditionally,
+// interrupted by the restart. Any other open row, including one stopped by a
+// hold, belongs to a show that ended without its ending being saved, so it
+// closes as unknown, never later than the next show's start. Runs unconditionally,
 // even when no current night session exists or it is already degraded,
 // because a stale open row can outlive the session that opened it.
 func reconcileOpenNightCycleOutcomesOnStartup(ctx context.Context, deps Dependencies, at time.Time, logger *slog.Logger) error {
@@ -2621,8 +2633,24 @@ func reconcileOpenNightCycleOutcomesOnStartup(ctx context.Context, deps Dependen
 	}
 	for _, rec := range open {
 		outcome, reason, endedAt := store.NightCycleOutcomeInterrupted, "The coordinator restarted while the show was in progress.", at
-		if sess, err := deps.NightSessions.GetNightSession(ctx, rec.SessionID); err == nil && (sess.State != nightStateLive || sess.Cycle != rec.Cycle) {
-			outcome, reason, endedAt = store.NightCycleOutcomeUnknown, nightCycleEndingLostReason, sess.StateEnteredAt
+		if sess, err := deps.NightSessions.GetNightSession(ctx, rec.SessionID); err == nil {
+			playing := sess.State == nightStateLive && sess.Cycle == rec.Cycle
+			held := playing && nightStopHoldStands(sess)
+			if !playing || held {
+				outcome, reason, endedAt = store.NightCycleOutcomeUnknown, nightCycleEndingLostReason, sess.StateEnteredAt
+			}
+			if held {
+				endedAt = sess.StopHold.At
+			}
+		}
+		rows, err := deps.NightSessions.ListNightCycleOutcomes(ctx, rec.SessionID)
+		if err != nil {
+			return fmt.Errorf("list night cycle outcomes %s: %w", rec.SessionID, err)
+		}
+		for _, next := range rows {
+			if next.Cycle > rec.Cycle && next.ShowStartedAt.Before(endedAt) {
+				endedAt = next.ShowStartedAt
+			}
 		}
 		if err := deps.NightSessions.CloseNightCycleOutcome(ctx, rec.SessionID, rec.Cycle, endedAt, outcome, reason); err != nil && err != store.ErrNightCycleOutcomeNotFound {
 			return fmt.Errorf("close night cycle outcome %s/%d: %w", rec.SessionID, rec.Cycle, err)

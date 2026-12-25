@@ -23,6 +23,7 @@ func newLiveNightRig(t *testing.T) *nightEventRig {
 	t.Helper()
 	ctx := context.Background()
 	rig := newNightEventRig(t, nil)
+	rig.api.h.deps.FPP = &fakeFPPLister{} // No player to stop, so an emergency stop does not wait for one.
 	mustNightCommand(t, rig.api, rig.token, nightCommandPrepareSite)
 	rec := rig.session(t)
 	rec.State, rec.Cycle, rec.ShowCommitted = nightStateLive, 1, true
@@ -82,22 +83,52 @@ func liveStops() []liveStop {
 			return out.Command.Outcome, out.Command.Reason
 		}
 	}
-	emergency := func(step func(*handlers, context.Context, time.Time, identity.AuditEntry) v1.EmergencyStopNightSessionOutcome) func(*testing.T, *nightEventRig) (string, string) {
-		return func(t *testing.T, r *nightEventRig) (string, string) {
-			t.Helper()
-			out := step(r.api.h, context.Background(), time.Now(), identity.AuditEntry{PrincipalID: "operator-1", Form: identity.FormToken})
-			if out.Error != "" {
-				t.Fatalf("outcome = %+v, want no error", out)
-			}
-			return out.Outcome, out.Reason
-		}
-	}
 	return []liveStop{
 		{"end session", nightStateStopped, nightCommandEndSession, command(nightCommandEndSession, `{}`)},
-		{"forced power down", nightStateStopped, nightCommandPowerDownPresentation, command(nightCommandPowerDownPresentation, `{"force":true}`)},
-		{"emergency power down", nightStateFadingOut, "", emergency((*handlers).nightEmergencyPowerDown)},
-		{"emergency end session", nightStateStopped, "", emergency((*handlers).nightEmergencyEndSession)},
+		{"forced power down", nightStateStopped, nightCommandPowerDownPresentation, func(t *testing.T, r *nightEventRig) (string, string) {
+			// No night loop runs here to send the stop this command waits for.
+			r.api.h.nightReportStopSent(r.session(t).ID)
+			return command(nightCommandPowerDownPresentation, `{"force":true}`)(t, r)
+		}},
+		{"level 1", nightStateLive, "", emergencyStep("stop")},
+		{"level 2", nightStateFadingOut, "", emergencyStep("stop-power-down")},
+		{"level 3", nightStateStopped, "", emergencyStep("hard-stop/fire")},
 	}
+}
+
+func emergencyStep(route string) func(*testing.T, *nightEventRig) (outcome, reason string) {
+	return func(t *testing.T, r *nightEventRig) (string, string) {
+		t.Helper()
+		out := postEmergencyStop(t, r.api, r.token, route)
+		if out == nil || !out.Present || out.Error != "" {
+			t.Fatalf("night step = %+v, want it done with no error", out)
+		}
+		return out.Outcome, out.Reason
+	}
+}
+
+// postEmergencyStop fires one level over HTTP, arming first for a hard stop.
+func postEmergencyStop(t *testing.T, api *API, token, route string) *v1.EmergencyStopNightSessionOutcome {
+	t.Helper()
+	post := func(route, body string) []byte {
+		t.Helper()
+		resp, raw := doRawRequest(t, api.Handler, newJSONRequest(t, http.MethodPost, "/api/v1/emergency-stop/"+route, body,
+			map[string]string{"Authorization": "Bearer " + token}))
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("POST %s: status = %d, want 200; body: %s", route, resp.StatusCode, raw)
+		}
+		return raw
+	}
+	body := `{"idempotencyKey":"stop-1"}`
+	if route == "hard-stop/fire" {
+		armToken, _ := decodeMap(t, post("hard-stop/arm", `{"idempotencyKey":"arm-1"}`))["armToken"].(string)
+		body = `{"idempotencyKey":"stop-1","armToken":"` + armToken + `"}`
+	}
+	var out v1.EmergencyStopResponse
+	if err := json.Unmarshal(post(route, body), &out); err != nil {
+		t.Fatalf("decode %s: %v", route, err)
+	}
+	return out.Result.NightSession
 }
 
 func TestNightStopHistory_LostHistoryNeverFailsAStop(t *testing.T) {
@@ -168,7 +199,8 @@ func TestNightStopHistory_CycleClosesAfterTheCallerDisconnects(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	rig.api.h.deps.NightSessions = cancelAfterCommitStore{rig.st, cancel}
 
-	rig.api.h.nightEmergencyEndSession(ctx, time.Now(), identity.AuditEntry{PrincipalID: "operator-1", Form: identity.FormToken})
+	_, cycleClose := rig.api.h.nightEmergencyEndSession(ctx, time.Now(), identity.AuditEntry{PrincipalID: "operator-1", Form: identity.FormToken})
+	rig.api.h.nightCloseCommandCycle(ctx, cycleClose)
 	if got := rig.sessionState(t); got != nightStateStopped {
 		t.Fatalf("state = %q, want %q", got, nightStateStopped)
 	}
@@ -197,6 +229,55 @@ func TestNightStopHistory_StartupClosesALostEndingAsUnknown(t *testing.T) {
 	}
 	if want := rig.session(t).StateEnteredAt; !row.EndedAt.Equal(want) {
 		t.Fatalf("ended at = %v, want when the session stopped, %v", row.EndedAt, want)
+	}
+}
+
+func TestNightStopHistory_StartupNeverEndsALostShowAfterTheNextOneStarted(t *testing.T) {
+	ctx := context.Background()
+	rig := newLiveNightRig(t)
+	id, first := rig.session(t).ID, rig.onlyCycle(t).ShowStartedAt
+	for cycle := int64(2); cycle <= 4; cycle++ {
+		if err := rig.st.OpenNightCycleOutcome(ctx, id, cycle, first.Add(time.Duration(cycle-1)*time.Hour)); err != nil {
+			t.Fatalf("open cycle %d: %v", cycle, err)
+		}
+	}
+	rec := rig.session(t)
+	rec.Cycle, rec.StateEnteredAt = 4, first.Add(3*time.Hour)
+	if err := rig.st.UpdateNightSession(ctx, rec, time.Now()); err != nil {
+		t.Fatalf("move to cycle 4: %v", err)
+	}
+	restart := first.Add(3*time.Hour + 5*time.Minute)
+	if err := reconcileOpenNightCycleOutcomesOnStartup(ctx, Dependencies{NightSessions: rig.st}.withDefaults(), restart, testLogger()); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	rows, err := rig.st.ListNightCycleOutcomes(ctx, id)
+	if err != nil || len(rows) != 4 {
+		t.Fatalf("cycle rows = %+v, error = %v, want 4", rows, err)
+	}
+	for i, row := range rows {
+		want, outcome := restart, store.NightCycleOutcomeInterrupted
+		if i < 3 {
+			want, outcome = rows[i+1].ShowStartedAt, store.NightCycleOutcomeUnknown
+		}
+		if row.EndedAt == nil || !row.EndedAt.Equal(want) || row.Outcome != outcome {
+			t.Errorf("cycle %d = %+v, want %s at %v", row.Cycle, row, outcome, want)
+		}
+	}
+}
+
+func TestNightStopHistory_StartupTreatsAHeldShowAsStopped(t *testing.T) {
+	rig := newLiveNightRig(t)
+	rig.failCycleClose(t, "ABORT")
+	postEmergencyStop(t, rig.api, rig.token, "stop")
+	rig.dropTrigger(t, "fail_cycle")
+
+	deps := Dependencies{NightSessions: rig.st}.withDefaults()
+	if err := reconcileOpenNightCycleOutcomesOnStartup(context.Background(), deps, time.Now().Add(5*time.Hour), testLogger()); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	row, hold := rig.onlyCycle(t), rig.session(t).StopHold
+	if hold == nil || row.EndedAt == nil || !row.EndedAt.Equal(hold.At) || row.Outcome != store.NightCycleOutcomeUnknown {
+		t.Fatalf("cycle row = %+v, hold = %+v, want it unknown and ended at the hold", row, hold)
 	}
 }
 
