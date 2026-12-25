@@ -1324,22 +1324,85 @@ const (
 	fppMultiSyncSystemHostnamesSignal observation.SignalID = "fpp.multisync.system_hostnames"
 )
 
-// latestFPPObservation returns the one observation st holds for the bound
-// FPP instance's own resource and sig, or ok=false when no evidence has
-// ever been collected for it. p.FPP.InstanceUUID is the resource ID this
-// package's own collector (internal/coordinator/collector/fpp) stamps on
-// every observation it produces (that package's Poll doc comment).
+// latestFPPObservation returns the reading of sig for the bound FPP instance.
+// Readings are stored under the endpoint id, once per source: within one
+// endpoint a value beats an absence, and the endpoint collected last wins.
 func latestFPPObservation(ctx context.Context, st *store.Store, instanceUUID string, sig observation.SignalID) (observation.Observation, bool, error) {
-	obs, err := st.ListObservations(ctx, store.ObservationFilter{
-		ResourceKind: observation.ResourceFPP, ResourceID: instanceUUID, Signal: sig,
-	})
+	endpoints, err := st.GetFPPInstanceUUIDByUUID(ctx, instanceUUID)
 	if err != nil {
-		return observation.Observation{}, false, fmt.Errorf("fppreconcile: list %s observations for instance %q: %w", sig, instanceUUID, err)
+		return observation.Observation{}, false, fmt.Errorf("fppreconcile: find the endpoint for instance %q: %w", instanceUUID, err)
 	}
-	if len(obs) == 0 {
-		return observation.Observation{}, false, nil
+	var latest observation.Observation
+	var newest time.Time
+	found := false
+	for _, ep := range endpoints {
+		obs, err := st.ListObservations(ctx, store.ObservationFilter{
+			ResourceKind: observation.ResourceFPP, ResourceID: ep.EndpointID, Signal: sig,
+		})
+		if err != nil {
+			return observation.Observation{}, false, fmt.Errorf("fppreconcile: list %s observations for endpoint %q: %w", sig, ep.EndpointID, err)
+		}
+		if len(obs) == 0 {
+			continue
+		}
+		best, collected := obs[0], obs[0].CollectedAt
+		for _, o := range obs[1:] {
+			if preferFPPReading(o, best) {
+				best = o
+			}
+			if o.CollectedAt.After(collected) {
+				collected = o.CollectedAt
+			}
+		}
+		if !found || collected.After(newest) {
+			latest, newest, found = best, collected, true
+		}
 	}
-	return obs[0], true, nil
+	return latest, found, nil
+}
+
+// preferFPPReading reports whether a beats b, two sources' rows for one
+// signal, by the API's own precedence: a timed value, then an untimed value,
+// then an absence; the later observation, then REST.
+func preferFPPReading(a, b observation.Observation) bool {
+	tier := func(o observation.Observation) int {
+		switch {
+		case o.Value == nil:
+			return 3
+		case o.ObservedAt == nil:
+			return 2
+		}
+		return 1
+	}
+	if ta, tb := tier(a), tier(b); ta != tb {
+		return ta < tb
+	}
+	if tier(a) == 1 && !a.ObservedAt.Equal(*b.ObservedAt) {
+		return a.ObservedAt.After(*b.ObservedAt)
+	}
+	return a.Source == "fpp-rest"
+}
+
+// staleAsOf is " as of 2 days ago" for a reading past its freshness window,
+// and empty for any other.
+func staleAsOf(o observation.Observation, now time.Time) string {
+	if o.StateAt(now) != observation.StateStale {
+		return ""
+	}
+	age := now.Sub(*o.ObservedAt)
+	n, unit := int(age/time.Second), "second"
+	switch {
+	case age >= 48*time.Hour:
+		n, unit = int(age/(24*time.Hour)), "day"
+	case age >= 2*time.Hour:
+		n, unit = int(age/time.Hour), "hour"
+	case age >= 2*time.Minute:
+		n, unit = int(age/time.Minute), "minute"
+	}
+	if n != 1 {
+		unit += "s"
+	}
+	return fmt.Sprintf(" as of %d %s ago", n, unit)
 }
 
 // fppMultisyncDisabledReadiness implements condition 14 (see
@@ -1368,7 +1431,11 @@ func fppMultisyncDisabledReadiness(ctx context.Context, st *store.Store, p confi
 	if !ok || enabled {
 		return "", nil
 	}
-	return "FPP has MultiSync off, so the coordinator starts every cue's audio. Turn MultiSync on for tighter sync.", nil
+	has := "has MultiSync off"
+	if asOf := staleAsOf(obs, time.Now()); asOf != "" {
+		has = "had MultiSync off" + asOf
+	}
+	return "FPP " + has + ", so the coordinator starts every cue's audio. Turn MultiSync on for tighter sync.", nil
 }
 
 // audioNodeNotMultisyncRemoteReadiness implements condition 15 (see
@@ -1422,6 +1489,11 @@ func audioNodeNotMultisyncRemoteReadiness(ctx context.Context, st *store.Store, 
 		return "", fmt.Errorf("fppreconcile: list node declarations: %w", err)
 	}
 	sort.Slice(nodes, func(i, j int) bool { return nodes[i].NodeID < nodes[j].NodeID })
+	lists, asOf := "does not list", staleAsOf(obs, time.Now())
+	if asOf != "" {
+		lists = "did not list"
+	}
+	remote := "as a MultiSync remote" + asOf
 
 	for _, n := range nodes {
 		catalog, err := assetsync.ResolveCueCatalog(ctx, st, active, n.NodeID)
@@ -1441,11 +1513,11 @@ func audioNodeNotMultisyncRemoteReadiness(ctx context.Context, st *store.Store, 
 		case 0:
 		case 1:
 			return fmt.Sprintf(
-				"FPP does not list node %s as a MultiSync remote, so the coordinator starts cue %s's audio there.",
-				n.NodeID, cues[0]), nil
+				"FPP %s node %s %s, so the coordinator starts cue %s's audio there.",
+				lists, n.NodeID, remote, cues[0]), nil
 		default:
 			return fmt.Sprintf(
-				"FPP does not list node %s as a MultiSync remote, so the coordinator starts audio there.", n.NodeID), nil
+				"FPP %s node %s %s, so the coordinator starts audio there.", lists, n.NodeID, remote), nil
 		}
 	}
 	return "", nil

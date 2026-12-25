@@ -31,8 +31,8 @@ func versionReadyFixture(t *testing.T, st *store.Store) (report func() Report) {
 	t.Cleanup(func() { version.Version = orig })
 	version.Version = "0.2.0"
 	p := multisyncReadyPlaylistFixture(t, st)
-	putFPPSignal(t, st, "inst-1", fpp.SignalMultiSyncEnabled, true)
-	putFPPSignal(t, st, "inst-1", fpp.SignalMultiSyncSystemHostnames, "node-1")
+	putFPPSignal(t, st, fixtureFPPEndpoint, fpp.SignalMultiSyncEnabled, true)
+	putFPPSignal(t, st, fixtureFPPEndpoint, fpp.SignalMultiSyncSystemHostnames, "node-1")
 	return func() Report {
 		r, err := PlaylistReadiness(context.Background(), st, nil, nil, "playlist-1", 1, p)
 		if err != nil {

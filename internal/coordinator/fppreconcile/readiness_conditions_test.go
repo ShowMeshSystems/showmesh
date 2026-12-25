@@ -688,6 +688,7 @@ func multisyncReadyPlaylistFixture(t *testing.T, st *store.Store) config.ShowPla
 	putCueWithAudio(t, st, "cue-1", "show-1")
 	putAudioNode(t, st, "node-1")
 	declareNode(t, st, "node-1")
+	putFPPEndpointUUID(t, st, fixtureFPPEndpoint, "inst-1")
 
 	if _, _, err := st.CreateAsset(ctx, store.AssetRecord{
 		ID: "sha256:present-audio-node-1", ShowID: "show-1", SequenceID: "asset-cue-1",
@@ -726,14 +727,25 @@ func multisyncReadyPlaylistFixture(t *testing.T, st *store.Store) config.ShowPla
 	return p
 }
 
-// putFPPSignal upserts one fpp.* observation for instanceUUID, mirroring
+// fixtureFPPEndpoint is the endpoint id readings are stored under. It differs
+// from the fixture's instance uuid, "inst-1", as it does on a real player.
+const fixtureFPPEndpoint = "player-01"
+
+func putFPPEndpointUUID(t *testing.T, st *store.Store, endpointID, instanceUUID string) {
+	t.Helper()
+	if _, _, err := st.RecordFPPInstanceUUIDObservation(context.Background(), endpointID, instanceUUID, time.Now()); err != nil {
+		t.Fatalf("record uuid %s for %s: %v", instanceUUID, endpointID, err)
+	}
+}
+
+// putFPPSignal upserts one fpp.* observation for endpointID, mirroring
 // exactly what internal/coordinator/collector/fpp.Collector.Poll itself
 // would record.
-func putFPPSignal(t *testing.T, st *store.Store, instanceUUID string, sig observation.SignalID, value any) {
+func putFPPSignal(t *testing.T, st *store.Store, endpointID string, sig observation.SignalID, value any) {
 	t.Helper()
 	o, err := observation.Measured(
-		observation.ResourceRef{Kind: observation.ResourceFPP, ID: instanceUUID}, sig, value, time.Now(),
-		observation.WithSource("fpp:"+instanceUUID), observation.WithCollectedAt(time.Now()))
+		observation.ResourceRef{Kind: observation.ResourceFPP, ID: endpointID}, sig, value, time.Now(),
+		observation.WithSource("fpp:"+endpointID), observation.WithCollectedAt(time.Now()))
 	if err != nil {
 		t.Fatalf("build fpp observation %s: %v", sig, err)
 	}
@@ -748,8 +760,8 @@ func putFPPSignal(t *testing.T, st *store.Store, instanceUUID string, sig observ
 func TestPlaylistReadinessFPPMultisyncDisabledWarns(t *testing.T) {
 	st := openTestStore(t)
 	p := multisyncReadyPlaylistFixture(t, st)
-	putFPPSignal(t, st, "inst-1", fpp.SignalMultiSyncEnabled, false)
-	putFPPSignal(t, st, "inst-1", fpp.SignalMultiSyncSystemHostnames, "node-1")
+	putFPPSignal(t, st, fixtureFPPEndpoint, fpp.SignalMultiSyncEnabled, false)
+	putFPPSignal(t, st, fixtureFPPEndpoint, fpp.SignalMultiSyncSystemHostnames, "node-1")
 
 	report, err := PlaylistReadiness(context.Background(), st, nil, nil, "playlist-1", 1, p)
 	if err != nil {
@@ -769,8 +781,8 @@ func TestPlaylistReadinessFPPMultisyncDisabledWarns(t *testing.T) {
 func TestPlaylistReadinessFPPMultisyncEnabledNoWarning(t *testing.T) {
 	st := openTestStore(t)
 	p := multisyncReadyPlaylistFixture(t, st)
-	putFPPSignal(t, st, "inst-1", fpp.SignalMultiSyncEnabled, true)
-	putFPPSignal(t, st, "inst-1", fpp.SignalMultiSyncSystemHostnames, "node-1")
+	putFPPSignal(t, st, fixtureFPPEndpoint, fpp.SignalMultiSyncEnabled, true)
+	putFPPSignal(t, st, fixtureFPPEndpoint, fpp.SignalMultiSyncSystemHostnames, "node-1")
 
 	report, err := PlaylistReadiness(context.Background(), st, nil, nil, "playlist-1", 1, p)
 	if err != nil {
@@ -788,9 +800,9 @@ func TestPlaylistReadinessFPPMultisyncEnabledNoWarning(t *testing.T) {
 func TestPlaylistReadinessAudioNodeNotMultisyncRemoteWarns(t *testing.T) {
 	st := openTestStore(t)
 	p := multisyncReadyPlaylistFixture(t, st)
-	putFPPSignal(t, st, "inst-1", fpp.SignalMultiSyncEnabled, true)
+	putFPPSignal(t, st, fixtureFPPEndpoint, fpp.SignalMultiSyncEnabled, true)
 	// node-1 is never listed among inst-1's own MultiSync remotes.
-	putFPPSignal(t, st, "inst-1", fpp.SignalMultiSyncSystemHostnames, "some-other-node")
+	putFPPSignal(t, st, fixtureFPPEndpoint, fpp.SignalMultiSyncSystemHostnames, "some-other-node")
 
 	report, err := PlaylistReadiness(context.Background(), st, nil, nil, "playlist-1", 1, p)
 	if err != nil {
@@ -811,7 +823,7 @@ func TestPlaylistReadinessAudioNodeNotMultisyncRemoteWarns(t *testing.T) {
 func TestPlaylistReadinessAudioNodeNotMultisyncRemoteNoEvidenceNoWarning(t *testing.T) {
 	st := openTestStore(t)
 	p := multisyncReadyPlaylistFixture(t, st)
-	putFPPSignal(t, st, "inst-1", fpp.SignalMultiSyncEnabled, true)
+	putFPPSignal(t, st, fixtureFPPEndpoint, fpp.SignalMultiSyncEnabled, true)
 	// No fpp.multisync.system_hostnames observation is recorded at all.
 
 	report, err := PlaylistReadiness(context.Background(), st, nil, nil, "playlist-1", 1, p)
@@ -837,8 +849,8 @@ func TestPlaylistReadinessMultisyncRemoteWarningNamesNoCueForSeveral(t *testing.
 			ID: "entry-2", Cue: "cue-2", FPP: &config.ShowPlaylistEntryFPP{Section: "mainPlaylist", Position: 0},
 		}},
 	})
-	putFPPSignal(t, st, "inst-1", fpp.SignalMultiSyncEnabled, true)
-	putFPPSignal(t, st, "inst-1", fpp.SignalMultiSyncSystemHostnames, "some-other-host")
+	putFPPSignal(t, st, fixtureFPPEndpoint, fpp.SignalMultiSyncEnabled, true)
+	putFPPSignal(t, st, fixtureFPPEndpoint, fpp.SignalMultiSyncSystemHostnames, "some-other-host")
 
 	warning, err := audioNodeNotMultisyncRemoteReadiness(context.Background(), st, p)
 	if err != nil {
@@ -846,5 +858,98 @@ func TestPlaylistReadinessMultisyncRemoteWarningNamesNoCueForSeveral(t *testing.
 	}
 	if !containsAll(warning, "node-1", "MultiSync remote") || strings.Contains(warning, "cue-") {
 		t.Fatalf("warning = %q, want node-1 named once and no cue named for two cues", warning)
+	}
+}
+
+// A renamed endpoint leaves its old uuid row and reading behind; the reading
+// from the endpoint collected last is the one that counts.
+func TestPlaylistReadinessUsesTheNewestEndpointReadingForTheInstance(t *testing.T) {
+	st := openTestStore(t)
+	p := multisyncReadyPlaylistFixture(t, st)
+	putFPPEndpointUUID(t, st, "old-name", "inst-1")
+	putFPPSignal(t, st, "old-name", fpp.SignalMultiSyncEnabled, false)
+	putFPPSignal(t, st, fixtureFPPEndpoint, fpp.SignalMultiSyncEnabled, true)
+	putFPPSignal(t, st, "inst-1", fpp.SignalMultiSyncEnabled, false) // stored under the uuid: not a player
+	putFPPSignal(t, st, fixtureFPPEndpoint, fpp.SignalMultiSyncSystemHostnames, "node-1")
+
+	report, err := PlaylistReadiness(context.Background(), st, nil, nil, "playlist-1", 1, p)
+	if err != nil {
+		t.Fatalf("PlaylistReadiness: %v", err)
+	}
+	if got := warningText(report); containsAll(got, "MultiSync off") {
+		t.Fatalf("Warning = %q, want the newest endpoint's reading (MultiSync on)", got)
+	}
+}
+
+// putFPPRow stores one source's row for the MultiSync setting. A nil value
+// stores a row with no value, as the MQTT collector does while it has none.
+func putFPPRow(t *testing.T, st *store.Store, endpointID, source string, sig observation.SignalID, value any, at time.Time) {
+	t.Helper()
+	res := observation.ResourceRef{Kind: observation.ResourceFPP, ID: endpointID}
+	o, err := observation.NotCollected(res, sig, "nothing received yet", observation.WithSource(source), observation.WithCollectedAt(at))
+	if value != nil {
+		o, err = observation.Measured(res, sig, value, at, observation.WithSource(source),
+			observation.WithCollectedAt(at), observation.WithValidFor(time.Minute))
+	}
+	if err != nil {
+		t.Fatalf("build %s row: %v", source, err)
+	}
+	if err := st.UpsertObservation(context.Background(), o); err != nil {
+		t.Fatalf("upsert %s row: %v", source, err)
+	}
+}
+
+func TestPlaylistReadinessMultisyncPrefersAValueOverAnEmptyRow(t *testing.T) {
+	now := time.Now()
+	older := now.Add(-5 * time.Second)
+	for _, tc := range []struct {
+		name           string
+		restAt, mqttAt time.Time
+		renamed        bool // a newer endpoint holding only an empty row
+		want           bool
+	}{
+		{name: "newer empty MQTT row", restAt: older, mqttAt: now, want: true},
+		{name: "newer REST value", restAt: now, mqttAt: older, want: true},
+		{name: "newer endpoint has only an empty row", restAt: older, mqttAt: older, renamed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := openTestStore(t)
+			p := multisyncReadyPlaylistFixture(t, st)
+			putFPPRow(t, st, fixtureFPPEndpoint, "fpp-rest", fpp.SignalMultiSyncEnabled, false, tc.restAt)
+			putFPPRow(t, st, fixtureFPPEndpoint, "fpp-mqtt", fpp.SignalMultiSyncEnabled, nil, tc.mqttAt)
+			if tc.renamed {
+				putFPPEndpointUUID(t, st, "new-name", "inst-1")
+				putFPPRow(t, st, "new-name", "fpp-mqtt", fpp.SignalMultiSyncEnabled, nil, now)
+			}
+			r, err := PlaylistReadiness(context.Background(), st, nil, nil, "playlist-1", 1, p)
+			if err != nil {
+				t.Fatalf("PlaylistReadiness: %v", err)
+			}
+			if got := containsAll(warningText(r), "FPP has MultiSync off"); got != tc.want || !r.Ready {
+				t.Fatalf("Ready = %v, Warning = %q, want the warning: %v", r.Ready, warningText(r), tc.want)
+			}
+		})
+	}
+}
+
+func TestPlaylistReadinessMultisyncWarningsSayHowOldAStaleReadingIs(t *testing.T) {
+	st := openTestStore(t)
+	p := multisyncReadyPlaylistFixture(t, st)
+	old := time.Now().Add(-49 * time.Hour)
+	putFPPRow(t, st, fixtureFPPEndpoint, "fpp-rest", fpp.SignalMultiSyncEnabled, false, old)
+	putFPPRow(t, st, fixtureFPPEndpoint, "fpp-rest", fpp.SignalMultiSyncSystemHostnames, "other-host", old)
+
+	r, err := PlaylistReadiness(context.Background(), st, nil, nil, "playlist-1", 1, p)
+	if err != nil {
+		t.Fatalf("PlaylistReadiness: %v", err)
+	}
+	got := warningText(r)
+	for _, want := range []string{
+		"FPP had MultiSync off as of 2 days ago, so the coordinator starts every cue's audio.",
+		"FPP did not list node node-1 as a MultiSync remote as of 2 days ago, so",
+	} {
+		if !containsAll(got, want) {
+			t.Errorf("Warning = %q, want %q", got, want)
+		}
 	}
 }
