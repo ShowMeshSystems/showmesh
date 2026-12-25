@@ -2277,7 +2277,7 @@ describe('ApiStore: ADR-024 sessions', () => {
 
   describe('a failed session check while the stream stays live', () => {
     async function liveStoreWithFailedSession() {
-      const wire = { failing: true, sessionRequests: 0 }
+      const wire = { failing: true, sessionRequests: 0, serverTime: '2099-01-01T00:00:00Z' }
       const s = await server((req, res) => {
         if (req.url?.startsWith('/stream')) {
           openSSE(res)
@@ -2289,9 +2289,11 @@ describe('ApiStore: ADR-024 sessions', () => {
         if (req.url === '/snapshot') return respondJson(res, 200, makeSnapshot())
         if (req.url?.startsWith('/events')) return respondJson(res, 200, makeEventsResponse())
         if (req.url === '/session') {
+          const signedIn = makeAuthenticatedSession({ serverTime: wire.serverTime, scopes: ['show:emergencystop:invoke'] })
+          if (req.method === 'POST') return respondJson(res, 200, signedIn)
           wire.sessionRequests += 1
           if (wire.failing) return respondProblem(res, 503, makeProblem({ status: 503 }))
-          return respondJson(res, 200, makeAuthenticatedSession({ scopes: ['show:emergencystop:invoke'] }))
+          return respondJson(res, 200, signedIn)
         }
         res.writeHead(404).end()
       })
@@ -2329,6 +2331,25 @@ describe('ApiStore: ADR-024 sessions', () => {
       clock.advance(20_000)
       await sleepMs(20)
       expect(wire.sessionRequests).toBe(4)
+    })
+
+    it('is retried again when the answer is older than the session already held', async () => {
+      const { wire, clock, store, stopAllowed } = await liveStoreWithFailedSession()
+      await store.login('operator', 'password', 'test device')
+      // Signing in reconnects, and that reconnect's own session check fails.
+      await waitFor(() => wire.sessionRequests === 3 && store.getSnapshot().sessionFetchFailed)
+
+      wire.failing = false
+      wire.serverTime = '2098-01-01T00:00:00Z'
+      clock.advance(5_000)
+      await waitFor(() => wire.sessionRequests === 4)
+      await sleepMs(20)
+      expect(stopAllowed()).toBe(false)
+
+      wire.serverTime = '2099-01-01T00:01:00Z'
+      clock.advance(5_000)
+      await waitFor(stopAllowed, { message: 'no retry followed an answer that was dropped as stale' })
+      expect(wire.sessionRequests).toBe(5)
     })
 
     it('is not retried after dispose', async () => {

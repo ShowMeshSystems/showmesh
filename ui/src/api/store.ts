@@ -4540,7 +4540,10 @@ export class ApiStore {
   private applySessionResponse(resp: SchemaSessionResponse): void {
     const incomingMs = Date.parse(resp.serverTime)
     const currentMs = this.model.session === null ? -Infinity : Date.parse(this.model.session.serverTime)
-    if (!Number.isNaN(incomingMs) && !Number.isNaN(currentMs) && incomingMs < currentMs) return
+    if (!Number.isNaN(incomingMs) && !Number.isNaN(currentMs) && incomingMs < currentMs) {
+      if (this.model.sessionFetchFailed) this.scheduleSessionRetry()
+      return
+    }
     this.cancelSessionRetry()
     this.setModel({
       ...this.model,

@@ -20,6 +20,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/showmeshsystems/showmesh/internal/coordinator/identity"
+	"github.com/showmeshsystems/showmesh/internal/coordinator/inventory"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/store"
 	"github.com/showmeshsystems/showmesh/internal/copycheck"
 )
@@ -176,6 +177,7 @@ func TestAuthDatabaseFailureIsNotAnInvalidCredential(t *testing.T) {
 		{"any-scope read", http.MethodGet, "/api/v1/config/show.action", false},
 		{"write", http.MethodPost, "/api/v1/emergency-stop/stop", false},
 		{"closed read", http.MethodGet, "/api/v1/nodes", true},
+		{"closed stream", http.MethodGet, "/api/v1/stream", true},
 	}
 	for _, form := range []string{"token", "session"} {
 		for _, route := range routes {
@@ -611,7 +613,7 @@ func TestAuthReadBlockedInTheStoreGivesUpAtTheLimit(t *testing.T) {
 			<-held
 			timer := time.AfterFunc(5*time.Second, func() { close(release) })
 			req := newJSONRequest(t, http.MethodGet, "/api/v1/principals", "", f.credential[form])
-			ac, failure := resolveCredential(context.Background(), f.audit, req, testNow, 50*time.Millisecond)
+			ac, failure := resolveCredential(context.Background(), f.audit, req, testNow, 50*time.Millisecond, testLogger())
 			if timer.Stop() {
 				close(release)
 			} else {
@@ -626,4 +628,103 @@ func TestAuthReadBlockedInTheStoreGivesUpAtTheLimit(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A credential that is not valid gets an unchecked stream the same frames as
+// a stream with no credential, until the first working check closes it.
+func TestStreamOpenedWithAnInvalidCredentialDuringADatabaseFailure(t *testing.T) {
+	for _, form := range []string{"token", "session"} {
+		t.Run(form, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			f := newAuthDatabaseFixture(t, Options{StreamTickInterval: time.Hour, StreamKeepaliveInterval: time.Hour})
+			go f.api.Hub.Run(ctx)
+			srv := httptest.NewServer(f.api.Handler)
+			// Close waits for open streams, so end them first.
+			defer func() { cancel(); srv.Close() }()
+			if err := f.audit.RevokeAllSessions(ctx, f.principal.ID); err != nil {
+				t.Fatal(err)
+			}
+			f.renameTable(t, "principals", "principals_away")
+
+			open := func(headers map[string]string) *bufio.Reader {
+				t.Helper()
+				req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/api/v1/stream", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for k, v := range headers {
+					req.Header.Set(k, v)
+				}
+				resp, err := http.DefaultClient.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = resp.Body.Close() })
+				r := bufio.NewReader(resp.Body)
+				if event, data := readEventWithTimeout(t, r, 5*time.Second); event != "stream.start" {
+					t.Fatalf("first event = %q, want stream.start; data: %s", event, data)
+				}
+				return r
+			}
+			invalid, anonymous := open(f.credential[form]), open(nil)
+			nodes := f.api.Hub.deps.Nodes.(*fakeNodeLister)
+			assertSameFrame := func(views []inventory.NodeView, want string) {
+				t.Helper()
+				nodes.setViews(views)
+				f.api.Hub.Notify()
+				event, data := readEventWithTimeout(t, invalid, 5*time.Second)
+				wantEvent, wantData := readEventWithTimeout(t, anonymous, 5*time.Second)
+				if event != want || event != wantEvent || data != wantData {
+					t.Fatalf("frames differ or are not %s: %q %s, without a credential %q %s", want, event, data, wantEvent, wantData)
+				}
+			}
+			assertSameFrame([]inventory.NodeView{onlineNodeFixture(t)}, "node.changed")
+			f.api.Hub.revalidateSubscribers(ctx, testNow)
+			changed := onlineNodeFixture(t)
+			changed.NodeID = "another-node"
+			assertSameFrame([]inventory.NodeView{onlineNodeFixture(t), changed}, "node.changed")
+
+			f.renameTable(t, "principals_away", "principals")
+			f.api.Hub.revalidateSubscribers(ctx, testNow)
+			event, data := readEventWithTimeout(t, invalid, 5*time.Second)
+			if event != "stream.reset" || !strings.Contains(data, "credential_invalidated") {
+				t.Errorf("event = %q, data = %s, want a credential_invalidated reset", event, data)
+			}
+		})
+	}
+}
+
+func TestAuthCheckThatPanicsAfterTheLimitIsLoggedOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		logs := &strings.Builder{}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		auth, err := checkCredential(ctx, slogTestLogger(logs), func(context.Context) (identity.Authenticated, error) {
+			time.Sleep(time.Minute)
+			panic("late failure")
+		})
+		if auth != (identity.Authenticated{}) || !errors.Is(err, identity.ErrCredentialNotChecked) {
+			t.Errorf("result = %+v, %v, want nobody and ErrCredentialNotChecked", auth, err)
+		}
+		time.Sleep(time.Hour)
+		synctest.Wait()
+		if n := strings.Count(logs.String(), "late failure"); n != 1 {
+			t.Errorf("log lines naming the panic = %d, want 1; log: %s", n, logs)
+		}
+	})
+}
+
+func TestAuthCheckThatPanicsInTimeReachesTheCaller(t *testing.T) {
+	logs := &strings.Builder{}
+	defer func() {
+		if p := recover(); p != "prompt failure" {
+			t.Errorf("recovered %v, want the check's own panic", p)
+		}
+		if logs.Len() != 0 {
+			t.Errorf("a panic the caller received was also logged: %s", logs)
+		}
+	}()
+	_, _ = checkCredential(context.Background(), slogTestLogger(logs), func(context.Context) (identity.Authenticated, error) {
+		panic("prompt failure")
+	})
 }

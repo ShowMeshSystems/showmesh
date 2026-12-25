@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -219,14 +220,9 @@ type authContext struct {
 	notChecked error
 	form       identity.CredentialForm
 
-	// raw is the exact secret that authenticated this request — the
-	// cookie value or the bearer token — kept ONLY so GET /api/v1/stream
-	// (stream.go) can revalidate the same credential periodically per
-	// ADR-024 decision 5. It is never logged (withRequestLogging never
-	// reads the context) and never rendered on the wire; it lives no
-	// longer than the request context itself, the same lifetime the
-	// secret already has sitting in r.Header/r.Cookie for this request
-	// regardless of anything this file does.
+	// raw is the cookie value or bearer token this request presented, which
+	// may not have been checked yet. It is kept only so an open stream can be
+	// checked again (ADR-024 decision 5), and is never logged or sent.
 	raw string
 }
 
@@ -259,7 +255,7 @@ type credentialFailure struct {
 	reason string
 }
 
-func resolveCredential(ctx context.Context, svc identity.Service, r *http.Request, now time.Time, limit time.Duration) (authContext, *credentialFailure) {
+func resolveCredential(ctx context.Context, svc identity.Service, r *http.Request, now time.Time, limit time.Duration, logger *slog.Logger) (authContext, *credentialFailure) {
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	if h := r.Header.Get("Authorization"); h != "" {
@@ -267,7 +263,7 @@ func resolveCredential(ctx context.Context, svc identity.Service, r *http.Reques
 		if !ok {
 			return authContext{}, &credentialFailure{form: identity.FormToken, reason: "malformed_authorization"}
 		}
-		auth, err := checkCredential(ctx, func(ctx context.Context) (identity.Authenticated, error) {
+		auth, err := checkCredential(ctx, logger, func(ctx context.Context) (identity.Authenticated, error) {
 			return svc.AuthenticateToken(ctx, tok)
 		})
 		if errors.Is(err, identity.ErrCredentialNotChecked) {
@@ -286,7 +282,7 @@ func resolveCredential(ctx context.Context, svc identity.Service, r *http.Reques
 	if err != nil || c.Value == "" {
 		return authContext{}, &credentialFailure{form: identity.FormSession, reason: "malformed_session_cookie"}
 	}
-	auth, aerr := checkCredential(ctx, func(ctx context.Context) (identity.Authenticated, error) {
+	auth, aerr := checkCredential(ctx, logger, func(ctx context.Context) (identity.Authenticated, error) {
 		return svc.AuthenticateSession(ctx, c.Value, now)
 	})
 	if errors.Is(aerr, identity.ErrCredentialNotChecked) {
@@ -306,21 +302,30 @@ const credentialReadLimit = 5 * time.Second
 // checkCredential runs check and stops waiting when ctx ends, because a read
 // on a stalled disk can ignore its context. A result that comes later is
 // dropped, so it never signs anyone in.
-func checkCredential(ctx context.Context, check func(context.Context) (identity.Authenticated, error)) (identity.Authenticated, error) {
+func checkCredential(ctx context.Context, logger *slog.Logger, check func(context.Context) (identity.Authenticated, error)) (identity.Authenticated, error) {
 	type outcome struct {
 		auth     identity.Authenticated
 		err      error
 		panicked any
 	}
-	done := make(chan outcome, 1)
+	done, abandoned := make(chan outcome), make(chan struct{})
 	go func() {
 		var o outcome
-		// A panic here would end the coordinator, so the caller raises it.
+		// A panic here would end the coordinator, so the caller raises it. One
+		// that comes after the caller stopped waiting is logged instead.
 		defer func() {
+			var stack []byte
 			if p := recover(); p != nil {
-				o = outcome{panicked: p}
+				o, stack = outcome{panicked: p}, debug.Stack()
 			}
-			done <- o
+			select {
+			case done <- o:
+			case <-abandoned:
+				if o.panicked != nil && logger != nil {
+					logger.Error("api: a credential check panicked after its time limit; nobody was signed in",
+						"panic", o.panicked, "stack", string(stack))
+				}
+			}
 		}()
 		o.auth, o.err = check(ctx)
 	}()
@@ -331,6 +336,7 @@ func checkCredential(ctx context.Context, check func(context.Context) (identity.
 		}
 		return o.auth, o.err
 	case <-ctx.Done():
+		close(abandoned)
 		return identity.Authenticated{}, fmt.Errorf("%w: %w", identity.ErrCredentialNotChecked, ctx.Err())
 	}
 }
@@ -447,7 +453,7 @@ func withIdentity(identitySvc identity.Service, limiter *loginLimiter, logger *s
 				return
 			}
 
-			ac, failure := resolveCredential(r.Context(), identitySvc, r, now, credentialReadLimit)
+			ac, failure := resolveCredential(r.Context(), identitySvc, r, now, credentialReadLimit, logger)
 			// A request its caller cancelled says nothing about the database.
 			if ac.notChecked != nil && r.Context().Err() == nil && logger != nil &&
 				notCheckedWarnings.allow(now, credentialNotCheckedLogInterval) {
