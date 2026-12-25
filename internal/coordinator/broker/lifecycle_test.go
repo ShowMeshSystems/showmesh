@@ -121,3 +121,28 @@ func TestConnectionUpWaitsUntilTheManagerIsBuilt(t *testing.T) {
 		t.Fatal("the connection-up callback never finished")
 	}
 }
+
+func TestMaxReconnectDelayLimitsTheWaitBetweenAttempts(t *testing.T) {
+	original := newConnection
+	t.Cleanup(func() { newConnection = original })
+	var got autopaho.ClientConfig
+	newConnection = func(ctx context.Context, cfg autopaho.ClientConfig) (*autopaho.ConnectionManager, error) {
+		got = cfg
+		return original(ctx, cfg)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	bm, err := NewBrokerManager(ctx, config.Config{MQTTBroker: startAcceptingBroker(t), MQTTClientID: "test"}, testLogger(), nil, nil, nil, WithMaxReconnectDelay(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = bm.Disconnect(ctx) }()
+	for attempt, want := range []time.Duration{0, 5 * time.Second, 10 * time.Second, 20 * time.Second, 40 * time.Second, time.Minute, time.Minute} {
+		if d := got.ReconnectBackoff(attempt); d != want {
+			t.Errorf("wait before attempt %d = %v, want %v", attempt, d, want)
+		}
+	}
+	if d := got.ReconnectBackoff(1000); d != time.Minute {
+		t.Errorf("wait before attempt 1000 = %v, want a minute", d)
+	}
+}

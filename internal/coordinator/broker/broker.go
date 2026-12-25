@@ -568,6 +568,29 @@ func (b *BrokerManager) onConnectionUp(ctx context.Context, logger *slog.Logger)
 // newConnection is a variable so a test can delay its return.
 var newConnection = autopaho.NewConnection
 
+// firstReconnectDelay is the first wait of [WithMaxReconnectDelay].
+const firstReconnectDelay = 5 * time.Second
+
+// Option changes how [NewBrokerManager] connects.
+type Option func(*autopaho.ClientConfig)
+
+// WithMaxReconnectDelay doubles the wait between connection attempts up to
+// limit, then tries once every limit. The default waits up to 10 minutes.
+func WithMaxReconnectDelay(limit time.Duration) Option {
+	return func(cfg *autopaho.ClientConfig) {
+		cfg.ReconnectBackoff = func(attempt int) time.Duration {
+			if attempt <= 0 {
+				return 0
+			}
+			delay := firstReconnectDelay
+			for i := 1; i < attempt && delay < limit; i++ {
+				delay *= 2
+			}
+			return min(delay, limit)
+		}
+	}
+}
+
 // NewBrokerManager begins connecting to cfg.MQTTBroker in the background and
 // returns immediately. It does not wait for the connection to come up, and
 // it does not return an error merely because the broker is currently
@@ -586,7 +609,7 @@ var newConnection = autopaho.NewConnection
 // dispatch "asset.inventory.request" to every node it lists, per
 // [BrokerManager.dispatchReconnectInventoryRequests]. May be nil for a
 // BrokerManager that has no nodes to ask (e.g. an integration broker).
-func NewBrokerManager(ctx context.Context, cfg config.Config, logger *slog.Logger, subs []Subscription, handler MessageHandler, nodeLister ReconnectNodeLister) (*BrokerManager, error) {
+func NewBrokerManager(ctx context.Context, cfg config.Config, logger *slog.Logger, subs []Subscription, handler MessageHandler, nodeLister ReconnectNodeLister, opts ...Option) (*BrokerManager, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -682,6 +705,10 @@ func NewBrokerManager(ctx context.Context, cfg config.Config, logger *slog.Logge
 	if cfg.MQTTUsername != "" {
 		clientCfg.ConnectUsername = cfg.MQTTUsername
 		clientCfg.ConnectPassword = []byte(cfg.MQTTPassword)
+	}
+
+	for _, opt := range opts {
+		opt(&clientCfg)
 	}
 
 	cm, err := newConnection(ctx, clientCfg)

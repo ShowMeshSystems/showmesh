@@ -553,7 +553,7 @@ func Run() int {
 	brokerFiles := enrollment.NewBrokerFiles(cfg.BrokerConfigDir)
 	builtInBrokerLogin := newBuiltInLogin(cfg, brokerFiles, st, logger)
 	envBrokerFallback := migrateIntegrationBrokersFromEnv(ctx, st, identitySvc, cfg.IntegrationBrokers, time.Now, logger)
-	integrationBrokerSet := newIntegrationBrokerSet(ctx, st, cfg.MQTTClientID, builtInBrokerLogin, cfg.IntegrationBrokers, envBrokerFallback, logger)
+	integrationBrokerSet := newIntegrationBrokerSet(ctx, st, cfg.MQTTClientID, builtInBrokerLogin, cfg.IntegrationBrokers, envBrokerFallback, time.Now, logger)
 	integrationBrokerSet.reconcile(ctx)
 	integrationBrokers := integrationBrokerSet.registry
 

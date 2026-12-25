@@ -3,6 +3,7 @@ package coordinator
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"sort"
@@ -30,6 +31,9 @@ const (
 	// builtInRejectionGrace covers the broker's reload after a password file
 	// change plus the connection's first retries.
 	builtInRejectionGrace = 30 * time.Second
+	// builtInReconnectLimit is the longest wait between connection attempts to
+	// the built-in broker, so actions recover soon after the operator restarts it.
+	builtInReconnectLimit = time.Minute
 )
 
 // Operator notices, served beside the broker list.
@@ -40,8 +44,10 @@ const (
 		"Enroll that node under another id, then remove the integration line from the broker's passwd file."
 	builtInLoginOwnerUnknownNotice = "The coordinator could not check whether a node uses the integration broker login, so the built-in broker is not available to actions. " +
 		"Check the coordinator log for the cause."
+	builtInLoginNotSetUpNotice = "The coordinator could not set up its integration login on the built-in broker, so that broker is not available to actions. " +
+		"Fix the cause named in the coordinator log; ShowMesh tries again every minute."
 	builtInLoginRefusedNotice = "The built-in broker refuses the integration login although its passwd file holds the right password, so actions on it fail. " +
-		"Restart the built-in broker."
+		"Restart the built-in broker; ShowMesh reconnects within about a minute."
 	builtInLoginReplacedNotice = "The integration login in the built-in broker's passwd file was changed again, so actions on that broker fail. " +
 		"ShowMesh recreates the login within a minute; stop whatever else writes that file."
 	builtInLoginWriteFailedNotice = "The built-in broker refuses the integration login and ShowMesh could not recreate it, so actions on that broker fail. " +
@@ -81,6 +87,8 @@ type integrationBrokerSet struct {
 	now          func() time.Time
 	connect      func(ctx context.Context, b config.IntegrationBroker, clientID string) (*broker.BrokerManager, error)
 	wake         chan struct{}
+	// reconnectLimit is builtInReconnectLimit, shorter in tests.
+	reconnectLimit time.Duration
 
 	// Used only by reconcile, which never runs twice at once.
 	connections      map[string]int
@@ -96,12 +104,12 @@ type integrationBrokerSet struct {
 
 // newIntegrationBrokerSet takes login nil when no action may reach the
 // built-in broker, and envBrokers as SHOWMESH_INTEGRATION_BROKERS declares them.
-func newIntegrationBrokerSet(ctx context.Context, st integrationBrokerStore, clientIDBase string, login *builtInLogin, envBrokers, envFallback []config.IntegrationBroker, logger *slog.Logger) *integrationBrokerSet {
+func newIntegrationBrokerSet(ctx context.Context, st integrationBrokerStore, clientIDBase string, login *builtInLogin, envBrokers, envFallback []config.IntegrationBroker, now func() time.Time, logger *slog.Logger) *integrationBrokerSet {
 	s := &integrationBrokerSet{
 		st: st, registry: broker.NewRegistry(), clientIDBase: clientIDBase,
-		login: login, envFallback: envFallback, logger: logger, now: time.Now,
-		connections: map[string]int{},
-		running:     map[string]runningIntegrationBroker{}, wake: make(chan struct{}, 1),
+		login: login, envFallback: envFallback, logger: logger, now: now,
+		reconnectLimit: builtInReconnectLimit, connections: map[string]int{},
+		running: map[string]runningIntegrationBroker{}, wake: make(chan struct{}, 1),
 	}
 	s.connect = s.connectBroker
 	if namesBuiltInBroker(envBrokers) {
@@ -109,7 +117,7 @@ func newIntegrationBrokerSet(ctx context.Context, st integrationBrokerStore, cli
 		logger.Warn(s.envNotice)
 	}
 	if login != nil {
-		s.setBuiltIn(login.ensure(ctx))
+		s.ensureBuiltIn(ctx)
 	}
 	return s
 }
@@ -127,12 +135,26 @@ func (s *integrationBrokerSet) nextClientID(id string) string {
 }
 
 func (s *integrationBrokerSet) connectBroker(ctx context.Context, b config.IntegrationBroker, clientID string) (*broker.BrokerManager, error) {
+	var opts []broker.Option
+	if b.ID == config.BuiltInIntegrationBrokerID {
+		opts = append(opts, broker.WithMaxReconnectDelay(s.reconnectLimit))
+	}
 	return broker.NewBrokerManager(ctx, config.Config{
 		MQTTBroker:   b.URL,
 		MQTTClientID: clientID,
 		MQTTUsername: b.Username,
 		MQTTPassword: b.Password,
-	}, s.logger, nil, nil, nil)
+	}, s.logger, nil, nil, nil, opts...)
+}
+
+// ensureBuiltIn offers the built-in broker, or records why it cannot and when
+// to try again.
+func (s *integrationBrokerSet) ensureBuiltIn(ctx context.Context) {
+	b, notice := s.login.ensure(ctx)
+	if b == nil {
+		s.nextLoginAttempt = s.now().Add(builtInLoginRetryInterval)
+	}
+	s.setBuiltIn(b, notice)
 }
 
 // setBuiltIn records the built-in broker entry and what the operator must know about it.
@@ -147,7 +169,7 @@ func (s *integrationBrokerSet) setBuiltIn(b *config.IntegrationBroker, notice st
 }
 
 // checkBuiltIn repairs the built-in broker's login after its password file
-// changed, and offers the broker again once a clashing node login is gone.
+// changed, and offers the broker again once whatever kept it away is fixed.
 func (s *integrationBrokerSet) checkBuiltIn(ctx context.Context) {
 	if s.login == nil {
 		return
@@ -158,11 +180,8 @@ func (s *integrationBrokerSet) checkBuiltIn(ctx context.Context) {
 	s.mu.Unlock()
 	now := s.now()
 	if current == nil {
-		if notice != "" && !now.Before(s.nextLoginAttempt) {
-			s.nextLoginAttempt = now.Add(builtInLoginRetryInterval)
-			if b, next := s.login.ensure(ctx); b != nil || next != "" {
-				s.setBuiltIn(b, next)
-			}
+		if !now.Before(s.nextLoginAttempt) {
+			s.ensureBuiltIn(ctx)
 		}
 		return
 	}
@@ -387,6 +406,8 @@ type builtInLogin struct {
 	files  builtInLoginFiles
 	st     builtInLoginStore
 	logger *slog.Logger
+	// lastFailure keeps a cause that repeats every minute to one log line.
+	lastFailure string
 }
 
 // newBuiltInLogin returns nil when no action may reach the built-in broker:
@@ -403,43 +424,50 @@ func namesBuiltInBroker(brokers []config.IntegrationBroker) bool {
 }
 
 // ensure returns the built-in broker entry, creating its login first when the
-// broker files lack it. A login that belongs to a node is never touched: the
-// entry is nil and the notice says what to do.
+// broker files lack it. A login that belongs to a node is never touched. When
+// the entry is nil, the notice says what to do.
 func (l *builtInLogin) ensure(ctx context.Context) (*config.IntegrationBroker, string) {
+	b, notice, err := l.tryEnsure(ctx)
+	switch {
+	case err == nil:
+		l.lastFailure = ""
+	case err.Error() != l.lastFailure:
+		l.lastFailure = err.Error()
+		l.logger.Warn("the built-in broker is not offered for MQTT actions", "error", err)
+	}
+	return b, notice
+}
+
+func (l *builtInLogin) tryEnsure(ctx context.Context) (*config.IntegrationBroker, string, error) {
 	if err := l.files.Check(); err != nil {
-		l.logger.Warn("the built-in broker is not offered for MQTT actions because the coordinator cannot manage its logins", "error", err)
-		return nil, ""
+		return nil, builtInLoginNotSetUpNotice, err
 	}
 	password, stored, err := l.st.GetCredential(ctx, config.IntegrationBrokerConfigKind, config.BuiltInIntegrationBrokerID, config.IntegrationBrokerPasswordCredentialField)
 	if err != nil {
-		l.logger.Warn("the built-in broker is not offered for MQTT actions because its login could not be read", "error", err)
-		return nil, ""
+		return nil, builtInLoginNotSetUpNotice, fmt.Errorf("read the stored integration login: %w", err)
 	}
 	hasUser, err := l.files.HasUser(config.BuiltInIntegrationBrokerUsername)
 	if err != nil {
-		l.logger.Warn("the built-in broker is not offered for MQTT actions because its password file could not be read", "error", err)
-		return nil, ""
+		return nil, builtInLoginNotSetUpNotice, err
 	}
 	stored = stored && password != ""
 	if stored && hasUser {
-		return l.entry(password), ""
+		return l.entry(password), "", nil
 	}
 	if hasUser {
 		node, err := l.loginBelongsToNode(ctx)
 		if err != nil {
-			l.logger.Warn("could not check whether a node uses the integration login", "error", err)
-			return nil, builtInLoginOwnerUnknownNotice
+			return nil, builtInLoginOwnerUnknownNotice, fmt.Errorf("check whether a node uses the integration login: %w", err)
 		}
 		if node {
-			return nil, builtInLoginIsNodeNotice
+			return nil, builtInLoginIsNodeNotice, nil
 		}
 	}
 	password, err = l.recreate(ctx)
 	if err != nil {
-		l.logger.Warn("the built-in broker is not offered for MQTT actions because its login could not be created", "error", err)
-		return nil, ""
+		return nil, builtInLoginNotSetUpNotice, fmt.Errorf("create the integration login: %w", err)
 	}
-	return l.entry(password), ""
+	return l.entry(password), "", nil
 }
 
 func (l *builtInLogin) loginBelongsToNode(ctx context.Context) (bool, error) {

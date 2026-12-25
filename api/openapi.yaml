@@ -11741,7 +11741,8 @@ paths:
         says why they cannot. `notices` holds a message for each broker
         problem an operator must act on. While a node or
         `SHOWMESH_INTEGRATION_BROKERS` claims the built-in broker's login
-        or id, the built-in broker is not listed and a notice says why.
+        or id, or the coordinator cannot set that login up, the built-in
+        broker is not listed and a notice says why.
       responses:
         "200":
           description: OK
