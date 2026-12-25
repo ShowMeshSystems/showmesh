@@ -461,7 +461,7 @@ func (h *handlers) updateCommandOutcomeBounded(parent context.Context, id string
 const (
 	// degradedAttributionReasonSafetyClassExemption is
 	// the fallback of a blackout, stop or power-off that writes its audit entry
-	// before it is sent (ADR-024 decision 11). An FPP stop is sent first instead.
+	// before it is sent (ADR-024 decision 11), unlike one that is sent first.
 	degradedAttributionReasonSafetyClassExemption = "Audit logging failed before blackout, stop, or power-off, but dispatch will still be attempted. Check the coordinator log."
 
 	// degradedAttributionReasonPostDispatch covers every OTHER

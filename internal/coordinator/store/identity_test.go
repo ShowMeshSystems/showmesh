@@ -733,6 +733,34 @@ func TestClaimBootstrapAndCreatePrincipalTwiceFailsSecondTime(t *testing.T) {
 	}
 }
 
+// failingReads is a querier whose writes work and whose reads fail.
+type failingReads struct{ querier }
+
+func (f failingReads) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	ctx, cancel := context.WithCancel(ctx)
+	cancel()
+	return f.querier.QueryRowContext(ctx, query, args...)
+}
+
+func TestClaimBootstrapRefusesWhenTheAccountCheckCannotBeRead(t *testing.T) {
+	st := openTestStore(t, nil)
+	ctx := context.Background()
+	if _, err := st.PutBootstrap(ctx, BootstrapRecord{CodeDigest: "digest-abc", ExpiresAt: mustTime(t, "2026-02-01T00:00:00Z")}); err != nil {
+		t.Fatalf("put bootstrap: %v", err)
+	}
+	_, err := claimBootstrapAndCreatePrincipal(ctx, failingReads{st.db}, st.now(), PrincipalRecord{ID: "p-1", Name: "admin", Kind: "human", Role: "admin"})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("claim with an unreadable account check: error = %v, want context.Canceled", err)
+	}
+	has, err := st.HasAnyPrincipal(ctx)
+	if err != nil {
+		t.Fatalf("has any principal: %v", err)
+	}
+	if has {
+		t.Errorf("a claim created an account although the account check failed")
+	}
+}
+
 // --- audit ---
 
 func TestAppendAuditEntryAssignsSequentialIDs(t *testing.T) {

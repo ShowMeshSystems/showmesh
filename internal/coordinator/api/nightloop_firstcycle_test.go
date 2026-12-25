@@ -23,14 +23,15 @@ import (
 // run-readiness, start-preshow, start-night), not a hand-built
 // transition-to-show record.
 type firstCycleFixture struct {
-	h      *handlers
-	api    *API
-	st     *store.Store
-	host   *fakeFPPHost
-	obs    *fakeObservationLister
-	opTok  string
-	logBuf *lockedBuffer
-	now    *time.Time
+	h       *handlers
+	api     *API
+	st      *store.Store
+	host    *fakeFPPHost
+	obs     *fakeObservationLister
+	opTok   string
+	logBuf  *lockedBuffer
+	now     func() time.Time
+	advance func(time.Duration)
 }
 
 // lockedBuffer is a log sink the night loop's background goroutines can write while the test reads it.
@@ -53,8 +54,7 @@ func (b *lockedBuffer) String() string {
 
 func newFirstCycleFixture(t *testing.T) firstCycleFixture {
 	t.Helper()
-	now := testNow
-	clock := func() time.Time { return now }
+	advance, clock := mutableClock(testNow)
 
 	obs := &fakeObservationLister{}
 	host := &fakeFPPHost{obs: obs, now: clock}
@@ -121,7 +121,7 @@ func newFirstCycleFixture(t *testing.T) firstCycleFixture {
 	mustNightCommand(t, api, opToken, "run-readiness")
 	mustNightCommand(t, api, opToken, "start-preshow")
 
-	f := firstCycleFixture{h: h, api: api, st: st, host: host, obs: obs, opTok: opToken, logBuf: logBuf, now: &now}
+	f := firstCycleFixture{h: h, api: api, st: st, host: host, obs: obs, opTok: opToken, logBuf: logBuf, now: clock, advance: advance}
 
 	// Pre-show starts the resting playlist in repeat.
 	f.tick()
@@ -136,8 +136,7 @@ func newFirstCycleFixture(t *testing.T) firstCycleFixture {
 	return f
 }
 
-func (f firstCycleFixture) tick()                   { f.h.nightTick(context.Background(), *f.now) }
-func (f firstCycleFixture) advance(d time.Duration) { *f.now = f.now.Add(d) }
+func (f firstCycleFixture) tick() { f.h.nightTick(context.Background(), f.now()) }
 func (f firstCycleFixture) state(t *testing.T) store.NightSessionRecord {
 	t.Helper()
 	return mustGetCurrentSession(t, f.st)
@@ -173,7 +172,7 @@ func TestFullNight_FirstCycleStaleRestingEvidenceNudgesAndLaunchesOnFreshEvidenc
 	// most recent poll landed 8 seconds ago - well within fpp.status's
 	// own currency window, but past nightShowLaunchEvidenceMaxAge's 5s
 	// for fpp.playlist.name.
-	pollAt := f.now.Add(-8 * time.Second)
+	pollAt := f.now().Add(-8 * time.Second)
 	f.obs.obs = []observation.Observation{
 		statusObservation("player-01", fppStatusValuePlaying, pollAt),
 		playlistNameObservation("player-01", "halloween-resting", pollAt),
@@ -222,8 +221,8 @@ func TestFullNight_FirstCycleStaleRestingEvidenceNudgesAndLaunchesOnFreshEvidenc
 	// near nightDispatchRetryBackoff (10s).
 	f.advance(1 * time.Second)
 	f.obs.obs = []observation.Observation{
-		statusObservation("player-01", fppStatusValuePlaying, *f.now),
-		playlistNameObservation("player-01", "halloween-resting", *f.now),
+		statusObservation("player-01", fppStatusValuePlaying, f.now()),
+		playlistNameObservation("player-01", "halloween-resting", f.now()),
 	}
 	f.tick()
 	if got := f.state(t); got.State != nightStateLive {
@@ -249,7 +248,7 @@ func TestFullNight_FirstCycleStaleRestingEvidenceNudgeUnproductiveFallsBackToBac
 	nudger := &recordingNudger{accept: false}
 	f.h.deps.Nudger = nudger
 
-	pollAt := f.now.Add(-8 * time.Second)
+	pollAt := f.now().Add(-8 * time.Second)
 	f.obs.obs = []observation.Observation{
 		statusObservation("player-01", fppStatusValuePlaying, pollAt),
 		playlistNameObservation("player-01", "halloween-resting", pollAt),
@@ -314,8 +313,8 @@ func TestFullNight_FirstCycleStaleRestingEvidenceNudgeUnproductiveFallsBackToBac
 	// The backoff elapses and fresh evidence has landed: the retry lands.
 	f.advance(nightDispatchRetryBackoff + time.Second)
 	f.obs.obs = []observation.Observation{
-		statusObservation("player-01", fppStatusValuePlaying, *f.now),
-		playlistNameObservation("player-01", "halloween-resting", *f.now),
+		statusObservation("player-01", fppStatusValuePlaying, f.now()),
+		playlistNameObservation("player-01", "halloween-resting", f.now()),
 	}
 	f.tick()
 	if got := f.state(t); got.State != nightStateLive {
@@ -332,21 +331,21 @@ func TestFullNight_FirstCycleDispatchedShowAnchorSkipsStaleNudge(t *testing.T) {
 	nudger := &recordingNudger{accept: true}
 	f.h.deps.Nudger = nudger
 
-	pollAt := f.now.Add(-8 * time.Second)
+	pollAt := f.now().Add(-8 * time.Second)
 	f.obs.obs = []observation.Observation{
 		statusObservation("player-01", fppStatusValuePlaying, pollAt),
 		playlistNameObservation("player-01", "halloween-resting", pollAt),
 	}
 	mustNightCommand(t, f.api, f.opTok, "start-night")
 
-	dispatchedAt := *f.now
+	dispatchedAt := f.now()
 	anchor := nightContentAnchor{
 		Purpose: nightAnchorPurposeShow, FPPInstanceID: "player-01", Playlist: "halloween-show",
 		DispatchedAt: dispatchedAt,
 	}
 	rec := f.state(t)
 	rec.ContentAnchorJSON = encodeNightContentAnchor(anchor)
-	if err := f.st.UpdateNightSession(context.Background(), rec, *f.now); err != nil {
+	if err := f.st.UpdateNightSession(context.Background(), rec, f.now()); err != nil {
 		t.Fatalf("seed dispatched show anchor: %v", err)
 	}
 
@@ -376,8 +375,8 @@ func TestFullNight_FirstCycleFreshRestingEvidenceLaunchesImmediately(t *testing.
 	f := newFirstCycleFixture(t)
 
 	f.obs.obs = []observation.Observation{
-		statusObservation("player-01", fppStatusValuePlaying, *f.now),
-		playlistNameObservation("player-01", "halloween-resting", *f.now),
+		statusObservation("player-01", fppStatusValuePlaying, f.now()),
+		playlistNameObservation("player-01", "halloween-resting", f.now()),
 	}
 
 	mustNightCommand(t, f.api, f.opTok, "start-night")
@@ -400,7 +399,7 @@ func TestFullNight_FirstCycleMixedSourcePluginStaleButCurrentNudgesOnceThenFalls
 	nudger := &recordingNudger{accept: false}
 	f.h.deps.Nudger = nudger
 
-	pluginAt := f.now.Add(-14 * time.Second)
+	pluginAt := f.now().Add(-14 * time.Second)
 	f.obs.obs = []observation.Observation{
 		pluginStatusObservation("player-01", fppStatusValuePlaying, pluginAt),
 		pluginPlaylistNameObservation("player-01", "halloween-resting", pluginAt),

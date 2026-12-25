@@ -18,7 +18,7 @@ import (
 )
 
 // stickAuditWritesSQL makes an audit entry's insert run for seconds unless something
-// interrupts it. A node's silence is left out: its write comes first and has no limit.
+// interrupts it. A node's silence is left out: its write does not wait for the players' stops.
 const stickAuditWritesSQL = slowRowsSQL + `
 	CREATE TRIGGER slow_audit BEFORE INSERT ON audit_log WHEN NEW.action <> '` + audioNodeSilenceAction + `'
 	BEGIN SELECT count(*) FROM slow_rows a, slow_rows b, slow_rows c WHERE a.n + b.n + c.n = NEW.id; END;

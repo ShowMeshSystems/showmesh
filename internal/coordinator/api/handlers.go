@@ -90,6 +90,9 @@ type handlers struct {
 	fppCommandConfirmDeadline time.Duration
 	fppCommandPollInterval    time.Duration
 
+	// stopLookupLimit replaces defaultStopLookupLimit when it is not zero.
+	stopLookupLimit time.Duration
+
 	// nightReadinessMaxAge backs Track F seam F2's nightsessioncontrol.go
 	// — see [Options.NightReadinessMaxAge]'s doc comment in api.go.
 	nightReadinessMaxAge time.Duration

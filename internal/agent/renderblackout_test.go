@@ -302,7 +302,7 @@ func TestActivateRenderWithUnopenableFSEQStaysBlackAndFlagStaysSet(t *testing.T)
 	act := testActivation("act-render-unopenable", "cue-3", 1, "halloween-2026", 3, "rev-a", 0)
 	out := cuecatalog.RenderOutput{Sequence: "seq-bad", Filename: "bad.fseq", AssetHashes: []string{badHash}}
 
-	if err := renderOps.activateRender(act, out, clock.now); err == nil {
+	if err := renderOps.activateRender(context.Background(), act, out, clock.now); err == nil {
 		t.Fatalf("activateRender against an unopenable fseq unexpectedly succeeded")
 	}
 

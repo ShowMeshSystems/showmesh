@@ -823,36 +823,15 @@ var errFPPCommandWithdrawn = errors.New("an emergency stop overtook this command
 // entry after the stop went out. A stop sent twice does no harm, so its idempotency
 // key does not need the row first. replay is another request's row for the same key.
 func (h *handlers) recordSentFPPStop(ctx context.Context, now time.Time, primitive fppPrimitive, env command.Envelope, sentAt *time.Time, paramsJSON string, params map[string]any, entry identity.AuditEntry) (replay *store.CommandRecord, recorded, degraded bool) {
-	var dup *store.DuplicateCommandError
 	rec := fppCommandRecordFor(env, paramsJSON)
 	rec.DispatchedAt = sentAt
-	auditCtx, cancel := context.WithTimeout(ctx, stopHistoryWriteLimit)
-	defer cancel()
-	err := h.deps.Identity.AuditedWrite(auditCtx, func(ctx context.Context, tx *store.Tx) (identity.AuditEntry, error) {
-		if _, err := tx.InsertSentCommand(ctx, rec); err != nil {
-			return identity.AuditEntry{}, err
+	return h.recordSentStop(ctx, now, rec, entry, func(ctx context.Context, tx *store.Tx) {
+		if tx == nil {
+			h.setFPPCommandDesiredStateNonTx(ctx, primitive, env, now, params)
+			return
 		}
 		h.setFPPCommandDesiredState(ctx, tx, primitive, env, now, params)
-		return entry, nil
 	})
-	switch {
-	case err == nil:
-		return nil, true, false
-	case errors.As(err, &dup):
-		return &dup.Existing, false, false
-	}
-	h.reportDegradedAttribution(now, entry, err, degradedAttributionReasonPostDispatch)
-
-	rowCtx, cancelRow := context.WithTimeout(ctx, stopHistoryWriteLimit)
-	defer cancelRow()
-	if _, err := h.deps.Commands.InsertSentCommand(rowCtx, rec); errors.As(err, &dup) {
-		return &dup.Existing, false, true
-	} else if err != nil {
-		h.logWarn("failed to record a stop that was sent", "commandId", env.ID, "error", err)
-		return nil, false, true
-	}
-	h.setFPPCommandDesiredStateNonTx(rowCtx, primitive, env, now, params)
-	return nil, true, true
 }
 
 // resolveFPPCommandReplay answers a replayed idempotency key: NOTHING is
