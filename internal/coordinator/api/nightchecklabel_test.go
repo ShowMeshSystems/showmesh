@@ -12,6 +12,7 @@ func TestNightCheckLabelNamesEveryCheckInPlainWords(t *testing.T) {
 		"resting:background-audio-assets":                          "Background audio files",
 		"resting:background-audio-item-transition:pi-audio-01":     "Background audio track changes on pi-audio-01",
 		"resting:background-audio-output-capabilities:pi-audio-01": "Background audio output on pi-audio-01",
+		"resting:background-audio-track-length:pi-audio-01":        "Background audio track length on pi-audio-01",
 		"resting:background-audio-media-playlist":                  "Background audio playlist",
 		"resting:background-audio-nodes-defaulted":                 "Background audio nodes",
 		"resting:background-audio-bed-target-coverage":             "Background audio files on every node",
