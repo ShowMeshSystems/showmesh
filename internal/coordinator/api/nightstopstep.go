@@ -56,9 +56,12 @@ func raiseTo(v *atomic.Int64, n int64) {
 // nightStopSignals holds one signal per night session store, like [nightLoopWakeRegistry].
 var nightStopSignals sync.Map
 
+// unkeyedNightStops serves handlers whose night session store cannot be a key.
+var unkeyedNightStops nightStopSignal
+
 func (h *handlers) nightStops() *nightStopSignal {
 	if h.deps.NightSessions == nil || !reflect.TypeOf(h.deps.NightSessions).Comparable() {
-		return &nightStopSignal{}
+		return &unkeyedNightStops
 	}
 	v, _ := nightStopSignals.LoadOrStore(h.deps.NightSessions, &nightStopSignal{})
 	return v.(*nightStopSignal)
