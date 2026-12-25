@@ -8,6 +8,7 @@ import {
 import { Button, ButtonRow, Field, Input, Notice, RevisionHistory, RuledStrip, Section, Select } from '../kit'
 import { useModelContext } from '../app/ModelContext'
 import { describeApiError, evaluateScope } from '../domain/session'
+import { LTC_FRAME_RATES, LTC_TIMECODE as LTC_OFFSET } from '../domain/ltc'
 import { audioSettingFieldLabel, audioSettingSubstitution, audioSettingSubstitutionSentence } from '../domain/audioSettingsSubstitution'
 import { guardedSave, type SaveOutcome } from '../domain/save'
 import { StaleWriteStrip } from './StaleWrite'
@@ -17,9 +18,6 @@ type LoadState =
   | { kind: 'loaded'; response: AudioSettingsConfigResponse }
   | { kind: 'failed'; reason: string }
 
-const LTC_FRAME_RATES = ['30', '29.97', '25', '24'] as const
-
-const LTC_OFFSET = /^\d{2}:\d{2}:\d{2}:\d{2}$/
 const LTC_OFFSET_ERROR = 'LTC default start offset must be HH:MM:SS:FF.'
 
 export function SettingsAudioDefaults() {

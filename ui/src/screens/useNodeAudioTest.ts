@@ -5,11 +5,13 @@ import { describeApiError } from '../domain/session'
 /** The show mode and a node's file report have no live frame, so the list is also reread this often. */
 const REREAD_MS = 30_000
 
-export type AudioTestRead =
+export type TestRead<T> =
   | { kind: 'loading' }
-  | { kind: 'loaded'; test: NodeAudioTestResponse; stale: string | null }
+  | { kind: 'loaded'; test: T; stale: string | null }
   | { kind: 'unsupported' }
   | { kind: 'failed'; reason: string }
+
+export type AudioTestRead = TestRead<NodeAudioTestResponse>
 
 /** Changes whenever something the list or its allowed state depends on has moved. */
 export function audioTestRereadKey(node: Node, model: Model): string {
@@ -29,8 +31,18 @@ export function audioTestRereadKey(node: Node, model: Model): string {
 }
 
 export function useNodeAudioTest(nodeId: string, enabled: boolean, key: string): { state: AudioTestRead; reload: () => void } {
+  return useNodeTestRead(getNodeAudioTest, nodeId, enabled, key)
+}
+
+/** Reads one node test's allowed state. `read` must be the same function on every render. */
+export function useNodeTestRead<T>(
+  read: (nodeId: string) => Promise<T>,
+  nodeId: string,
+  enabled: boolean,
+  key: string,
+): { state: TestRead<T>; reload: () => void } {
   // Held with its node id, so one node's answer is never shown on another's page.
-  const [held, setHeld] = useState<{ nodeId: string; read: AudioTestRead }>({ nodeId, read: { kind: 'loading' } })
+  const [held, setHeld] = useState<{ nodeId: string; read: TestRead<T> }>({ nodeId, read: { kind: 'loading' } })
   const [attempt, setAttempt] = useState(0)
   const reload = useCallback(() => setAttempt((n) => n + 1), [])
   const latest = useRef(0)
@@ -51,7 +63,7 @@ export function useNodeAudioTest(nodeId: string, enabled: boolean, key: string):
   useEffect(() => {
     if (!enabled) return
     const request = ++latest.current
-    getNodeAudioTest(nodeId)
+    read(nodeId)
       .then((test) => {
         if (request === latest.current) setHeld({ nodeId, read: { kind: 'loaded', test, stale: null } })
       })
@@ -68,7 +80,7 @@ export function useNodeAudioTest(nodeId: string, enabled: boolean, key: string):
           read: prev.nodeId === nodeId && prev.read.kind === 'loaded' ? { ...prev.read, stale: reason } : { kind: 'failed', reason },
         }))
       })
-  }, [nodeId, enabled, attempt, key])
+  }, [read, nodeId, enabled, attempt, key])
 
   return { state: held.nodeId === nodeId ? held.read : { kind: 'loading' }, reload }
 }

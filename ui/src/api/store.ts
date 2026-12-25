@@ -200,6 +200,9 @@ type SchemaRenderSurfaceRequest = components['schemas']['RenderSurfaceRequest']
 // First audio-dispatch slice: pause/resume/stop/output.mute/output.unmute.
 type SchemaAudioSessionCommandResponse = components['schemas']['AudioSessionCommandResponse']
 type SchemaNodeAudioTestResponse = components['schemas']['NodeAudioTestResponse']
+type SchemaNodeLtcTestResponse = components['schemas']['NodeLtcTestResponse']
+type SchemaNodeLtcTestStartRequest = components['schemas']['NodeLtcTestStartRequest']
+type SchemaNodeLtcTestCommandResponse = components['schemas']['NodeLtcTestCommandResponse']
 type SchemaAudioNodeSilenceResponse = components['schemas']['AudioNodeSilenceResponse']
 type SchemaAudioSessionNoParams = components['schemas']['AudioSessionNoParamsRequest']['params']
 // Keyed by path so one command's params cannot be sent to another. scheduledAtNs stays bigint to keep every digit.
@@ -2180,6 +2183,45 @@ export class ApiStore {
 
   async stopNodeAudioTest(nodeId: string): Promise<AudioSessionCommandResult> {
     return this.dispatchNodeAudioTest(nodeId, 'stop', {}, AUDIO_COMMAND_REQUEST_TIMEOUT_MS)
+  }
+
+  /** `GET /nodes/{nodeId}/audio/ltc-test`. Requires audio:command. */
+  async getNodeLtcTest(nodeId: string): Promise<SchemaNodeLtcTestResponse> {
+    const controller = this.beginSideCall()
+    try {
+      return await this.client.getJson<SchemaNodeLtcTestResponse>(`/nodes/${encodeURIComponent(nodeId)}/audio/ltc-test`, controller.signal)
+    } finally {
+      this.endSideCall(controller)
+    }
+  }
+
+  private async dispatchNodeLtcTest(
+    nodeId: string,
+    verb: 'start' | 'stop',
+    body: object,
+    timeoutMs: number,
+  ): Promise<SchemaNodeLtcTestCommandResponse['command']> {
+    const controller = this.beginSideCall()
+    try {
+      const resp = await this.client.postJson<SchemaNodeLtcTestCommandResponse>(
+        `/nodes/${encodeURIComponent(nodeId)}/audio/ltc-test/${verb}`,
+        body,
+        controller.signal,
+        timeoutMs,
+      )
+      return resp.command
+    } finally {
+      this.endSideCall(controller)
+    }
+  }
+
+  /** A start waits for two node commands, the same budget as an audio test resume. */
+  async startNodeLtcTest(nodeId: string, body: SchemaNodeLtcTestStartRequest): Promise<SchemaNodeLtcTestCommandResponse['command']> {
+    return this.dispatchNodeLtcTest(nodeId, 'start', body, NODE_AUDIO_TEST_RESUME_REQUEST_TIMEOUT_MS)
+  }
+
+  async stopNodeLtcTest(nodeId: string): Promise<SchemaNodeLtcTestCommandResponse['command']> {
+    return this.dispatchNodeLtcTest(nodeId, 'stop', {}, AUDIO_COMMAND_REQUEST_TIMEOUT_MS)
   }
 
   /** `POST /nodes/{nodeId}/audio/silence`: stops every audio session on the node. Requires audio:command. */

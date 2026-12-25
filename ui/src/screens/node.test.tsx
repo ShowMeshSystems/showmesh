@@ -15,6 +15,11 @@ const stubs = vi.hoisted(() => ({
   resumeNodeAudioTest: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
   stopNodeAudioTest: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
   silenceAudioNode: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
+  getNodeLtcTest: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
+  startNodeLtcTest: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
+  stopNodeLtcTest: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
+  getAudioNode: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
+  getAudioSettingsConfig: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
   listAssets: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
   putShowSurface: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
   deleteShowSurface: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
@@ -50,6 +55,11 @@ vi.mock('../api', async () => {
     resumeNodeAudioTest: (...args: never[]) => stubs.resumeNodeAudioTest(...args),
     stopNodeAudioTest: (...args: never[]) => stubs.stopNodeAudioTest(...args),
     silenceAudioNode: (...args: never[]) => stubs.silenceAudioNode(...args),
+    getNodeLtcTest: (...args: never[]) => stubs.getNodeLtcTest(...args),
+    startNodeLtcTest: (...args: never[]) => stubs.startNodeLtcTest(...args),
+    stopNodeLtcTest: (...args: never[]) => stubs.stopNodeLtcTest(...args),
+    getAudioNode: (...args: never[]) => stubs.getAudioNode(...args),
+    getAudioSettingsConfig: (...args: never[]) => stubs.getAudioSettingsConfig(...args),
     listAssets: (...args: never[]) => stubs.listAssets(...args),
     putShowSurface: (...args: never[]) => stubs.putShowSurface(...args),
     deleteShowSurface: (...args: never[]) => stubs.deleteShowSurface(...args),
@@ -2287,5 +2297,234 @@ describe('Node detail · Audio test', () => {
     view.rerender(screenTree([audioNode()], night('live')))
 
     await waitFor(() => expect(read).toHaveBeenCalledTimes(2))
+  })
+})
+
+describe('Node detail · Timecode test', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-08-30T21:07:00Z'))
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    cleanup()
+    sessionStorage.clear()
+    for (const name of ['getNodeLtcTest', 'startNodeLtcTest', 'stopNodeLtcTest', 'getAudioNode', 'getAudioSettingsConfig'] as const) {
+      stubs[name] = () => new Promise(() => {})
+    }
+  })
+
+  const session = { session: signedIn(['audio:command', 'config:write']) }
+  const operator = { session: signedIn(['audio:command']) }
+
+  function signal(name: string, value: unknown, observedAt = '2026-08-30T21:06:55Z'): ObservationEntry {
+    return {
+      resource: { kind: 'node', id: 'media-garage' },
+      signal: name,
+      value: value as ObservationEntry['value'],
+      unit: null,
+      state: 'current',
+      reason: null,
+      observedAt,
+      collectedAt: observedAt,
+      source: 'test',
+      quality: 'direct',
+      validForSeconds: 30,
+    }
+  }
+
+  const ltcNode = (readings: ObservationEntry[] = [], offered = true) =>
+    node({
+      capabilities: [
+        { id: 'audio.output.local', version: 1, attributes: {} },
+        ...(offered ? [{ id: 'audio.ltc.test', version: 1, attributes: {} }] : []),
+      ],
+      audio: readings,
+    })
+
+  const sending = (test: boolean, observedAt?: string) => [
+    signal('node.audio.ltc.generator.state', 'running', observedAt),
+    signal('node.audio.ltc.test.running', test, observedAt),
+    signal('node.audio.ltc.timecode', '01:00:05:12', observedAt),
+    signal('node.audio.ltc.frame_rate', '25', observedAt),
+  ]
+  const quiet = [signal('node.audio.ltc.generator.state', 'stopped'), signal('node.audio.ltc.test.running', false)]
+
+  function ready(overrides: Record<string, unknown> = {}) {
+    stubs.getNodeLtcTest = () =>
+      Promise.resolve({ serverTime: '2026-08-30T21:07:00Z', nodeId: 'media-garage', allowed: true, notAllowedReason: '', timeLimitSeconds: 600, testRunning: false, ...overrides })
+    stubs.getAudioSettingsConfig = () => Promise.resolve({ payload: { ltcDefaultStartOffset: '10:00:00:00', ltcFrameRate: '25' } })
+  }
+
+  async function section() {
+    return (await screen.findByRole('heading', { level: 2, name: 'Timecode test' })).closest('section')!
+  }
+  const button = (root: HTMLElement, name: string) => within(root).getByRole('button', { name })
+  const startEnabled = (root: HTMLElement) => waitFor(() => expect(button(root, 'Start')).toBeEnabled())
+  const answer = (outcome: string, reason = '') => Promise.resolve({ outcome, reason, resolvedAt: '2026-08-30T21:07:00Z' })
+
+  it('starts with the saved settings, sends them, and stops', async () => {
+    ready()
+    const start = vi.fn(() => answer('started'))
+    const stop = vi.fn(() => answer('stopped'))
+    stubs.startNodeLtcTest = start
+    stubs.stopNodeLtcTest = stop
+    renderScreen([ltcNode(quiet)], session)
+    const root = await section()
+
+    await startEnabled(root)
+    expect(await within(root).findByDisplayValue('10:00:00:00')).toBeInTheDocument()
+    expect(within(root).getByLabelText('Frame rate')).toHaveValue('25')
+    expect(within(root).getByText('A test ends by itself 10 minutes after it starts.')).toBeInTheDocument()
+    fireEvent.click(button(root, 'Start'))
+    expect(button(root, 'Starting…')).toBeDisabled()
+    expect(start).toHaveBeenCalledWith('media-garage', { startTimecode: '10:00:00:00', frameRate: '25' })
+
+    await act(async () => {})
+    fireEvent.click(button(root, 'Stop'))
+    expect(stop).toHaveBeenCalledWith('media-garage')
+  })
+
+  it('omits both fields when the saved settings cannot be read', async () => {
+    ready()
+    const start = vi.fn(() => answer('started'))
+    stubs.startNodeLtcTest = start
+    renderScreen([ltcNode(quiet)], operator)
+    const root = await section()
+    await startEnabled(root)
+
+    fireEvent.click(button(root, 'Start'))
+
+    expect(start).toHaveBeenCalledWith('media-garage', {})
+  })
+
+  it.each([
+    ['not a timecode', '1:00', /is not a valid timecode/],
+    ['a frame too high for the rate', '01:00:00:25', 'The frame number is too high. Use a frame from 00 to 24.'],
+  ])('refuses %s at the field and sends nothing', async (_name, value, message) => {
+    ready()
+    const start = vi.fn(() => answer('started'))
+    stubs.startNodeLtcTest = start
+    renderScreen([ltcNode(quiet)], session)
+    const root = await section()
+    await within(root).findByDisplayValue('10:00:00:00')
+
+    fireEvent.change(within(root).getByLabelText('Start time'), { target: { value } })
+
+    expect(within(root).getByText(message)).toBeInTheDocument()
+    expect(button(root, 'Start')).toBeDisabled()
+    fireEvent.click(button(root, 'Start'))
+    expect(start).not.toHaveBeenCalled()
+  })
+
+  it('shows the coordinator’s reason, disables Start and keeps Stop', async () => {
+    ready({ allowed: false, notAllowedReason: 'Show mode is on, so timecode tests are off. Switch to program mode to run a test.' })
+    renderScreen([ltcNode(quiet)], session)
+    const root = await section()
+
+    expect(await within(root).findByText(/^Show mode is on/)).toBeInTheDocument()
+    expect(button(root, 'Start')).toBeDisabled()
+    expect(button(root, 'Stop')).toBeEnabled()
+  })
+
+  it('shows what the node reports while a test runs, with the report’s age', async () => {
+    ready({ testRunning: true })
+    renderScreen([ltcNode(sending(true))], session)
+    const root = await section()
+
+    expect(within(root).getByText('01:00:05:12')).toBeInTheDocument()
+    expect(within(root).getByText('25 fps')).toBeInTheDocument()
+    expect(within(root).getByText('test running')).toBeInTheDocument()
+    expect(within(root).getByText('5.0 s old')).toBeInTheDocument()
+  })
+
+  it('says the test ended when a show takes over, and does not offer Stop', async () => {
+    ready()
+    const view = renderScreen([ltcNode(sending(true))], session)
+    const root = await section()
+    view.rerender(screenTree([ltcNode(sending(false))], session))
+
+    expect(within(root).getByText('The timecode test has ended.')).toBeInTheDocument()
+    expect(within(root).getByText(/A show session is sending timecode/)).toBeInTheDocument()
+    expect(button(root, 'Stop')).toBeDisabled()
+  })
+
+  it('says the test ended when the node stops reporting one', async () => {
+    ready()
+    const view = renderScreen([ltcNode(sending(true))], session)
+    const root = await section()
+    view.rerender(screenTree([ltcNode(quiet)], session))
+
+    expect(within(root).getByText('The timecode test has ended.')).toBeInTheDocument()
+    expect(within(root).queryByText('01:00:05:12')).not.toBeInTheDocument()
+  })
+
+  it('never calls an unknown test not running, and marks an old report', async () => {
+    ready({ testRunning: null })
+    const unknown = [signal('node.audio.ltc.generator.state', 'stopped')]
+    const view = renderScreen([ltcNode(unknown)], session)
+    const root = await section()
+    expect(within(root).getByText(/Whether a timecode test is running is not known/)).toBeInTheDocument()
+    expect(within(root).queryByText(/not running/i)).not.toBeInTheDocument()
+
+    view.rerender(screenTree([ltcNode(sending(true, '2026-08-30T21:00:00Z'))], session))
+    expect(within(root).getByText('Last reported running. Timecode may be running.')).toBeInTheDocument()
+  })
+
+  it('shows the update sentence on the timecode node whose agent is too old', async () => {
+    const reason = 'Node media-garage does not offer timecode tests. Check that its audio settings have reached it, and that its ShowMesh is up to date.'
+    ready({ allowed: false, notAllowedReason: reason, testRunning: null })
+    stubs.getAudioNode = () => Promise.resolve({ payload: { role: 'program+ltc' } })
+    renderScreen([ltcNode([], false)], session)
+    const root = await section()
+
+    expect(await within(root).findByText(reason)).toBeInTheDocument()
+    expect(button(root, 'Start')).toBeDisabled()
+  })
+
+  it('shows no section and no message on a node that does not send timecode', async () => {
+    ready()
+    const getAudioNode = vi.fn(() => Promise.resolve({ payload: { role: 'program' } }))
+    const read = vi.fn(() => new Promise(() => {}))
+    stubs.getAudioNode = getAudioNode
+    stubs.getNodeLtcTest = read
+    renderScreen([ltcNode([], false)], session)
+
+    await waitFor(() => expect(getAudioNode).toHaveBeenCalled())
+    await act(async () => {})
+
+    expect(screen.queryByRole('heading', { name: 'Timecode test' })).not.toBeInTheDocument()
+    expect(read).not.toHaveBeenCalled()
+  })
+
+  it('warns with the event’s sentence until a later stop is confirmed', async () => {
+    ready()
+    const event = (seq: number, category: string, summary: string) =>
+      ({ seq: BigInt(seq), category, summary, resource: { kind: 'node', id: 'media-garage' } }) as unknown as Model['events'][number]
+    const sentence = 'Node media-garage did not confirm the automatic stop of its timecode test.'
+    const unconfirmed = event(1, 'audio.ltc_test.stop_unconfirmed', sentence)
+    const stop = vi.fn(() => answer('stopped'))
+    stubs.stopNodeLtcTest = stop
+    const view = renderScreen([ltcNode(quiet)], { ...session, events: [unconfirmed] })
+
+    expect(screen.getByText(/may still be playing a timecode test/)).toBeInTheDocument()
+    expect(screen.getByText(sentence)).toBeInTheDocument()
+
+    view.rerender(screenTree([ltcNode(quiet)], { ...session, events: [event(2, 'audio.ltc_test.stopped', 'ok'), unconfirmed] }))
+    expect(screen.queryByText(/may still be playing a timecode test/)).not.toBeInTheDocument()
+  })
+
+  it('shows a refused start in the coordinator’s own words', async () => {
+    ready()
+    const reason = 'A night session is open, so timecode tests are off. End the night session to run a test.'
+    stubs.startNodeLtcTest = () => Promise.reject(new ApiError(reason, 409, 'x'))
+    renderScreen([ltcNode(quiet)], session)
+    const root = await section()
+    await startEnabled(root)
+
+    fireEvent.click(button(root, 'Start'))
+
+    expect(await within(root).findByText(reason)).toBeInTheDocument()
   })
 })

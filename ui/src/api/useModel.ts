@@ -752,6 +752,21 @@ export function stopNodeAudioTest(nodeId: string): Promise<AudioSessionCommandRe
   return store.stopNodeAudioTest(nodeId)
 }
 
+export function getNodeLtcTest(nodeId: string): Promise<components['schemas']['NodeLtcTestResponse']> {
+  return store.getNodeLtcTest(nodeId)
+}
+
+export function startNodeLtcTest(
+  nodeId: string,
+  body: components['schemas']['NodeLtcTestStartRequest'],
+): Promise<components['schemas']['NodeLtcTestCommandResult']> {
+  return store.startNodeLtcTest(nodeId, body)
+}
+
+export function stopNodeLtcTest(nodeId: string): Promise<components['schemas']['NodeLtcTestCommandResult']> {
+  return store.stopNodeLtcTest(nodeId)
+}
+
 export function silenceAudioNode(nodeId: string): Promise<components['schemas']['AudioNodeSilenceResponse']['command']> {
   return store.silenceAudioNode(nodeId)
 }
