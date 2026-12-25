@@ -39,9 +39,8 @@ func TestAgentUncleanKillGoesOffline(t *testing.T) {
 	if view.ControlPlane.State != "offline" {
 		t.Fatalf("controlPlane.state = %q, want \"offline\"", view.ControlPlane.State)
 	}
-	// Step 3 review finding 4.4: also assert this directly against the raw
-	// wire bytes, not only through v1.Node's decoded struct above — see
-	// assertRawControlPlaneState's doc comment in restart_test.go.
+	// Also asserted against the raw wire bytes, which a decoded v1.Node cannot prove;
+	// see assertRawControlPlaneState in restart_test.go.
 	if status, body := coord.getRaw(t, "/api/v1/nodes/"+nodeID); status != http.StatusOK {
 		t.Fatalf("GET /api/v1/nodes/%s: status %d, body: %s", nodeID, status, body)
 	} else {

@@ -11,27 +11,9 @@ import (
 	"time"
 )
 
-// This file proves Step 3 review finding 4.10: the Group 2 builder
-// documented array ordering guarantees in api/openapi.yaml (nodes by node
-// ID, fpp.instances/collectors in configuration order, observations by
-// resource then signal, events ascending by seq) after reading the store
-// and wiring code — internal/coordinator/store/queries.go's `ORDER BY
-// n.node_id`, internal/coordinator/store/observations.go's `ORDER BY
-// resource_kind, resource_id, signal`, internal/coordinator/store/events.go's
-// `ORDER BY seq ASC`, and internal/coordinator/apiwiring.go's iteration of
-// cfg.FPPEndpoints in the order config.LoadConfig parsed them — but could
-// not test any of it from the files that builder owned. Those orderings
-// are now published guarantees the API reference makes to every client,
-// and the SSE hub's own byte-diff change detection (contract section 6.5)
-// silently depends on them being stable: a reordering with no content
-// change would otherwise register as a change on every render tick.
-//
-// Every test below deliberately arranges its own inputs (node IDs, FPP
-// instance IDs) so that insertion order, alphabetical order, and
-// configuration order all disagree — an assertion that happened to match
-// by coincidence (e.g. because insertion order and the real order are the
-// same for inputs given in sorted order already) would not actually prove
-// anything.
+// Proves the array orderings api/openapi.yaml guarantees; the SSE hub's byte-diff change detection also
+// depends on them. Inputs are chosen so insertion, alphabetical and configuration order disagree,
+// which keeps an assertion from passing by coincidence.
 
 // TestAPINodesOrderedByNodeID starts three real agents in an order that is
 // neither alphabetical nor its own reverse, then asserts GET
@@ -128,18 +110,9 @@ func TestAPIFPPInstancesOrderedByConfiguration(t *testing.T) {
 	}
 }
 
-// TestAPIObservationsOrderedByResourceThenSignal proves the flat
-// GET /api/v1/observations list — which unions the FPP collector's
-// persisted rows with node evidence synthesized at read time (Step 3
-// review finding 3.1) — comes back sorted by (resource kind, resource ID,
-// signal) as one stable order across both sources, not "store rows in
-// their own order, then whichever synthesized entries got appended after."
-//
-// The FPP instance ID is chosen to start with "a" and the node ID with
-// "b" — irrelevant to the ordering this test actually needs, which turns
-// on resource KIND ("fpp" < "node" lexicographically) regardless of
-// either ID, but chosen anyway so a reader does not have to check the
-// alphabet to see why "fpp" sorts first.
+// TestAPIObservationsOrderedByResourceThenSignal proves GET /api/v1/observations, a union of stored FPP rows and
+// node evidence synthesized at read time, is one stable (resource kind, resource ID, signal) order.
+// "fpp" sorts before "node" whatever the IDs are.
 func TestAPIObservationsOrderedByResourceThenSignal(t *testing.T) {
 	requireBroker(t)
 	suffix := uniqueSuffix()

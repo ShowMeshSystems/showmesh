@@ -12,25 +12,9 @@ import (
 	"time"
 )
 
-// This file is Step 3 review finding 4.2: "the FPP success path is never
-// proven end to end through the coordinator." Before this file,
-// internal/coordinator/collector/fpp's own integration_test.go proved the
-// collector package's Poll against a live fppd, and this package's other
-// tests proved the FPP wire shapes only against a deliberately closed
-// port (collection_failed). Nothing pointed a real showmesh-coordinator
-// SUBPROCESS at the real bench fppd and read the result back through
-// GET /api/v1/fpp — the one path that actually exercises collector ->
-// sink -> store -> apiwiring -> mapping -> JSON together, which is where a
-// value or type mapping error between the domain observation and the wire
-// envelope would actually be caught.
-//
-// This is deliberately NOT part of `make test-integration` (the throwaway-
-// Mosquitto target that runs in CI): it requires bench/fpp-multisync's
-// fpp-master, a multi-gigabyte source build on first run, exactly the
-// reason scripts/test-integration-fpp.sh exists as its own opt-in target
-// rather than folding into CI. scripts/test-integration-fpp.sh runs this
-// file specifically (by test name), alongside its own throwaway broker,
-// after making sure fpp-master is up.
+// Proves the FPP success path end to end: collector, sink, store, wiring, mapping and JSON against a live fppd.
+// It needs bench/fpp-multisync's fpp-master (a large source build), so it is not part of CI's
+// `make test-integration`; scripts/test-integration-fpp.sh runs it by test name.
 
 // envTestFPPURL and defaultTestFPPURL mirror
 // internal/coordinator/collector/fpp/integration_test.go's own constants
@@ -107,17 +91,8 @@ func fetchRealMultiSyncState(t *testing.T, url string) bool {
 	return doc.Multisync
 }
 
-// TestFPPSuccessPathThroughRealCoordinator is Step 3 review finding 4.2.
-// It starts a real showmesh-coordinator subprocess configured with a real
-// FPP endpoint (the bench fpp-master, or an operator-supplied
-// SHOWMESH_TEST_FPP_URL), waits for the collector's first poll to land,
-// and asserts GET /api/v1/fpp/{instanceId} — read as raw JSON, per
-// contract section 1's standing rule, not decoded into the server's own
-// v1 types — reports fpp.reachable=true, a "current" state (never
-// not_collected, never collection_failed), and fpp.multisync.enabled
-// matching the daemon's own independently-fetched current value. This is
-// the chain finding 4.2 named: collector -> sink -> store -> apiwiring ->
-// mapping -> JSON, together, against a real daemon, for the first time.
+// TestFPPSuccessPathThroughRealCoordinator reads GET /api/v1/fpp/{instanceId} as raw JSON from a real coordinator
+// polling a real fppd: fpp.reachable is true and current, and fpp.multisync.enabled matches the daemon's value.
 func TestFPPSuccessPathThroughRealCoordinator(t *testing.T) {
 	requireBroker(t)
 	url := requireLiveFPP(t)

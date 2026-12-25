@@ -284,22 +284,6 @@ describe('ApiClient error dispatch (ADR-024)', () => {
   })
 })
 
-// Step 8 client-side review, Finding 1: FPP_COMMAND_REQUEST_TIMEOUT_MS's
-// own doc comment claimed "client.test.ts proves this client actually
-// waits this long when given a slow response" while this file contained
-// zero references to that constant or to 35_000 — proved vacuous by
-// setting the constant to 6_000 (below the coordinator's own 20s
-// confirmation deadline) and observing 389/389 tests, typecheck, lint,
-// and build all still pass. At 6s the browser would abort BEFORE the
-// coordinator answers, rendering a transport-timeout error for a
-// successful conversation with a healthy coordinator — ADR-024 decision
-// 7's inversion, on the browser side, which is the side that already
-// shipped this exact defect once (Step 7 seam C review defect 1, at 15s).
-//
-// Both halves below were verified non-vacuous the same way: with
-// FPP_COMMAND_REQUEST_TIMEOUT_MS temporarily set to 6_000, both tests in
-// this describe block failed; restored to 35_000, both pass. See this
-// task's own report for the exact commands run.
 describe('NIGHT_PREPARE_SITE_STOP_REQUEST_TIMEOUT_MS', () => {
   it('outlasts the FPP confirmation deadline by more than the default budget does', () => {
     expect(NIGHT_PREPARE_SITE_STOP_REQUEST_TIMEOUT_MS).toBeGreaterThanOrEqual(MIN_FPP_COMMAND_CLIENT_TIMEOUT_MS + 30_000)
@@ -312,6 +296,8 @@ describe('NIGHT_READINESS_REQUEST_TIMEOUT_MS', () => {
   })
 })
 
+// The FPP budget must exceed the coordinator's confirmation deadline, or the browser
+// reports a transport timeout for a healthy command.
 describe('FPP_COMMAND_REQUEST_TIMEOUT_MS', () => {
   it('is never below the reconciled server confirmation deadline plus margin', () => {
     // The static half of the reconciliation: MIN_FPP_COMMAND_CLIENT_TIMEOUT_MS
@@ -363,16 +349,8 @@ describe('FPP_COMMAND_REQUEST_TIMEOUT_MS', () => {
   })
 })
 
-// D-4 review finding 2: MIN_RESOLUME_ACTION_CLIENT_TIMEOUT_MS and
-// MIN_RESOLUME_RECOVERY_RESTORE_SERVER_BOUND_MS were exported but never
-// referenced by any test — proved vacuous by setting
-// RESOLUME_ACTION_CLIENT_MARGIN_MS to -49_000 (an 6_000ms budget against
-// the 55s server deadline) and RESOLUME_RECOVERY_CLIENT_MARGIN_MS to
-// -1_209_000 (a 6_000ms budget against the ~1,215,000ms server bound):
-// all 596 tests, typecheck, lint and build passed regardless. The tests
-// below fail on both mutations and pass at the shipped values (80s
-// action, 1,245,000ms restore); see this task's own report for the exact
-// commands run to confirm both directions.
+// The Resolume budgets are checked against independent server-derived bounds. A budget merely equal
+// to the server's deadline can give up while the server is still answering.
 describe('RESOLUME_ACTION_REQUEST_TIMEOUT_MS', () => {
   it('is never below the reconciled server write deadline plus round-trip margin', () => {
     // Mirrors cmd_resolume_action_test.go's own
@@ -447,12 +425,8 @@ describe('RENDER_COMMAND_REQUEST_TIMEOUT_MS', () => {
 
 describe('RESOLUME_RECOVERY_RESTORE_REQUEST_TIMEOUT_MS', () => {
   it('is strictly above the server own worst-case restore bound', () => {
-    // Mirrors cmd_resolume_recovery_test.go's own
-    // TestMinResolumeRecoveryRestoreClientTimeoutExceedsServerBound:
-    // STRICT inequality, because the server spends time past its own
-    // write-deadline computation (the post-restore audit write) before it
-    // can answer, so a client budget merely equal to it is still the
-    // Step 7 defect.
+    // Strictly greater: the server writes its post-restore audit record after computing its
+    // write deadline, so an equal client budget can give up first.
     expect(RESOLUME_RECOVERY_RESTORE_REQUEST_TIMEOUT_MS).toBeGreaterThan(
       MIN_RESOLUME_RECOVERY_RESTORE_SERVER_BOUND_MS,
     )

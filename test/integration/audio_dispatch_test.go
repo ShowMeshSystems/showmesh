@@ -12,30 +12,9 @@ import (
 	v1 "github.com/showmeshsystems/showmesh/internal/coordinator/api/v1"
 )
 
-// This file proves that an audio session dispatch actually reaches the
-// real agent CommandHandler through a real coordinator and a real broker
-// — the boundary every unit test in internal/coordinator/api/
-// audiodispatch_test.go crosses with a fake AwaitResponse that
-// manufactures the agent's own reply, and the boundary
-// audio_broker_loss_test.go crosses by building its own CmdPayload by
-// hand and publishing it directly, bypassing the coordinator's HTTP
-// dispatch entirely. Neither of those exercises the ONE thing that was
-// actually broken: the coordinator's dispatch handler never set
-// params["revision"], and internal/agent/audiosessionops.go's
-// parseAudioSessionCommon refuses every one of the thirteen audio
-// commands outright without it ("params.revision is required"). A fake
-// that answers with a canned result never runs that parsing code, so it
-// never noticed.
-//
-// The proof does not need a real media file or a pipeline backend: an
-// audio.session.stop against a session id nothing has ever applied
-// reaches internal/agent/audio.Manager.Stop, which refuses cleanly with
-// Outcome "refused", Reason "session does not exist" — a well-formed,
-// deterministic answer that is only reachable once revision parsing has
-// already succeeded. Before the fix, the SAME request never reached
-// Manager.Stop at all: parseAudioSessionCommon returned an error first,
-// and the agent answered Outcome "failed", Reason "audio.session.stop:
-// params.revision is required" instead.
+// Dispatches audio commands through a real coordinator, broker and agent, so the agent really parses them:
+// it refuses any audio command without params.revision. A session.stop on an unapplied session is refused
+// as "session does not exist" only after that parsing succeeds, so no media or pipeline is needed.
 
 // dispatchAudioSessionCommand POSTs to
 // /api/v1/nodes/{nodeId}/audio/sessions/{sessionId}/{op} through the real
@@ -57,12 +36,8 @@ func dispatchAudioSessionCommand(t *testing.T, coord *testCoordinator, token, no
 	return resp.Command
 }
 
-// TestAudioSessionDispatchReachesRealAgentCommandHandler is this task's
-// own highest-value proof: a real HTTP request to a real coordinator,
-// through a real Mosquitto broker, into a real showmesh-agent
-// subprocess's real CommandHandler — asserting the agent ACCEPTED and
-// EXECUTED the command (reaching its session layer's own refusal logic),
-// never that the coordinator merely believes it did.
+// TestAudioSessionDispatchReachesRealAgentCommandHandler asserts that the real agent accepted and executed
+// an HTTP-dispatched command, not merely that the coordinator believes it did.
 func TestAudioSessionDispatchReachesRealAgentCommandHandler(t *testing.T) {
 	requireBroker(t)
 
@@ -70,13 +45,8 @@ func TestAudioSessionDispatchReachesRealAgentCommandHandler(t *testing.T) {
 	assetDir := t.TempDir()
 	startAgent(t, agentConfig{nodeID: nodeID, assetDir: assetDir})
 
-	// Warm-up: an agent's SUBSCRIBE to its own cmd topic races this
-	// function's return (agent_command_test.go's own
-	// awaitAgentReceivingCommands doc comment) — a command dispatched
-	// into that window is silently dropped, not delayed, which would make
-	// this test hang on the coordinator's own 15s confirmation deadline
-	// for the wrong reason (a lost message, not a slow one) rather than
-	// prove anything about the fix.
+	// Warm-up: a command published before the agent has subscribed is silently dropped, which would
+	// time this test out for the wrong reason (see awaitAgentReceivingCommands).
 	cli, w := startCmdClient(t, nodeID)
 	awaitAgentReceivingCommands(t, cli, w, nodeID)
 
@@ -101,15 +71,8 @@ func TestAudioSessionDispatchReachesRealAgentCommandHandler(t *testing.T) {
 	}
 }
 
-// TestAudioSessionDispatchApplyThenStopReachesRealAgentAcrossTwoCommands
-// proves the fix on the more commonly exercised path: apply (which
-// carries a params object of its own, not just the three common keys)
-// followed by stop against the SAME session, both through the real
-// coordinator into the real agent, with the session genuinely created in
-// between — apply must be accepted (not "failed: params.revision is
-// required") and the following stop must then observe the session as
-// real and refuse for an entirely different, revision-conflict-free
-// reason if any, or succeed.
+// TestAudioSessionDispatchApplyThenStopReachesRealAgentAcrossTwoCommands applies then stops one session:
+// apply, which carries its own params, must be accepted, and the following stop must see the session as real.
 func TestAudioSessionDispatchApplyThenStopReachesRealAgentAcrossTwoCommands(t *testing.T) {
 	requireBroker(t)
 

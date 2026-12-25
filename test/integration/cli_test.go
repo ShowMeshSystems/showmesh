@@ -16,19 +16,9 @@ import (
 	"time"
 )
 
-// This file proves BUILD-PLAN Step 3's two acceptance criteria — the only
-// two things this task's spec calls out by name as "exactly two, and both
-// are yours" — end to end, over real sockets, with real subprocesses on
-// both ends:
-//
-//	(a) The API is exercised end to end by a non-UI client: showmeshctl run
-//	    as a subprocess against a real showmesh-coordinator subprocess.
-//	(b) An interrupted change stream is followed by an authoritative
-//	    snapshot re-fetch, not a resumed local model — proven for all three
-//	    interruption shapes named in the task spec, because they fail
-//	    differently: the connection dropping, the coordinator restarting
-//	    underneath a connected client, and a stream.reset from buffer
-//	    overflow.
+// End to end with real showmeshctl and coordinator subprocesses: a non-UI client can use the API, and an
+// interrupted change stream (dropped connection, coordinator restart, stream.reset on buffer overflow)
+// is followed by a fresh authoritative snapshot, never a resumed local model.
 
 // runShowmeshctl execs the real showmeshctl binary as a subprocess with
 // args, waits for it to exit, and returns its exit code, stdout, and
@@ -455,27 +445,9 @@ func TestWatchResnapshotsAfterStreamReset(t *testing.T) {
 	wp.waitForLine(t, "--- snapshot (stream.reset)", 15*time.Second)
 }
 
-// TestWatchNeverAppliesADeltaWithoutAPriorSnapshot is a narrower,
-// protocol-level restatement of acceptance criterion (b) itself, guarding
-// against the specific failure OPERATOR-UI section 6 forbids: applying a
-// change-stream delta before ever having fetched an authoritative
-// baseline.
-//
-// This used to assert only that the first meaningful line was "--- connected"
-// **or** "--- snapshot" — but watchOnce always prints "--- connected" before
-// it ever fetches a snapshot, so that assertion was satisfied by construction
-// and passed even with the initial refetchSnapshot call replaced by a no-op
-// (confirmed by mutation: green in 0.09s — Step 3 review finding 4.1). A
-// client that never snapshots and applies deltas straight off the stream is
-// exactly the forbidden shape, and it passed this test.
-//
-// The fix asserts on ORDER between two *specific* lines this test forces to
-// both occur: it triggers a real node.changed (starting an agent) and then
-// requires that a line containing "--- snapshot" was already seen, in
-// stream order, strictly before the [node.changed] line naming that node.
-// Deleting or no-opping the snapshot fetch means "--- snapshot" is never
-// printed at all, so snapshotSeen stays false and the check below fails the
-// instant the real delta arrives — this is what makes the repair bite.
+// TestWatchNeverAppliesADeltaWithoutAPriorSnapshot requires "--- snapshot" strictly before the [node.changed]
+// line for a node it starts. A check for "--- connected" or "--- snapshot" alone always passes, because
+// "--- connected" prints before any snapshot is fetched.
 func TestWatchNeverAppliesADeltaWithoutAPriorSnapshot(t *testing.T) {
 	requireBroker(t)
 	coord := startCoordinator(t, t.TempDir(), "coord-"+uniqueSuffix())

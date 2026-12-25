@@ -14,26 +14,9 @@ import (
 	v1 "github.com/showmeshsystems/showmesh/internal/coordinator/api/v1"
 )
 
-// This file is Step 7 seam C review's own required addition: BUILD-PLAN's
-// acceptance criterion for POST /api/v1/fpp/{instanceId}/commands says
-// "verified against the running stack rather than in a handler test", and
-// before this file nothing under test/integration ever referenced
-// /commands, stopPlaylist, or fpp:command — the criterion rested entirely
-// on a by-hand run. This proves 401 unauthenticated, 403 naming the
-// missing scope, 200 for an operator, and the replay behaviour, against a
-// real showmesh-coordinator subprocess and the real bench fppd. Every
-// write dispatched below calls requireLiveFPPForWrites (fpp_write_guard_test.go),
-// not requireLiveFPP: non-loopback targets are refused, loudly, unless
-// SHOWMESH_TEST_FPP_ALLOW_NONLOCAL_WRITES names that exact host, which is
-// what actually keeps this file off docs/reference-installation.md's hosts.
-//
-// scripts/test-integration-fpp.sh's own -run filter is updated alongside
-// this file (see that script) — LESSONS.md's own sharpest lesson, found
-// during this same review pass, is that `go test -run <pattern>` exits 0
-// when the pattern matches nothing, the identical silent-zero shape as the
-// skip this project already shipped once. That script now also greps its
-// own -v output for a nonzero "=== RUN" count so a typo'd pattern fails
-// loudly instead of quietly running nothing.
+// Runs the FPP command endpoint (auth, scope, operator success, replay) against a real coordinator and bench fppd.
+// Writes go through requireLiveFPPForWrites, which refuses non-loopback hosts not explicitly allowed.
+// `go test -run` exits 0 on no match, so scripts/test-integration-fpp.sh checks that tests actually ran.
 
 // createPrincipalAndIssueToken is [createAdminAndIssueToken]'s general
 // form: a principal of an arbitrary role (never just admin), provisioned
@@ -58,25 +41,9 @@ func createPrincipalAndIssueToken(t *testing.T, dataDir, name, role string) (tok
 	return token
 }
 
-// postRawWithToken is [postRaw] with an explicit bearer token, overriding
-// coord.token (which postRaw always attaches) — needed here because a
-// single coordinator subprocess in this file is shared across
-// unauthenticated, viewer, and operator requests, unlike every other
-// caller of postRaw, which mints one coordinator per token.
-//
-// Deliberately does NOT call postRaw or use coord.client: this file's
-// FIRST attempt did exactly that and reproduced defect 1's own failure
-// shape against its own test harness — coord.client is built with
-// Timeout: 5*time.Second (startCoordinatorWithConfig, sized for a
-// snapshot-style GET), and a real confirmation wait against a real
-// coordinator routinely exceeds that, which is the entire premise this
-// endpoint's own review defect 1 exists to name. commandRequestTimeout
-// below is this file's own equivalent of
-// cmd/showmeshctl's minStopPlaylistClientTimeout and
-// ui/src/api/client.ts's FPP_COMMAND_REQUEST_TIMEOUT_MS — a THIRD
-// independently-sized client budget for the identical long-request shape,
-// reconciled against the real server here by actually running it (this
-// test itself), not by importing a shared constant.
+// postRawWithToken is [postRaw] with an explicit bearer token, for one coordinator shared by several identities.
+// It avoids coord.client, whose 5s timeout is shorter than a real confirmation wait; its long budget is
+// sized independently of showmeshctl's and the UI's.
 func postRawWithToken(t *testing.T, coord *testCoordinator, path, token string, body any) (status int, respBody []byte) {
 	t.Helper()
 	var reader io.Reader
@@ -245,26 +212,9 @@ func TestFPPCommandAgainstRealCoordinatorAndBenchFPP(t *testing.T) {
 	})
 }
 
-// TestCLIStopPlaylistTimeoutSurvivesServerConfirmDeadline is Step 7 seam C
-// review defect 1's own reconciliation test, named exactly as
-// cmd/showmeshctl/cmd_fpp_stop_playlist.go's minStopPlaylistClientTimeout
-// and pkg/command's DefaultFPPCommandConfirmDeadline both cite it by name:
-// the real showmeshctl binary, with NO --timeout override (so it runs on
-// its bare global default, 10s — shorter than the coordinator's own
-// default confirmation deadline, 20s), dispatched against a real
-// coordinator and the real bench fppd. Before Step 7 seam C review defect
-// 1's fix, this reliably aborted as a bare transport timeout whenever the
-// coordinator's own confirmation wait outlasted 10s — which it does
-// routinely, because [evaluateFPPStatusEvidence] (defect 2's fix) refuses
-// to confirm on evidence collected before dispatch, so confirmation
-// always waits for the collector's own NEXT poll (up to
-// fpp.DefaultPollInterval, 15s). This is the one test in this suite that
-// proves the CLI's own literal timeout constant and the coordinator's own
-// literal deadline constant have not silently drifted apart again — the
-// two are deliberately independent numbers (see both constants' own doc
-// comments for why neither can import the other), so no unit test
-// comparing them as numbers could catch that; only running both real
-// binaries together can.
+// TestCLIStopPlaylistTimeoutSurvivesServerConfirmDeadline runs real showmeshctl with its default --timeout (10s),
+// shorter than the coordinator's 20s confirmation deadline, which waits on the collector's next poll (up to 15s).
+// Only running both binaries catches the two independently chosen client and server timeouts drifting apart.
 func TestCLIStopPlaylistTimeoutSurvivesServerConfirmDeadline(t *testing.T) {
 	requireBroker(t)
 	url := requireLiveFPPForWrites(t)
@@ -304,28 +254,9 @@ func TestCLIStopPlaylistTimeoutSurvivesServerConfirmDeadline(t *testing.T) {
 	t.Logf("showmeshctl fpp stop-playlist against a real coordinator/bench fppd, default --timeout: exit=%d stdout=%q", code, stdout)
 }
 
-// TestFPPCommandReplayOnParameterizedCommandDispatchesNothingAuditsAsReplayAndRefusesParamConflict
-// is Step 8's own extension of this file's replay coverage. Everything
-// above in this file exercises stopPlaylist, which takes NO parameters —
-// so nothing before this function ever proved replay behavior against a
-// PARAMETERIZED command, that the replay is recorded in the audit trail
-// AS a replay (identity.AuditReplay, surfaced on GET /api/v1/audit's own
-// "kind" field), or that a replayed key presented with DIFFERENT
-// normalized params is refused as a 409 conflict rather than silently
-// answered as if it were the original request
-// (fppcommand_primitives.go's own canonicalParamsJSON-keyed conflict
-// check, added by this step; see fppCommandReplayParamsConflictProblem).
-//
-// setVolume is used throughout because its effect is externally
-// observable AND independently settable: this test moves the bench
-// fppd's volume DIRECTLY (bypassing ShowMesh entirely, via
-// dispatchRawFPPCommand in fpp_command_primitives_test.go) between the
-// original dispatch and each replay attempt, so "dispatched nothing" is
-// proven STRUCTURALLY rather than inferred from a 200/409 status code
-// alone: if the replay path had actually re-dispatched "Volume Set 77" to
-// FPP, the independently-set value would have been overwritten back to
-// 77; if the params-conflict path had actually dispatched "Volume Set
-// 99", the bench's volume would show 99. Neither may happen.
+// Replay of a parameterized command dispatches nothing, is audited as a replay, and different params on the
+// same key are refused with 409. The bench volume is moved directly between attempts, so any re-dispatch
+// ("Volume Set 77" or "Volume Set 99") would be visible in the volume itself.
 func TestFPPCommandReplayOnParameterizedCommandDispatchesNothingAuditsAsReplayAndRefusesParamConflict(t *testing.T) {
 	requireBroker(t)
 	fppURL := requireLiveFPPForWrites(t)
