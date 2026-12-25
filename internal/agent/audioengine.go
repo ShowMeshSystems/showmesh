@@ -240,20 +240,8 @@ type audioEngineRebuilder struct {
 	// this rebuilder is (see agent.go).
 	onAvailabilityChange func()
 
-	// phcInterfaceSource, when set, reports the network interface this
-	// node's currently accepted node.clock configuration names (RES-019
-	// section 7.2 candidate A, ADR-046: the audio pipeline clock is the
-	// SAME PHC node.clock.ptp.* already evaluates, read independently of
-	// whatever lock state that provider reports: rate-locking to the
-	// card's own oscillator needs no grandmaster at all). ok is false
-	// when no node.clock.configure has ever been accepted. nil (a node
-	// started with no clock manager wired, or a test that never calls
-	// [audioEngineRebuilder.SetPHCInterfaceSource]) means never attempt
-	// a PHC clock at all: the engine builds exactly as it did before
-	// this field existed. Set via [audioEngineRebuilder.
-	// SetPHCInterfaceSource], matching onAvailabilityChange's identical
-	// post-construction wiring convention (clockBind is built after this
-	// rebuilder, see agent.go).
+	// phcInterfaceSource names the interface of the accepted node.clock config, whose PHC is the audio clock
+	// whatever its lock state (RES-019 7.2 A, ADR-046). nil or ok=false means never attempt a PHC clock.
 	phcInterfaceSource func() (iface string, ok bool)
 
 	mu            sync.Mutex
@@ -322,22 +310,8 @@ func (r *audioEngineRebuilder) SetPHCInterfaceSource(f func() (string, bool)) {
 	r.mu.Unlock()
 }
 
-// installAudioCapabilityRepublish wires rebuilder's availability-change
-// hook to scheduleCapabilityDetection: a binding arriving, failing to
-// build, or later recovering all change what audioEngineAvailable() (and
-// so the reserved audio playback/mix/transition capability set alongside
-// "audio.engine") would now report; without this, the retained hello
-// only reflects that evidence as of the last MQTT (re)connect, so a
-// binding delivered after connect ships no capability signal at all
-// until the next reconnect, and a binding lost after connect leaves a
-// stale positive standing indefinitely.
-//
-// Called only from [connectAndInstallCapabilityRepublish]; see that
-// function's own doc comment for why the call lives there rather than as
-// a bare statement in Run: extracting this function alone, and testing
-// only it directly, does NOT exercise Run's own call site at all, which
-// a review round confirmed by deleting that call site outright and
-// finding go test ./internal/agent/ still green.
+// installAudioCapabilityRepublish re-detects capabilities whenever engine availability changes, so the
+// retained hello is not stale until reconnect. A test of this function alone does not cover its call site.
 func installAudioCapabilityRepublish(rebuilder *audioEngineRebuilder, ctx context.Context, pub Publisher, cfg config.Config, bootID string, startedAt time.Time, status *fppConnectHTTPStatus, logger *slog.Logger) {
 	var advertisedLTC atomic.Bool
 	rebuilder.SetAvailabilityChangeCallback(func() {
@@ -358,21 +332,8 @@ func republishConfiguredHello(ctx context.Context, pub Publisher, cfg config.Con
 	}
 }
 
-// connectAndInstallCapabilityRepublish is Run's own single call site for
-// both constructing this node's MQTT connection and wiring
-// installAudioCapabilityRepublish onto the result (the two cannot be
-// separated, since that wiring needs a live Publisher connect alone
-// produces). connect is Run's real newMQTTConn dial, injected so a test
-// can call this SAME function (not a hand-copy of it) with a fake
-// connector instead, exercising the actual production statement
-// sequence, installAudioCapabilityRepublish's call included, without
-// dialing a real broker: see
-// TestConnectAndInstallCapabilityRepublishWiresTheRealCallSite, which is
-// mutation-checked against exactly this function's own body (delete the
-// installAudioCapabilityRepublish call here and that test fails; the
-// narrower TestInstallAudioCapabilityRepublishRepublishesOnRebuild below
-// does not, since it calls installAudioCapabilityRepublish directly and
-// so cannot see whether Run's own call site still exists).
+// connectAndInstallCapabilityRepublish is Run's one call site for dialing MQTT and installing the republish
+// hook, which needs a live Publisher. connect is injected so a test can cover this call site without a broker.
 func connectAndInstallCapabilityRepublish(connect func() (Conn, error), rebuilder *audioEngineRebuilder, ctx context.Context, cfg config.Config, bootID string, startedAt time.Time, status *fppConnectHTTPStatus, logger *slog.Logger) (Conn, error) {
 	conn, err := connect()
 	if err != nil {
@@ -439,27 +400,8 @@ func (r *audioEngineRebuilder) rebuildResult(node audioNodeConfig) audioRebuildO
 	return r.rebuildLocked(node)
 }
 
-// rebuildIfUnavailable is the automatic retry driver's own entry point
-// (audiorestoreretry.go), replacing a separate, unsynchronised
-// engineAvailable() read the driver used to take before calling rebuild:
-// that shape was a TOCTOU — a genuine audio.node.configure delivery
-// (a real [rebuild] call, from [audioBinding]'s onNode callback on
-// another goroutine) could finish in the gap between the driver's stale
-// read and its own rebuild call, and the driver, still trusting that
-// stale "unavailable" answer, would call rebuild anyway and tear the
-// concurrent delivery's own working engine back down — failing every
-// session that binding had just restored, for no benefit to the one
-// session the retry was trying to help.
-//
-// This closes that gap by checking [audio.SwitchableEngine.Available]
-// itself, under the SAME r.mu that guards every rebuild: no rebuild,
-// concurrent or otherwise, can complete between this check and this
-// call's own decision to act, because both run under one lock
-// acquisition. If the engine already reports available, this returns
-// immediately (Skipped: true, Attempted: false) without touching
-// anything — no invalidation, no close, no probe, no build; whatever is
-// keeping a session pending in that case is not a device problem, and
-// rebuilding would only risk the sessions that ARE working.
+// rebuildIfUnavailable is the retry driver's entry point. It checks availability under r.mu, so it cannot
+// tear down an engine a concurrent rebuild just built; if available it skips and touches nothing.
 func (r *audioEngineRebuilder) rebuildIfUnavailable(node audioNodeConfig) audioRebuildOutcome {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -639,29 +581,8 @@ var newRealtimeReader = func() gstengine.ClockReader {
 // may not even support PHC lookups at all, see clock/phc_other.go).
 var phcIndexForInterface = clock.PHCIndexForInterface
 
-// buildPipelineClockLocked attempts to open this node's pipeline clock
-// off the network interface its currently accepted node.clock
-// configuration names (RES-019 section 7.2 candidate A, ADR-046). Caller
-// holds r.mu.
-//
-// reader is nil with no reason at all in the ordinary, unconfigured
-// case: r.phcInterfaceSource is nil (no clock manager wired), or it
-// reports ok=false (no node.clock.configure ever accepted) or an empty
-// interface. That is not a failure: it is exactly what this node
-// reported before this seam existed, so [Config.ClockUnavailableReason]
-// is left empty rather than manufacturing a reason for nothing having
-// been configured.
-//
-// A named interface with genuinely no associated PHC (found == false, no
-// error) is likewise not a failure: [clock.NewRealtimeReader] is
-// returned instead, kind [gstengine.ClockKindRealtime], proven by hand
-// on a Raspberry Pi 3B+ node whose interface has no PHC hardware at all,
-// where GStreamer's own default clock left the output pipeline prerolled
-// forever and CLOCK_REALTIME played correctly. reader is nil WITH a
-// reason only for a real operational failure: the PHC lookup itself
-// erroring, or a named PHC that could not be opened; [Engine.
-// installClock] carries that reason through to node.audio.engine.
-// clock_reason unchanged.
+// buildPipelineClockLocked opens the node.clock interface's PHC (RES-019 7.2 A, ADR-046); caller holds r.mu.
+// Unconfigured returns nothing, with no reason. A reason is set only when the lookup or PHC open fails.
 func (r *audioEngineRebuilder) buildPipelineClockLocked() (reader gstengine.ClockReader, kind string, unavailableReason string) {
 	if r.phcInterfaceSource == nil {
 		return nil, "", ""
@@ -674,6 +595,8 @@ func (r *audioEngineRebuilder) buildPipelineClockLocked() (reader gstengine.Cloc
 	if err != nil {
 		return nil, "", fmt.Sprintf("PHC lookup for interface %s failed: %v", iface, err)
 	}
+	// No PHC means CLOCK_REALTIME, not a failure: GStreamer's default clock left the output pipeline
+	// prerolled forever on a Raspberry Pi 3B+ interface with no PHC hardware.
 	if !found {
 		return newRealtimeReader(), gstengine.ClockKindRealtime, ""
 	}

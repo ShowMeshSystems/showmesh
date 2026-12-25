@@ -129,24 +129,8 @@ func wedgedAdvanceSetup(t *testing.T) (m *Manager, id pkgaudio.SessionID) {
 // not to pin an exact bound.
 const wedgedWaitBound = 5 * time.Second
 
-// TestWatchTickWedgedAdvanceStartDoesNotStallOtherSessions is this
-// package's regression test for a wedged GStreamer call freezing all
-// audio telemetry on the node. advanceLocked's own engine.Start
-// call for the natural-completion advance runs under the caller's raw
-// context; RunWatcher is wired with the agent's root context, which has
-// no deadline (agent.go), so a wedged Start holds the session mutex
-// forever and [Manager.Snapshot], which locks every session in turn,
-// hangs behind it for every session on the node, not just the wedged
-// one.
-//
-// This test proves three things: watchTick itself must return in bounded
-// time (a wedged Start must be attributed and reported as a failure, not
-// left to hang the tick); a concurrent Snapshot call must not stall on
-// the wedged session either, and must keep reporting fresh telemetry for
-// every OTHER session; and the wedged session's own fallback evidence
-// must carry Stale=true and its ORIGINAL Fault (FaultNone here — nothing
-// was actually wrong with it) forward unchanged, never collapsed into a
-// fabricated fault that would destroy a real one.
+// A wedged engine.Start on advance must not hang watchTick, or Snapshot for any other session. The wedged
+// session reports Stale=true with its original Fault carried forward, never a fabricated one.
 func TestWatchTickWedgedAdvanceStartDoesNotStallOtherSessions(t *testing.T) {
 	prevEngineCall := engineCallTimeout
 	engineCallTimeout = 300 * time.Millisecond
@@ -458,14 +442,8 @@ func (d slowSuccessfulDecoder) Decode(ctx context.Context, _ string) DecodeResul
 	}
 }
 
-// TestAdvanceLockedDoesNotBoundProbeAsset proves prepareLocked's own
-// bounded context wraps only the engine.Load call, never ProbeAsset: a
-// probe genuinely slower than engineCallTimeout (simulating hashFile
-// reading a large, show-sized asset on slow storage) must still let the
-// advance succeed, not fail it with a context-deadline error the probe
-// itself never earned. Reproduces the review finding that an earlier
-// version of this fix wrapped prepareLocked's ENTIRE call, including
-// ProbeAsset, in the same bounded context meant only for engine calls.
+// prepareLocked's bounded context covers engine.Load only, never ProbeAsset: hashing a large asset on
+// slow storage can exceed engineCallTimeout, and the advance must still succeed.
 func TestAdvanceLockedDoesNotBoundProbeAsset(t *testing.T) {
 	prevEngineCall := engineCallTimeout
 	engineCallTimeout = 100 * time.Millisecond

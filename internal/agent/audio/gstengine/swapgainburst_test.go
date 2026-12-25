@@ -9,13 +9,8 @@ import (
 	"time"
 )
 
-// TestSeekAtZeroGainNeverBurstsDuringSwap proves a swap carries the old
-// branch's gain to the replacement before any buffer can reach the mix:
-// a session muted to gain 0 stays silent in the real captured program
-// output across a Seek, which swaps in a replacement branch. Before the
-// fix, volume was set only after the replacement's held buffer and up
-// to queueMaxSizeTime already queued at the property's default of 1.0,
-// so this session would have measured a real, audible burst at join.
+// A swap, such as a Seek, must set the old branch's gain on the replacement before any buffer reaches
+// the mix: a new volume element defaults to 1.0, so a muted session would otherwise burst at join.
 func TestSeekAtZeroGainNeverBurstsDuringSwap(t *testing.T) {
 	e, capture := newLTCLagEngine(t)
 	dir := t.TempDir()

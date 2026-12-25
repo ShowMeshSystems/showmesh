@@ -8,16 +8,8 @@ import (
 	pkgaudio "github.com/showmeshsystems/showmesh/pkg/audio"
 )
 
-// TestPromoteReleasesHandleAlreadyHeldByDestinationSession reproduces the
-// exact orphan sequence a rehearsal rig hit: a show session still holds a
-// loaded handle for the previous cue (no watchTick has yet observed it
-// complete) when the NEXT cue's staged handle is promoted onto that same
-// session with a scheduled instant. Before the fix, Promote overwrote
-// to.handle with the staged handle and never released the one already
-// there, leaving it live in the engine, unaddressable by anything — a
-// later Stop only ever reaches the NEW handle. This must fail before the
-// fix (the engine still reports a live handle after Stop) and pass after
-// it (no live handle remains).
+// Promoting a staged handle onto a session that still holds a loaded one (no watchTick has seen it
+// complete) must release the old handle. Otherwise it stays live in the engine and no Stop reaches it.
 func TestPromoteReleasesHandleAlreadyHeldByDestinationSession(t *testing.T) {
 	c := newClock(time.Unix(1_700_000_000, 0))
 	dir := t.TempDir()

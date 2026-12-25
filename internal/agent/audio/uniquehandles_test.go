@@ -8,25 +8,8 @@ import (
 	pkgaudio "github.com/showmeshsystems/showmesh/pkg/audio"
 )
 
-// TestSilenceAllAfterPromoteAndRestagingReleasesEveryBranch reproduces the
-// rehearsal defect directly against [FakeEngine]: [Session.engineHandleFor]
-// used to name a handle from only <sessionId>/<itemId>, and a session
-// applying MEDIA directly (never a playlist) always resolves itemId to
-// the same "media" constant ([nonPlaylistItemID]), so a staging session
-// id reused for two different cues minted the identical handle name
-// twice. [Manager.Promote] transfers the first handle onto the show
-// session without ever releasing it, so the staging session's SECOND
-// load then silently overwrote the still-playing show branch's own slot
-// in the engine's handle map, and no later Stop could ever reach it
-// again: whichever of the two sessions [Manager.SilenceAll] happened to
-// visit first released the shared slot, and the other's own Stop then
-// found nothing there and stuck in StateStopping.
-//
-// This must fail before the fix (one of the two sessions never reaches
-// StateStopped) regardless of which session SilenceAll's own map
-// iteration visits first; looped so a run against this package proves it
-// for both possible orders rather than whichever one Go's randomized map
-// iteration happens to pick on a single run.
+// Staging twice under one session id with the same item id must mint distinct engine handles, or a promoted,
+// still-playing branch is overwritten and no Stop reaches it. Looped so both SilenceAll visit orders run.
 func TestSilenceAllAfterPromoteAndRestagingReleasesEveryBranch(t *testing.T) {
 	const staging = pkgaudio.SessionID("cue-activation:prepare-staging")
 	const show = pkgaudio.SessionID("cue-activation:show")
@@ -89,13 +72,8 @@ func TestSilenceAllAfterPromoteAndRestagingReleasesEveryBranch(t *testing.T) {
 	}
 }
 
-// TestStopResolvesStoppedWhenTheEngineAlreadyHoldsNoSuchHandle proves
-// [Manager.Stop]'s handling of the exact failure mode the rehearsal
-// system hit: an Engine.Stop that reports the handle is not loaded (the
-// engine already holds nothing under that name) must resolve the session
-// exactly as a successful stop, StateStopped with handleLoaded false, not
-// strand it in StateStopping, and a second Stop on it must then succeed
-// too, rather than repeating the identical failure forever.
+// An Engine.Stop reporting the handle is not loaded resolves the session as a successful stop: StateStopped
+// with handleLoaded false, never stranded in StateStopping, and a second Stop succeeds too.
 func TestStopResolvesStoppedWhenTheEngineAlreadyHoldsNoSuchHandle(t *testing.T) {
 	c := newClock(time.Now())
 	m := newAvailableTestManager(t, c)
