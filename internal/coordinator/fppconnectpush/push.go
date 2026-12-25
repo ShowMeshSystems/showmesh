@@ -334,7 +334,9 @@ func nodeChannelRanges(ctx context.Context, cs ConfigStore, nodeID string) ([]fp
 
 // allShowNames reads every "show" object's current revision and returns
 // its display name keyed by the show's own config object id, plus each
-// contributing object's own "show/{id}@{revision}" tuple.
+// contributing object's own "show/{id}@{revision}" tuple. A deleted show
+// stays in the list as "show/{id}@{revision}:deleted", so a delete never
+// restores the key from before the show existed.
 func allShowNames(ctx context.Context, cs ConfigStore) (map[string]string, []string, error) {
 	objs, err := cs.ListConfigObjects(ctx, config.ShowConfigKind)
 	if err != nil {
@@ -356,6 +358,13 @@ func allShowNames(ctx context.Context, cs ConfigStore) (map[string]string, []str
 		}
 		out[obj.ID] = payload.Name
 		revisions = append(revisions, fmt.Sprintf("show/%s@%d", obj.ID, obj.CurrentRevision))
+	}
+	deleted, err := cs.ListDeletedConfigObjects(ctx, config.ShowConfigKind)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, obj := range deleted {
+		revisions = append(revisions, fmt.Sprintf("show/%s@%d:deleted", obj.ID, obj.CurrentRevision))
 	}
 	return out, revisions, nil
 }

@@ -27,9 +27,9 @@ companion must not hold that.
    Resolume supervision and timecode. A running process is not a working
    Resolume, and timecode at that computer is not proof that Resolume received
    it. Unknown members are ignored, and an unknown state word reads back as
-   `unknown` beside the word sent. Every text is bounded, the
-   capability list to 32 entries and the body to 16 KiB. `schemaVersion` changes only for a change that an older
-   coordinator would misread; any other version is refused.
+   `unknown` beside the word sent. Every text is bounded, the capability list
+   to 32 entries and the body to 16 KiB. `schemaVersion` changes only for a
+   change that an older coordinator would misread; any other version is refused.
 
 3. **The coordinator's receipt time decides who is reporting.** A companion
    reports every 5 seconds and counts as not reporting after 15, which is

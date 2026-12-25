@@ -151,6 +151,9 @@ type branch struct {
 	fadeStartGain  pkgaudio.Gain
 	fadeDuration   time.Duration
 	fadeTargetGain pkgaudio.Gain
+	// fadeLanded is true once observe has seen this fade arrive, until
+	// another fade or an explicit gain replaces it.
+	fadeLanded bool
 
 	// fadeSyncedPos is the PTS of the last buffer actually seen at
 	// volume's own sink pad while a fade is active: the exact input
@@ -184,6 +187,10 @@ type branch struct {
 	// background. teardown must not touch a pad or an element while this
 	// is nonzero; see awaitNoElementRace.
 	pendingStateChanges atomic.Int32
+
+	// detached is true once a teardown has detached this branch's elements
+	// from the shared pipeline's own state changes.
+	detached atomic.Bool
 
 	// released is true once teardown has actually removed this branch's
 	// elements from the pipeline: the only outcome teardown caches. A
@@ -489,6 +496,76 @@ func setElementsStateNow(b *branch, state gst.State) error {
 		}
 	}
 	return nil
+}
+
+// detachFromPipelineState stops the shared pipeline's own state changes
+// from reaching b's elements. Otherwise the pipeline can raise filesrc again
+// mid-teardown, and its push task deadlocks against decodebin's pull task.
+func (b *branch) detachFromPipelineState() {
+	b.setElementsLocked(true)
+	b.detached.Store(true)
+}
+
+func (b *branch) setElementsLocked(locked bool) {
+	for _, el := range b.elements() {
+		if el != nil {
+			el.SetLockedState(locked)
+		}
+	}
+}
+
+// freeStreamingThreads wakes any thread parked in queue or in a mixer pad
+// behind it. The walk to NULL reaches decodebin before queue, so it would
+// otherwise wait for a thread that only the mix moving could free.
+func (b *branch) freeStreamingThreads() {
+	b.queue.GetStaticPad("src").PushEvent(gst.NewEventFlushStart())
+}
+
+// fadeOutLimit bounds a release's wait for the end of a fade to be mixed.
+// MEASURED: the queue and the mixer pads behind it hold up to 289ms.
+const fadeOutLimit = 3 * queueMaxSizeTime
+
+// awaitFadeOut waits, up to fadeOutLimit, until the mixers have mixed the
+// end of a completed fade to silence. FadeActive clears at volume, ahead of
+// everything the queue and mixer pads still hold. It reports false only
+// when ctx ended the wait.
+func (b *branch) awaitFadeOut(ctx context.Context) bool {
+	// Settles a fade that has arrived since anything last observed it.
+	b.observe(b.engine.cfg.now())
+	b.mu.Lock()
+	silent := b.fadeLanded && gainWithin(b.fadeTargetGain, 0, fadeGainTolerance)
+	fadeEnd := b.fadeStartPos + b.fadeDuration
+	b.mu.Unlock()
+	if !silent {
+		return true
+	}
+	limit := time.NewTimer(fadeOutLimit)
+	defer limit.Stop()
+	for !b.mixedPast(fadeEnd) {
+		select {
+		case <-limit.C:
+			return true
+		case <-ctx.Done():
+			return false
+		case <-b.engine.done:
+			return true
+		case <-time.After(2 * time.Millisecond):
+		}
+	}
+	return true
+}
+
+// mixedPast reports whether every mixer's output has reached b's own
+// position pos.
+func (b *branch) mixedPast(pos time.Duration) bool {
+	local := b.localRunningTime(pos)
+	for k, mixer := range b.engine.channelMixers {
+		mixed, ok := mixer.GetStaticPad("src").QueryPosition(gst.FormatTime)
+		if !ok || time.Duration(mixed) < local+time.Duration(b.deinterleaveSrcPads[k].GetOffset()) {
+			return false
+		}
+	}
+	return true
 }
 
 // stateChangeOrder is the order to walk els in for a transition to
@@ -885,6 +962,7 @@ func (b *branch) observe(now time.Time) agentaudio.EngineObservation {
 	if arrived {
 		fadeActive = false
 		b.fadeActive = false
+		b.fadeLanded = true
 	}
 	b.mu.Unlock()
 	if arrived {
@@ -1097,6 +1175,7 @@ func (b *branch) startFadeFrom(fade pkgaudio.Fade, basePos time.Duration, startG
 
 	b.mu.Lock()
 	b.fadeActive = true
+	b.fadeLanded = false
 	b.fadeStartPos = basePos
 	b.fadeStartGain = startGain
 	b.fadeDuration = fade.Duration
@@ -1149,6 +1228,7 @@ func (b *branch) cancelFade() {
 	volObj.SetControlBindingDisabled("volume", true)
 	b.mu.Lock()
 	b.fadeActive = false
+	b.fadeLanded = false
 	b.mu.Unlock()
 	b.removeFadeSyncProbe()
 }

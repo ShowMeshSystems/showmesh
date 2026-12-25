@@ -196,18 +196,18 @@ func (t *companionStatusTracker) record(ctx context.Context, rec store.Companion
 	}
 	key := companionStatusKey{rec.PrincipalID, rec.CompanionID}
 	prior, known := t.entries[key]
-	replaces := prior.replaces
+	replaces, stored := prior.replaces, prior.stored
 	if !known {
-		if replaces, err = t.makeRoomLocked(key, now); err != nil {
+		if replaces, stored, err = t.makeRoomLocked(key, now); err != nil {
 			return false, err
 		}
 	}
 	changed = !known || !prior.reporting(now) || prior.facts == nil ||
 		prior.rec.Name != rec.Name || prior.rec.PrincipalName != rec.PrincipalName ||
 		!reflect.DeepEqual(maskCompanionFacts(*prior.facts), maskCompanionFacts(facts))
-	entry := companionStatusEntry{rec: rec, facts: &facts, live: true, savedAt: prior.savedAt, stored: prior.stored, replaces: replaces}
+	entry := companionStatusEntry{rec: rec, facts: &facts, live: true, savedAt: prior.savedAt, stored: stored, replaces: replaces}
 
-	if !prior.stored {
+	if !stored {
 		err = register(ctx, rec, replaces)
 	} else if changed || now.Sub(prior.savedAt) >= companionStatusSaveInterval {
 		err = t.st.PutCompanionStatus(ctx, rec)
@@ -227,8 +227,9 @@ func (t *companionStatusTracker) record(ctx context.Context, rec store.Companion
 
 // makeRoomLocked drops the account's longest silent companion when the
 // account is at its limit, and refuses when every one is still reporting.
-// It returns the stored companion that incoming must remove once saved.
-func (t *companionStatusTracker) makeRoomLocked(incoming companionStatusKey, now time.Time) (*store.CompanionStatusRecord, error) {
+// It returns the stored companion that incoming must remove once saved, and
+// whether incoming's own row is still in the store.
+func (t *companionStatusTracker) makeRoomLocked(incoming companionStatusKey, now time.Time) (replaces *store.CompanionStatusRecord, stored bool, err error) {
 	count := 0
 	var oldest *companionStatusEntry
 	for key, e := range t.entries {
@@ -241,18 +242,18 @@ func (t *companionStatusTracker) makeRoomLocked(incoming companionStatusKey, now
 		}
 	}
 	if count < maxCompanionsPerAccount {
-		return nil, nil
+		return nil, false, nil
 	}
 	if oldest == nil {
-		return nil, errTooManyCompanions
+		return nil, false, errTooManyCompanions
 	}
 	delete(t.entries, companionStatusKey{oldest.rec.PrincipalID, oldest.rec.CompanionID})
-	replaces := oldest.replaces
+	replaces = oldest.replaces
 	if oldest.stored {
 		replaces = &oldest.rec
 	}
 	if replaces != nil && replaces.CompanionID == incoming.companionID {
-		return nil, nil
+		return nil, true, nil
 	}
 	// incoming may be back before its own removal was saved. Its row stays,
 	// and the companion that displaced it removes this one instead.
@@ -260,10 +261,10 @@ func (t *companionStatusTracker) makeRoomLocked(incoming companionStatusKey, now
 		if key.principalID == incoming.principalID && e.replaces != nil && e.replaces.CompanionID == incoming.companionID {
 			e.replaces = replaces
 			t.entries[key] = e
-			return nil, nil
+			return nil, true, nil
 		}
 	}
-	return replaces, nil
+	return replaces, false, nil
 }
 
 // maskCompanionFacts clears what moves on every report: the last frame's

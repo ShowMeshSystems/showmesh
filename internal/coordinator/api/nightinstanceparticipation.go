@@ -6,6 +6,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/showmeshsystems/showmesh/internal/coordinator/versions"
 	"github.com/showmeshsystems/showmesh/pkg/observation"
 )
 
@@ -83,8 +84,12 @@ func (h *handlers) nightCheckShowInstanceParticipation(ctx context.Context, now 
 		if !participationCounts(selection.forFPP(fv.InstanceID)) {
 			continue
 		}
-		health := deriveInstanceHealth(ResolveObservations(fv.Observations), now)
-		checks = append(checks, nightParticipationHealthCheck("fpp", "FPP", fv.InstanceID, health))
+		resolved := ResolveObservations(fv.Observations)
+		check := nightParticipationHealthCheck("fpp", "FPP", fv.InstanceID, deriveInstanceHealth(resolved, now))
+		if v, ok := versions.CurrentPluginVersion(resolved, now); ok {
+			check = nightWithPluginWarning(check, versions.PluginWarning(fv.InstanceID, v))
+		}
+		checks = append(checks, check)
 	}
 	configuredResolume := make(map[string]bool, len(resolumeViews))
 	for _, rv := range resolumeViews {
@@ -132,6 +137,20 @@ func nightParticipationHealthCheck(kind, label, instanceID string, health observ
 	}
 	return nightReadinessCheck{name: name, health: nightCheckState(health),
 		reason: fmt.Sprintf("%s %s is in the active show and %s", label, instanceID, problem)}
+}
+
+// nightWithPluginWarning adds a plugin version warning to a player's check.
+// It turns a passing check into a warning and never makes one fail.
+func nightWithPluginWarning(c nightReadinessCheck, warning string) nightReadinessCheck {
+	if warning == "" {
+		return c
+	}
+	if c.health == nightHealthHealthy() {
+		c.health, c.reason = nightHealthDegraded(), warning
+		return c
+	}
+	c.reasons = append(c.messages(), warning)
+	return c
 }
 
 // nightParticipationAbsentChecks produces one failing check per selected

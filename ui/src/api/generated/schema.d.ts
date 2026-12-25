@@ -78,7 +78,7 @@ export interface paths {
         };
         /**
          * Component versions and the newest release
-         * @description The coordinator's version, each node's agent version and each FPP player's plugin version from its last report, and the cached answer of the newest-release check. The request never waits on the release check: `release` is the last answer and `release.checkedAt` is when it was fetched. Read-only; upgrading a node from the coordinator is not part of this API.
+         * @description The coordinator's version, each node's agent version from its last report, each FPP player's plugin version when the coordinator's current read of that player carries one, and the cached answer of the newest-release check. The request never waits on the release check: `release` is the last answer and `release.checkedAt` is when it was fetched. Read-only; upgrading a node from the coordinator is not part of this API.
          */
         get: operations["getSystemVersions"];
         put?: never;
@@ -1265,7 +1265,7 @@ export interface paths {
         post?: never;
         /**
          * Delete a principal with its tokens and sessions
-         * @description Requires `principal:write` and a `{"confirm":true}` body. The principal's tokens and sessions are removed, and an open change stream using them is closed. Audit history keeps the principal's id and name. When the principal is an enrolled node's account, the node's built-in broker login is removed too, or the delete is refused with `503`. An external broker's shared node login is not changed. Open FPP pairings for the principal, or opened by it, are dropped. Unused node enrollment codes it created, or for the node enrolled as it, are cancelled, and the audit outcome lists their ids. The name can be used again by a new principal with a new id. Refused with `409` for the caller's own principal and for the last administrator who can sign in, and with `400` for the built-in recovery principal.
+         * @description Requires `principal:write` and a `{"confirm":true}` body. The principal's tokens and sessions are removed, and an open change stream using them is closed. Audit history keeps the principal's id and name. When the principal is an enrolled node's account, the node's built-in broker login is removed too, or the delete is refused with `503`. An external broker's shared node login is not changed. Open FPP pairings for the principal, or opened by it, are dropped, and the status of every companion that reported with it is removed. Unused node enrollment codes it created, or for the node enrolled as it, are cancelled, and the audit outcome lists their ids. The name can be used again by a new principal with a new id. Refused with `409` for the caller's own principal and for the last administrator who can sign in, and with `400` for the built-in recovery principal.
          */
         delete: operations["deletePrincipal"];
         options?: never;
@@ -5664,11 +5664,11 @@ export interface components {
         };
         SystemComponentVersion: {
             id: string;
-            /** @description The version from the component's last report. */
+            /** @description The version from the component's last report. For an FPP plugin it is null unless the last read is current. */
             version: string | null;
-            /** @description Why `version` is null. */
+            /** @description Why `version` is null. It is also set beside a version that was reported but cannot be compared, such as `dev`; that version was not checked. */
             reason: string | null;
-            /** @description True when the coordinator's compatibility rule does not accept `version`. Before 1.0.0 only the same version is accepted; from 1.0.0 the same major version is. */
+            /** @description True when the coordinator does not accept `version`. A node before 1.0.0 must run the same version, and from 1.0.0 the same major version. An FPP plugin must share the season (major number) of the oldest plugin the coordinator works with and be no older than it; a newer one is accepted, and `dev` is not judged. */
             mismatch: boolean;
             /** @description The operator's one line, set only when `mismatch` is true. */
             warning: string | null;

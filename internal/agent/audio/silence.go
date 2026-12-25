@@ -3,6 +3,7 @@ package audio
 import (
 	"context"
 	"errors"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -194,18 +195,38 @@ func (m *Manager) liveSessionsExcept(excludeIDs ...pkgaudio.SessionID) []*Sessio
 	return sessions
 }
 
-// silenceSessions is [SilenceAll]/[SilenceAllExcept]'s shared body.
+// silenceMuteBound is the longest a stop waits to mute every session before
+// it starts stopping them one by one. A mute normally takes microseconds.
+const silenceMuteBound = 50 * time.Millisecond
+
+// silenceSessions is [SilenceAll]/[SilenceAllExcept]'s shared body. It mutes
+// every session first, so no sound is heard while another is stopped, and
+// stops last any session still busy, so the others never wait behind it.
 func (m *Manager) silenceSessions(ctx context.Context, sessions []*Session) []SessionSilenceOutcome {
-	results := make([]SessionSilenceOutcome, 0, len(sessions))
+	// Canceled on return, so a mute still waiting for its session's lock
+	// never lands on audio started after this stop.
+	muteCtx, cancelMute := context.WithCancel(ctx)
+	defer cancelMute()
+	busy := m.zeroGainSessions(muteCtx, sessions, silenceMuteBound)
+	isBusy := func(s *Session) bool { return slices.Contains(busy, s.id) }
+	ordered := slices.DeleteFunc(slices.Clone(sessions), isBusy)
 	for _, s := range sessions {
+		if isBusy(s) {
+			ordered = append(ordered, s)
+		}
+	}
+
+	results := make([]SessionSilenceOutcome, 0, len(ordered))
+	for _, s := range ordered {
 		s.mu.Lock()
 		outcome := m.stopExecLocked(ctx, s, boundedEngineCallContext)
 		outcome = s.persistOrFailLocked(outcome)
 		s.mu.Unlock()
-
-		m.dropHoldMembershipEverywhere(s.id)
-
 		results = append(results, SessionSilenceOutcome{ID: s.id, Outcome: outcome})
+	}
+	// After every stop: this takes the other sessions' locks, busy or not.
+	for _, s := range ordered {
+		m.dropHoldMembershipEverywhere(s.id)
 	}
 	return results
 }
@@ -214,7 +235,11 @@ func (m *Manager) silenceSessions(ctx context.Context, sessions []*Session) []Se
 // loaded and staged engine handles, all sessions at once, and returns within
 // bound with the ids of the sessions it could not mute by then.
 func (m *Manager) ZeroGainExcept(ctx context.Context, excludeID pkgaudio.SessionID, bound time.Duration) []pkgaudio.SessionID {
-	sessions := m.liveSessionsExcept(excludeID)
+	return m.zeroGainSessions(ctx, m.liveSessionsExcept(excludeID), bound)
+}
+
+// zeroGainSessions is [Manager.ZeroGainExcept] over sessions.
+func (m *Manager) zeroGainSessions(ctx context.Context, sessions []*Session, bound time.Duration) []pkgaudio.SessionID {
 	var mu sync.Mutex
 	muted := make(map[pkgaudio.SessionID]bool, len(sessions))
 	var wg sync.WaitGroup
@@ -253,10 +278,13 @@ func (m *Manager) ZeroGainExcept(ctx context.Context, excludeID pkgaudio.Session
 }
 
 // zeroGainSession mutes s's loaded and staged handles, reporting whether
-// every engine call it made succeeded.
+// every engine call it made succeeded. It mutes nothing once ctx is done.
 func (m *Manager) zeroGainSession(ctx context.Context, s *Session) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if ctx.Err() != nil {
+		return false
+	}
 	handles := make([]EngineHandle, 0, 2)
 	if s.handleLoaded {
 		handles = append(handles, s.handle)

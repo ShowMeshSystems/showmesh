@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/showmeshsystems/showmesh/internal/coordinator/collector/fppbrightness"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/identity"
 	"github.com/showmeshsystems/showmesh/pkg/observation"
 )
@@ -305,5 +306,32 @@ func TestNightParticipationOSCControlledResolumeIsNotVerifiableNotFailed(t *test
 	}
 	if !strings.Contains(c.reason, "controlled over OSC") {
 		t.Errorf("reason = %q, want it to say Resolume is controlled over OSC", c.reason)
+	}
+}
+
+func TestNightParticipationWarnsOnlyForAnOldPluginOnASelectedPlayer(t *testing.T) {
+	old := func(id string) FPPInstanceView {
+		v := reachableFPPView(t, id, true)
+		v.Observations = append(v.Observations, mustObs(observation.Measured(
+			observation.ResourceRef{Kind: observation.ResourceFPP, ID: id}, fppbrightness.SignalPluginVersion, "0.5.0", testNow,
+			observation.WithSource("fpp-brightness"), observation.WithValidFor(time.Minute), observation.WithCollectedAt(testNow))))
+		return v
+	}
+	body := `{"name":"Halloween 2026","notes":"","fppInstances":["player-01"],"resolumeInstances":[]}`
+	api, fppCount, _ := newNightParticipationFixture(t, body, []FPPInstanceView{old("player-01"), old("spare-01")}, nil)
+	if fppCount != 2 {
+		t.Fatalf("fixture: configured FPP instances = %d, want 2", fppCount)
+	}
+
+	checks := nightParticipationChecks(t, api)
+	used, ok := findCheck(checks, "participation:fpp:player-01")
+	if !ok || used.health != nightHealthDegraded() || used.reason != "Player player-01 runs FPP plugin 0.5.0. Install 0.6.0 or newer on it." {
+		t.Fatalf("used player check = %+v", used)
+	}
+	if _, ok := findCheck(checks, "participation:fpp:spare-01"); ok {
+		t.Fatalf("an unused player was checked: %v", checkNames(checks))
+	}
+	if outcome := nightOutcomeFromChecks(checks); outcome != "ready_with_warnings" {
+		t.Fatalf("outcome = %q, want ready_with_warnings", outcome)
 	}
 }
