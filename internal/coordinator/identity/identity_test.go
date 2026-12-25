@@ -623,6 +623,93 @@ func TestClaimBootstrapCreatesAdminAndInvalidatesCode(t *testing.T) {
 	_ = st // st is used by other tests in this file via the shared helper
 }
 
+// A valid, unclaimed code is refused once any account exists, and the refusal changes nothing.
+func TestClaimBootstrapRefusedOnceAnAccountExists(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		kind      Kind
+		role      Role
+		claimName string
+	}{
+		{"administrator", KindHuman, RoleAdmin, "intruder"},
+		{"machine account", KindMachine, RoleScheduler, "intruder"},
+		{"claim reuses the account's name", KindHuman, RoleAdmin, "host-made"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			clock := &fakeClock{t: mustTime(t, "2026-01-01T00:00:00Z")}
+			svc, st, dataDir := newTestService(t, clock)
+			ctx := context.Background()
+			if err := svc.EnsureBootstrap(ctx); err != nil {
+				t.Fatalf("ensure bootstrap: %v", err)
+			}
+			code := readBootstrapCode(t, dataDir)
+			existing, err := svc.CreatePrincipal(ctx, "host-made", tt.kind, tt.role, "")
+			if err != nil {
+				t.Fatalf("create principal: %v", err)
+			}
+			before, err := st.GetPrincipal(ctx, existing.ID)
+			if err != nil {
+				t.Fatalf("get principal: %v", err)
+			}
+
+			if _, err := svc.ClaimBootstrap(ctx, code, tt.claimName, "a-strong-password", "phone", "", FormPassword, clock.now()); !errors.Is(err, ErrBootstrapNotAvailable) {
+				t.Errorf("claim with an account present: error = %v, want ErrBootstrapNotAvailable", err)
+			}
+
+			principals, err := svc.ListPrincipals(ctx)
+			if err != nil {
+				t.Fatalf("list principals: %v", err)
+			}
+			if len(principals) != 1 {
+				t.Errorf("principals after a refused claim = %+v, want only the existing one", principals)
+			}
+			after, err := st.GetPrincipal(ctx, existing.ID)
+			if err != nil {
+				t.Fatalf("get principal: %v", err)
+			}
+			if after != before {
+				t.Errorf("existing account changed by a refused claim: %+v -> %+v", before, after)
+			}
+		})
+	}
+}
+
+func TestConcurrentClaimsCreateOneAccount(t *testing.T) {
+	clock := &fakeClock{t: mustTime(t, "2026-01-01T00:00:00Z")}
+	svc, _, dataDir := newTestService(t, clock)
+	ctx := context.Background()
+	if err := svc.EnsureBootstrap(ctx); err != nil {
+		t.Fatalf("ensure bootstrap: %v", err)
+	}
+	code := readBootstrapCode(t, dataDir)
+
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	for _, name := range []string{"first", "second"} {
+		go func() {
+			<-start
+			_, err := svc.ClaimBootstrap(ctx, code, name, "a-strong-password", "phone", "", FormPassword, clock.now())
+			results <- err
+		}()
+	}
+	close(start)
+	succeeded := 0
+	for range 2 {
+		if err := <-results; err == nil {
+			succeeded++
+		} else if !errors.Is(err, ErrBootstrapClaimed) {
+			t.Errorf("losing claim: error = %v, want ErrBootstrapClaimed", err)
+		}
+	}
+	principals, err := svc.ListPrincipals(ctx)
+	if err != nil {
+		t.Fatalf("list principals: %v", err)
+	}
+	if succeeded != 1 || len(principals) != 1 {
+		t.Errorf("succeeded = %d, principals = %d, want 1 and 1", succeeded, len(principals))
+	}
+}
+
 // The bootstrap.claim audit entry records the caller's credential form and device label, so
 // host-shell and network claims are distinguishable (ADR-024 decision 11).
 func TestClaimBootstrapAuditEntryRecordsCallerSuppliedFormAndDeviceLabel(t *testing.T) {

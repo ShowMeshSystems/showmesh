@@ -781,6 +781,30 @@ func TestBootstrapAlreadyClaimedFailsWithExitCodeOne(t *testing.T) {
 	}
 }
 
+func TestBootstrapRefusedAfterCreateAdmin(t *testing.T) {
+	deps, _, stderr, _, _ := newTestDeps(t)
+	code := setupBootstrap(t, deps)
+	if exit := runCreateAdminSubcommandWithDeps(withStdin(deps, "password"), []string{"-name=Host"}); exit != 0 {
+		t.Fatalf("create-admin exit = %d; stderr=%q", exit, stderr.String())
+	}
+
+	if exit := runBootstrapSubcommandWithDeps(withStdin(deps, "password2"), []string{"-name=Second", "-code=" + code}); exit != 1 {
+		t.Errorf("bootstrap after create-admin exit = %d, want 1", exit)
+	}
+	withServiceAfter(t, deps, func(ctx context.Context, svc identity.Service) {
+		principals, err := svc.ListPrincipals(ctx)
+		if err != nil {
+			t.Fatalf("list principals: %v", err)
+		}
+		if len(principals) != 1 || principals[0].Name != "Host" {
+			t.Errorf("principals = %+v, want only Host", principals)
+		}
+		if _, err := svc.AuthenticatePassword(ctx, "Host", "password"); err != nil {
+			t.Errorf("Host can no longer sign in: %v", err)
+		}
+	})
+}
+
 // --- create-principal: non-admin principals, such as the scheduler machine account ---
 
 func TestCreatePrincipalCreatesGivenRoleAndKind(t *testing.T) {

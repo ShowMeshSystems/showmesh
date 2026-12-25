@@ -231,8 +231,12 @@ func (s *Store) ListPrincipals(ctx context.Context) ([]PrincipalRecord, error) {
 // any coordinator running Track D seam D-3a's wiring.
 func (s *Store) HasAnyPrincipal(ctx context.Context) (bool, error) {
 	guardNotInTx(ctx, "Store.HasAnyPrincipal")
+	return hasAnyPrincipal(ctx, s.db)
+}
+
+func hasAnyPrincipal(ctx context.Context, q querier) (bool, error) {
 	var exists int64
-	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM principals WHERE id != ?)`, ReservedPrincipalID).Scan(&exists); err != nil {
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM principals WHERE id != ?)`, ReservedPrincipalID).Scan(&exists); err != nil {
 		return false, fmt.Errorf("store: check any principal exists: %w", err)
 	}
 	return exists != 0, nil
@@ -909,6 +913,7 @@ func (s *Store) GetBootstrap(ctx context.Context) (BootstrapRecord, error) {
 // EITHER of those two cases if it affects zero rows — the one thing this
 // method exists to close is the race between the caller's GetBootstrap
 // check and this write, not to be a second, weaker copy of that check.
+// It also refuses with [ErrBootstrapAccountExists] when an account exists.
 func (s *Store) ClaimBootstrapAndCreatePrincipal(ctx context.Context, principal PrincipalRecord) (PrincipalRecord, error) {
 	guardNotInTx(ctx, "Store.ClaimBootstrapAndCreatePrincipal")
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -959,6 +964,7 @@ func (t *Tx) ClaimBootstrapAndCreatePrincipal(ctx context.Context, principal Pri
 // EITHER of those two cases if it affects zero rows — the one thing this
 // exists to close is the race between the caller's GetBootstrap check and
 // this write, not to be a second, weaker copy of that check.
+// It also refuses with [ErrBootstrapAccountExists] when an account exists.
 func claimBootstrapAndCreatePrincipal(ctx context.Context, q querier, now time.Time, principal PrincipalRecord) (PrincipalRecord, error) {
 	if principal.ID == ReservedPrincipalID || principal.Name == ReservedPrincipalID {
 		return PrincipalRecord{}, ErrReservedPrincipal
@@ -973,6 +979,15 @@ func claimBootstrapAndCreatePrincipal(ctx context.Context, q querier, now time.T
 	}
 	if n == 0 {
 		return PrincipalRecord{}, fmt.Errorf("store: claim bootstrap: %w", ErrBootstrapClaimedRace)
+	}
+	// Checked in the inserting transaction, so an account created since the caller's own
+	// checks still refuses the claim. A failed read refuses too.
+	exists, err := hasAnyPrincipal(ctx, q)
+	if err != nil {
+		return PrincipalRecord{}, fmt.Errorf("store: claim bootstrap: %w", err)
+	}
+	if exists {
+		return PrincipalRecord{}, fmt.Errorf("store: claim bootstrap: %w", ErrBootstrapAccountExists)
 	}
 
 	principal.CreatedAt = now
@@ -1003,6 +1018,10 @@ func claimBootstrapAndCreatePrincipal(ctx context.Context, q querier, now time.T
 // yourself and it was already claimed", though both describe the same
 // user-visible outcome.
 var ErrBootstrapClaimedRace = errors.New("store: bootstrap code was claimed by a concurrent request")
+
+// ErrBootstrapAccountExists is returned by [Store.ClaimBootstrapAndCreatePrincipal] when any
+// account other than [ReservedPrincipalID] already exists. Nothing is written.
+var ErrBootstrapAccountExists = errors.New("store: an account already exists")
 
 // isUniqueConstraintErr reports whether err is modernc.org/sqlite's
 // representation of a UNIQUE constraint violation. modernc.org/sqlite

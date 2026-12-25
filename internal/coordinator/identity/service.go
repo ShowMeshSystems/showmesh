@@ -760,7 +760,8 @@ func (s *svc) ensureBootstrap(ctx context.Context) error {
 
 // ClaimBootstrap creates the first admin, atomically with spending the code and writing its audit
 // entry, so an audit failure leaves the code unused. The bootstrap file is deleted only after commit,
-// since a rollback cannot restore it. A wrong code is [ErrInvalidCredential].
+// since a rollback cannot restore it. A wrong code is [ErrInvalidCredential]; a valid code is
+// [ErrBootstrapNotAvailable] once an account other than the reserved one exists.
 func (s *svc) ClaimBootstrap(ctx context.Context, code, name, password, deviceLabel, clientAddr string, form CredentialForm, now time.Time) (Principal, error) {
 	if name == ReservedResolumeRecoveryPrincipalID {
 		return Principal{}, ErrReservedPrincipal
@@ -811,6 +812,9 @@ func (s *svc) ClaimBootstrap(ctx context.Context, code, name, password, deviceLa
 	})
 	if errors.Is(err, store.ErrBootstrapClaimedRace) {
 		return Principal{}, ErrBootstrapClaimed
+	}
+	if errors.Is(err, store.ErrBootstrapAccountExists) {
+		return Principal{}, ErrBootstrapNotAvailable
 	}
 	if err != nil {
 		return Principal{}, fmt.Errorf("identity: claim bootstrap: %w", err)
