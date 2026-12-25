@@ -509,6 +509,13 @@ Commands:
   audio silence <nodeId>
                                         dispatch audio.node.silence: the unconditional
                                         per-node emergency stop (write, requires audio:command)
+  audio test list <nodeId>              list the audio files a node holds and whether a test is
+                                        allowed now (requires audio:command)
+  audio test play <nodeId> <file>       play one held file on the node as a test
+                                        (write, requires audio:command)
+  audio test pause <nodeId>             pause the node's test (write, requires audio:command)
+  audio test resume <nodeId>            resume the node's test (write, requires audio:command)
+  audio test stop <nodeId>              stop the node's test (write, requires audio:command)
   audio alignment-run start --node <id>
                                         start a long-run program-to-LTC drift recording
                                         (write, requires audio:command)

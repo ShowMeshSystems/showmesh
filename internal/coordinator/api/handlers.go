@@ -195,6 +195,9 @@ type handlers struct {
 	sitePowerBusy atomic.Bool
 	sitePowerRuns sync.WaitGroup
 
+	// nodeAudioTestStops tracks background stops of node audio tests.
+	nodeAudioTestStops sync.WaitGroup
+
 	// cueActivationFailToBlackWG owns every dispatchAssetMissingFailToBlack
 	// goroutine cueActivationTickOne has launched but not yet finished (see
 	// that method's own doc comment in cueactivationloop.go for why the

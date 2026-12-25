@@ -2045,6 +2045,13 @@ func New(deps Dependencies, opts Options) *API {
 	// per-node emergency stop, no sessionId. Same audio:command scope.
 	mux.HandleFunc("POST /api/v1/nodes/{nodeId}/audio/silence", h.writeGuard(&scopeAudioCommand, h.handleAudioNodeSilence))
 
+	// Play one held audio file on a node as a test (nodeaudiotest.go).
+	mux.HandleFunc("GET /api/v1/nodes/{nodeId}/audio/test", h.requireScope(scopeAudioCommand, h.handleGetNodeAudioTest))
+	mux.HandleFunc("POST /api/v1/nodes/{nodeId}/audio/test/play", h.writeGuard(&scopeAudioCommand, h.handlePlayNodeAudioTest))
+	mux.HandleFunc("POST /api/v1/nodes/{nodeId}/audio/test/pause", h.writeGuard(&scopeAudioCommand, h.handlePauseNodeAudioTest))
+	mux.HandleFunc("POST /api/v1/nodes/{nodeId}/audio/test/resume", h.writeGuard(&scopeAudioCommand, h.handleResumeNodeAudioTest))
+	mux.HandleFunc("POST /api/v1/nodes/{nodeId}/audio/test/stop", h.writeGuard(&scopeAudioCommand, h.handleStopNodeAudioTest))
+
 	// Long-run program-to-LTC drift recording, coordinator-side only.
 	// Start/stop are audio:command; reads are observation:read.
 	mux.HandleFunc("POST /api/v1/nodes/{nodeId}/audio/alignment-runs", h.writeGuard(&scopeAudioCommand, h.handleStartAlignmentRun))
