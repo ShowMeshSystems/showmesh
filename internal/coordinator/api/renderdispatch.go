@@ -700,6 +700,8 @@ func renderRequestIdentityFor(in renderDispatchInput) renderRequestIdentity {
 // means "the request was refused"; a non-nil error means "something this
 // coordinator cannot attribute to the caller went wrong" (rendered as a
 // 500 by the caller).
+// A blackout is the exception to that order: it is published first and recorded
+// while it waits for the node's result.
 func (h *handlers) executeRenderDispatch(ctx context.Context, now time.Time, in renderDispatchInput) (v1.RenderCommandResult, *v1.Problem, error) {
 	if h.deps.Commands == nil {
 		return v1.RenderCommandResult{}, nil, errors.New("no command store is configured")
@@ -820,7 +822,7 @@ func (h *handlers) executeRenderDispatch(ctx context.Context, now time.Time, in 
 			replay, recorded, recordLost = h.recordSentStop(bgCtx, now, rec, renderAuditEntry(now, identity.AuditDispatch, in, commandID, failureNote), nil)
 		})
 		if replay != nil {
-			return h.replayBlackout(bgCtx, now, in, *replay)
+			return h.replayBlackout(bgCtx, now, in, h.latestStop(bgCtx, *replay))
 		}
 	} else {
 		msg, awaitErr = send(bgCtx)
@@ -934,9 +936,13 @@ func (h *handlers) executeRenderDispatch(ctx context.Context, now time.Time, in 
 	if isBlackout {
 		if saved := h.writeStopAudit(bgCtx, now, entry); !saved || recordLost {
 			h.logWarn("a blackout was sent but its record is missing or incomplete", "commandId", commandID, "outcome", outcome, "reason", outcomeReason)
-			outcomeReason = blackoutUnconfirmedUnsavedReason
-			if confirmed {
+			switch {
+			case nodeOutcome == mqttproto.OutcomeFailed || nodeOutcome == mqttproto.OutcomeRefused:
+				// The node's own reason matters more to the operator than the lost record.
+			case confirmed:
 				outcomeReason = blackoutUnsavedReason
+			default:
+				outcomeReason = blackoutUnconfirmedUnsavedReason
 			}
 		}
 	} else if h.deps.Identity != nil {
@@ -1000,7 +1006,8 @@ func renderAuditEntry(now time.Time, kind identity.AuditKind, in renderDispatchI
 	return entry
 }
 
-// These replace a blackout's own reason when its record was lost.
+// These replace a blackout's own reason when its record was lost, unless the node
+// refused or failed it.
 const (
 	blackoutUnsavedReason            = "The blackout was confirmed, but its record is missing or incomplete. Check the disk space on the coordinator."
 	blackoutUnconfirmedUnsavedReason = "The blackout was sent but not confirmed, and its record is missing or incomplete. Check the surface, then the disk space on the coordinator."

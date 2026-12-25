@@ -2,10 +2,12 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,6 +24,8 @@ const surfaceBlackoutAction = "render.surface.blackout"
 
 // stuckStop is one kind of stop sent over the broker, against a real store.
 type stuckStop struct {
+	h        *handlers
+	silence  bool
 	st       *store.Store
 	storeDir string
 	// send dispatches the stop and reports its answer.
@@ -45,7 +49,7 @@ func newStuckSilence(t *testing.T) *stuckStop {
 	setup.pub.result = audioNodeSilenceAgentEvidence(mqttproto.OutcomeConfirmed, nil)
 	h := New(setup.deps(), Options{Logger: testLogger()}).h
 	return &stuckStop{
-		st: setup.st, storeDir: setup.storeDir, sent: setup.pub.count,
+		h: h, silence: true, st: setup.st, storeDir: setup.storeDir, sent: setup.pub.count,
 		failSends: func() { setup.pub.beforePublishErr = errors.New("no broker") },
 		send: func(key string) stuckStopAnswer {
 			r, problem, err := h.executeAudioNodeSilenceDispatch(context.Background(), time.Now(), AudioNodeSilenceDispatchInput{
@@ -62,7 +66,7 @@ func newStuckBlackout(t *testing.T) *stuckStop {
 	setup.pub.awaitResult = &msg
 	h := New(setup.deps(), Options{Logger: testLogger()}).h
 	return &stuckStop{
-		st: setup.st, storeDir: setup.storeDir, sent: setup.pub.count,
+		h: h, st: setup.st, storeDir: setup.storeDir, sent: setup.pub.count,
 		failSends: func() { setup.pub.err = errors.New("no broker") },
 		send: func(key string) stuckStopAnswer {
 			r, problem, err := h.executeRenderDispatch(context.Background(), time.Now(), blackoutInput(key))
@@ -137,6 +141,7 @@ func TestStopWrites_AStuckStoreDoesNotHoldUpANodeStop(t *testing.T) {
 			}
 		}
 		release()
+		s.h.stopLookupLimit = stopBackstop
 
 		if a := s.send("key-1"); a.err != nil || a.problem != nil || a.replay || a.recordLost || s.sent() != 3 {
 			t.Fatalf("answer after the store recovered = %+v with %d sent, want a third send that was recorded", a, s.sent())
@@ -145,6 +150,112 @@ func TestStopWrites_AStuckStoreDoesNotHoldUpANodeStop(t *testing.T) {
 			t.Fatalf("answer to a recorded key = %+v with %d sent, want a replay and no send", a, s.sent())
 		}
 	})
+}
+
+func TestStopWrites_ANodeStopWithASlowLookupIsSentAndAnsweredFromItsRow(t *testing.T) {
+	eachStop(t, func(t *testing.T, s *stuckStop) {
+		first := s.send("key-1")
+		row, err := s.st.GetCommandByIdempotencyKey(context.Background(), "key-1")
+		if err != nil || first.err != nil {
+			t.Fatalf("first stop = %+v, row error %v", first, err)
+		}
+		s.h.stopLookupLimit = time.Nanosecond
+		a := s.send("key-1")
+		if a.err != nil || a.problem != nil || !a.replay || a.outcome != "confirmed" || s.sent() != 2 {
+			t.Fatalf("answer = %+v with %d sent, want a second send answered from the first row", a, s.sent())
+		}
+		after, err := s.st.GetCommandByIdempotencyKey(context.Background(), "key-1")
+		if err != nil || after.ID != row.ID {
+			t.Fatalf("row = %+v, %v, want the first command's row %s", after, err, row.ID)
+		}
+	})
+}
+
+// overlappingPublisher makes the first command's node answer only once the second has
+// found its row, and gives the second no answer at all.
+type overlappingPublisher struct {
+	AudioSessionPublisher
+	calls                    atomic.Int32
+	firstRecorded, duplicate chan struct{}
+	firstAnswered            chan struct{}
+}
+
+func (p *overlappingPublisher) AwaitResponse(ctx context.Context, req broker.ResponseRequest) (broker.Message, error) {
+	sendsignal.Sent(ctx)
+	if p.calls.Add(1) == 1 {
+		<-p.duplicate
+		return p.AudioSessionPublisher.AwaitResponse(ctx, req)
+	}
+	<-p.firstAnswered
+	return broker.Message{}, broker.ErrResponseDeadlineExceeded
+}
+
+// overlappingIdentity reports when each command's row has been written or refused.
+type overlappingIdentity struct {
+	identity.Service
+	pub *overlappingPublisher
+}
+
+func (i overlappingIdentity) AuditedWrite(ctx context.Context, fn func(context.Context, *store.Tx) (identity.AuditEntry, error)) error {
+	err := i.Service.AuditedWrite(ctx, fn)
+	var dup *store.DuplicateCommandError
+	if errors.As(err, &dup) {
+		close(i.pub.duplicate)
+	} else {
+		close(i.pub.firstRecorded)
+	}
+	return err
+}
+
+func TestStopWrites_TwoNodeStopsWithOneKeyBothReportTheNodesAnswer(t *testing.T) {
+	eachStop(t, func(t *testing.T, s *stuckStop) {
+		pub := &overlappingPublisher{firstRecorded: make(chan struct{}), duplicate: make(chan struct{}), firstAnswered: make(chan struct{})}
+		if s.silence {
+			pub.AudioSessionPublisher, s.h.deps.AudioPublisher = s.h.deps.AudioPublisher, pub
+		} else {
+			pub.AudioSessionPublisher, s.h.deps.RenderPublisher = s.h.deps.RenderPublisher, pub
+		}
+		s.h.deps.Identity = overlappingIdentity{s.h.deps.Identity, pub}
+		s.h.stopLookupLimit = time.Nanosecond
+
+		first, second := make(chan stuckStopAnswer, 1), make(chan stuckStopAnswer, 1)
+		go func() { first <- s.send("key-1") }()
+		<-pub.firstRecorded
+		go func() { second <- s.send("key-1") }()
+		if a := <-first; a.err != nil || a.replay || a.outcome != "confirmed" {
+			t.Fatalf("first answer = %+v, want confirmed", a)
+		}
+		close(pub.firstAnswered)
+		if a := <-second; a.err != nil || a.problem != nil || !a.replay || a.outcome != "confirmed" {
+			t.Fatalf("second answer = %+v, want a replay of the confirmed outcome", a)
+		}
+	})
+}
+
+func TestStopWrites_ABlackoutTheNodeTurnedDownKeepsTheNodesReason(t *testing.T) {
+	const nodeReason = "This surface is not on this node."
+	for _, outcome := range []string{mqttproto.OutcomeRefused, mqttproto.OutcomeFailed} {
+		t.Run(outcome, func(t *testing.T) {
+			setup := newRenderDispatchTestSetup(t, time.Now)
+			env, err := mqttproto.NewResultEnvelope(time.Now, "node-a", mqttproto.ResultPayload{
+				CommandID: "test-command", IdempotencyKey: "key-1", Action: surfaceBlackoutAction,
+				Outcome: outcome, Reason: nodeReason, ReceivedAt: time.Now(), RespondedAt: time.Now(),
+			})
+			if err != nil {
+				t.Fatalf("build result: %v", err)
+			}
+			raw, err := json.Marshal(env)
+			if err != nil {
+				t.Fatalf("marshal result: %v", err)
+			}
+			setup.pub.awaitResult = &broker.Message{Payload: raw}
+			installFailAuditTrigger(t, setup.storeDir)
+			r, _, err := New(setup.deps(), Options{Logger: testLogger()}).h.executeRenderDispatch(context.Background(), time.Now(), blackoutInput("key-1"))
+			if err != nil || r.Outcome != "unconfirmed" || !strings.Contains(r.OutcomeReason, nodeReason) {
+				t.Fatalf("result = %+v, %v, want the node's own reason", r, err)
+			}
+		})
+	}
 }
 
 func TestStopWrites_ANodeStopThatCouldNotBeSentIsRecordedAsUnsent(t *testing.T) {

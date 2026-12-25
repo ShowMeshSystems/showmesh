@@ -269,7 +269,7 @@ func (h *handlers) sendAudioNodeSilence(ctx context.Context, now time.Time, in A
 		replay, recorded, dispatchDegraded = h.recordSentStop(bgCtx, now, rec, dispatchEntry, nil)
 	})
 	if replay != nil {
-		result, problem := resolveAudioNodeSilenceReplay(*replay, in.NodeID, string(paramsJSON))
+		result, problem := resolveAudioNodeSilenceReplay(h.latestStop(bgCtx, *replay), in.NodeID, string(paramsJSON))
 		return result, problem, nil
 	}
 	if err != nil {

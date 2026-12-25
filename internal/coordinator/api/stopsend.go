@@ -12,14 +12,18 @@ import (
 	"github.com/showmeshsystems/showmesh/internal/coordinator/store"
 )
 
-// stopLookupLimit bounds the read of a stop's idempotency key, which is all that
-// a stop sent to a node waits for.
-const stopLookupLimit = 250 * time.Millisecond
+// defaultStopLookupLimit bounds the read of a stop's idempotency key, which is all
+// that a stop sent to a node waits for.
+const defaultStopLookupLimit = 250 * time.Millisecond
 
 // earlierStop returns the command already recorded under key, or nil. A read that
 // fails or is too slow counts as none: sending a stop twice does no harm.
 func (h *handlers) earlierStop(ctx context.Context, key string) *store.CommandRecord {
-	ctx, cancel := context.WithTimeout(ctx, stopLookupLimit)
+	limit := h.stopLookupLimit
+	if limit == 0 {
+		limit = defaultStopLookupLimit
+	}
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	rec, err := h.deps.Commands.GetCommandByIdempotencyKey(ctx, key)
 	if err == nil {
@@ -29,6 +33,19 @@ func (h *handlers) earlierStop(ctx context.Context, key string) *store.CommandRe
 		h.logWarn("could not check for an earlier stop with the same idempotency key; sending this one", "error", err)
 	}
 	return nil
+}
+
+// latestStop reads found again, because the request that owns it may have finished
+// since. It returns found when that read fails or is too slow.
+func (h *handlers) latestStop(ctx context.Context, found store.CommandRecord) store.CommandRecord {
+	ctx, cancel := context.WithTimeout(ctx, stopHistoryWriteLimit)
+	defer cancel()
+	rec, err := h.deps.Commands.GetCommandByIdempotencyKey(ctx, found.IdempotencyKey)
+	if err != nil {
+		h.logWarn("could not read an earlier stop again; answering from the first read", "commandId", found.ID, "error", err)
+		return found
+	}
+	return rec
 }
 
 // sendStopThenRecord runs send and starts record as soon as the stop has gone out,

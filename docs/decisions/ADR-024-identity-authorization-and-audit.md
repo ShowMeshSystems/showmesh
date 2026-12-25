@@ -909,9 +909,10 @@ for confirmation begins. The cost is that a coordinator that dies between the
 send and the write leaves no record of that stop, so a macro's stop step with
 no row is recorded after a restart as not known to be sent. A node Silence
 (`audio.node.silence`) and a surface blackout (`render.surface.blackout`) are
-sent before their records in the same way, a lost record being reported as
-degraded attribution for the Silence and in the outcome reason for the
-blackout. Every other command still writes its dispatch entry first.
+also sent first, but their rows are written during the wait for confirmation,
+and a lost record is reported as degraded attribution on a Silence request and
+in a blackout's outcome reason unless the node refused or failed it, while a
+Silence sent by an emergency stop or a weather delay reports it only in the log. Every other command still writes its dispatch entry first.
 
 `config:write` and `principal:write` are unaffected: the paragraph above
 keeping them fail-closed is not one of the five paths this amendment
