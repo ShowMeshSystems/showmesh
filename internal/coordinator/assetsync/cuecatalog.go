@@ -200,7 +200,8 @@ func ResolveCueCatalog(ctx context.Context, st *store.Store, active ActiveShow, 
 
 	sort.Slice(entries, func(i, j int) bool { return entries[i].CueID < entries[j].CueID })
 
-	resting, restingCoveredBy, err := restingRenderEntry(ctx, st, showID, nodeHasSurface, entries, assetsBySequence)
+	showEntries := Catalog{Entries: entries, testOnly: testOnlyCues}.ReadinessEntries()
+	resting, restingCoveredBy, err := restingRenderEntry(ctx, st, showID, nodeHasSurface, showEntries, assetsBySequence)
 	if err != nil {
 		return Catalog{}, fmt.Errorf("assetsync: resolve cue catalog: %w", err)
 	}
@@ -250,8 +251,8 @@ type Catalog struct {
 	// this node does not draw it. It is not a Cue, so it stays out of
 	// Entries; Revision covers it and the node receives it via AllEntries.
 	Resting *cuecatalog.Entry
-	// RestingCoveredByCue names the Cue that already renders the resting
-	// sequence on this node, in which case Resting is nil.
+	// RestingCoveredByCue names the show Cue that already renders the resting
+	// sequence on this node, in which case Resting is nil. Never a test-only Cue.
 	RestingCoveredByCue string
 
 	// testOnly names the entries only a sequence test row references. It is

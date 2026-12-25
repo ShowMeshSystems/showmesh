@@ -142,7 +142,7 @@ func mustActivateConfig(t *testing.T, st *store.Store, kind, id, payload string)
 	}
 }
 
-func assertRestingNodeFailsStale(t *testing.T, api *API, st *store.Store, wantResting bool, wantCoveredBy string) {
+func assertRestingNodeFailsStale(t *testing.T, api *API, st *store.Store) {
 	t.Helper()
 	ctx := context.Background()
 	active, err := assetsync.ResolveActiveShow(ctx, st)
@@ -153,8 +153,8 @@ func assertRestingNodeFailsStale(t *testing.T, api *API, st *store.Store, wantRe
 	if err != nil {
 		t.Fatalf("ResolveCueCatalog: %v", err)
 	}
-	if (catalog.Resting != nil) != wantResting || catalog.RestingCoveredByCue != wantCoveredBy || catalog.HasReadinessOutput() {
-		t.Fatalf("catalog = %+v, want resting %v covered by %q and no playlist output", catalog, wantResting, wantCoveredBy)
+	if catalog.Resting == nil || catalog.RestingCoveredByCue != "" || catalog.HasReadinessOutput() {
+		t.Fatalf("catalog = %+v, want a resting entry, no covering cue and no playlist output", catalog)
 	}
 	if check := nightCatalogCurrentCheck(t, api); check.health != nightHealthFailed() {
 		t.Fatalf("health = %q, want failed; reason: %s", check.health, check.reason)
@@ -163,10 +163,10 @@ func assertRestingNodeFailsStale(t *testing.T, api *API, st *store.Store, wantRe
 
 func TestNightCheckCatalogCurrentFailsAStaleNodeWithOnlyARestingEntry(t *testing.T) {
 	api, st, _ := restingOnlyNightFixture(t)
-	assertRestingNodeFailsStale(t, api, st, true, "")
+	assertRestingNodeFailsStale(t, api, st)
 }
 
-func TestNightCheckCatalogCurrentFailsAStaleNodeWhoseRestingSequenceATestOnlyCueCovers(t *testing.T) {
+func TestNightCheckCatalogCurrentFailsAStaleNodeWhoseRestingSequenceATestOnlyCueAlsoRenders(t *testing.T) {
 	api, st, token := restingOnlyNightFixture(t)
 	if err := st.UpsertHello(context.Background(), "render-01", store.HelloRecord{
 		Capabilities: capability.Set{{ID: capability.CueTestTriggers, Version: 1}}, Provenance: store.ProvenanceAgentReport,
@@ -181,5 +181,5 @@ func TestNightCheckCatalogCurrentFailsAStaleNodeWhoseRestingSequenceATestOnlyCue
 	}
 	mustActivateConfig(t, st, config.ShowSequenceTestConfigKind, "halloween-2026", mapping)
 	mustPutCue(t, api, token, "graveyard", `{"show":"halloween-2026","name":"Graveyard","outputs":{"render":{"sequence":"resting-loop"}}}`)
-	assertRestingNodeFailsStale(t, api, st, false, "graveyard")
+	assertRestingNodeFailsStale(t, api, st)
 }
