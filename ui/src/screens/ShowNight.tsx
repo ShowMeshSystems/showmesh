@@ -77,6 +77,7 @@ import { AudioAssetPicker } from './audioAssetPicker'
 import { audioAssetOptions, audioItemResolves, excludeNodesError, explicitListExcludeConflictError, slugify, type AudioAssetOption } from './showsModel'
 import { AudioNodesResolutionField, useShowAudioNodes } from './audioNodesField'
 import { ActiveShowDeploy } from './DeployCueCatalog'
+import { ShowNightOutputs } from './ShowNightOutputs'
 import { StaleWriteStrip } from './StaleWrite'
 import {
   CUES_STATE_LABEL,
@@ -632,7 +633,12 @@ export function ShowNight() {
       <Workbench
         wide="side"
         sideLabel="Run of show and background audio"
-        main={statusSection}
+        main={
+          <>
+            {statusSection}
+            <ShowNightOutputs />
+          </>
+        }
         side={<>
 
       <Section

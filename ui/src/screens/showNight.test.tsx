@@ -1,9 +1,9 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, PROBLEM_TYPE, type FPPInstance, type Model, type NightSessionState } from '../api'
 import { initialModel } from '../api/domain'
-import { NO_AUDIO_PLAN } from '../api/test-support/fixtures'
+import { NO_AUDIO_PLAN, makeCurrentRuns, makeNode, makeResolumeInstance } from '../api/test-support/fixtures'
 import { ModelContext } from '../app/ModelContext'
 import { ShowNight } from './ShowNight'
 import { ShowsNightSession } from './ShowsNightSession'
@@ -23,6 +23,8 @@ const stubs = vi.hoisted(() => ({
   listAssets: (() => Promise.resolve({ serverTime: '', assets: [] })) as (...args: never[]) => Promise<unknown>,
   listFPPPlaylistDefinitions: (() => Promise.resolve({ serverTime: '', definitions: [] })) as (...args: never[]) => Promise<unknown>,
   getShowAction: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
+  getShowSurface: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
+  getResolumeInstancesConfig: (() => Promise.resolve({ payload: { instances: [] } })) as (...args: never[]) => Promise<unknown>,
   getShow: (() =>
     Promise.resolve({
       serverTime: '',
@@ -73,6 +75,8 @@ vi.mock('../api', async () => {
     listAssets: (...args: never[]) => stubs.listAssets(...args),
     listFPPPlaylistDefinitions: (...args: never[]) => stubs.listFPPPlaylistDefinitions(...args),
     getShowAction: (...args: never[]) => stubs.getShowAction(...args),
+    getShowSurface: (...args: never[]) => stubs.getShowSurface(...args),
+    getResolumeInstancesConfig: (...args: never[]) => stubs.getResolumeInstancesConfig(...args),
     getShow: (...args: never[]) => stubs.getShow(...args),
   }
 })
@@ -167,6 +171,7 @@ describe('Show Night', () => {
     expect(screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual([
       'Lifecycle commands',
       'Status',
+      'Outputs',
       'Run of Show',
       'Background Audio Record',
     ])
@@ -1269,11 +1274,11 @@ describe('Show Night', () => {
 
   it('reads the night session activation pointer and lists definitions to activate', async () => {
     stubs.getNightSessionActiveConfig = () => Promise.resolve(activeConfigResponse('winter-ridge-2026'))
-    stubs.listConfigObjects = () =>
+    stubs.listConfigObjects = (kind: string) =>
       Promise.resolve({
         serverTime: '2026-08-28T21:07:00Z',
-        kind: 'night.session',
-        objects: [
+        kind,
+        objects: kind !== 'night.session' ? [] : [
           { id: 'winter-ridge-2026', label: 'Winter Ridge 2026', show: '', currentRevision: 2, updatedAt: '2026-08-28T00:00:00Z' },
           { id: 'winter-ridge-backup', label: 'Winter Ridge Backup', show: '', currentRevision: 1, updatedAt: '2026-08-28T00:00:00Z' },
         ],
@@ -1325,11 +1330,11 @@ describe('Show Night', () => {
       calls = args
       return Promise.resolve(activeConfigResponse('winter-ridge-backup', { revision: 4 }))
     }
-    stubs.listConfigObjects = () =>
+    stubs.listConfigObjects = (kind: string) =>
       Promise.resolve({
         serverTime: '2026-08-28T21:07:00Z',
-        kind: 'night.session',
-        objects: [
+        kind,
+        objects: kind !== 'night.session' ? [] : [
           { id: 'winter-ridge-2026', label: 'Winter Ridge 2026', show: '', currentRevision: 2, updatedAt: '2026-08-28T00:00:00Z' },
           { id: 'winter-ridge-backup', label: 'Winter Ridge Backup', show: '', currentRevision: 1, updatedAt: '2026-08-28T00:00:00Z' },
         ],
@@ -2535,5 +2540,110 @@ describe('ShowNight cue catalog deploy', () => {
     const section = screen.getByRole('heading', { name: 'Lifecycle commands' }).closest('section') as HTMLElement
     expect(within(section).getByRole('button', { name: 'Deploy cue catalog' })).toBeDisabled()
     expect(within(section).getByText('Deploys the cue catalog of winter-ridge-2026 to its nodes.')).toBeInTheDocument()
+  })
+})
+
+describe('Show Night outputs', () => {
+  const AT = '2026-08-28T21:07:00Z'
+  const reported = (kind: string, id: string, signal: string, value: unknown) =>
+    ({ resource: { kind, id }, signal, value, unit: null, state: 'current', reason: null, observedAt: AT, collectedAt: AT, source: 'test', quality: 'direct', validForSeconds: 45 }) as never
+  const garage = (state: string, item: string) =>
+    makeNode('garage', {
+      label: 'Garage',
+      audio: [
+        reported('node', 'garage', 'node.audio.program.state', 'usable'),
+        reported('audio_session', 's1', 'audio_session.state', state),
+        reported('audio_session', 's1', 'audio_session.source_role', 'cue'),
+        reported('audio_session', 's1', 'audio_session.playlist.item_id', item),
+      ],
+    })
+  const live = (over: Partial<Model>): Model =>
+    ({ ...initialModel(), nightSession: session(), serverTime: AT, serverTimeReceivedAt: Date.now(), currentRuns: makeCurrentRuns({ activeShow: { configured: true, show: 'winter' } as never }), ...over }) as Model
+  const tree = (model: Model) => (
+    <ModelContext.Provider value={model}>
+      <MemoryRouter>
+        <ShowNight />
+      </MemoryRouter>
+    </ModelContext.Provider>
+  )
+  const section = () => within(screen.getByRole('region', { name: 'Outputs, scrollable' }))
+  const row = (text: string) => within(section().getByText(text).closest('tr') as HTMLElement)
+
+  beforeEach(() => {
+    stubs.listConfigObjects = (kind: string) =>
+      Promise.resolve({
+        serverTime: '',
+        kind,
+        objects:
+          kind === 'audio.node'
+            ? [{ id: 'garage', label: 'hw:0', programChannels: [1, 2], currentRevision: 1, updatedAt: '' }]
+            : kind === 'show.surface'
+              ? [{ id: 'wall', label: 'Wall', show: 'winter', currentRevision: 1, updatedAt: '' }]
+              : [],
+      })
+    stubs.getShowSurface = () => Promise.resolve({ id: 'wall', payload: { name: 'House wall', node: 'projector 1' } })
+    stubs.getResolumeInstancesConfig = () => Promise.resolve({ payload: { instances: [{ id: 'arena', url: '' }] } })
+  })
+  afterEach(() => {
+    cleanup()
+    vi.useRealTimers()
+    stubs.listConfigObjects = () => Promise.resolve({ serverTime: '', kind: 'night.session', objects: [] })
+    stubs.getShowSurface = () => new Promise(() => {})
+    stubs.getResolumeInstancesConfig = () => Promise.resolve({ payload: { instances: [] } })
+  })
+
+  it('changes a row when the stream updates, without a reload', async () => {
+    const view = render(tree(live({ nodes: [garage('playing', 'carol')] })))
+    await section().findByText('House wall')
+    expect(row('Program audio').getByText('Playing')).toBeInTheDocument()
+    expect(row('Program audio').getByText('carol')).toBeInTheDocument()
+
+    view.rerender(tree(live({ nodes: [garage('paused', 'carol')] })))
+    expect(row('Program audio').getByText('Paused')).toBeInTheDocument()
+    expect(row('Program audio').queryByText('Playing')).not.toBeInTheDocument()
+  })
+
+  it('keeps a configured output that never reported, and links each row to its detail screen', async () => {
+    render(tree(live({ nodes: [garage('playing', 'carol')], resolume: [makeResolumeInstance('arena')] })))
+    await section().findByText('House wall')
+    expect(row('House wall').getByText('Not reporting')).toBeInTheDocument()
+    expect(row('House wall').queryByText('Stopped')).not.toBeInTheDocument()
+    expect(section().getByRole('link', { name: 'Garage' })).toHaveAttribute('href', '/monitor/fleet/node/garage')
+    expect(section().getByRole('link', { name: 'projector 1' })).toHaveAttribute('href', '/monitor/fleet/node/projector%201')
+    expect(section().getByRole('link', { name: 'arena' })).toHaveAttribute('href', '/settings/resolume/arena')
+  })
+
+  it('marks a report old as time passes with no new frame', () => {
+    vi.useFakeTimers()
+    render(tree(live({ nodes: [garage('playing', 'carol')] })))
+    expect(row('Program audio').getByText('Playing')).toBeInTheDocument()
+    act(() => vi.advanceTimersByTime(50_000))
+    expect(row('Program audio').getByText('Old report')).toBeInTheDocument()
+    expect(row('Program audio').queryByText('Playing')).not.toBeInTheDocument()
+  })
+
+  it('says a list could not be read, still shows what reports, and reads it again on request', async () => {
+    const works = stubs.listConfigObjects
+    stubs.listConfigObjects = (kind: string) => (kind === 'audio.node' ? Promise.reject(new Error('refused')) : works(...([kind] as never[])))
+    render(tree(live({ nodes: [garage('playing', 'carol')] })))
+    expect(await screen.findByText(/The list of audio nodes could not be read/)).toBeInTheDocument()
+    expect(row('Program audio').getByText('Playing')).toBeInTheDocument()
+    stubs.listConfigObjects = works
+    fireEvent.click(screen.getByRole('button', { name: 'Read the lists again' }))
+    await waitFor(() => expect(screen.queryByText(/The list of audio nodes could not be read/)).not.toBeInTheDocument())
+  })
+
+  it('folds a long list but never a row that needs a look', async () => {
+    const ids = Array.from({ length: 12 }, (_, index) => `n${index}`)
+    stubs.listConfigObjects = (kind: string) =>
+      Promise.resolve({ kind, objects: kind === 'audio.node' ? ids.map((id) => ({ id, label: '', programChannels: [], currentRevision: 1, updatedAt: '' })) : [] })
+    stubs.getResolumeInstancesConfig = () => Promise.resolve({ payload: { instances: [] } })
+    const nodes = ids.slice(0, 11).map((id) => makeNode(id, { audio: [reported('node', id, 'node.audio.program.state', 'usable')] }))
+    render(tree(live({ nodes })))
+    const more = await screen.findByRole('button', { name: 'Show all 12 outputs' })
+    expect(section().getByText('n11')).toBeInTheDocument()
+    expect(section().getAllByText('Program audio')).toHaveLength(8)
+    fireEvent.click(more)
+    expect(section().getAllByText('Program audio')).toHaveLength(12)
   })
 })
