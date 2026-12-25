@@ -146,8 +146,14 @@ func TestFailedLastUsedWriteStillAuthenticates(t *testing.T) {
 	})
 }
 
-func TestStuckLastUsedWriteDoesNotHoldTheRequest(t *testing.T) {
+// The fake blocks without holding the store's one connection, so this covers
+// authentication only, not the rest of a request behind a stuck database.
+func TestStuckLastUsedWriteDoesNotHoldAuthentication(t *testing.T) {
 	forEachCredential(t, func(t *testing.T, f *lastUsedFixture) {
+		f.svc.lastUsedLimit = NewService(f.svc.st, nil, "").(*svc).lastUsedLimit
+		if f.svc.lastUsedLimit != lastUsedWriteLimit {
+			t.Fatalf("default limit = %v, want %v", f.svc.lastUsedLimit, lastUsedWriteLimit)
+		}
 		release := make(chan struct{})
 		returned := make(chan struct{}, 2)
 		f.fake.before = func(context.Context) error {
@@ -185,6 +191,8 @@ func TestStuckLastUsedWriteDoesNotHoldTheRequest(t *testing.T) {
 		if n := strings.Count(f.logs.String(), "level=WARN"); n != 1 {
 			t.Errorf("got %d warnings for one timed out write, want 1:\n%s", n, f.logs)
 		}
+		// Past the hold-off, only the write still in flight prevents another.
+		f.clock.advance(lastUsedHoldOff)
 		go authenticate()
 		await("second")
 		if n := f.fake.count(); n != 1 {
@@ -243,6 +251,66 @@ func TestLastUsedIsWrittenAtMostOncePerInterval(t *testing.T) {
 		f.clock.advance(-time.Hour)
 		use(3)
 	})
+}
+
+func TestFailedLastUsedWriteIsHeldOffBeforeTheNextAttempt(t *testing.T) {
+	failures := map[string]func(ctx context.Context) error{
+		"error": func(context.Context) error { return errors.New("disk is full") },
+		"timeout": func(ctx context.Context) error {
+			<-ctx.Done()
+			return ctx.Err()
+		},
+		"panic": func(context.Context) error { panic("driver bug") },
+	}
+	for name, fail := range failures {
+		t.Run(name, func(t *testing.T) {
+			forEachCredential(t, func(t *testing.T, f *lastUsedFixture) {
+				f.svc.lastUsedLimit = 20 * time.Millisecond
+				f.fake.before = fail
+				use := func(wantWrites int) {
+					t.Helper()
+					if _, err := f.auth(context.Background()); err != nil {
+						t.Fatalf("authenticate: %v", err)
+					}
+					// A timed out write can return just after its request does.
+					for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+						if _, busy := f.svc.lastUsedInFlight.Load(f.id); !busy {
+							break
+						}
+						if time.Now().After(deadline) {
+							t.Fatal("the credential is still marked as having a write in flight")
+						}
+					}
+					if n := f.fake.count(); n != wantWrites {
+						t.Errorf("got %d writes, want %d", n, wantWrites)
+					}
+					if n := strings.Count(f.logs.String(), "level=WARN"); n != wantWrites {
+						t.Errorf("got %d warnings, want %d:\n%s", n, wantWrites, f.logs)
+					}
+				}
+				f.clock.advance(time.Hour)
+				use(1)
+				if name == "panic" && !strings.Contains(f.logs.String(), "driver bug") {
+					t.Errorf("warning does not give the panic:\n%s", f.logs)
+				}
+				f.clock.advance(lastUsedHoldOff - time.Second)
+				use(1)
+				f.clock.advance(time.Second)
+				use(2)
+
+				// The write is tried again and succeeds once the fault clears.
+				f.fake.before = nil
+				f.svc.lastUsedLimit = time.Minute
+				f.clock.advance(lastUsedHoldOff)
+				if _, err := f.auth(context.Background()); err != nil {
+					t.Fatalf("authenticate after the fault cleared: %v", err)
+				}
+				if got := f.stored(); !got.Equal(f.clock.now()) {
+					t.Errorf("last used = %v after the fault cleared, want %v", got, f.clock.now())
+				}
+			})
+		})
+	}
 }
 
 func TestSteadilyUsedSessionOutlivesTheIdleWindowAndAnIdleOneExpires(t *testing.T) {

@@ -313,6 +313,10 @@ type svc struct {
 	// lastUsedInFlight holds the id of each credential whose last used
 	// write has not returned yet.
 	lastUsedInFlight sync.Map
+	// lastUsedFailedAt holds when each credential's failed write began.
+	lastUsedFailedAt sync.Map
+	// lastUsedLimit is [lastUsedWriteLimit] outside tests.
+	lastUsedLimit time.Duration
 
 	// auditWriteMu guards auditWriteState/auditWriteReason: see
 	// [Service.AuditWriteStatus]'s own doc comment.
@@ -381,6 +385,9 @@ func NewService(st *store.Store, now func() time.Time, dataDir string, opts ...O
 		bootstrapTTL: DefaultBootstrapCodeTTL,
 		logger:       slog.Default(),
 		lastUsed:     st,
+
+		lastUsedLimit: lastUsedWriteLimit,
+
 		// auditWriteState/auditWriteReason start at their zero values and
 		// are never read raw: [Service.AuditWriteStatus] always probes
 		// and overwrites them before returning, and nothing else reads

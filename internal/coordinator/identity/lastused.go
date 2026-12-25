@@ -2,6 +2,7 @@ package identity
 
 import (
 	"context"
+	"fmt"
 	"time"
 )
 
@@ -10,6 +11,9 @@ const lastUsedInterval = time.Minute
 
 // lastUsedWriteLimit bounds both the last used write and how long a request waits for it.
 const lastUsedWriteLimit = 250 * time.Millisecond
+
+// lastUsedHoldOff is how long a credential's writes are skipped after one fails or times out.
+const lastUsedHoldOff = 10 * time.Second
 
 // lastUsedStore is the part of [store.Store] that records credential use.
 type lastUsedStore interface {
@@ -32,15 +36,15 @@ func (s *svc) recordLastUsed(ctx context.Context, form CredentialForm, id string
 	if _, busy := s.lastUsedInFlight.LoadOrStore(id, struct{}{}); busy {
 		return
 	}
-	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lastUsedWriteLimit)
+	if s.lastUsedHeldOff(id, now) {
+		s.lastUsedInFlight.Delete(id)
+		return
+	}
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.lastUsedLimit)
 	defer cancel()
 
 	done := make(chan error, 1)
-	go func() {
-		err := write(writeCtx, id, now)
-		s.lastUsedInFlight.Delete(id)
-		done <- err
-	}()
+	go func() { done <- s.writeLastUsed(writeCtx, id, now, write) }()
 
 	// The write can ignore its context while the disk is stalled, so the
 	// request stops waiting on the same deadline itself.
@@ -54,4 +58,36 @@ func (s *svc) recordLastUsed(ctx context.Context, form CredentialForm, id string
 		s.logger.Warn("identity: could not record when a credential was last used; the request is still authenticated",
 			"form", string(form), "credentialId", id, "error", err)
 	}
+}
+
+// writeLastUsed runs outside the request's goroutine, where a panic would
+// end the coordinator, so it returns one as an error. The hold-off is set
+// before the in-flight entry clears, so no request can slip between them.
+func (s *svc) writeLastUsed(ctx context.Context, id string, now time.Time,
+	write func(ctx context.Context, id string, now time.Time) error,
+) (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = fmt.Errorf("panic: %v", p)
+		}
+		if err != nil {
+			s.lastUsedFailedAt.Store(id, now)
+		}
+		s.lastUsedInFlight.Delete(id)
+	}()
+	return write(ctx, id, now)
+}
+
+// lastUsedHeldOff forgets a failure once its hold-off has passed, or if the
+// clock now reads earlier than the failure.
+func (s *svc) lastUsedHeldOff(id string, now time.Time) bool {
+	v, ok := s.lastUsedFailedAt.Load(id)
+	if !ok {
+		return false
+	}
+	if since := now.Sub(v.(time.Time)); since >= 0 && since < lastUsedHoldOff {
+		return true
+	}
+	s.lastUsedFailedAt.Delete(id)
+	return false
 }
