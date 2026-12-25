@@ -19,7 +19,7 @@ const (
 	nightStopHoldReason          = "The show was stopped with Stop."
 	nightStopHoldCycleReason     = "The operator stopped the show before it finished."
 	nightResumeShowNoHoldDetail  = "No show is stopped and held, so there is nothing to resume."
-	nightResumeShowStoppedDetail = "The show was stopped again before it could resume. Run Resume show to start it."
+	nightResumeShowStoppedDetail = "The show was stopped before it could resume. Check the night's state, then run Resume show if it is still held."
 	nightResumeShowPreshowDetail = "The night has not started yet. Run Start night to start the show."
 )
 

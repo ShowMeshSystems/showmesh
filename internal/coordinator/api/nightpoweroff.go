@@ -209,7 +209,7 @@ const (
 	nightNothingToRunReason        = "This night has no power off actions to run. Turn power off by hand if it is on."
 	nightNothingToRunUnsavedReason = "No power off actions ran, and the history does not show how this show ended. Turn power off by hand, and check the coordinator's disk space."
 	nightNothingRanUnsavedReason   = "This stop ran no power off actions, and part of its record was not saved. Power may still be on, so check it by hand, and check the coordinator's disk space."
-	nightUnreadUnsavedReason       = "It is not known which power off actions will run, and part of the record of this stop was not saved. Check by hand that the power is off, and check the disk space on the coordinator."
+	nightUnreadUnsavedReason       = "It is not known which power off actions will run, and part of this stop's record was not saved. Check the power by hand, and the coordinator's disk space."
 	nightSequencesUnreadReason     = "The power off actions could not be read, so it is not known which will run. Check by hand that the power is off."
 )
 

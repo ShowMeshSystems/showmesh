@@ -13,6 +13,7 @@ import (
 	"github.com/showmeshsystems/showmesh/internal/coordinator/config"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/identity"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/store"
+	"github.com/showmeshsystems/showmesh/internal/copycheck"
 	"github.com/showmeshsystems/showmesh/pkg/mqttproto"
 )
 
@@ -288,6 +289,9 @@ func TestStopWrites_ALossIsAddedToTheReasonAlreadyThere(t *testing.T) {
 				identity.AuditEntry{Timestamp: r.now, Action: auditActionEmergencyStop, Target: "stop", Kind: identity.AuditOutcome})
 			if out.Reason != tc.want {
 				t.Fatalf("reason = %q, want %q", out.Reason, tc.want)
+			}
+			if v := copycheck.Check(out.Reason); len(v) != 0 {
+				t.Errorf("reason %q breaks the copy rules: %+v", out.Reason, v)
 			}
 		})
 	}
