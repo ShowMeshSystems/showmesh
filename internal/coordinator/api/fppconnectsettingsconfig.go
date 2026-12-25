@@ -223,6 +223,12 @@ func (h *handlers) handlePutFPPConnectSettingsConfig(w http.ResponseWriter, r *h
 // particular (show.surface's own write pushes only the affected node(s);
 // see showobjects.go).
 func (h *handlers) pushFPPConnectToAllNodes(ctx context.Context, now time.Time) {
+	h.pushFPPConnectToNodesExcept(ctx, now, "")
+}
+
+// pushFPPConnectToNodesExcept is [handlers.pushFPPConnectToAllNodes] without
+// one node, for a delete that must send that node nothing.
+func (h *handlers) pushFPPConnectToNodesExcept(ctx context.Context, now time.Time, except string) {
 	if h.deps.Nodes == nil {
 		return
 	}
@@ -237,6 +243,9 @@ func (h *handlers) pushFPPConnectToAllNodes(ctx context.Context, now time.Time) 
 	detached := context.WithoutCancel(ctx)
 	for _, nv := range views {
 		nodeID := nv.NodeID
+		if nodeID == except {
+			continue
+		}
 		go func() {
 			fppconnectpush.BestEffort(detached, h.deps.Config, h.deps.RenderPublisher, h.now, nodeID, h.logger, h.deps.FPPConnectStatus)
 		}()

@@ -11,7 +11,6 @@ import (
 
 	v1 "github.com/showmeshsystems/showmesh/internal/coordinator/api/v1"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/config"
-	"github.com/showmeshsystems/showmesh/internal/coordinator/fppconnectpush"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/identity"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/store"
 	"github.com/showmeshsystems/showmesh/pkg/mqttproto"
@@ -179,7 +178,7 @@ func (h *handlers) deleteNode(r *http.Request, now time.Time, node string, full 
 		return err
 	}
 	if plan.changesShow() {
-		h.pushFPPConnectToOtherNodes(r.Context(), now, node)
+		h.pushFPPConnectToNodesExcept(r.Context(), now, node)
 		h.notifyStreamNow()
 	}
 	return nil
@@ -214,25 +213,6 @@ func applyNodeDelete(ctx context.Context, tx *store.Tx, plan nodeDeletePlan, ac 
 		changed = append(changed, map[string]any{"kind": kind, "id": id, "outcome": e.object.Outcome, "revision": revision})
 	}
 	return changed, nil
-}
-
-// pushFPPConnectToOtherNodes is [handlers.pushFPPConnectToAllNodes] without
-// the deleted node, which is sent nothing new.
-func (h *handlers) pushFPPConnectToOtherNodes(ctx context.Context, now time.Time, deleted string) {
-	if h.deps.Nodes == nil {
-		return
-	}
-	views, err := h.deps.Nodes.Snapshot(ctx, now)
-	if err != nil {
-		h.logWarn("failed to list nodes for fppconnect config push", "error", err)
-		return
-	}
-	detached := context.WithoutCancel(ctx)
-	for _, nv := range views {
-		if nv.NodeID != deleted {
-			go fppconnectpush.BestEffort(detached, h.deps.Config, h.deps.RenderPublisher, h.now, nv.NodeID, h.logger, h.deps.FPPConnectStatus)
-		}
-	}
 }
 
 // writeNodeDeleteError answers a failed preview or delete of node.
