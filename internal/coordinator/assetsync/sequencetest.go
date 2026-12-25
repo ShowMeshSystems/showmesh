@@ -122,3 +122,67 @@ func PlaylistSequenceFilenameClaims(ctx context.Context, st *store.Store, showID
 	}
 	return out, nil
 }
+
+// RenderSequenceFilenameClaims returns filename -> the Cues whose render
+// output is that file on some surfaced node of showID. Only Cues that reach a
+// node count: playlist-referenced, announcement, or one of mappedCues.
+func RenderSequenceFilenameClaims(ctx context.Context, st *store.Store, showID string, mappedCues []string) (map[string][]string, error) {
+	reaches, err := referencedCueIDs(ctx, st, showID)
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range mappedCues {
+		reaches[id] = true
+	}
+
+	cueObjs, err := st.ListConfigObjects(ctx, config.ShowCueConfigKind)
+	if err != nil {
+		return nil, fmt.Errorf("list show.cue objects: %w", err)
+	}
+	renders := map[string]string{} // Cue -> render sequence
+	for _, obj := range cueObjs {
+		if obj.CurrentRevision == 0 {
+			continue
+		}
+		rev, err := st.GetConfigRevision(ctx, config.ShowCueConfigKind, obj.ID, obj.CurrentRevision)
+		if err != nil {
+			return nil, fmt.Errorf("read show.cue %q revision %d: %w", obj.ID, obj.CurrentRevision, err)
+		}
+		payload, verr := config.DecodeShowCuePayload(rev.PayloadJSON, alwaysTrue, alwaysTrue, nil)
+		if verr != nil {
+			return nil, fmt.Errorf("decode stored show.cue %q: %s", obj.ID, verr.Detail)
+		}
+		if payload.Show != showID || payload.Outputs.Render == nil {
+			continue
+		}
+		if reaches[obj.ID] || payload.Outputs.Announcement != nil {
+			renders[obj.ID] = payload.Outputs.Render.Sequence
+		}
+	}
+
+	nodes, err := surfaceNodeIDs(ctx, st, showID)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string][]string{}
+	for _, nodeID := range nodes {
+		expected, err := ExpectedAssetsForNode(ctx, st, showID, nodeID)
+		if err != nil {
+			return nil, err
+		}
+		bySequence := map[string][]ExpectedAsset{}
+		for _, a := range expected.Assets {
+			bySequence[a.SequenceID] = append(bySequence[a.SequenceID], a)
+		}
+		for cue, sequence := range renders {
+			if filename, _ := resolveAssetFor(bySequence, sequence, "fseq"); filename != "" {
+				out[filename] = append(out[filename], cue)
+			}
+		}
+	}
+	for filename, cues := range out {
+		slices.Sort(cues)
+		out[filename] = slices.Compact(cues)
+	}
+	return out, nil
+}
