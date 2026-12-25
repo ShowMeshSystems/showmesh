@@ -2,6 +2,7 @@ import type { FPPInstance, Model, Node, NightSessionState, ResolumeInstance } fr
 import type { Tone } from '../kit'
 import { countSignals, signalGroups, type SignalCounts } from '../domain/evidence'
 import { ageMs, formatClock, formatDuration } from '../domain/time'
+import { nodesSilentDuringTest, SILENT_TEST_DETAIL, unconfirmedStopSummary } from './nodeAudioTestModel'
 import { DEGRADED_WITHOUT_REASON, READINESS_NOT_RUN } from './showNightModel'
 
 /**
@@ -20,6 +21,10 @@ export type AttentionItem = {
   to: string
   detail: string
   participation: ParticipationState
+  /** Set when this row is a test that may still be playing, so a screen can offer its controls. */
+  audioTestNodeId?: string
+  /** The coordinator's reason, when the row is there for an unconfirmed stop. */
+  audioTestStopReason?: string
   /** Only an FPP or Resolume attention row can be hidden by the unselected-instance filter. */
   hideable: boolean
 }
@@ -147,13 +152,36 @@ function participationRank(participation: ParticipationState): number {
   return participation === 'participating' ? 0 : 1
 }
 
+function audioTestAttention(model: Model, nowIso: string | null): AttentionItem[] {
+  const silent = new Set(nodesSilentDuringTest(model, nowIso).map((node) => node.nodeId))
+  return model.nodes.flatMap((node): AttentionItem[] => {
+    const stopReason = unconfirmedStopSummary(model, node.nodeId)
+    if (stopReason === null && !silent.has(node.nodeId)) return []
+    return [
+      {
+        key: `audio-test:${node.nodeId}`,
+        tone: 'warn',
+        state: 'Check audio',
+        subject: `Node ${node.label ?? node.nodeId}`,
+        fact: 'may still be playing an audio test',
+        to: `/monitor/fleet/node/${node.nodeId}`,
+        detail: stopReason ?? SILENT_TEST_DETAIL,
+        participation: participationOf(node.showParticipation),
+        hideable: false,
+        audioTestNodeId: node.nodeId,
+        ...(stopReason === null ? {} : { audioTestStopReason: stopReason }),
+      },
+    ]
+  })
+}
+
 /**
  * Participation is the primary key so anything the coordinator says
  * participates in tonight's show sorts above the rest; tone stays the
  * secondary key, so it still orders both the participants and everyone else.
  */
 export function attentionItems(model: Model, nowIso: string | null): AttentionItem[] {
-  return [...nodeAttention(model.nodes, nowIso), ...fppAttention(model.fpp), ...resolumeAttention(model.resolume)].sort(
+  return [...audioTestAttention(model, nowIso), ...nodeAttention(model.nodes, nowIso), ...fppAttention(model.fpp), ...resolumeAttention(model.resolume)].sort(
     (a, b) => participationRank(a.participation) - participationRank(b.participation) || TONE_ORDER[a.tone] - TONE_ORDER[b.tone],
   )
 }

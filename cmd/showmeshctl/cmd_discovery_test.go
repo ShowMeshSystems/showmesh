@@ -7,8 +7,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // This file tests BUILD-PLAN Step 7 seam B's three write subcommands:
@@ -171,54 +173,58 @@ func TestCmdDeclareWithNoFlagsOmitsLabelAndNotesFromTheRequest(t *testing.T) {
 	}
 }
 
-func TestCmdUndeclareRefusesWithoutConfirmFlag(t *testing.T) {
-	called := false
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		called = true
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer ts.Close()
+func TestNodeDeleteCommandsPrintTheListAndDeleteOnlyWithConfirm(t *testing.T) {
+	const preview = `{"serverTime":"2026-08-10T21:00:00Z","nodeId":"shed-01","fingerprint":"abc","summary":"Deleting shed-01 removes 1 item and changes 1 other.","blockedReason":"",
+		"objects":[{"kind":"show.cue","id":"c1","name":"Opening","show":"halloween","outcome":"changed","loses":["The audio no longer names shed-01."],"after":["The audio plays on barn."]}],
+		"showsWithoutAudioNode":[{"id":"halloween","name":"Halloween","summary":"This show is left with no audio node set."}]}`
+	for _, cmd := range []struct {
+		name, path string
+		run        func([]string, io.Writer, io.Writer, func() time.Time) int
+	}{
+		{"undeclare", "/api/v1/nodes/shed-01/declaration", cmdUndeclare},
+		{"audio node delete", "/api/v1/config/audio.node/shed-01", cmdAudioNodeDelete},
+	} {
+		for _, confirm := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s confirm=%v", cmd.name, confirm), func(t *testing.T) {
+				var calls []string
+				var body map[string]any
+				ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					calls = append(calls, r.Method+" "+r.URL.Path)
+					w.Header().Set("ShowMesh-API-Version", "1")
+					if r.Method == http.MethodGet {
+						w.Header().Set("Content-Type", "application/json")
+						_, _ = io.WriteString(w, preview)
+						return
+					}
+					_ = json.NewDecoder(r.Body).Decode(&body)
+					w.WriteHeader(http.StatusNoContent)
+				}))
+				defer ts.Close()
 
-	var stdout, stderr bytes.Buffer
-	code := cmdUndeclare([]string{"--server", ts.URL, "--token", "t", "shed-01"}, &stdout, &stderr, fixedClock(mustParse(t, "2026-08-10T21:00:00Z")))
-	if code != exitUsage {
-		t.Fatalf("exit code = %d, want exitUsage; stderr=%s", code, stderr.String())
-	}
-	if called {
-		t.Errorf("the coordinator was called without --confirm ever being passed")
-	}
-	if !strings.Contains(stderr.String(), "--confirm") {
-		t.Errorf("stderr = %q, want it to name --confirm", stderr.String())
-	}
-}
-
-func TestCmdUndeclareWithConfirmSucceeds(t *testing.T) {
-	var gotMethod, gotPath string
-	var gotBody deleteNodeDeclarationRequest
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotMethod, gotPath = r.Method, r.URL.Path
-		b, _ := io.ReadAll(r.Body)
-		_ = json.Unmarshal(b, &gotBody)
-		w.Header().Set("ShowMesh-API-Version", "1")
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer ts.Close()
-
-	var stdout, stderr bytes.Buffer
-	code := cmdUndeclare([]string{"--server", ts.URL, "--token", "t", "--confirm", "shed-01"}, &stdout, &stderr, fixedClock(mustParse(t, "2026-08-10T21:00:00Z")))
-	if code != exitOK {
-		t.Fatalf("exit code = %d, want exitOK; stderr=%s", code, stderr.String())
-	}
-	if gotMethod != http.MethodDelete {
-		t.Errorf("method = %q, want DELETE", gotMethod)
-	}
-	if gotPath != "/api/v1/nodes/shed-01/declaration" {
-		t.Errorf("path = %q, want /api/v1/nodes/shed-01/declaration", gotPath)
-	}
-	if !gotBody.Confirm {
-		t.Errorf("request body confirm = %v, want true", gotBody.Confirm)
-	}
-	if !strings.Contains(stdout.String(), "shed-01") {
-		t.Errorf("output missing confirmation:\n%s", stdout.String())
+				args := []string{"--server", ts.URL, "--token", "t"}
+				want := []string{"GET " + cmd.path + "/delete-preview"}
+				if confirm {
+					args, want = append(args, "--confirm"), append(want, "DELETE "+cmd.path)
+				}
+				var stdout, stderr bytes.Buffer
+				if code := cmd.run(append(args, "shed-01"), &stdout, &stderr, fixedClock(mustParse(t, "2026-08-10T21:00:00Z"))); code != exitOK {
+					t.Fatalf("exit code = %d, want exitOK; stderr=%s", code, stderr.String())
+				}
+				if !slices.Equal(calls, want) {
+					t.Errorf("calls = %q, want %q", calls, want)
+				}
+				if confirm && (body["confirm"] != true || body["previewFingerprint"] != "abc") {
+					t.Errorf("delete body = %v, want confirm and the preview's fingerprint", body)
+				}
+				for _, line := range []string{"show.cue c1 (Opening) in show halloween", "The audio no longer names shed-01.", "The audio plays on barn.", "show Halloween. This show is left"} {
+					if !strings.Contains(stdout.String(), line) {
+						t.Errorf("output is missing %q:\n%s", line, stdout.String())
+					}
+				}
+				if strings.Contains(stdout.String(), "Nothing was changed") == confirm {
+					t.Errorf("output with confirm=%v:\n%s", confirm, stdout.String())
+				}
+			})
+		}
 	}
 }

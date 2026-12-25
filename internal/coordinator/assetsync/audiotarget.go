@@ -9,6 +9,13 @@ import (
 	"github.com/showmeshsystems/showmesh/internal/coordinator/store"
 )
 
+// AudioNodeReader is what resolving the default audio node reads, satisfied
+// by both *store.Store and *store.Tx.
+type AudioNodeReader interface {
+	ListConfigObjects(ctx context.Context, kind string) ([]store.ConfigObjectRecord, error)
+	GetConfigRevision(ctx context.Context, kind, objectID string, revision int64) (store.ConfigRevisionRecord, error)
+}
+
 // audioTargets answers, for one node, which of a Cue's audio, LTC and
 // announcement outputs that node is the target of (ADR-045 decision 1).
 type audioTargets struct {
@@ -32,7 +39,7 @@ type audioTargets struct {
 // audio.node of any role takes untargeted outputs. Two or more nodes with
 // no program+ltc among them leave an untargeted output genuinely
 // ambiguous; it resolves to no node, and readiness names that.
-func loadAudioTargets(ctx context.Context, st *store.Store, nodeID string) (audioTargets, error) {
+func loadAudioTargets(ctx context.Context, st AudioNodeReader, nodeID string) (audioTargets, error) {
 	objs, err := st.ListConfigObjects(ctx, config.AudioNodeConfigKind)
 	if err != nil {
 		return audioTargets{}, fmt.Errorf("assetsync: list audio.node objects: %w", err)
@@ -97,7 +104,7 @@ func ShowAudioNodes(ctx context.Context, st *store.Store, showID string) ([]stri
 // [loadAudioTargets]'s own defaultNode, exported for callers outside this
 // package (show.action audio dispatch, night announcements) that need the
 // default tier without a specific node's own membership question.
-func DefaultAudioNodes(ctx context.Context, st *store.Store) ([]string, error) {
+func DefaultAudioNodes(ctx context.Context, st AudioNodeReader) ([]string, error) {
 	t, err := loadAudioTargets(ctx, st, "")
 	if err != nil {
 		return nil, err

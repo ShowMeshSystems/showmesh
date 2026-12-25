@@ -227,7 +227,7 @@ Commands:
   config revisions         list fpp.endpoints revision history, newest first
   discover                 run discovery and print proposals (write)
   declare <id>             promote a node to declared, or update its label/notes (write)
-  undeclare <id>           remove a node's declaration, requires --confirm (write)
+  undeclare <id>           list what deleting a node changes; --confirm deletes it (write)
   macro list                          enumerate show.macro objects
   macro show <id>                     show one macro's full definition
   macro run <id> [--follow]           submit a macro run (write, 202 accepted; asynchronous unless --follow)
@@ -480,8 +480,8 @@ Commands:
                                         replacement; refused unless the node has already
                                         advertised both routes, requires config:write)
   audio node revisions <nodeId>        list audio.node revision history, newest first
-  audio node delete --confirm <nodeId> tombstone this object (write); a later "audio node
-                                       set" on the same id un-deletes it
+  audio node delete <nodeId>           list what deleting a node's audio settings changes;
+                                       --confirm deletes them (write)
   audio session show [sessionId]        show a session's audio_session.* observations (read,
                                         open, no node scope); all sessions if id omitted
   audio session apply <nodeId> <sessionId> [params-json]

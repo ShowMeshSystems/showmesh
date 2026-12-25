@@ -827,24 +827,11 @@ func (h *handlers) handlePromoteNode(w http.ResponseWriter, r *http.Request) {
 
 // --- DELETE /api/v1/nodes/{nodeId}/declaration ---
 
-// handleDeleteNodeDeclaration serves DELETE /api/v1/nodes/{nodeId}/declaration,
-// behind [handlers.writeGuard](&identity.ScopeConfigWrite, ...). Requires
-// an explicit {"confirm":true} body — BUILD-PLAN Step 7 seam B B2: "so a
-// mis-issued call cannot quietly remove inventory." The UI's own
-// confirmation dialog is in addition to this, never instead of it: a
-// script or a curl call gets no shortcut around this check just because it
-// is not a browser. Audited the same way as promote, via
-// [identity.Service.AuditedWrite] — ADR-024 decision 11's same-transaction
-// rule in full.
-//
-// Discovery itself never calls this — see discovery.go's own doc comment
-// and [store.Store.DeleteNodeDeclaration]'s: this is the one and only path
-// that removes a declaration, and it is always a direct, confirmed
-// operator action.
+// handleDeleteNodeDeclaration serves DELETE /api/v1/nodes/{nodeId}/declaration.
+// The node's settings, its surfaces and every reference to it go in the same
+// transaction ([planNodeDelete]). Discovery never calls this.
 func (h *handlers) handleDeleteNodeDeclaration(w http.ResponseWriter, r *http.Request) {
 	now := h.now()
-	ctx := r.Context()
-	ac := authFromContext(ctx)
 
 	nodeID := r.PathValue("nodeId")
 	if err := mqttproto.ValidateNodeID(nodeID); err != nil {
@@ -865,23 +852,8 @@ func (h *handlers) handleDeleteNodeDeclaration(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	err := h.deps.Identity.AuditedWrite(ctx, func(ctx context.Context, tx *store.Tx) (identity.AuditEntry, error) {
-		if err := tx.DeleteNodeDeclaration(ctx, nodeID); err != nil {
-			return identity.AuditEntry{}, err
-		}
-		return identity.AuditEntry{
-			Timestamp: now, PrincipalID: ac.result.Principal.ID, PrincipalName: ac.result.Principal.Name,
-			Form: ac.result.Form, CredentialID: ac.result.CredentialID, ClientAddr: h.clientAddr(r),
-			Action: "node.declaration.delete", Target: nodeID,
-			Kind: identity.AuditAdmin,
-		}, nil
-	})
-	if err != nil {
-		if errors.Is(err, store.ErrNodeDeclarationNotFound) {
-			writeProblem(w, h.logger, now, resourceNotFoundProblem("no declared node with id "+strconv.Quote(nodeID)))
-			return
-		}
-		h.writeInternalError(w, now, "delete node declaration", err)
+	if err := h.deleteNode(r, now, nodeID, true, req.PreviewFingerprint, "node.declaration.delete", nodeID, nil); err != nil {
+		h.writeNodeDeleteError(w, now, nodeID, err)
 		return
 	}
 

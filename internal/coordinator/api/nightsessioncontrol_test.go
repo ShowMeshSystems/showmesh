@@ -476,15 +476,28 @@ func TestInvariant3_StartNightDuplicateDoesNotReArmOrIncrementCycle(t *testing.T
 
 // --- invariant 4: an ambiguous restart never launches a show by guess ---
 
+// restartWithNoFPPReport restarts the coordinator over st with no stored FPP
+// report, so the night loop cannot tell how long it was down, and runs one tick.
+func restartWithNoFPPReport(t *testing.T, st *store.Store) {
+	t.Helper()
+	deps := Dependencies{NightSessions: st, Config: st}
+	clock := func() time.Time { return testNow.Add(time.Second) }
+	restart, err := ReconcileNightSessionOnStartup(context.Background(), deps, clock, testLogger())
+	if err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	loop := NewNightLoop(deps, Options{Clock: clock, Logger: testLogger(), NightLoopInterval: time.Hour})
+	loop.CheckRestart(restart)
+	loop.h.nightTick(context.Background(), clock())
+}
+
 func TestInvariant4_ReconcileMarksMidFlightSessionDegraded(t *testing.T) {
 	api, st, token, _, obs := setupNightControlFixture(t, time.Hour)
 	runToPreshow(t, api, token, obs, testNow)
 	mustNightCommand(t, api, token, "run-readiness")
 	mustNightCommand(t, api, token, "start-night")
 
-	if err := ReconcileNightSessionOnStartup(context.Background(), Dependencies{NightSessions: st}, func() time.Time { return testNow }, testLogger()); err != nil {
-		t.Fatalf("reconcile: %v", err)
-	}
+	restartWithNoFPPReport(t, st)
 
 	got := mustGetNightSession(t, api)
 	if !got.Session.Degraded {
@@ -504,9 +517,7 @@ func TestInvariant4_ReconcileLeavesSafeStatesAlone(t *testing.T) {
 	api, st, token, _, obs := setupNightControlFixture(t, time.Hour)
 	runToPreshow(t, api, token, obs, testNow)
 
-	if err := ReconcileNightSessionOnStartup(context.Background(), Dependencies{NightSessions: st}, func() time.Time { return testNow }, testLogger()); err != nil {
-		t.Fatalf("reconcile: %v", err)
-	}
+	restartWithNoFPPReport(t, st)
 	got := mustGetNightSession(t, api)
 	if got.Session.Degraded {
 		t.Fatalf("reconcile degraded a session sitting in a safe state (preshow)")
@@ -520,9 +531,7 @@ func TestFinding1_DegradedSessionRefusesTheFourGatedCommands(t *testing.T) {
 	runToPreshow(t, api, token, obs, testNow)
 	mustNightCommand(t, api, token, "run-readiness")
 	mustNightCommand(t, api, token, "start-night")
-	if err := ReconcileNightSessionOnStartup(context.Background(), Dependencies{NightSessions: st}, func() time.Time { return testNow }, testLogger()); err != nil {
-		t.Fatalf("reconcile: %v", err)
-	}
+	restartWithNoFPPReport(t, st)
 	for _, cmd := range []string{"prepare-site", "run-readiness", "start-preshow", "start-night"} {
 		status, p := nightCommandProblem(t, api, token, cmd)
 		if status != http.StatusConflict || p.Type != ProblemTypeNightAmbiguous {
@@ -541,9 +550,7 @@ func TestFinding1_DegradedSessionStillAcceptsTheThreeExemptCommands(t *testing.T
 			runToPreshow(t, api, token, obs, testNow)
 			mustNightCommand(t, api, token, "run-readiness")
 			mustNightCommand(t, api, token, "start-night")
-			if err := ReconcileNightSessionOnStartup(context.Background(), Dependencies{NightSessions: st}, func() time.Time { return testNow }, testLogger()); err != nil {
-				t.Fatalf("reconcile: %v", err)
-			}
+			restartWithNoFPPReport(t, st)
 			resp, body := nightCommandRaw(t, api, token, cmd)
 			if resp.StatusCode != http.StatusAccepted {
 				t.Fatalf("%s against a degraded session: status = %d, want 202 (exempt); body: %s", cmd, resp.StatusCode, body)
@@ -557,9 +564,7 @@ func TestFinding1_EndSessionReachableFromDegradedSession(t *testing.T) {
 	runToPreshow(t, api, token, obs, testNow)
 	mustNightCommand(t, api, token, "run-readiness")
 	mustNightCommand(t, api, token, "start-night")
-	if err := ReconcileNightSessionOnStartup(context.Background(), Dependencies{NightSessions: st}, func() time.Time { return testNow }, testLogger()); err != nil {
-		t.Fatalf("reconcile: %v", err)
-	}
+	restartWithNoFPPReport(t, st)
 
 	out := mustNightCommand(t, api, token, "end-session")
 	if out.Session.State != "stopped" {
@@ -589,9 +594,7 @@ func TestFinding1_EndSessionThenPrepareSiteRecovers(t *testing.T) {
 	runToPreshow(t, api, token, obs, testNow)
 	mustNightCommand(t, api, token, "run-readiness")
 	mustNightCommand(t, api, token, "start-night")
-	if err := ReconcileNightSessionOnStartup(context.Background(), Dependencies{NightSessions: st}, func() time.Time { return testNow }, testLogger()); err != nil {
-		t.Fatalf("reconcile: %v", err)
-	}
+	restartWithNoFPPReport(t, st)
 	mustNightCommand(t, api, token, "end-session")
 
 	next := mustNightCommand(t, api, token, "prepare-site")

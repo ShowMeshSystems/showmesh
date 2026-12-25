@@ -123,15 +123,21 @@ func TestNightChangeEvents_DegradedOnceThenRecoveredByANewNight(t *testing.T) {
 	}
 }
 
-func TestNightChangeEvents_StartupThatCannotResumeRecordsDegraded(t *testing.T) {
+func TestNightChangeEvents_RestartThatCannotCarryOnRecordsDegradedOnce(t *testing.T) {
 	_, st := nightLoopTestHandlers(t, fixedClock(testNow), &fakeObservationLister{})
 	createNightChangeSession(t, st, nightStateTransitionToResting)
+	deps := Dependencies{NightSessions: st}
 	for range 2 {
-		if err := ReconcileNightSessionOnStartup(context.Background(), Dependencies{NightSessions: st}, fixedClock(testNow), testLogger()); err != nil {
+		restart, err := ReconcileNightSessionOnStartup(context.Background(), deps, fixedClock(testNow), testLogger())
+		if err != nil {
 			t.Fatalf("reconcile: %v", err)
 		}
+		loop := NewNightLoop(deps, Options{Clock: fixedClock(testNow), Logger: testLogger(), NightLoopInterval: time.Hour})
+		loop.CheckRestart(restart)
+		loop.h.nightTick(context.Background(), testNow)
+		loop.h.nightTick(context.Background(), testNow)
 	}
-	assertNightSummaries(t, st, eventCategoryNightDegraded, []string{"The night is degraded: " + nightDegradedReason(nightDegradedRestartMidFact)})
+	assertNightSummaries(t, st, eventCategoryNightDegraded, []string{"The night is degraded: " + nightDegradedReason(nightDegradedRestartUnknownFact)})
 	assertNightSummaries(t, st, eventCategoryNightStateChanged, nil)
 }
 

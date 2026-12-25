@@ -27,9 +27,14 @@ const (
 	nightDegradedNoFPPToStopFact     = "Night fade-out unavailable: no FPP instance is configured for this night."
 	nightDegradedRestartMidFact      = "The coordinator restarted mid-change and cannot tell what is safe to resume."
 	nightDegradedRestartShowFact     = "The coordinator restarted and cannot tell if the show is still playing."
-	nightDegradedRestartRestingFact  = "The coordinator restarted and cannot tell if the resting sequence is still playing."
 	nightDegradedRestartEndNightFact = "The coordinator restarted and cannot tell if the end of night playlist is still playing."
 	nightDegradedRestartMismatchFact = "The coordinator restarted and FPP is not playing what the night expects."
+	nightDegradedRestartOutageFact   = "The coordinator was stopped for more than %d minutes, so the night did not carry on."
+	nightDegradedRestartUnknownFact  = "The coordinator restarted and cannot tell how long it was stopped."
+	nightDegradedRestartNoReportFact = "The coordinator restarted and FPP %s has not reported what it is playing."
+	nightDegradedRestartPausedFact   = "The coordinator restarted and found FPP %s paused."
+	nightDegradedRestartOtherFact    = "The coordinator restarted and found FPP %s playing %s, not %s."
+	nightDegradedCueInterruptedFact  = "The coordinator restarted while cue %s was running, so the show that waits for it was not started."
 )
 
 // nightDegradedFacts is every fact above plus the shared stop fact.
@@ -38,8 +43,10 @@ var nightDegradedFacts = []string{
 	nightDegradedRestingStoppedFact, nightDegradedRestingAtStartFact, nightDegradedStartTimeLostFact,
 	nightDegradedShowNoReportFact, nightDegradedShowNotIdleFact, nightDegradedShowPlaylistFact,
 	nightDegradedStartUnconfirmFact, nightDegradedStartFailedFact, nightDegradedNoFPPToStopFact,
-	nightDegradedRestartMidFact, nightDegradedRestartShowFact, nightDegradedRestartRestingFact,
-	nightDegradedRestartEndNightFact, nightDegradedRestartMismatchFact, nightStopNotConfirmedFact,
+	nightDegradedRestartMidFact, nightDegradedRestartShowFact, nightDegradedRestartOutageFact,
+	nightDegradedRestartEndNightFact, nightDegradedRestartMismatchFact, nightDegradedRestartUnknownFact,
+	nightDegradedRestartNoReportFact, nightDegradedRestartPausedFact, nightDegradedRestartOtherFact,
+	nightDegradedCueInterruptedFact, nightStopNotConfirmedFact,
 }
 
 // nightDegradedReason is a degraded reason: one fact, then the recovery step.

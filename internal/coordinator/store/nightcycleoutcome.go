@@ -104,6 +104,20 @@ func (t *Tx) CloseNightCycleOutcome(ctx context.Context, sessionID string, cycle
 	return closeNightCycleOutcome(ctx, t.tx, sessionID, cycle, endedAt, outcome, reason)
 }
 
+// ReopenNightCycleOutcome opens sessionID's cycle again, for a show found still
+// playing. It changes nothing unless the row was closed with exactly this
+// outcome and reason, so no other recorded ending is ever lost.
+func (t *Tx) ReopenNightCycleOutcome(ctx context.Context, sessionID string, cycle int64, outcome, reason string) error {
+	if _, err := t.tx.ExecContext(ctx, `
+		UPDATE night_cycle_outcomes
+		SET ended_at = NULL, outcome = '', reason = ''
+		WHERE session_id = ? AND cycle = ? AND ended_at IS NOT NULL AND outcome = ? AND reason = ?
+	`, sessionID, cycle, outcome, reason); err != nil {
+		return fmt.Errorf("store: reopen night cycle outcome %s/%d: %w", sessionID, cycle, err)
+	}
+	return nil
+}
+
 func scanNightCycleOutcome(row interface{ Scan(dest ...any) error }) (NightCycleOutcomeRecord, error) {
 	var (
 		rec           NightCycleOutcomeRecord
