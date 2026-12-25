@@ -4282,13 +4282,14 @@ paths:
         has already let the request through. `detail` always names which
         of the two caused a given `409`.
 
-        On success, the broker password (if a `password` key was present)
-        is written to a dedicated secret file BEFORE the config revision -
-        never into `config_revisions.payload_json`, which is immutable by
-        design (ADR-009) and would otherwise leave a permanent copy of a
-        rotatable secret (ADR-039 decision 7) - then a new immutable
-        revision is appended and activated in the SAME transaction as its
-        audit log entry (ADR-024 decision 11). A cookie-authenticated
+        The broker password is stored apart from the revision payload,
+        never in `config_revisions.payload_json`, which is immutable by
+        design (ADR-009) and would otherwise keep a permanent copy of a
+        rotatable secret (ADR-039 decision 7). If a `password` key is
+        present, it is written after the precondition check, in the same
+        transaction as the new revision and its audit log entry (ADR-024
+        decision 11). A refused save leaves the stored password unchanged.
+        A cookie-authenticated
         request additionally requires `Sec-Fetch-Site: same-origin`
         (ADR-024 decision 6); a bearer-token-authenticated request is
         exempt.
