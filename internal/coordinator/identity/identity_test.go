@@ -38,7 +38,7 @@ func mustTime(t *testing.T, s string) time.Time {
 // so a test can advance one fakeClock and see both the service's own
 // time-based decisions and the store's bookkeeping timestamps move
 // together.
-func newTestService(t *testing.T, clock *fakeClock, opts ...Option) (svc Service, st *store.Store, dataDir string) {
+func newTestService(t *testing.T, clock *fakeClock, opts ...Option) (service Service, st *store.Store, dataDir string) {
 	t.Helper()
 	dir := t.TempDir()
 	now := time.Now
@@ -52,8 +52,10 @@ func newTestService(t *testing.T, clock *fakeClock, opts ...Option) (svc Service
 	t.Cleanup(func() { _ = st.Close() })
 
 	dataDir = filepath.Join(dir, "data")
-	svc = NewService(st, now, dataDir, opts...)
-	return svc, st, dataDir
+	service = NewService(st, now, dataDir, opts...)
+	// Only a test about the limit may depend on how fast the disk is.
+	service.(*svc).lastUsedLimit = time.Minute
+	return service, st, dataDir
 }
 
 // readBootstrapCode reads the raw bootstrap code an operator would read

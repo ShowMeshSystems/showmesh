@@ -309,6 +309,15 @@ type svc struct {
 
 	logger *slog.Logger
 
+	lastUsed lastUsedStore
+	// lastUsedInFlight holds the id of each credential whose last used
+	// write has not returned yet.
+	lastUsedInFlight sync.Map
+	// lastUsedFailedAt holds when each credential's failed write began.
+	lastUsedFailedAt sync.Map
+	// lastUsedLimit is [lastUsedWriteLimit] outside tests.
+	lastUsedLimit time.Duration
+
 	// auditWriteMu guards auditWriteState/auditWriteReason: see
 	// [Service.AuditWriteStatus]'s own doc comment.
 	auditWriteMu     sync.Mutex
@@ -375,6 +384,10 @@ func NewService(st *store.Store, now func() time.Time, dataDir string, opts ...O
 		dataDir:      dataDir,
 		bootstrapTTL: DefaultBootstrapCodeTTL,
 		logger:       slog.Default(),
+		lastUsed:     st,
+
+		lastUsedLimit: lastUsedWriteLimit,
+
 		// auditWriteState/auditWriteReason start at their zero values and
 		// are never read raw: [Service.AuditWriteStatus] always probes
 		// and overwrites them before returning, and nothing else reads
@@ -501,9 +514,9 @@ func (s *svc) AuthenticatePassword(ctx context.Context, name, password string) (
 // distinguish [ErrDisabled]: a bearer token is presented non-interactively
 // (a script, a plugin), where a differentiated "your account is disabled"
 // message has no operator on the other end to read it, so collapsing the
-// case costs nothing and keeps the token-probing surface uniform. Touches
-// [store.Store.TouchToken] on success; see [Service.RevalidateToken] for
-// the identical check with no touch.
+// case costs nothing and keeps the token-probing surface uniform. Records
+// the use on success, best effort and at most once per [lastUsedInterval];
+// see [Service.RevalidateToken] for the identical check with no touch.
 func (s *svc) AuthenticateToken(ctx context.Context, token string) (Authenticated, error) {
 	return s.checkToken(ctx, token, true)
 }
@@ -560,10 +573,8 @@ func (s *svc) checkToken(ctx context.Context, token string, touch bool) (Authent
 		return Authenticated{}, ErrInvalidCredential
 	}
 
-	if touch {
-		if err := s.st.TouchToken(ctx, rec.ID, now); err != nil {
-			return Authenticated{}, fmt.Errorf("identity: authenticate token: %w", err)
-		}
+	if touch && (rec.LastUsedAt == nil || lastUsedDue(*rec.LastUsedAt, now)) {
+		s.recordLastUsed(ctx, FormToken, rec.ID, now, s.lastUsed.TouchToken)
 	}
 	return Authenticated{Principal: principalFromRecord(principal), Form: FormToken, CredentialID: rec.ID}, nil
 }
@@ -572,8 +583,9 @@ func (s *svc) checkToken(ctx context.Context, token string, touch bool) (Authent
 // checks the owning principal's disabled flag and current generation
 // (ADR-024 decision 5: "reject a session whose generation is below the
 // principal's current generation"), applies the 90-day sliding-idle rule
-// ([SessionMaxIdle]) against now, and — only once every check has passed
-// — slides LastUsedAt to now. now is caller-supplied (not s.now()) so a
+// ([SessionMaxIdle]) against now, and, only once every check has passed,
+// slides LastUsedAt to now, best effort and at most once per
+// [lastUsedInterval]. now is caller-supplied (not s.now()) so a
 // single incoming request's multiple checks (and the eventual
 // [store.Store.TouchSession] write) all agree on exactly one instant,
 // matching the seam contract's explicit now parameter.
@@ -630,10 +642,8 @@ func (s *svc) checkSession(ctx context.Context, sessionSecret string, now time.T
 		return Authenticated{}, ErrInvalidCredential
 	}
 
-	if touch {
-		if err := s.st.TouchSession(ctx, rec.ID, now); err != nil {
-			return Authenticated{}, fmt.Errorf("identity: authenticate session: %w", err)
-		}
+	if touch && lastUsedDue(rec.LastUsedAt, now) {
+		s.recordLastUsed(ctx, FormSession, rec.ID, now, s.lastUsed.TouchSession)
 	}
 	return Authenticated{Principal: principalFromRecord(principal), Form: FormSession, CredentialID: rec.ID}, nil
 }
