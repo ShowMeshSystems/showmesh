@@ -734,7 +734,7 @@ func runCreatePrincipalSubcommandWithDeps(deps *cliDeps, args []string) int {
 	fs := flag.NewFlagSet("create-principal", flag.ExitOnError)
 	setBreakGlassUsage(fs, "Break-glass path: creates a principal with no network credential, for a coordinator with no\nreachable administrator. For ordinary use, run \"showmeshctl principal create\" instead.")
 	name := fs.String("name", "", "display name for the new principal (required)")
-	roleFlag := fs.String("role", "", "role, one of viewer, operator, admin, or scheduler (required)")
+	roleFlag := fs.String("role", "", "role, one of viewer, operator, admin, scheduler, recovery, companion, or weather (required)")
 	kindFlag := fs.String("kind", "", "kind, either human or machine (required)")
 	_ = fs.Parse(args)
 
@@ -746,7 +746,7 @@ func runCreatePrincipalSubcommandWithDeps(deps *cliDeps, args []string) int {
 
 	role, err := identity.ParseRole(strings.TrimSpace(*roleFlag))
 	if err != nil {
-		failCommand(deps, "No principal was created because -role is missing or unknown. Pass -role viewer, operator, admin, or scheduler.", err)
+		failCommand(deps, "No principal was created because -role is missing or unknown. Pass -role viewer, operator, admin, scheduler, recovery, companion, or weather.", err)
 		return 2
 	}
 

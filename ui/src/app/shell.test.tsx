@@ -1071,6 +1071,18 @@ describe('app shell', () => {
       expect(screen.getByText('Coordinator unreachable.')).toBeInTheDocument()
     })
 
+    it.each([
+      { scopes: ['show:weatherdelay:invoke'], fact: 'This account is not allowed to read the weather delay state, but Start and Cancel night still work.' },
+      { scopes: ['show:macro:run'], fact: 'This account is not allowed to read the weather delay state.' },
+    ])('says the account may not read the state when the read is refused, holding $scopes', async ({ scopes, fact }) => {
+      getWeatherDelayStateMock.mockRejectedValue(new ApiError('Permission required: observation:read. Ask an administrator to grant access.', 403))
+      renderShell({ session: authenticatedSession({ scopes }) })
+      await screen.findByText('Weather delay state not shown')
+      expect(screen.getByText(`${fact} Ask an administrator for an account that can read it.`)).toBeInTheDocument()
+      expect(screen.queryByText('Weather delay state unknown')).not.toBeInTheDocument()
+      expect(screen.queryByText(/Check the connection/)).not.toBeInTheDocument()
+    })
+
     it('keeps an active banner up when a later read fails, and refreshes when the tab is seen again', async () => {
       getWeatherDelayStateMock.mockResolvedValue(ACTIVE_DELAY)
       renderShell({ session: authenticatedSession() })
