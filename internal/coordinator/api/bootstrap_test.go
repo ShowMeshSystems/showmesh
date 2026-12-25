@@ -265,6 +265,56 @@ func TestClaimBootstrapAlreadyClaimedReturns401(t *testing.T) {
 	}
 }
 
+// A refused claim must be indistinguishable from a wrong code, and audited the same way.
+func TestClaimBootstrapWithAnAccountPresentAnswersLikeAWrongCode(t *testing.T) {
+	svc, dataDir := newTestIdentityServiceWithDataDir(t, fixedClock(testNow))
+	mustEnsureBootstrap(t, svc)
+	code := readBootstrapCode(t, dataDir)
+	mustCreatePrincipal(t, svc, "host-made", identity.RoleAdmin)
+	mustEnsureBootstrap(t, svc)
+	if got := readBootstrapCode(t, dataDir); got != code {
+		t.Errorf("EnsureBootstrap replaced the code with an account present")
+	}
+	api := New(authTestDeps(svc), Options{Clock: fixedClock(testNow), Logger: testLogger()})
+
+	claim := func(code string) (*http.Response, string) {
+		body := `{"code":` + strconv.Quote(code) + `,"name":"intruder","password":"a-strong-password-1","deviceLabel":"phone"}`
+		req := newJSONRequest(t, http.MethodPost, "/api/v1/bootstrap", body, map[string]string{"Sec-Fetch-Site": "same-origin"})
+		resp, respBody := doRawRequest(t, api.Handler, req)
+		return resp, string(respBody)
+	}
+	wrongResp, wrongBody := claim("definitely-the-wrong-code")
+	validResp, validBody := claim(code)
+	if validResp.StatusCode != http.StatusUnauthorized || wrongResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("status = %d (valid code), %d (wrong code), want 401 for both", validResp.StatusCode, wrongResp.StatusCode)
+	}
+	if validBody != wrongBody {
+		t.Errorf("valid code body = %s, wrong code body = %s, want them identical", validBody, wrongBody)
+	}
+	if len(validResp.Cookies()) != 0 {
+		t.Errorf("a refused claim set cookies: %v", validResp.Cookies())
+	}
+
+	entries, err := svc.ListAudit(context.Background(), 0, 100)
+	if err != nil {
+		t.Fatalf("list audit: %v", err)
+	}
+	refused := 0
+	for _, e := range entries {
+		if e.Kind == identity.AuditAuthFail && e.Target == "intruder" {
+			refused++
+		}
+	}
+	if refused != 2 {
+		t.Errorf("auth failure audit entries = %d, want 2", refused)
+	}
+
+	_, body := doRequest(t, api.Handler, "GET", "/api/v1/session", nil)
+	if m := decodeMap(t, body); m["bootstrapRequired"] != false {
+		t.Errorf("bootstrapRequired = %v, want false with an account and an unclaimed code", m["bootstrapRequired"])
+	}
+}
+
 func TestClaimBootstrapMissingFieldsReturns400(t *testing.T) {
 	svc, _ := newTestIdentityServiceWithDataDir(t, fixedClock(testNow))
 	mustEnsureBootstrap(t, svc)
