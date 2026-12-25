@@ -243,7 +243,9 @@ func (h *handlers) pushFPPConnectToAllNodes(ctx context.Context, now time.Time) 
 // (showobjects.go) for the one or two nodes a surface write actually
 // affects.
 func (h *handlers) pushFPPConnectToNode(ctx context.Context, nodeID string) {
+	h.fppConnectPushWG.Add(1)
 	go func() {
+		defer h.fppConnectPushWG.Done()
 		fppconnectpush.BestEffort(context.WithoutCancel(ctx), h.deps.Config, h.deps.RenderPublisher, h.now, nodeID, h.logger, h.deps.FPPConnectStatus)
 	}()
 }

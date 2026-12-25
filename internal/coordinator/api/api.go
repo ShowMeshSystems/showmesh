@@ -1353,6 +1353,10 @@ func (noConfigStore) ListConfigObjects(context.Context, string) ([]store.ConfigO
 	return nil, nil
 }
 
+func (noConfigStore) ListDeletedConfigObjects(context.Context, string) ([]store.ConfigObjectRecord, error) {
+	return nil, nil
+}
+
 // errCommandStoreNotConfigured is [noCommandStore]'s uniform failure,
 // matching [errIdentityNotConfigured]'s identical posture in auth.go: a
 // write dependency nobody has wired in refuses loudly rather than
