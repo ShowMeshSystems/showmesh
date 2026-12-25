@@ -21,6 +21,7 @@ type audioLTCTestResponse struct {
 	Allowed          bool      `json:"allowed"`
 	NotAllowedReason string    `json:"notAllowedReason"`
 	TimeLimitSeconds int       `json:"timeLimitSeconds"`
+	TestRunning      *bool     `json:"testRunning"`
 }
 
 type audioLTCTestStartRequest struct {
@@ -76,7 +77,8 @@ a show is sending timecode. A test ends by itself after a time limit, and at
 once when a show starts, a night opens or show mode turns on.
 
 Subcommands:
-  status <node-id>   whether a test is allowed now, and how long one lasts
+  status <node-id>   whether a test is running, whether one is allowed now,
+                     and how long one lasts
   start <node-id>    start test timecode, replacing a test already running
                        --start-time HH:MM:SS:FF   the first timecode sent
                        --frame-rate <rate>        24, 25, 29.97 or 30
@@ -160,6 +162,14 @@ func showAudioLTCTest(ctx context.Context, c *client, g *globalFlags, path strin
 			return reportError(stderr, label, err)
 		}
 		return exitOK
+	}
+	switch {
+	case resp.TestRunning == nil:
+		_, _ = fmt.Fprintf(stdout, "%s has not reported whether a timecode test is running.\n", resp.NodeID)
+	case *resp.TestRunning:
+		_, _ = fmt.Fprintf(stdout, "A timecode test is running on %s.\n", resp.NodeID)
+	default:
+		_, _ = fmt.Fprintf(stdout, "No timecode test is running on %s.\n", resp.NodeID)
 	}
 	if resp.Allowed {
 		_, _ = fmt.Fprintf(stdout, "A timecode test is allowed on %s now.\n", resp.NodeID)

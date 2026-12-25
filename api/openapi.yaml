@@ -2599,8 +2599,9 @@ paths:
       description: >-
         Behind `audio:command`. Says whether POST
         /nodes/{nodeId}/audio/ltc-test/start would be allowed now, and how long
-        a test lasts. The state, time and rate the node is sending are its
-        `node.audio.ltc.generator.*` observations.
+        a test lasts. `testRunning` is the node's own report that a test, and
+        not a show, holds its timecode. The state, time and rate it is sending
+        are its `node.audio.ltc.*` observations.
       parameters:
         - name: nodeId
           in: path
@@ -2695,7 +2696,8 @@ paths:
         "409":
           description: >-
             A test may not start now, and `detail` says why: the node is not
-            the one that sends timecode, show mode is on or could not be read,
+            the one that sends timecode, it has no timecode channel, show mode
+            is on or could not be read,
             a night session is open or could not be read, a weather delay is
             active or could not be read, ShowMesh on the node is too old, the
             node is not online, or a show session is sending timecode. Also
@@ -2718,7 +2720,10 @@ paths:
         Behind `audio:command`. Takes no body. Never refused for the show mode
         or an open night, and never stops a show session's own timecode. The
         coordinator also stops a running test itself when a night opens or show
-        mode turns on, and again when the node reconnects during either.
+        mode turns on, and again when the node reconnects during either. If the
+        node does not confirm such an automatic stop, a warning event with
+        category `audio.ltc_test.stop_unconfirmed` is recorded, and an
+        `audio.ltc_test.stopped` event when it confirms a later stop.
         `command.outcome` is `stopped` when the node confirms that no test is
         running, including when there was none.
       parameters:
@@ -15842,7 +15847,7 @@ components:
     NodeLtcTestResponse:
       type: object
       description: The body of a successful (200) response from GET /nodes/{nodeId}/audio/ltc-test.
-      required: [serverTime, nodeId, allowed, notAllowedReason, timeLimitSeconds]
+      required: [serverTime, nodeId, allowed, notAllowedReason, timeLimitSeconds, testRunning]
       additionalProperties: false
       properties:
         serverTime:
@@ -15859,6 +15864,12 @@ components:
         timeLimitSeconds:
           type: integer
           description: How long after its start the node ends a test by itself.
+        testRunning:
+          type: [boolean, "null"]
+          description: >-
+            Whether the node reports that a timecode test is running. False
+            while a show sends the timecode. Null when that is not known: the
+            node has no recent report, or its ShowMesh version does not say.
     NodeLtcTestStartRequest:
       type: object
       description: The body of POST /nodes/{nodeId}/audio/ltc-test/start.

@@ -10,6 +10,10 @@ import (
 // short enough that a forgotten test is gone well before a show.
 const LTCTestLimit = 10 * time.Minute
 
+// LTCTestNoOutputReason is the refusal for a node with no timecode channel,
+// the same whether the node or the coordinator finds it.
+const LTCTestNoOutputReason = "This node has no timecode output. Choose a timecode channel in its audio settings, then try again."
+
 // The params and result keys of the two timecode test operations.
 const (
 	LTCTestStartTimecode    = "startTimecode"

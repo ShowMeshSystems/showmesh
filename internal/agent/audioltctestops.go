@@ -65,6 +65,20 @@ func stopLTCTest(mgr *audio.Manager) OperationFunc {
 	}
 }
 
+const reasonLTCTestWeatherDelay = "A weather delay is active. Resume the show to test timecode."
+
+// refuseLTCTestWhileWeatherDelayActive answers a start during a delay as the
+// refusal it is, since nothing was started.
+func refuseLTCTestWhileWeatherDelayActive(holder *WeatherDelayHolder, op OperationFunc) OperationFunc {
+	return func(ctx context.Context, params map[string]any, now func() time.Time) (OperationResult, error) {
+		if !holder.Current().Active {
+			return op(ctx, params, now)
+		}
+		at := now()
+		return ltcTestResult(pkgaudio.OutcomeResult{Outcome: pkgaudio.OutcomeRefused, Reason: reasonLTCTestWeatherDelay}, at, at, map[string]any{}), nil
+	}
+}
+
 func ltcTestResult(outcome pkgaudio.OutcomeResult, executedAt, observedAt time.Time, value map[string]any) OperationResult {
 	value["outcome"], value["reason"] = string(outcome.Outcome), outcome.Reason
 	return OperationResult{

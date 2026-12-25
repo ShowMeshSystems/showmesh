@@ -524,8 +524,8 @@ Commands:
   audio test pause <nodeId>             pause the node's test (write, requires audio:command)
   audio test resume <nodeId>            resume the node's test (write, requires audio:command)
   audio test stop <nodeId>              stop the node's test (write, requires audio:command)
-  audio ltc-test status <nodeId>        show whether a timecode test is allowed now and how long one
-                                        lasts (requires audio:command)
+  audio ltc-test status <nodeId>        show whether a timecode test is running, whether one is
+                                        allowed now and how long one lasts (requires audio:command)
   audio ltc-test start [--start-time HH:MM:SS:FF] [--frame-rate <rate>] <nodeId>
                                         send test timecode from the node (write, requires audio:command)
   audio ltc-test stop <nodeId>          stop the node's timecode test (write, requires audio:command)

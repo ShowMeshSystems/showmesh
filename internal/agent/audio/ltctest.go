@@ -23,7 +23,7 @@ const (
 
 // The sentences an operator is shown for a timecode test.
 const (
-	LTCTestNoOutputReason    = "This node has no timecode output. Choose a timecode channel in its audio settings, then try again."
+	LTCTestNoOutputReason    = pkgaudio.LTCTestNoOutputReason
 	LTCTestStartFailedReason = "This node could not start timecode. Check its audio output, then try again."
 	LTCTestNoFrameReason     = "This node produced no timecode, so the test was stopped. Check its audio output, then try again."
 	LTCTestNotStoppedReason  = "Test timecode may still be running on this node. Stop the test again."

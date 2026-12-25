@@ -19,7 +19,7 @@ func runAudioLTCTest(t *testing.T, outcome, reason string, args ...string) (code
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("ShowMesh-API-Version", "1")
 		if r.Method == http.MethodGet {
-			_, _ = fmt.Fprintf(w, `{"serverTime":"2026-08-18T22:00:00Z","nodeId":"node-a","allowed":%t,"notAllowedReason":%q,"timeLimitSeconds":600}`, reason == "", reason)
+			_, _ = fmt.Fprintf(w, `{"serverTime":"2026-08-18T22:00:00Z","nodeId":"node-a","allowed":%t,"notAllowedReason":%q,"timeLimitSeconds":600,"testRunning":%s}`, reason == "", reason, outcome)
 			return
 		}
 		_, _ = fmt.Fprintf(w, `{"serverTime":"2026-08-18T22:00:00Z","command":{"commandId":"c","action":"audio.ltc_test.start","nodeId":"node-a",
@@ -39,8 +39,9 @@ func TestCmdAudioLTCTest(t *testing.T) {
 		code                  int
 		request, stdout       string
 	}{
-		{"allowed", "", "", []string{"status", "node-a"}, exitOK, "GET", "is allowed on node-a now.\nA test ends by itself after 10m0s."},
-		{"not allowed", "", "Show mode is on.", []string{"status", "node-a"}, exitOK, "GET", "not allowed on node-a now: Show mode is on."},
+		{"allowed", "null", "", []string{"status", "node-a"}, exitOK, "GET", "node-a has not reported whether a timecode test is running.\nA timecode test is allowed on node-a now.\nA test ends by itself after 10m0s."},
+		{"running", "true", "Show mode is on.", []string{"status", "node-a"}, exitOK, "GET", "A timecode test is running on node-a.\nA timecode test is not allowed on node-a now: Show mode is on."},
+		{"not running", "false", "", []string{"status", "node-a"}, exitOK, "GET", "No timecode test is running on node-a."},
 		{"start", "started", "", []string{"start", "node-a"}, exitOK, "POST /start {}", "sends timecode from 01:00:00:00 at frame rate 25"},
 		{"start with values", "started", "", []string{"start", "--start-time", "01:00:00:00", "--frame-rate", "25", "node-a"}, exitOK,
 			`POST /start {"startTimecode":"01:00:00:00","frameRate":"25"}`, "The test ends by itself after 10m0s."},

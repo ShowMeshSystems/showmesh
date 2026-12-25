@@ -878,7 +878,7 @@ export interface paths {
         };
         /**
          * Whether a node may send test timecode now
-         * @description Behind `audio:command`. Says whether POST /nodes/{nodeId}/audio/ltc-test/start would be allowed now, and how long a test lasts. The state, time and rate the node is sending are its `node.audio.ltc.generator.*` observations.
+         * @description Behind `audio:command`. Says whether POST /nodes/{nodeId}/audio/ltc-test/start would be allowed now, and how long a test lasts. `testRunning` is the node's own report that a test, and not a show, holds its timecode. The state, time and rate it is sending are its `node.audio.ltc.*` observations.
          */
         get: operations["getNodeLtcTest"];
         put?: never;
@@ -920,7 +920,7 @@ export interface paths {
         put?: never;
         /**
          * Stop the node's test timecode
-         * @description Behind `audio:command`. Takes no body. Never refused for the show mode or an open night, and never stops a show session's own timecode. The coordinator also stops a running test itself when a night opens or show mode turns on, and again when the node reconnects during either. `command.outcome` is `stopped` when the node confirms that no test is running, including when there was none.
+         * @description Behind `audio:command`. Takes no body. Never refused for the show mode or an open night, and never stops a show session's own timecode. The coordinator also stops a running test itself when a night opens or show mode turns on, and again when the node reconnects during either. If the node does not confirm such an automatic stop, a warning event with category `audio.ltc_test.stop_unconfirmed` is recorded, and an `audio.ltc_test.stopped` event when it confirms a later stop. `command.outcome` is `stopped` when the node confirms that no test is running, including when there was none.
          */
         post: operations["stopNodeLtcTest"];
         delete?: never;
@@ -5559,6 +5559,8 @@ export interface components {
             notAllowedReason: string;
             /** @description How long after its start the node ends a test by itself. */
             timeLimitSeconds: number;
+            /** @description Whether the node reports that a timecode test is running. False while a show sends the timecode. Null when that is not known: the node has no recent report, or its ShowMesh version does not say. */
+            testRunning: boolean | null;
         };
         /** @description The body of POST /nodes/{nodeId}/audio/ltc-test/start. */
         NodeLtcTestStartRequest: {
@@ -12067,7 +12069,7 @@ export interface operations {
                 };
             };
             405: components["responses"]["MethodNotAllowed"];
-            /** @description A test may not start now, and `detail` says why: the node is not the one that sends timecode, show mode is on or could not be read, a night session is open or could not be read, a weather delay is active or could not be read, ShowMesh on the node is too old, the node is not online, or a show session is sending timecode. Also returned when show mode or a night began while the test was starting; the test is then stopped. */
+            /** @description A test may not start now, and `detail` says why: the node is not the one that sends timecode, it has no timecode channel, show mode is on or could not be read, a night session is open or could not be read, a weather delay is active or could not be read, ShowMesh on the node is too old, the node is not online, or a show session is sending timecode. Also returned when show mode or a night began while the test was starting; the test is then stopped. */
             409: {
                 headers: {
                     "ShowMesh-API-Version": components["headers"]["ShowMesh-API-Version"];

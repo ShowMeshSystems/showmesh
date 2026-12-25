@@ -8,6 +8,9 @@ type NodeLTCTestResponse struct {
 	Allowed          bool   `json:"allowed"`
 	NotAllowedReason string `json:"notAllowedReason"`
 	TimeLimitSeconds int    `json:"timeLimitSeconds"`
+
+	// TestRunning is null when the node has not said, or not recently.
+	TestRunning *bool `json:"testRunning"`
 }
 
 // NodeLTCTestStartRequest is the body of POST

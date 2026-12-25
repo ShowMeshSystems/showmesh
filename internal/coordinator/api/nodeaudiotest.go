@@ -685,7 +685,7 @@ func (h *handlers) stopNodeAudioTestOnHello(ctx context.Context, nodeID string) 
 		h.nodeAudioTestStops.Add(1)
 		go func() {
 			defer h.nodeAudioTestStops.Done()
-			h.stopNodeLTCTestIfRunning(ctx, nodeID)
+			h.stopNodeLTCTestOnHello(ctx, nodeID)
 		}()
 		rec, err := h.deps.AudioSessions.GetAudioSession(ctx, nodeID, nodeAudioTestSessionID)
 		unsettled := err == nil && rec.DesiredJSON != nodeAudioTestStoppedDesired

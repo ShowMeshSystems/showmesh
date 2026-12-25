@@ -35,6 +35,11 @@ const (
 
 	audioSessionLTCClaimStateSignalID observation.SignalID = "audio_session.ltc.claim.state"
 	audioSessionLTCClaimHeld                               = "held"
+
+	nodeLTCTestRunningSignalID observation.SignalID = "node.audio.ltc.test.running"
+
+	eventCategoryNodeLTCTestStopUnconfirmed = "audio.ltc_test.stop_unconfirmed"
+	eventCategoryNodeLTCTestStopped         = "audio.ltc_test.stopped"
 )
 
 const (
@@ -98,6 +103,11 @@ func (h *handlers) nodeLTCTestNotAllowedReason(ctx context.Context, now time.Tim
 		}
 		return nodeLTCTestNoNodeReason, nil
 	}
+	if hasOutput, err := h.nodeHasLTCOutput(ctx, view.NodeID); err != nil {
+		return "", err
+	} else if !hasOutput {
+		return pkgaudio.LTCTestNoOutputReason, nil
+	}
 	if reason := h.nodeLTCTestClosedReason(ctx); reason != "" {
 		return reason, nil
 	}
@@ -119,6 +129,31 @@ func (h *handlers) nodeLTCTestNotAllowedReason(ctx context.Context, now time.Tim
 		}
 	}
 	return "", nil
+}
+
+func (h *handlers) nodeHasLTCOutput(ctx context.Context, nodeID string) (bool, error) {
+	rev, _, problem, err := h.getActiveShowConfigRevision(ctx, config.AudioNodeConfigKind, nodeID)
+	if err != nil || problem != nil {
+		return false, err
+	}
+	payload, verr := config.DecodeAudioNodePayload(rev.PayloadJSON)
+	if verr != nil {
+		return false, fmt.Errorf("stored audio.node %q does not decode: %s", nodeID, verr.Detail)
+	}
+	return payload.LTCChannel != 0, nil
+}
+
+// nodeLTCTestRunning is what the node's current report says, nil when it has
+// not said.
+func (h *handlers) nodeLTCTestRunning(now time.Time, nodeID string) *bool {
+	for _, o := range h.deps.Audio.NodeAudioObservations(nodeID) {
+		if o.Signal == nodeLTCTestRunningSignalID && o.StateAt(now) == observation.StateCurrent {
+			if running, ok := o.Value.(bool); ok {
+				return &running
+			}
+		}
+	}
+	return nil
 }
 
 // nodeLTCTestStart is the timecode and rate one test starts with.
@@ -177,7 +212,7 @@ func (h *handlers) handleGetNodeLTCTest(w http.ResponseWriter, r *http.Request) 
 	default:
 		jsonWrite(w, v1.NodeLTCTestResponse{
 			ServerTime: formatTime(now), NodeID: view.NodeID, Allowed: reason == "", NotAllowedReason: reason,
-			TimeLimitSeconds: int(pkgaudio.LTCTestLimit.Seconds()),
+			TimeLimitSeconds: int(pkgaudio.LTCTestLimit.Seconds()), TestRunning: h.nodeLTCTestRunning(now, view.NodeID),
 		})
 	}
 }
@@ -252,7 +287,7 @@ func (h *handlers) handleStopNodeLTCTest(w http.ResponseWriter, r *http.Request)
 		writeProblem(w, h.logger, now, *nodeLTCTestRefusedProblem(nodeLTCTestTooOldReason(nodeID)))
 		return
 	}
-	result, problem, err := h.dispatchNodeLTCTest(context.WithoutCancel(r.Context()), h.nodeAudioTestIssuer(r), nodeID, pkgaudio.OperationLTCTestStop, nil)
+	result, problem, err := h.sendNodeLTCTestStop(context.WithoutCancel(r.Context()), h.nodeAudioTestIssuer(r), nodeID, false)
 	h.writeNodeLTCTestResult(w, now, result, problem, err)
 }
 
@@ -288,9 +323,22 @@ func (h *handlers) dispatchNodeLTCTest(ctx context.Context, issuer AudioDispatch
 	return result, problem, err
 }
 
-// stopNodeLTCTest sends one stop and reports whether the node confirmed it.
-func (h *handlers) stopNodeLTCTest(ctx context.Context, issuer AudioDispatchInput, nodeID string) bool {
+// sendNodeLTCTestStop sends one stop and keeps on record whether an automatic
+// one went unconfirmed.
+func (h *handlers) sendNodeLTCTestStop(ctx context.Context, issuer AudioDispatchInput, nodeID string, automatic bool) (v1.NodeLTCTestCommandResult, *v1.Problem, error) {
+	sentAt := h.now()
 	result, problem, err := h.dispatchNodeLTCTest(ctx, issuer, nodeID, pkgaudio.OperationLTCTestStop, nil)
+	confirmed := err == nil && problem == nil && result.Outcome == string(pkgaudio.OutcomeStopped)
+	if confirmed || automatic {
+		h.noteNodeLTCTestStop(ctx, nodeID, sentAt, confirmed)
+	}
+	return result, problem, err
+}
+
+// stopNodeLTCTest sends one automatic stop and reports whether the node
+// confirmed it.
+func (h *handlers) stopNodeLTCTest(ctx context.Context, issuer AudioDispatchInput, nodeID string) bool {
+	result, problem, err := h.sendNodeLTCTestStop(ctx, issuer, nodeID, true)
 	if err == nil && problem == nil && result.Outcome == string(pkgaudio.OutcomeStopped) {
 		return true
 	}
@@ -298,36 +346,135 @@ func (h *handlers) stopNodeLTCTest(ctx context.Context, issuer AudioDispatchInpu
 	return false
 }
 
-// nodeLTCTestStartState is the stored fact that a test may run on a node.
-type nodeLTCTestStartState struct {
+// nodeLTCTestState is what the coordinator knows about the last timecode test
+// it sent to one node.
+type nodeLTCTestState struct {
 	SentAt time.Time `json:"sentAt"`
+
+	// StopUnconfirmedSince is set while an automatic stop is unconfirmed, and
+	// StopConfirmedAt is when the latest confirmed stop was sent.
+	StopUnconfirmedSince *time.Time `json:"stopUnconfirmedSince,omitempty"`
+	StopConfirmedAt      time.Time  `json:"stopConfirmedAt"`
 }
 
-func (h *handlers) recordNodeLTCTestStart(ctx context.Context, nodeID string) error {
-	ctx, cancel := context.WithTimeout(ctx, nodeAudioTestStateTimeout)
-	defer cancel()
-	raw, err := json.Marshal(nodeLTCTestStartState{SentAt: h.now()})
-	if err != nil {
-		return err
+// noteStop applies one stop's answer and returns the event it calls for, empty
+// when it changes nothing the operator was told.
+func (s *nodeLTCTestState) noteStop(sentAt time.Time, confirmed bool) string {
+	if confirmed {
+		if sentAt.After(s.StopConfirmedAt) {
+			s.StopConfirmedAt = sentAt
+		}
+		if s.StopUnconfirmedSince == nil || sentAt.Before(*s.StopUnconfirmedSince) {
+			return ""
+		}
+		s.StopUnconfirmedSince = nil
+		return eventCategoryNodeLTCTestStopped
 	}
+	if s.StopUnconfirmedSince != nil || s.StopConfirmedAt.After(sentAt) || sentAt.Before(s.SentAt) {
+		return ""
+	}
+	s.StopUnconfirmedSince = &sentAt
+	return eventCategoryNodeLTCTestStopUnconfirmed
+}
+
+// nodeLTCTestStateLock guards every read-then-write of a test state: one value
+// in it means locked. A channel, so that waiting for it can time out.
+var nodeLTCTestStateLock = make(chan struct{}, 1)
+
+// changeNodeLTCTestState applies change, which reports whether there is anything
+// to store. The write itself is given writeLimit at most.
+func (h *handlers) changeNodeLTCTestState(ctx context.Context, nodeID string, writeLimit time.Duration, change func(state *nodeLTCTestState, found bool) bool) error {
+	select {
+	case nodeLTCTestStateLock <- struct{}{}:
+		defer func() { <-nodeLTCTestStateLock }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	var state nodeLTCTestState
 	rec, err := h.deps.AudioSessions.GetAudioSession(ctx, nodeID, nodeLTCTestStartID)
 	if err != nil && !errors.Is(err, store.ErrAudioSessionNotFound) {
 		return err
 	}
+	// An unreadable row is no reason to refuse the next test, which replaces it.
+	found := err == nil && json.Unmarshal([]byte(rec.DesiredJSON), &state) == nil
+	if !change(&state, found) {
+		return nil
+	}
+	raw, err := json.Marshal(state)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, writeLimit)
+	defer cancel()
 	return h.deps.AudioSessions.PutAudioSession(ctx, store.AudioSessionRecord{
 		ID: nodeLTCTestStartID, NodeID: nodeID, DesiredJSON: string(raw), Revision: rec.Revision + 1,
 	})
 }
 
-// nodeLTCTestMayBeRunning reports whether a test sent to nodeID may not have
-// reached its own time limit yet. A stop it does not need changes nothing.
-func (h *handlers) nodeLTCTestMayBeRunning(ctx context.Context, nodeID string) bool {
-	rec, err := h.deps.AudioSessions.GetAudioSession(ctx, nodeID, nodeLTCTestStartID)
-	if err != nil {
-		return !errors.Is(err, store.ErrAudioSessionNotFound)
+func (h *handlers) recordNodeLTCTestStart(ctx context.Context, nodeID string) error {
+	ctx, cancel := context.WithTimeout(ctx, nodeAudioTestStateTimeout)
+	defer cancel()
+	now := h.now()
+	return h.changeNodeLTCTestState(ctx, nodeID, nodeAudioTestStateTimeout, func(state *nodeLTCTestState, _ bool) bool {
+		state.SentAt = now
+		return true
+	})
+}
+
+// noteNodeLTCTestStop records whether the node confirmed a stop, and tells the
+// operator when an automatic one becomes unconfirmed or stops being so. Its
+// writes are bounded like a night's own: the store has one connection, so a
+// stuck write would hold up the night that is opening.
+func (h *handlers) noteNodeLTCTestStop(ctx context.Context, nodeID string, sentAt time.Time, confirmed bool) {
+	stateCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), nodeAudioTestStateTimeout)
+	defer cancel()
+	category := ""
+	if err := h.changeNodeLTCTestState(stateCtx, nodeID, nightEventWriteLimit, func(state *nodeLTCTestState, found bool) bool {
+		if found {
+			category = state.noteStop(sentAt, confirmed)
+		}
+		return found
+	}); err != nil {
+		h.logWarn("timecode test: failed to record whether a stop is confirmed", "nodeId", nodeID, "error", err)
 	}
-	var state nodeLTCTestStartState
-	return json.Unmarshal([]byte(rec.DesiredJSON), &state) != nil || h.now().Before(state.SentAt.Add(nodeLTCTestOverAfter))
+	switch category {
+	case eventCategoryNodeLTCTestStopUnconfirmed:
+		h.recordNodeLTCTestEvent(ctx, nodeID, category, "warning", fmt.Sprintf(
+			"Node %s did not confirm the automatic stop of its timecode test, so test timecode may still be running. Stop the test again, or silence the node.", nodeID))
+	case eventCategoryNodeLTCTestStopped:
+		h.recordNodeLTCTestEvent(ctx, nodeID, category, "informational", fmt.Sprintf("Node %s confirmed that its timecode test is stopped.", nodeID))
+	}
+}
+
+func (h *handlers) recordNodeLTCTestEvent(ctx context.Context, nodeID, category, severity, summary string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), nightStopEventLimit)
+	defer cancel()
+	now := h.now()
+	if err := h.deps.NightSessions.InTx(ctx, func(ctx context.Context, tx *store.Tx) error {
+		return h.appendNightEventsTx(ctx, tx, []store.EventRecord{{
+			Source: "timecode-test", Resource: observation.ResourceRef{Kind: observation.ResourceNode, ID: nodeID},
+			Category: category, Severity: severity, Summary: summary, OccurredAt: &now,
+		}})
+	}); err != nil {
+		h.logWarn("timecode test: failed to record an event", "nodeId", nodeID, "category", category, "error", err)
+	}
+}
+
+// nodeLTCTestMayBeRunning reports whether a test sent to view's node may not
+// have reached its own time limit yet, or has a stop the node never confirmed.
+// A stop it does not need changes nothing. Only a node that can run a test is
+// ever assumed to have one.
+func (h *handlers) nodeLTCTestMayBeRunning(ctx context.Context, view inventory.NodeView) bool {
+	if nodeLTCTestTooOld(view) {
+		return false
+	}
+	rec, err := h.deps.AudioSessions.GetAudioSession(ctx, view.NodeID, nodeLTCTestStartID)
+	if err != nil {
+		return !errors.Is(err, store.ErrAudioSessionNotFound) && view.Hello != nil
+	}
+	var state nodeLTCTestState
+	return json.Unmarshal([]byte(rec.DesiredJSON), &state) != nil || state.StopUnconfirmedSince != nil ||
+		h.now().Before(state.SentAt.Add(nodeLTCTestOverAfter))
 }
 
 // stopNodeLTCTests stops every node's timecode test when a night opens or the
@@ -346,20 +493,30 @@ func (h *handlers) stopNodeLTCTests(ctx context.Context) {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				h.stopNodeLTCTestIfRunning(ctx, view.NodeID)
+				h.stopNodeLTCTestIfRunning(ctx, view)
 			}()
 		}
 		wg.Wait()
 	}()
 }
 
+// stopNodeLTCTestOnHello stops a reconnected node's test. A node that cannot be
+// looked up is stopped only when a test is on record for it.
+func (h *handlers) stopNodeLTCTestOnHello(ctx context.Context, nodeID string) {
+	view, problem, err := h.nodeAudioTestNode(ctx, h.now(), nodeID)
+	if err != nil || problem != nil {
+		view = inventory.NodeView{NodeID: nodeID}
+	}
+	h.stopNodeLTCTestIfRunning(ctx, view)
+}
+
 // stopNodeLTCTestIfRunning retries an unanswered stop a few times, and gives
 // up early if tests have opened again. After that the node's next hello tries
 // again, and the node ends the test itself at its limit.
-func (h *handlers) stopNodeLTCTestIfRunning(ctx context.Context, nodeID string) {
+func (h *handlers) stopNodeLTCTestIfRunning(ctx context.Context, view inventory.NodeView) {
 	issuer := AudioDispatchInput{IssuerID: "system:node-ltc-test", IssuerName: "timecode test", IssuerForm: identity.FormCLI}
-	for attempt := 1; h.nodeLTCTestMayBeRunning(ctx, nodeID); attempt++ {
-		if h.stopNodeLTCTest(ctx, issuer, nodeID) || attempt == nodeAudioTestStopAttempts {
+	for attempt := 1; h.nodeLTCTestMayBeRunning(ctx, view); attempt++ {
+		if h.stopNodeLTCTest(ctx, issuer, view.NodeID) || attempt == nodeAudioTestStopAttempts {
 			return
 		}
 		select {

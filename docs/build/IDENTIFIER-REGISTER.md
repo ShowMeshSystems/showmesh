@@ -939,6 +939,7 @@ does not exist.
 | `node.audio.ltc.timecode` | shipped | Track C seam C5 |
 | `node.audio.ltc.generator.state` | shipped | Track C seam C5 |
 | `node.audio.ltc.generator.reason` | shipped | Track C seam C5 |
+| `node.audio.ltc.test.running` | shipped | Node timecode test: true while a test, and not a show session, holds the node's timecode run. Not collected from an agent that does not report it |
 
 **The generator gets its own liveness signal deliberately.** A generator
 process inside the media path can die while the pipeline keeps running, and
@@ -1698,6 +1699,8 @@ categories predate this section and are not yet listed.
 | `night.recovered` | shipped | the night left degraded |
 | `audio.test.stop_unconfirmed` | shipped | Node audio test: a node did not confirm that its test stopped, so it may still be playing |
 | `audio.test.stopped` | shipped | Node audio test: a node confirmed the stop after an earlier one went unconfirmed |
+| `audio.ltc_test.stop_unconfirmed` | shipped | Node timecode test: a node did not confirm the coordinator's automatic stop, so test timecode may still be running |
+| `audio.ltc_test.stopped` | shipped | Node timecode test: a node confirmed a stop after an automatic one went unconfirmed |
 
 ## Research record numbers
 

@@ -249,6 +249,47 @@ func TestLTCTestTimeLimitRestartsWithEachTest(t *testing.T) {
 	}
 }
 
+// guardedEngine keeps reporting a run that a start replaced directly, as a real
+// backend does while the old run's audio is still leaving, and never confirms
+// the new one.
+type guardedEngine struct {
+	*FakeEngine
+	old bool
+}
+
+func (e *guardedEngine) StartLTC(ctx context.Context, spec LTCSpec) (LTCObservation, error) {
+	e.old = e.FakeEngine.ObserveLTC(ctx).State == LTCRunning
+	return e.FakeEngine.StartLTC(ctx, spec)
+}
+
+func (e *guardedEngine) ObserveLTC(ctx context.Context) LTCObservation {
+	if e.old {
+		return LTCObservation{State: LTCRunning}
+	}
+	return e.FakeEngine.ObserveLTC(ctx)
+}
+
+func TestLTCTestIsNotConfirmedByTheRunItReplaces(t *testing.T) {
+	m, fake := newLTCTestManager(t)
+	mustStartLTCTest(t, m)
+	m.engine = &guardedEngine{FakeEngine: fake}
+	if r := m.StartLTCTest(context.Background(), testLTC); r.Outcome != pkgaudio.OutcomeFailed || r.Reason != LTCTestNoFrameReason {
+		t.Errorf("second start = %+v, want it to need a frame of its own", r)
+	}
+}
+
+func TestObserveLTCSaysWhetherATestHoldsTheRun(t *testing.T) {
+	m, _ := newLTCTestManager(t)
+	mustStartLTCTest(t, m)
+	if !m.ObserveLTC(context.Background()).TestRunning {
+		t.Error("a running test is not reported")
+	}
+	startShow(t, m)
+	if obs := m.ObserveLTC(context.Background()); obs.State != LTCRunning || obs.TestRunning {
+		t.Errorf("during a show = %+v, want running and no test", obs)
+	}
+}
+
 func TestLTCTestIsNotStartedAgainAfterARestart(t *testing.T) {
 	m, _ := newLTCTestManager(t)
 	mustStartLTCTest(t, m)

@@ -1717,6 +1717,11 @@ type AudioPayload struct {
 	// "running".
 	LTCGeneratorReason string `json:"ltcGeneratorReason"`
 
+	// LTCTestRunning is true while a timecode test, and not a show session,
+	// holds the LTC run (node.audio.ltc.test.running). Nil from an agent that
+	// predates it, which means not known and never false.
+	LTCTestRunning *bool `json:"ltcTestRunning,omitempty"`
+
 	// LTCFrameRateKnown/LTCFrameRate report the closed-vocabulary rate
 	// (node.audio.ltc.frame_rate) the currently- or most-recently-started
 	// generator was started against. False whenever no generator has ever

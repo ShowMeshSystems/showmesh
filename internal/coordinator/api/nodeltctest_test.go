@@ -2,9 +2,11 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +17,7 @@ import (
 	"github.com/showmeshsystems/showmesh/internal/coordinator/identity"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/inventory"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/store"
+	pkgaudio "github.com/showmeshsystems/showmesh/pkg/audio"
 	"github.com/showmeshsystems/showmesh/pkg/capability"
 	"github.com/showmeshsystems/showmesh/pkg/mqttproto"
 	"github.com/showmeshsystems/showmesh/pkg/observation"
@@ -46,7 +49,12 @@ func newNodeLTCTestFixtureAt(t *testing.T, now func() time.Time, change func(*De
 
 func newNodeLTCTestFixtureWithoutRole(t *testing.T, now func() time.Time, change func(*Dependencies)) nodeLTCTestFixture {
 	t.Helper()
-	f := nodeLTCTestFixture{newNodeAudioTestFixtureAt(t, now, change)}
+	f := nodeLTCTestFixture{newNodeAudioTestFixtureAt(t, now, func(d *Dependencies) {
+		d.NightSessions = d.AssetManifests
+		if change != nil {
+			change(d)
+		}
+	})}
 	f.pub.resultsByAction["audio.ltc_test.start"] = ltcTestResult(mqttproto.OutcomeConfirmed, "started", "")
 	f.pub.resultsByAction["audio.ltc_test.stop"] = ltcTestResult(mqttproto.OutcomeConfirmed, "stopped", "")
 	f.nodes.setViews([]inventory.NodeView{ltcNodeView(capability.AudioLTCTest)})
@@ -145,6 +153,28 @@ func TestNodeLTCTestClosedStates(t *testing.T) {
 		{name: "mode unreadable", change: func(d *Dependencies) {
 			d.Config = &showModeUnreadableStore{Store: d.AssetManifests}
 		}, setup: func(*testing.T, nodeLTCTestFixture) {}, want: nodeLTCTestModeUnreadableReason},
+		{name: "night unreadable", setup: func(t *testing.T, f nodeLTCTestFixture) {
+			raw, err := sql.Open("sqlite", "file:"+filepath.Join(f.storeDir, "showmesh.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = raw.Close() }()
+			if _, err := raw.Exec(`ALTER TABLE night_sessions RENAME TO night_sessions_gone`); err != nil {
+				t.Fatal(err)
+			}
+		}, want: nodeLTCTestNightUnreadableReason},
+		{name: "weather unreadable", change: func(d *Dependencies) {
+			d.WeatherDelay = &failingWeatherDelayStore{Store: d.AssetManifests, failRead: true}
+		}, setup: func(*testing.T, nodeLTCTestFixture) {}, want: nodeLTCTestWeatherUnreadable},
+		{name: "no timecode channel", setup: func(t *testing.T, f nodeLTCTestFixture) {
+			raw, err := config.EncodeAudioNodePayload(config.AudioNodePayload{
+				ProgramRoute: "usb-interface", ProgramChannels: []int{1, 2}, Role: config.AudioNodeRoleProgramLTC,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			putConfigForTest(t, f.st, config.AudioNodeConfigKind, "node-a", raw)
+		}, want: pkgaudio.LTCTestNoOutputReason, ownRole: true},
 		{name: "night open", setup: func(t *testing.T, f nodeLTCTestFixture) { f.openNight(t) }, want: nodeLTCTestNightOpenReason},
 		{name: "weather delay", setup: func(t *testing.T, f nodeLTCTestFixture) { setWeatherDelayActive(t, f.st) }, want: nodeLTCTestWeatherReason},
 		{name: "offline", setup: func(_ *testing.T, f nodeLTCTestFixture) {
@@ -270,14 +300,151 @@ func TestNodeLTCTestStopsWhenShowModeTurnsOn(t *testing.T) {
 	}
 }
 
+// The night opens through prepare-site while the node stays silent, so this
+// also shows that neither the stop nor its warning holds the night up.
 func TestNodeLTCTestStopsWhenANightOpens(t *testing.T) {
-	f := newNodeLTCTestFixture(t, nil)
+	svc, st, _ := newTestIdentityServiceWithStore(t, fixedClock(testNow))
+	admin := mustIssueToken(t, svc, mustCreatePrincipal(t, svc, "admin-1", identity.RoleAdmin).ID)
+	deps, obs := nightControlTestDeps(svc, st)
+	setHealthyFPPReachable(obs, testNow)
+	answer := make(chan struct{})
+	pub := &fakeAudioPublisher{resultsByAction: nodeTestResults(), blockUntilByNode: map[string]<-chan struct{}{"node-a:audio.ltc_test.stop": answer}}
+	pub.resultsByAction["audio.ltc_test.start"] = ltcTestResult(mqttproto.OutcomeConfirmed, "started", "")
+	pub.resultsByAction["audio.ltc_test.stop"] = ltcTestResult(mqttproto.OutcomeConfirmed, "stopped", "")
+	nodes := &fakeNodeLister{}
+	nodes.setViews([]inventory.NodeView{ltcNodeView(capability.AudioLTCTest)})
+	deps.AudioPublisher, deps.AudioSessions, deps.Audio, deps.Nodes = pub, st, &fakeNodeAudioLister{}, nodes
+	deps.WeatherDelay, deps.AssetManifests = st, st
+	api := New(deps, Options{Clock: fixedClock(testNow), Logger: testLogger(), NightReadinessMaxAge: time.Hour})
+	mustPutShow(t, api, admin, "halloween-2026", `{"name":"halloween-2026"}`)
+	mustPutShowAction(t, api, admin, "lighting-fade-out", validShowActionFPPBody)
+	mustCreateNightSessionAsset(t, st, "halloween-2026", "resting-loop", "player-01")
+	mustPutNightSession(t, api, admin, "halloween-main", validNightSessionBody)
+	mustActivateNightSession(t, api, admin, "halloween-main")
+	putAudioNodeForTest(t, st, "node-a")
+
+	resp, body := doRawRequest(t, api.Handler, newAudioRequest(t, http.MethodPost, "/api/v1/nodes/node-a/audio/ltc-test/start", "", admin))
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"outcome":"started"`) {
+		t.Fatalf("start: status = %d; body: %s", resp.StatusCode, body)
+	}
+	if got := mustNightCommand(t, api, admin, "prepare-site"); got.Command.Outcome != "applied" {
+		t.Fatalf("prepare-site outcome = %q, want applied while the stop is unanswered", got.Command.Outcome)
+	}
+	close(answer)
+	api.h.nodeAudioTestStops.Wait()
+	stops := 0
+	for _, d := range pub.dispatchedSnapshot() {
+		if d.Action == "audio.ltc_test.stop" && d.NodeID == "node-a" {
+			stops++
+		}
+	}
+	if stops != 1 {
+		t.Errorf("stops after the night opened = %d, want 1", stops)
+	}
+}
+
+func (f nodeLTCTestFixture) ltcEvents(t *testing.T) (out []string) {
+	t.Helper()
+	events, _, err := f.st.ListEvents(context.Background(), 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range events {
+		if strings.HasPrefix(e.Category, "audio.ltc_test.") {
+			if e.Resource.Kind != observation.ResourceNode || e.Resource.ID != "node-a" || !strings.Contains(e.Summary, "Node node-a ") {
+				t.Errorf("event = %+v, want it to name node-a", e)
+			}
+			out = append(out, e.Severity+" "+e.Category)
+		}
+	}
+	return out
+}
+
+// Not parallel: it shortens the shared retry delay.
+func TestNodeLTCTestWarnsWhenAnAutomaticStopIsNotConfirmed(t *testing.T) {
+	old := nodeAudioTestStopRetryDelay
+	nodeAudioTestStopRetryDelay = time.Millisecond
+	t.Cleanup(func() { nodeAudioTestStopRetryDelay = old })
+	const unconfirmed, stopped = "warning audio.ltc_test.stop_unconfirmed", "informational audio.ltc_test.stopped"
+	now := testNow
+	f := newNodeLTCTestFixtureAt(t, func() time.Time { return now }, nil)
+	want := func(step string, events ...string) {
+		t.Helper()
+		if got := f.ltcEvents(t); strings.Join(got, ",") != strings.Join(events, ",") {
+			t.Fatalf("%s: events = %v, want %v", step, got, events)
+		}
+	}
 	f.send(t, "start", "")
-	f.openNight(t)
-	f.api.h.stopNodeAudioTests(context.Background())
-	f.api.h.nodeAudioTestStops.Wait()
-	if got := f.sent(); got != "start,stop" {
-		t.Errorf("commands = %s, want the test stopped", got)
+	f.pub.awaitErr = broker.ErrResponseDeadlineExceeded
+	f.send(t, "stop", "")
+	want("an operator's own unanswered stop")
+	f.saveShowMode(t, config.ShowModeShow)
+	if got := f.sent(); got != "start,stop,stop,stop,stop" {
+		t.Errorf("commands = %s, want %d automatic stops", got, nodeAudioTestStopAttempts)
+	}
+	want("unanswered automatic stops", unconfirmed)
+
+	now = now.Add(nodeLTCTestOverAfter)
+	f.pub.awaitErr = nil
+	f.hello(t)
+	want("the node returned and confirmed", unconfirmed, stopped)
+	f.hello(t)
+	want("the node returned again", unconfirmed, stopped)
+}
+
+type unreadableAudioSessions struct{ *store.Store }
+
+func (unreadableAudioSessions) GetAudioSession(context.Context, string, string) (store.AudioSessionRecord, error) {
+	return store.AudioSessionRecord{}, errors.New("disk")
+}
+
+func TestNodeLTCTestAutomaticStopSkipsAgentsThatCannotRunOne(t *testing.T) {
+	f := newNodeLTCTestFixture(t, func(d *Dependencies) { d.AudioSessions = unreadableAudioSessions{d.AssetManifests} })
+	for want, view := range map[bool]inventory.NodeView{
+		true:  ltcNodeView(capability.AudioLTCTest),
+		false: ltcNodeView("cue.testtriggers"),
+	} {
+		if got := f.api.h.nodeLTCTestMayBeRunning(context.Background(), view); got != want {
+			t.Errorf("capabilities %v: may be running = %v, want %v", view.Hello.Capabilities, got, want)
+		}
+	}
+	if f.api.h.nodeLTCTestMayBeRunning(context.Background(), inventory.NodeView{NodeID: "node-a"}) {
+		t.Error("a node that never said what it can do was assumed to run a test")
+	}
+}
+
+func ltcTestRunning(running bool, at time.Time) observation.Observation {
+	return observation.Observation{
+		Resource: observation.ResourceRef{Kind: observation.ResourceNode, ID: "node-a"},
+		Signal:   nodeLTCTestRunningSignalID, Value: running,
+		ObservedAt: &at, CollectedAt: at, ValidFor: 45 * time.Second,
+	}
+}
+
+func TestNodeLTCTestReportsWhetherOneIsRunning(t *testing.T) {
+	f := newNodeLTCTestFixture(t, nil)
+	for want, obs := range map[string][]observation.Observation{
+		`"testRunning":true`:  {ltcTestRunning(true, testNow)},
+		`"testRunning":false`: {ltcTestRunning(false, testNow)},
+		`"testRunning":null`:  {ltcTestRunning(true, testNow.Add(-time.Hour))},
+	} {
+		f.audio.setObservations("node-a", obs)
+		if _, body := f.ltc(t, http.MethodGet, "", ""); !strings.Contains(body, want) {
+			t.Errorf("body = %s, want %s", body, want)
+		}
+	}
+	f.audio.setObservations("node-a", nil)
+	if _, body := f.ltc(t, http.MethodGet, "", ""); !strings.Contains(body, `"testRunning":null`) {
+		t.Errorf("body = %s, want testRunning null with no report", body)
+	}
+}
+
+func TestNodeLTCTestShowsTheNodesWeatherDelayRefusal(t *testing.T) {
+	const reason = "A weather delay is active. Resume the show to test timecode."
+	f := newNodeLTCTestFixture(t, nil)
+	f.pub.resultsByAction["audio.ltc_test.start"] = ltcTestResult(mqttproto.OutcomeUnconfirmed, "refused", reason)
+	if got := f.send(t, "start", ""); got.Outcome != "refused" || got.Reason != reason {
+		t.Errorf("start = %+v, want the node's weather delay refusal", got)
 	}
 }
 
@@ -305,6 +472,8 @@ func TestOpenAPINodeLTCTestMatchesRealResponses(t *testing.T) {
 	check(http.MethodGet, "", "NodeLtcTestResponse")
 	check(http.MethodPost, "/start", "NodeLtcTestCommandResponse")
 	check(http.MethodPost, "/stop", "NodeLtcTestCommandResponse")
+	f.audio.setObservations("node-a", []observation.Observation{ltcTestRunning(true, testNow)})
+	check(http.MethodGet, "", "NodeLtcTestResponse")
 	f.pub.awaitErr = broker.ErrResponseDeadlineExceeded
 	check(http.MethodPost, "/start", "NodeLtcTestCommandResponse")
 	f.openNight(t)

@@ -432,17 +432,20 @@ func applySettingsStatus(payload *mqttproto.AudioPayload, mgr audioSessionSnapsh
 	payload.SettingsReason = reason
 }
 
-// applyLTCObservation writes ltc's current evidence onto payload's four
+// applyLTCObservation writes ltc's current evidence onto payload's five
 // LTC fields, fresh on every call — the same "live, never cached" rule
 // [buildAudioSessionReports] follows and for the identical reason: LTC
 // liveness must never be inferred from anything cached.
 func applyLTCObservation(ctx context.Context, payload *mqttproto.AudioPayload, ltc ltcObserver) {
+	testRunning := false
+	payload.LTCTestRunning = &testRunning
 	if ltc == nil {
 		payload.LTCGeneratorState = string(audio.LTCUnsupported)
 		payload.LTCGeneratorReason = noLTCObserverReason
 		return
 	}
 	obs := ltc.ObserveLTC(ctx)
+	testRunning = obs.TestRunning
 	payload.LTCGeneratorState = string(obs.State)
 	payload.LTCGeneratorReason = ""
 	if obs.State != audio.LTCRunning {

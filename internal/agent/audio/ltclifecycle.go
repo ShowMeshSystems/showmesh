@@ -10,7 +10,7 @@ import (
 )
 
 // ltcOwner tracks which session or test, if any, currently owns this node's
-// one LTC run — [LTCGenerator] is handle-less because there is exactly one,
+// one LTC run. [LTCGenerator] is handle-less because there is exactly one,
 // so only the session that started it may stop it, and a lower-priority
 // session's own pause or stop must never silence a show session it does
 // not own. mu is held across the engine call that goes with each change, so
@@ -200,7 +200,12 @@ func (m *Manager) logLTC(id pkgaudio.SessionID, msg, reason string) {
 
 // ObserveLTC returns this node's fresh LTC evidence straight from the
 // wired engine, satisfying the report loop's ltcObserver interface (see
-// internal/agent/audioreport.go).
+// internal/agent/audioreport.go). The run and whether a test holds it are
+// read as one step, so a show's run is never reported as a test's.
 func (m *Manager) ObserveLTC(ctx context.Context) LTCObservation {
-	return ObserveEngineLTC(ctx, m.engine, m.now())
+	m.ltc.mu.Lock()
+	defer m.ltc.mu.Unlock()
+	obs := ObserveEngineLTC(ctx, m.engine, m.now())
+	obs.TestRunning = m.ltc.test != 0
+	return obs
 }

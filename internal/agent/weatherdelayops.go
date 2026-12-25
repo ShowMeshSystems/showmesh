@@ -399,7 +399,6 @@ func (o *weatherDelayOperations) clearAlertSession(ctx context.Context, id pkgau
 var weatherDelayRefusedOperations = map[string]string{
 	string(pkgaudio.OperationSessionStart):  "A weather delay is active. Resume the show to start audio.",
 	string(pkgaudio.OperationSessionResume): "A weather delay is active. Resume the show to start audio.",
-	string(pkgaudio.OperationLTCTestStart):  "A weather delay is active. Resume the show to test timecode.",
 	"render.surface.apply":                  "A weather delay is active. Resume the show to send output to a surface.",
 }
 

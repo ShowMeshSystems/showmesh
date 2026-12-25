@@ -311,6 +311,8 @@ func newOperationRegistry(nodeID, assetDir, assetAPIToken string, render *render
 				ops[action] = refuseWhileWeatherDelayActive(weatherDelay, reason, op)
 			}
 		}
+		ltcTestStart := string(pkgaudio.OperationLTCTestStart)
+		ops[ltcTestStart] = refuseLTCTestWhileWeatherDelayActive(weatherDelay, ops[ltcTestStart])
 	}
 	return ops
 }
