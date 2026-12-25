@@ -551,6 +551,19 @@ func (c *multiSyncCueAudioTrigger) applyAndPrepare(ctx context.Context, mgr *aud
 // decode) so the first sample is presented at T0 on the SAME engine call
 // as position, never a Start-then-Seek pair.
 func (c *multiSyncCueAudioTrigger) handleStart(ctx context.Context, mgr *audio.Manager, assetDir string, registry *audioStartTriggerRegistry, entry cueAudioTriggerEntry, filename string, arrival agentclock.MediaTime, sequenceAt time.Duration) {
+	stopped := func() bool {
+		if !mgr.StoppedSinceReceived(ctx) {
+			return false
+		}
+		c.logger.Info("multisync: ignoring a START packet received before this node was silenced",
+			"cue_id", entry.CueID, "sequence_filename", filename)
+		return true
+	}
+	// Before the cut: a bed playing now may have begun after the stop.
+	if stopped() {
+		return
+	}
+
 	// A resting or preshow bed must never keep playing once any show
 	// sequence starts: cut it immediately, node-local, rather than wait
 	// for the coordinator's own later pause command to arrive.
@@ -564,6 +577,9 @@ func (c *multiSyncCueAudioTrigger) handleStart(ctx context.Context, mgr *audio.M
 		return
 	}
 	defer release()
+	if stopped() {
+		return
+	}
 	cueIdentity, cueReady := mgr.LoadedMediaIdentity(cueActivationAudioSessionID)
 	if cueReady && cueIdentity == target && c.sessionAlreadyPlaying(ctx, mgr) {
 		if !restart {

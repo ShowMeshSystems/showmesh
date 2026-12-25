@@ -105,14 +105,87 @@ func nodeSilenceCmd(key string) mqttproto.CmdPayload {
 	return stopRaceCmd(key, string(pkgaudio.OperationNodeSilence), map[string]any{})
 }
 
+// deliverSilence sends a node silence and returns once the node has recorded it.
+func deliverSilence(t *testing.T, h *CommandHandler, r *startRaceRig) *fakePublisher {
+	t.Helper()
+	before := receipt.With(context.Background(), r.clock.now())
+	stop := deliver(t, h, r.clock, nodeSilenceCmd("stop"))
+	deadline := time.Now().Add(10 * time.Second)
+	for !r.mgr.StoppedSinceReceived(before) {
+		if time.Now().After(deadline) {
+			t.Fatal("the node never recorded the silence")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	return stop
+}
+
+// startBed plays a background bed through the node's own commands.
+func startBed(t *testing.T, h *CommandHandler, r *startRaceRig, asset pkgaudio.MediaRef, step string, revision int) {
+	t.Helper()
+	params := mediaRefParams(asset)
+	params["sourceRole"] = "background"
+	wantConfirmed(t, deliver(t, h, r.clock, audioSessionCmd(string(pkgaudio.OperationSessionApply), "bed", "apply-"+step, revision, params)))
+	wantConfirmed(t, deliver(t, h, r.clock, audioSessionCmd(string(pkgaudio.OperationSessionStart), "bed", "start-"+step, revision+1, nil)))
+}
+
+func TestStoppedCueStartLeavesABedStartedAfterTheStopPlaying(t *testing.T) {
+	r := newStartRaceRig(t)
+	close(r.engine.release)
+	h := audioRaceHandler(r)
+	asset := writeTestAudioAsset(t, r.op.assetDir, "bed.wav", "bed", []byte("aaaaaaaa"))
+	file := holdFile(t, r.op.assetDir, "song-a.wav")
+	start := deliver(t, h, r.clock, cueStartCmd(t, "act-a", "cue-a"))
+	file.waitChecking(t)
+	waitForPublish(t, deliver(t, h, r.clock, nodeSilenceCmd("stop")), 1)
+	startBed(t, h, r, asset, "after", 1)
+	file.release(t)
+	waitForPublish(t, start, 1)
+	wantStoppedReason(t, start)
+	if got := sessionState(r, "bed"); got != pkgaudio.StatePlaying {
+		t.Fatalf("the bed started after the stop is %q, want playing", got)
+	}
+}
+
+func TestStoppedMultiSyncStartLeavesABedStartedAfterTheStopPlaying(t *testing.T) {
+	r := newStartRaceRig(t)
+	close(r.engine.release)
+	h := audioRaceHandler(r)
+	asset := writeTestAudioAsset(t, r.op.assetDir, "bed.wav", "bed", []byte("aaaaaaaa"))
+	receivedAt := r.clock.now()
+	waitForPublish(t, deliver(t, h, r.clock, nodeSilenceCmd("stop")), 1)
+	startBed(t, h, r, asset, "after", 1)
+	r.trigger.HandleSequencePacketAt(context.Background(), multisync.SyncPacket{
+		Action: multisync.SyncActionStart, FileType: multisync.SyncFileTypeSequence, Filename: "a.fseq",
+	}, receivedAt)
+	if got := sessionState(r, "bed"); got != pkgaudio.StatePlaying {
+		t.Fatalf("the bed started after the stop is %q, want playing", got)
+	}
+}
+
+func TestNextSongPlaysAfterNodeSilenceDuringASong(t *testing.T) {
+	r := newStartRaceRig(t)
+	close(r.engine.release)
+	h := audioRaceHandler(r)
+	wantConfirmed(t, deliver(t, h, r.clock, cueStartCmd(t, "act-a", "cue-a")))
+	wantConfirmed(t, deliver(t, h, r.clock, nodeSilenceCmd("stop")))
+	if got := sessionState(r, cueActivationAudioSessionID); got != pkgaudio.StateStopped {
+		t.Fatalf("the song is %q after the silence, want stopped", got)
+	}
+	next := testActivation("act-b", "cue-b", 1, "halloween-2026", 3, "rev-a", 0)
+	next.EvidenceAt = next.EvidenceAt.Add(time.Minute)
+	wantConfirmed(t, deliver(t, h, r.clock, stopRaceCmd("act-b", "cue.activate", activationParams(t, next))))
+	if got := sessionState(r, cueActivationAudioSessionID); got != pkgaudio.StatePlaying {
+		t.Fatalf("the next song is %q, want playing", got)
+	}
+}
+
 func TestNodeSilenceBeatsACueStartInsideTheEngineLoad(t *testing.T) {
 	r := newStartRaceRig(t)
 	h := audioRaceHandler(r)
 	start := deliver(t, h, r.clock, cueStartCmd(t, "act-a", "cue-a"))
 	waitDone(t, r.engine.loadStarted, "the cue's load")
-	stop := deliver(t, h, r.clock, nodeSilenceCmd("stop"))
-	// Long enough for the silence to be queued on the session being loaded.
-	time.Sleep(200 * time.Millisecond)
+	stop := deliverSilence(t, h, r)
 	close(r.engine.release)
 	waitForPublish(t, stop, 1)
 	waitForPublish(t, start, 1)
@@ -134,8 +207,7 @@ func TestNodeSilenceBeatsAStartThatIsLoadingItsOwnFile(t *testing.T) {
 	wantConfirmed(t, deliver(t, h, r.clock, audioSessionCmd(string(pkgaudio.OperationSessionApply), "bed", "apply", 1, mediaRefParams(asset))))
 	start := deliver(t, h, r.clock, audioSessionCmd(string(pkgaudio.OperationSessionStart), "bed", "start", 2, nil))
 	waitDone(t, r.engine.loadStarted, "the load")
-	stop := deliver(t, h, r.clock, nodeSilenceCmd("stop"))
-	time.Sleep(200 * time.Millisecond)
+	stop := deliverSilence(t, h, r)
 	close(r.engine.release)
 	waitForPublish(t, stop, 1)
 	waitForPublish(t, start, 1)
@@ -169,17 +241,21 @@ func TestNodeSilenceBeatsAMultiSyncStartStillWaiting(t *testing.T) {
 		t.Fatal("a.fseq starts no cue")
 	}
 	releaseStart, _ := cueStartsInFlight.claim(context.Background(), cueActivationAudioSessionID, r.trigger.targetIdentity(entry), false)
+	receivedAt := r.clock.now()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		r.trigger.HandleSequencePacket(context.Background(), multisync.SyncPacket{
+		r.trigger.HandleSequencePacketAt(context.Background(), multisync.SyncPacket{
 			Action: multisync.SyncActionStart, FileType: multisync.SyncFileTypeSequence, Filename: "a.fseq",
-		})
+		}, receivedAt)
 	}()
 	time.Sleep(200 * time.Millisecond)
 	waitForPublish(t, deliver(t, h, r.clock, nodeSilenceCmd("stop")), 1)
 	releaseStart()
 	waitDone(t, done, "the START")
+	if loads, _ := r.engine.counts(); loads != 0 {
+		t.Fatalf("the stopped START loaded its song %d time(s), want 0", loads)
+	}
 	if got := sessionState(r, cueActivationAudioSessionID); got == pkgaudio.StatePlaying {
 		t.Fatalf("the cue's audio is %q after the stop, want it silent", got)
 	}
@@ -312,20 +388,58 @@ func TestSurfaceBlackoutBeatsACueStartStillLoading(t *testing.T) {
 	wantStoppedReason(t, start)
 }
 
-// The blackout lands after the new sequence is already drawing, just before
-// the start would light the surface.
+// The blackout lands while the start is writing that the surface is lit, after
+// the start's first check. Only the check after that write can see it.
 func TestSurfaceBlackoutBeatsACueStartAtItsLastStep(t *testing.T) {
-	_, renderOps, clock, dir := newSurfaceRace(t)
-	startCtx := receipt.With(context.Background(), clock.now())
-	stopCtx := receipt.With(context.Background(), clock.now().Add(time.Millisecond))
-	if _, err := renderOps.blackoutSurface(stopCtx, map[string]any{"surfaceId": "surface-1"}, clock.now); err != nil {
-		t.Fatal(err)
-	}
-	if stopped, err := renderOps.lightForStart(startCtx, "surface-1"); !stopped || err != nil {
-		t.Fatalf("lightForStart = %v, %v, want stopped", stopped, err)
+	h, renderOps, clock, dir := newSurfaceRace(t)
+	waitForPublish(t, deliver(t, h, clock, blackoutCmd("earlier", "surface-1")), 1)
+	startCtx := receipt.With(context.Background(), clock.now().Add(time.Millisecond))
+	stopCtx := receipt.With(context.Background(), clock.now().Add(2*time.Millisecond))
+
+	saved := holdFile(t, filepath.Join(dir, ".render-state"), "held-black.json")
+	stopped := make(chan bool, 1)
+	go func() {
+		got, err := renderOps.lightForStart(startCtx, "surface-1")
+		if err != nil {
+			t.Errorf("lightForStart: %v", err)
+		}
+		stopped <- got
+	}()
+	saved.waitChecking(t)
+	renderOps.blackOutReceived(stopCtx, "surface-1")
+	saved.release(t)
+
+	if !<-stopped {
+		t.Fatal("lightForStart did not report the blackout")
 	}
 	if !renderOps.isHeldBlack("surface-1") || !savedBlack(t, dir, "surface-1") {
 		t.Fatal("the surface was lit after the blackout")
+	}
+}
+
+func TestBlackoutKeepsAnEarlierSurfaceApplyBlackAndTheNextOneLightsIt(t *testing.T) {
+	h, renderOps, clock, dir := newSurfaceRace(t)
+	hash, err := hashFile(filepath.Join(dir, "new.fseq"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	apply := func(key string) mqttproto.CmdPayload {
+		return stopRaceCmd(key, "render.surface.apply",
+			fseqApplyParams("surface-1", "new.fseq", hash, 1, cueActivationRenderChannelCount, 2, 2, "rgb", 40))
+	}
+	file := holdFile(t, dir, "new.fseq")
+	first := deliver(t, h, clock, apply("apply-1"))
+	file.waitChecking(t)
+	waitForPublish(t, deliver(t, h, clock, blackoutCmd("stop", "surface-1")), 1)
+	file.release(t)
+	waitForPublish(t, first, 1)
+	if !renderOps.isHeldBlack("surface-1") || !savedBlack(t, dir, "surface-1") {
+		t.Fatal("an apply received before the blackout lit the surface")
+	}
+
+	waitForPublish(t, deliver(t, h, clock, apply("apply-2")), 1)
+	if renderOps.isHeldBlack("surface-1") || savedBlack(t, dir, "surface-1") {
+		t.Fatal("the surface is still black after an apply received after the blackout")
 	}
 }
 

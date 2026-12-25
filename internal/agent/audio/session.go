@@ -1121,6 +1121,10 @@ func (s *Session) advanceLocked(ctx context.Context, forced bool, completedAt ti
 		s.persistBestEffortLocked("state change")
 		return pkgaudio.OutcomeResult{Outcome: pkgaudio.OutcomeFailed, Reason: s.mgr.engineFailureReason(err)}
 	}
+	if refused, stopped := s.mgr.refuseLoadedStartLocked(ctx, s, s.handle); stopped {
+		s.persistBestEffortLocked("state change")
+		return refused
+	}
 	startCtx, startCancel := boundedEngineCallContext(ctx)
 	obs, err := s.mgr.engine.Start(startCtx, s.handle, 0)
 	startCancel()

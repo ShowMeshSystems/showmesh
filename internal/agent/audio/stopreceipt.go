@@ -35,16 +35,26 @@ func (m *Manager) StoppedSinceReceived(ctx context.Context) bool {
 	return silencedAt.After(at)
 }
 
-// refuseStoppedStartLocked leaves s stopped and holding no audio when a node
-// silence was received after the start under ctx. Caller holds s.mu.
-func (m *Manager) refuseStoppedStartLocked(ctx context.Context, s *Session) (pkgaudio.OutcomeResult, bool) {
+// refuseStopped refuses the start under ctx when a node silence was received
+// after it. It changes no session, since one may hold a newer start's audio.
+func (m *Manager) refuseStopped(ctx context.Context) (pkgaudio.OutcomeResult, bool) {
 	if !m.StoppedSinceReceived(ctx) {
 		return pkgaudio.OutcomeResult{}, false
+	}
+	return pkgaudio.OutcomeResult{Outcome: pkgaudio.OutcomeRefused, Reason: receipt.StoppedReason}, true
+}
+
+// refuseLoadedStartLocked is refuseStopped for a start that already loaded own
+// on s, and also stops s unless s has moved on from own. Caller holds s.mu.
+func (m *Manager) refuseLoadedStartLocked(ctx context.Context, s *Session, own EngineHandle) (pkgaudio.OutcomeResult, bool) {
+	refused, stopped := m.refuseStopped(ctx)
+	if !stopped || !s.handleLoaded || s.handle != own {
+		return refused, stopped
 	}
 	m.stopLTCLocked(ctx, s)
 	s.releaseEngineLocked(ctx)
 	s.state = pkgaudio.StateStopped
 	s.bookmark = nil
 	s.setGapUnknownLocked(gapReasonStopped)
-	return pkgaudio.OutcomeResult{Outcome: pkgaudio.OutcomeRefused, Reason: receipt.StoppedReason}, true
+	return refused, true
 }
