@@ -50,13 +50,20 @@ func (h *handlers) saveNightStopAudit(ctx context.Context, now time.Time, hist n
 }
 
 // saveEmergencyStopHistory saves everything an emergency stop owes the record and
-// reports a loss in out. Every level calls it last, because any of these writes can
+// reports a loss in out, together with a reason that is already there. Every level calls it last, because any of these writes can
 // hold the store's only connection until its limit.
 func (h *handlers) saveEmergencyStopHistory(ctx context.Context, now time.Time, out *v1.EmergencyStopNightSessionOutcome, hist nightStopHistory, entry identity.AuditEntry) {
 	auditSaved := h.saveNightStopAudit(ctx, now, hist)
 	auditSaved = h.writeStopAudit(ctx, now, entry) && auditSaved && !hist.auditLost
 	cycleSaved := h.nightCloseCommandCycle(ctx, hist.cycle)
 	switch {
+	case auditSaved && cycleSaved:
+	case out.Reason == nightNothingToRunReason && auditSaved:
+		out.Reason = nightNothingToRunUnsavedReason
+	case out.Reason == nightSequencesUnreadReason:
+		out.Reason = nightUnreadUnsavedReason
+	case out.Reason != "":
+		out.Reason = nightNothingRanUnsavedReason
 	case !auditSaved && !cycleSaved:
 		out.Reason = stopAuditAndCycleUnsavedReason
 	case !auditSaved:

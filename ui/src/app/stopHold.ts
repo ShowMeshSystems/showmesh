@@ -4,11 +4,21 @@ import { describeApiError, evaluateScope } from '../domain/session'
 import { formatClock } from '../domain/time'
 
 export const STOP_HOLD_BANNER_TEXT = 'The show is stopped. Press Resume on Live Control to start the show playlist from its first song.'
-export const RESUME_NO_HOLD_HINT = 'Resume requires a stopped show.'
 export const RESUME_HINT = 'Starts the show playlist from its first song.'
 export const RESUME_CONFIRM_TITLE = 'Start the show playlist from its first song now?'
 
 type StopHold = NonNullable<NightSessionState['stopHold']>
+
+const REREAD_MS = 5000
+
+/**
+ * The reasons the coordinator gives for commands it would refuse now, by command name.
+ * Empty unless the stream is live, so a lost connection never leaves a command disabled.
+ */
+export function withheldReasons(model: Model, session: NightSessionState | null): ReadonlyMap<string, string> {
+  if (model.connection.kind !== 'live') return new Map()
+  return new Map((session?.withheldCommands ?? []).map((entry) => [entry.command, entry.withheldReason]))
+}
 
 /**
  * The current night session: the live stream's copy once it has reported, a read until then.
@@ -25,19 +35,36 @@ export function useCurrentNightSession(model: Model): NightSessionState | null {
     setSeeded(null)
     setReadGeneration((g) => g + 1)
   }
+  const live = model.connection.kind === 'live'
+  const unstreamed = streamed === null
+  // The stream sends nothing before the first session exists, or after a reconnect until the session
+  // changes, so the read repeats. One read at a time, so an older reply never replaces a newer one.
   useEffect(() => {
+    if (!unstreamed) return
     let cancelled = false
-    getCurrentNightSession()
-      .then((response) => {
-        if (!cancelled) setSeeded(response.session)
-      })
-      .catch(() => {
-        // An unread session shows no hold; the stream reports it once it arrives.
-      })
+    let reading = false
+    const read = () => {
+      if (reading) return
+      reading = true
+      getCurrentNightSession()
+        .then((response) => {
+          if (!cancelled) setSeeded(response.session)
+        })
+        .catch(() => {
+          // A failed read keeps the hold but drops reasons that may no longer be true.
+          if (!cancelled) setSeeded((previous) => (previous === null ? null : { ...previous, withheldCommands: [] }))
+        })
+        .finally(() => {
+          reading = false
+        })
+    }
+    read()
+    const timer = window.setInterval(read, REREAD_MS)
     return () => {
       cancelled = true
+      window.clearInterval(timer)
     }
-  }, [readGeneration])
+  }, [readGeneration, live, unstreamed])
   return streamed ?? seeded
 }
 
@@ -48,6 +75,8 @@ export function stopHoldDetail(hold: StopHold): string {
 
 export type ResumeShowControl = {
   held: boolean
+  /** The coordinator's reason for refusing Resume, to show beside the button. */
+  withheldReason: string | undefined
   disabled: boolean
   busy: boolean
   title: string
@@ -59,13 +88,14 @@ export type ResumeShowControl = {
   error: string | null
 }
 
-/** Resume is enabled only while a hold stands and the device holds night:command. */
+/** Resume needs night:command and is disabled when the coordinator says it would refuse it. */
 export function useResumeShow(model: Model, session: NightSessionState | null): ResumeShowControl {
   const gate = evaluateScope(model.session, model.sessionFetchFailed, 'night:command')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [confirmOpen, setConfirmOpen] = useState(false)
   const held = session?.stopHold !== undefined
+  const withheldReason = gate.allowed ? withheldReasons(model, session).get('resume-show') : undefined
   const onConfirm = useCallback(() => {
     setConfirmOpen(false)
     setBusy(true)
@@ -76,9 +106,10 @@ export function useResumeShow(model: Model, session: NightSessionState | null): 
   }, [])
   return {
     held,
-    disabled: !gate.allowed || !held || busy,
+    withheldReason,
+    disabled: !gate.allowed || withheldReason !== undefined || busy,
     busy,
-    title: !gate.allowed ? gate.reason : held ? RESUME_HINT : RESUME_NO_HOLD_HINT,
+    title: !gate.allowed ? gate.reason : (withheldReason ?? RESUME_HINT),
     onClick: useCallback(() => setConfirmOpen(true), []),
     confirmOpen,
     onConfirm,

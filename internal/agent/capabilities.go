@@ -84,12 +84,26 @@ func detectCapabilities(ctx context.Context) capability.Set {
 	return set
 }
 
-// withSoftwareCapabilities adds what this agent build supports on any host, without probing.
+// hasLTCOutput reports whether this node's audio settings give it a timecode channel.
+func hasLTCOutput() bool {
+	node, ok := audioConfiguredNode()
+	return ok && node.LTCChannel > 0
+}
+
+// withSoftwareCapabilities adds what this agent build supports without
+// probing: test timecode only on a node with a timecode channel to play it.
 func withSoftwareCapabilities(caps capability.Set) capability.Set {
-	if _, ok := caps.Lookup(capability.CueTestTriggers); ok {
-		return caps
+	caps = slices.Clone(caps)
+	ids := []capability.ID{capability.CueTestTriggers}
+	if hasLTCOutput() {
+		ids = append(ids, capability.AudioLTCTest)
 	}
-	return append(slices.Clone(caps), capability.Capability{ID: capability.CueTestTriggers, Version: 1})
+	for _, id := range ids {
+		if _, ok := caps.Lookup(id); !ok {
+			caps = append(caps, capability.Capability{ID: id, Version: 1})
+		}
+	}
+	return caps
 }
 
 // detectRenderSurfaceFormats runs [pipeline.ProbeFSEQSourceFormat] per

@@ -633,9 +633,12 @@ func emergencyStopFollowUpCommandID(idempotencyKey, actionID string) string {
 // method's caller would have to decide whether to abort on. The stop
 // itself does not need this component to have succeeded.
 //
+// release is true only for an operator's own request for power down; see
+// [nightPowerDownKeepParked].
+//
 // After its last stop, sequence send and follow-up, the caller saves the returned
 // history with saveEmergencyStopHistory.
-func (h *handlers) nightEmergencyPowerDown(ctx context.Context, now time.Time, issuer identity.AuditEntry) (v1.EmergencyStopNightSessionOutcome, nightStopHistory) {
+func (h *handlers) nightEmergencyPowerDown(ctx context.Context, now time.Time, issuer identity.AuditEntry, release bool) (v1.EmergencyStopNightSessionOutcome, nightStopHistory) {
 	current, hasCurrent, err := h.deps.NightSessions.GetCurrentNightSession(ctx)
 	if err != nil {
 		h.logWarn("emergency stop: could not read the current night session; the stop still proceeded", "error", err)
@@ -645,7 +648,10 @@ func (h *handlers) nightEmergencyPowerDown(ctx context.Context, now time.Time, i
 		return v1.EmergencyStopNightSessionOutcome{Present: false}, nightStopHistory{}
 	}
 
-	if err := h.nightMarkEmergencySelection(ctx, now, current); err != nil {
+	// A power down this call leaves alone keeps the night's own sequences.
+	if !release && current.Degraded && nightPowerDownWaiting(current) {
+		h.logInfo("night power down left waiting for an operator's own request", "sessionId", current.ID)
+	} else if err := h.nightMarkEmergencySelection(ctx, now, current); err != nil {
 		h.logWarn("emergency stop: could not mark the power down as forced by emergency stop", "sessionId", current.ID, "error", err)
 	}
 	before := current
@@ -653,7 +659,7 @@ func (h *handlers) nightEmergencyPowerDown(ctx context.Context, now time.Time, i
 		if cur != nil {
 			before = *cur
 		}
-		return h.nightPowerDownPresentationApply(ctx, tx, cur, now, nil, nightShutdownForced)
+		return h.nightPowerDownPresentationApplyWith(ctx, tx, cur, now, nil, nightShutdownForced, nightPowerDownFade, release)
 	})
 	if err != nil {
 		h.logWarn("emergency stop: night session power-down step failed; the stop still proceeded", "sessionId", current.ID, "error", err)
@@ -907,7 +913,7 @@ func (h *handlers) handleEmergencyStopPowerDown(w http.ResponseWriter, r *http.R
 	// The night session changes first so the night loop cannot see the
 	// stopped player as a finished show and start the next thing.
 	step := h.startNightStopStep(ctx, func(ctx context.Context, step *nightStopStep) nightStopResult {
-		out, history := h.nightEmergencyPowerDown(ctx, now, issuer)
+		out, history := h.nightEmergencyPowerDown(ctx, now, issuer, nightPowerDownRelease)
 		return nightStopResult{out: out, history: history}
 	})
 	defer step.release()
@@ -920,11 +926,7 @@ func (h *handlers) handleEmergencyStopPowerDown(w http.ResponseWriter, r *http.R
 	var sequences []string
 	var sequencesSent <-chan struct{}
 	if nightOutcome.Present && nightOutcome.Error == "" {
-		if current, has, err := h.deps.NightSessions.GetCurrentNightSession(ctx); err == nil && has {
-			for _, s := range h.emergencyStopSequences(ctx, payload.StopPowerDown.SkipSequences, &current) {
-				sequences = append(sequences, s.ID)
-			}
-		}
+		sequences, nightOutcome.Reason = h.nightPowerDownSequenceIDs(ctx)
 	} else {
 		sequences, sequencesSent = h.startShutdownSequencesBackground(ctx, h.emergencyStopSequences(ctx, payload.StopPowerDown.SkipSequences, nil), false, "emergencystop:"+idempotencyKey, emergencyStopLevelStopPowerDown, ac, clientAddr, issuer)
 	}
@@ -1049,12 +1051,17 @@ func (h *handlers) handleEmergencyStopFire(w http.ResponseWriter, r *http.Reques
 	defer step.release()
 	stopOutcomes, noInstancesConfigured, auditLost := h.emergencyStopDispatchAllTargets(ctx, now, top.IdempotencyKey, ac, clientAddr, step)
 	payload, configErr := h.resolveEmergencyStopPayloadDegrading(ctx)
+	night := step.night(ctx)
 	// Hard stop skips every wait: each action goes out at once (ADR-065 decision 8).
-	sequences, sequencesSent := h.startShutdownSequencesBackground(ctx, h.emergencyStopSequences(ctx, payload.HardStop.SkipSequences, step.night(ctx)), true, "emergencystop:"+top.IdempotencyKey, emergencyStopLevelHardStop, ac, clientAddr, issuer)
+	sequences, sequencesSent := h.startShutdownSequencesBackground(ctx, h.emergencyStopSequences(ctx, payload.HardStop.SkipSequences, night), true, "emergencystop:"+top.IdempotencyKey, emergencyStopLevelHardStop, ac, clientAddr, issuer)
 	followUps := h.emergencyStopRunFollowUps(ctx, top.IdempotencyKey, payload.HardStop.Actions, ac, clientAddr)
 
 	waitForSends(sequencesSent)
 	nightOutcome, history := step.finish(ctx)
+	// Before the history, so the loop has little time to send the sequences again.
+	if night != nil && len(sequences) > 0 {
+		h.nightRecordHardStopPowerDown(ctx, now, *night)
+	}
 	history.auditLost = auditLost
 	h.saveEmergencyStopHistory(ctx, now, &nightOutcome, history, emergencyStopAuditEntry(
 		issuer, auditActionEmergencyStopHardStop, top.IdempotencyKey, emergencyStopLevelHardStop, stopOutcomes, followUps, &nightOutcome, configErr))

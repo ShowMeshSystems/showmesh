@@ -214,7 +214,11 @@ func (h *handlers) handleGetNightLifecycleByID(w http.ResponseWriter, r *http.Re
 	// (RESTING-MODE.md's own "look up any past session by id" surface),
 	// so pinnedMaxGainDb is never gated to a running state here - see
 	// [mapNightSessionState]'s own doc comment.
-	jsonWrite(w, v1.NightSessionResponse{ServerTime: formatTime(now), Session: mapNightSessionState(r.Context(), h.deps, rec, now, h.nightReadinessMaxAge, false)})
+	state := mapNightSessionState(r.Context(), h.deps, rec, now, h.nightReadinessMaxAge, false)
+	if h.nightIsCurrentSession(r.Context(), rec.ID) {
+		state.WithheldCommands = nightWithheldCommands(r.Context(), h.deps, rec, now, h.nightReadinessMaxAge)
+	}
+	jsonWrite(w, v1.NightSessionResponse{ServerTime: formatTime(now), Session: state})
 }
 
 const maxNightCommandRequestBodyBytes = 4 << 10
@@ -329,17 +333,16 @@ func (h *handlers) handleNightCommand(w http.ResponseWriter, r *http.Request) {
 	// command (fade-out, power-down, end-session) stays available, per
 	// decision 13. A cancelled night gets its own sentence: it stays
 	// refused until an operator clears it, not merely resumes it.
-	if cmd == nightCommandStartPreshow || cmd == nightCommandStartNight || cmd == nightCommandResumeShow {
+	if nightCommandsHeldByWeatherDelay[cmd] {
 		wdRec, err := h.deps.WeatherDelay.GetWeatherDelayState(ctx)
 		if err != nil {
 			h.writeInternalError(w, now, "check weather delay state", err)
 			return
-		} else if wdRec.Active && wdRec.Kind == weatherdelay.KindCancelNight {
-			h.appendWeatherDelayChangedEvent(ctx, now, "Start night was refused because tonight's show was cancelled for weather. Clear the cancellation to start.")
-			h.refuseNightCommand(w, ctx, now, cmd, weatherDelayActiveProblem("Tonight's show was cancelled for weather. Clear the cancellation to start a show."))
-			return
-		} else if wdRec.Active {
-			h.refuseNightCommand(w, ctx, now, cmd, weatherDelayActiveProblem("A weather delay is active. Resume the show to start it."))
+		} else if p := nightWeatherDelayRefusal(wdRec); p != nil {
+			if wdRec.Kind == weatherdelay.KindCancelNight {
+				h.appendWeatherDelayChangedEvent(ctx, now, "Start night was refused because tonight's show was cancelled for weather. Clear the cancellation to start.")
+			}
+			h.refuseNightCommand(w, ctx, now, cmd, *p)
 			return
 		}
 	}
@@ -445,6 +448,10 @@ func (h *handlers) handleNightCommand(w http.ResponseWriter, r *http.Request) {
 	}
 
 	state := mapNightSessionState(ctx, h.deps, out.result, now, h.nightReadinessMaxAge, true)
+	// A replayed prepare-site can answer with a session that is no longer the current one.
+	if idempotencyKey != "" && !h.nightIsCurrentSession(ctx, out.result.ID) {
+		state.WithheldCommands = nil
+	}
 
 	// 202: the command is accepted, never confirmed by anything downstream
 	// at this layer (invariant 7). jsonWrite always answers 200, so this
@@ -485,9 +492,8 @@ func (h *handlers) nightDecideExemptCommand(ctx context.Context, tx *store.Tx, c
 // reaches [handlers.nightStartNightTx] (this same STORED-gate shape)
 // inside its own transaction once any needed live pass has completed.
 func (h *handlers) nightDecideGatedCommand(ctx context.Context, tx *store.Tx, cmd string, now time.Time, current *store.NightSessionRecord, idempotencyKey string, interlockOverrides []nightInterlockOverrideRequest, callerHasOverrideScope bool) (nightCommandOutcome, *v1.Problem, error) {
-	if current != nil && current.Degraded && current.State != nightStateStopped {
-		p := nightAmbiguousProblem(nightDegradedDetail(current.DegradedReason))
-		return nightCommandOutcome{}, &p, nil
+	if p := nightDegradedRefusal(current); p != nil {
+		return nightCommandOutcome{}, p, nil
 	}
 	switch cmd {
 	case nightCommandStartPreshow:
@@ -785,16 +791,15 @@ func (h *handlers) nightPrepareSiteTx(ctx context.Context, tx *store.Tx, now tim
 		}
 	}
 	if current != nil && current.State != nightStateStopped {
-		if current.State == nightStateFadingOut {
-			p := nightStateRejectedProblem("The night is ending, so the site cannot be prepared yet. Run End session first.")
-			return nightCommandOutcome{}, &p, nil
+		if p := nightPrepareSiteStateRefusal(current); p != nil {
+			return nightCommandOutcome{}, p, nil
 		}
 		// Duplicate within the same preparation or active session:
 		// idempotent no-op, never a second epoch (invariant 3).
 		return nightCommandOutcome{result: *current, outcome: nightOutcomeIdempotentNoOp}, nil, nil
 	}
 
-	objectID, revision, problem, err := h.resolveActiveNightSessionConfigTx(ctx, tx)
+	objectID, revision, problem, err := resolveActiveNightSessionConfig(ctx, tx)
 	if err != nil {
 		return nightCommandOutcome{}, nil, err
 	}
@@ -805,10 +810,8 @@ func (h *handlers) nightPrepareSiteTx(ctx context.Context, tx *store.Tx, now tim
 		p := nightNotReadyProblem("The night settings changed while Prepare site was running. Run Prepare site again.")
 		return nightCommandOutcome{}, &p, nil
 	}
-	if check := nightShowMatch(ctx, tx, nil); check.cause != nil {
-		return nightCommandOutcome{}, nil, check.cause
-	} else if p := nightShowMatchRefusal(check); p != nil {
-		return nightCommandOutcome{}, p, nil
+	if p, err := nightNewNightShowRefusal(ctx, tx); err != nil || p != nil {
+		return nightCommandOutcome{}, p, err
 	}
 
 	rec := store.NightSessionRecord{
@@ -853,10 +856,8 @@ func (h *handlers) nightPrepareSiteCommand(ctx context.Context, now time.Time, i
 		if problem != nil {
 			return nightCommandOutcome{}, problem, nil
 		}
-		if check := nightShowMatch(ctx, h.deps.Config, nil); check.cause != nil {
-			return nightCommandOutcome{}, nil, check.cause
-		} else if p := nightShowMatchRefusal(check); p != nil {
-			return nightCommandOutcome{}, p, nil
+		if p, err := nightNewNightShowRefusal(ctx, h.deps.Config); err != nil || p != nil {
+			return nightCommandOutcome{}, p, err
 		}
 		dispatchCtx, cancel := nightBoundInterlockDispatch(ctx)
 		gate := h.nightLiveEvaluatePhaseGate(dispatchCtx, payload, config.NightInterlockPhasePrepareSite, overrides, callerHasOverrideScope)
@@ -873,9 +874,8 @@ func (h *handlers) nightPrepareSiteCommand(ctx context.Context, now time.Time, i
 	}
 
 	out, problem, err := h.nightRunGated(ctx, now, nightCommandPrepareSite, issuer, nightRecordApplied, func(ctx context.Context, tx *store.Tx, cur *store.NightSessionRecord) (nightCommandOutcome, *v1.Problem, error) {
-		if cur != nil && cur.Degraded && cur.State != nightStateStopped {
-			p := nightAmbiguousProblem(nightDegradedDetail(cur.DegradedReason))
-			return nightCommandOutcome{}, &p, nil
+		if p := nightDegradedRefusal(cur); p != nil {
+			return nightCommandOutcome{}, p, nil
 		}
 		out, problem, err := h.nightPrepareSiteTx(ctx, tx, now, cur, idempotencyKey, gateObjectID, gateRevision)
 		if err == nil && problem == nil && len(overrideAuditParams) > 0 {
@@ -1044,7 +1044,7 @@ func (h *handlers) nightResetAnnouncementNodeSessionOnce(ctx context.Context, no
 	return 0
 }
 
-// nightResolveActiveConfigForGate is [handlers.resolveActiveNightSessionConfigTx]'s
+// nightResolveActiveConfigForGate is [resolveActiveNightSessionConfig]'s
 // non-tx twin, for [handlers.nightPrepareSiteCommand]'s own pre-transaction
 // interlock precheck: a plain read, never held alongside the store's one
 // connection the way [handlers.nightPrepareSiteTx]'s own resolution
@@ -1053,48 +1053,18 @@ func (h *handlers) nightResetAnnouncementNodeSessionOnce(ctx context.Context, no
 // transaction would be wasted work for the common case where nothing
 // changed in between.
 func (h *handlers) nightResolveActiveConfigForGate(ctx context.Context) (objectID string, revision int64, payload config.NightSessionPayload, problem *v1.Problem, err error) {
-	activeObj, aerr := h.deps.Config.GetConfigObject(ctx, config.NightSessionActiveConfigKind, config.NightSessionActiveObjectID)
-	if aerr != nil {
-		if errors.Is(aerr, store.ErrConfigObjectNotFound) {
-			p := nightNotReadyProblem(nightNoDefinitionReason)
-			return "", 0, config.NightSessionPayload{}, &p, nil
-		}
-		return "", 0, config.NightSessionPayload{}, nil, aerr
+	objectID, revision, problem, err = resolveActiveNightSessionConfig(ctx, h.deps.Config)
+	if err != nil || problem != nil {
+		return "", 0, config.NightSessionPayload{}, problem, err
 	}
-	if activeObj.CurrentRevision == 0 {
-		p := nightNotReadyProblem(nightNoDefinitionReason)
-		return "", 0, config.NightSessionPayload{}, &p, nil
+	rev, err := h.deps.Config.GetConfigRevision(ctx, config.NightSessionConfigKind, objectID, revision)
+	if err != nil {
+		return "", 0, config.NightSessionPayload{}, nil, err
 	}
-	activeRev, aerr := h.deps.Config.GetConfigRevision(ctx, config.NightSessionActiveConfigKind, config.NightSessionActiveObjectID, activeObj.CurrentRevision)
-	if aerr != nil {
-		return "", 0, config.NightSessionPayload{}, nil, aerr
-	}
-	var activePayload config.NightSessionActivePayload
-	if err := jsonUnmarshalStrict(activeRev.PayloadJSON, &activePayload); err != nil {
-		return "", 0, config.NightSessionPayload{}, nil, fmt.Errorf("api: decode night.session.active payload: %w", err)
-	}
-	if activePayload.Session == "" {
-		p := nightNotReadyProblem(nightNoDefinitionReason)
-		return "", 0, config.NightSessionPayload{}, &p, nil
-	}
-
-	obj, oerr := h.deps.Config.GetConfigObject(ctx, config.NightSessionConfigKind, activePayload.Session)
-	if oerr != nil || obj.CurrentRevision == 0 {
-		if oerr != nil && !errors.Is(oerr, store.ErrConfigObjectNotFound) {
-			return "", 0, config.NightSessionPayload{}, nil, oerr
-		}
-		p := nightNotReadyProblem(fmt.Sprintf("The active night definition %s no longer exists. Activate another, then run Prepare site.", activePayload.Session))
-		return "", 0, config.NightSessionPayload{}, &p, nil
-	}
-	rev, rerr := h.deps.Config.GetConfigRevision(ctx, config.NightSessionConfigKind, activePayload.Session, obj.CurrentRevision)
-	if rerr != nil {
-		return "", 0, config.NightSessionPayload{}, nil, rerr
-	}
-	var sessionPayload config.NightSessionPayload
-	if err := jsonUnmarshalStrict(rev.PayloadJSON, &sessionPayload); err != nil {
+	if err := jsonUnmarshalStrict(rev.PayloadJSON, &payload); err != nil {
 		return "", 0, config.NightSessionPayload{}, nil, fmt.Errorf("api: decode night.session payload: %w", err)
 	}
-	return activePayload.Session, obj.CurrentRevision, sessionPayload, nil, nil
+	return objectID, revision, payload, nil, nil
 }
 
 // nightStartPreshow gates phase="start-preshow" against the most recent
@@ -1102,13 +1072,12 @@ func (h *handlers) nightResolveActiveConfigForGate(ctx context.Context) (objectI
 // dispatch is not safe here, since this decide function already runs
 // inside nightRunGated's own transaction.
 func (h *handlers) nightStartPreshow(ctx context.Context, tx *store.Tx, now time.Time, current *store.NightSessionRecord, overrides []nightInterlockOverrideRequest, callerHasOverrideScope bool) (nightCommandOutcome, *v1.Problem, error) {
-	if current == nil {
-		p := nightStateRejectedProblem("Prepare site has not run since the last preshow. Run Prepare site first.")
-		return nightCommandOutcome{}, &p, nil
+	if p := nightStartPreshowStateRefusal(current); p != nil {
+		return nightCommandOutcome{}, p, nil
 	}
 	switch current.State {
 	case nightStatePreparing:
-		if p, err := h.nightPinnedShowMatchTx(ctx, tx, *current); err != nil || p != nil {
+		if p, err := h.nightPinnedShowRefusal(ctx, tx, *current); err != nil || p != nil {
 			return nightCommandOutcome{}, p, err
 		}
 		gateProblem, auditParams := h.nightGatePhaseTx(ctx, tx, now, *current, config.NightInterlockPhaseStartPreshow, overrides, callerHasOverrideScope)
@@ -1123,11 +1092,8 @@ func (h *handlers) nightStartPreshow(ctx context.Context, tx *store.Tx, now time
 			out.auditParams = map[string]any{"interlockOverrides": auditParams}
 		}
 		return out, nil, nil
-	case nightStatePreshow, nightStateTransitionToShow, nightStateLive, nightStateTransitionToResting, nightStateRestingIntershow, nightStateEndOfNightResting:
+	default: // preshow has already started
 		return nightCommandOutcome{result: *current, outcome: nightOutcomeIdempotentNoOp}, nil, nil
-	default: // fading-out, stopped
-		p := nightStateRejectedProblem("Prepare site has not run since the last preshow. Run Prepare site first.")
-		return nightCommandOutcome{}, &p, nil
 	}
 }
 
@@ -1143,43 +1109,24 @@ func (h *handlers) nightStartPreshow(ctx context.Context, tx *store.Tx, now time
 // below): an announcement still dispatches, but the show itself launches
 // immediately rather than the usual lead later.
 func (h *handlers) nightStartNightTx(ctx context.Context, tx *store.Tx, now time.Time, current *store.NightSessionRecord, interlockOverrides []nightInterlockOverrideRequest, callerHasOverrideScope bool, skipEnterShowLead bool) (nightCommandOutcome, *v1.Problem, error) {
-	if current == nil {
-		p := nightNotReadyProblem("The night is not prepared. Run Prepare site, Run readiness and Start preshow first.")
-		return nightCommandOutcome{}, &p, nil
+	if p := nightStartNightStateRefusal(current); p != nil {
+		return nightCommandOutcome{}, p, nil
 	}
 	switch current.State {
 	case nightStatePreshow:
-		if p, err := h.nightPinnedShowMatchTx(ctx, tx, *current); err != nil || p != nil {
+		if p, err := h.nightPinnedShowRefusal(ctx, tx, *current); err != nil || p != nil {
 			return nightCommandOutcome{}, p, err
 		}
-		readiness, err := tx.GetLatestNightReadiness(ctx, current.ID)
-		if err != nil {
-			if err == store.ErrNightReadinessNotFound {
-				p := nightNotReadyProblem(nightReadinessNotRunReason)
-				return nightCommandOutcome{}, &p, nil
-			}
-			return nightCommandOutcome{}, nil, err
-		}
-		if readiness.EpochID != current.ID {
-			p := nightNotReadyProblem("Readiness ran before the site was last prepared. Run readiness again, then Start night.")
-			return nightCommandOutcome{}, &p, nil
-		}
-		// Wall-clock, not monotonic: an NTP step backwards can trip the
-		// negative-age branch and reject start-night. That is the safe
-		// direction and is deliberately left as-is.
-		age := now.Sub(readiness.CompletedAt)
-		if age < 0 || age > h.nightReadinessMaxAge {
-			p := nightNotReadyProblem("The readiness result is too old to start on. Run readiness again, then Start night.")
-			return nightCommandOutcome{}, &p, nil
+		readiness, p, err := h.nightStartNightReadiness(ctx, tx, *current, now)
+		if err != nil || p != nil {
+			return nightCommandOutcome{}, p, err
 		}
 
 		payload, err := h.getPinnedNightSessionPayloadTx(ctx, tx, *current)
 		if err != nil {
 			return nightCommandOutcome{}, nil, err
 		}
-		var storedChecks []v1.NightReadinessCheck
-		_ = json.Unmarshal([]byte(readiness.ChecksJSON), &storedChecks)
-		gate := nightEvaluatePhaseInterlockGate(payload, config.NightInterlockPhaseStartNight, nightDecodeWireChecks(storedChecks), age, interlockOverrides, callerHasOverrideScope)
+		gate := nightStartNightGate(payload, readiness, now, interlockOverrides, callerHasOverrideScope)
 		if len(gate.Withheld) > 0 {
 			p := nightInterlockRefusal(config.NightInterlockPhaseStartNight, gate.Withheld)
 			return nightCommandOutcome{}, &p, nil
@@ -1219,17 +1166,8 @@ func (h *handlers) nightStartNightTx(ctx context.Context, tx *store.Tx, now time
 			out.auditParams = map[string]any{"interlockOverrides": nightInterlockOverrideAuditParams(gate.Overridden)}
 		}
 		return out, nil, nil
-	case nightStateRestingIntershow, nightStateTransitionToShow, nightStateLive, nightStateTransitionToResting:
+	default: // the night has already started
 		return nightCommandOutcome{result: *current, outcome: nightOutcomeIdempotentNoOp}, nil, nil
-	case nightStateEndOfNightResting:
-		p := nightStateRejectedProblem("The night is ending, so no new show starts. Run Prepare site for the next night.")
-		return nightCommandOutcome{}, &p, nil
-	case nightStateFadingOut, nightStateStopped:
-		p := nightStateRejectedProblem("This night has closed. Run Prepare site, Run readiness and Start preshow again.")
-		return nightCommandOutcome{}, &p, nil
-	default: // preparing
-		p := nightNotReadyProblem("The night is not ready to start. Run readiness, then Start preshow.")
-		return nightCommandOutcome{}, &p, nil
 	}
 }
 
@@ -1273,33 +1211,30 @@ func (h *handlers) nightStartNightCommand(ctx context.Context, now time.Time, is
 	if hasCurrent && !current.Degraded && current.State == nightStatePreshow {
 		readiness, rerr := h.deps.NightSessions.GetLatestNightReadiness(ctx, current.ID)
 		switch {
-		case rerr == nil && readiness.EpochID == current.ID:
-			age := now.Sub(readiness.CompletedAt)
-			if age > 0 && age > h.nightReadinessMaxAge {
+		case rerr == nil:
+			if h.nightStartNightRerunsReadiness(readiness, current, now) {
 				if _, problem, err := h.nightRunReadinessCommand(ctx, now, issuer, nightOmitApplied, interlockOverrides, callerHasOverrideScope, nightTrackLengthReuse); err != nil {
 					return nightCommandOutcome{}, nil, err
 				} else if problem != nil {
 					return nightCommandOutcome{}, problem, nil
 				}
 			}
-		case rerr != nil && !errors.Is(rerr, store.ErrNightReadinessNotFound):
+		case !errors.Is(rerr, store.ErrNightReadinessNotFound):
 			return nightCommandOutcome{}, nil, rerr
 		}
 	}
 
 	return h.nightRunGated(ctx, now, nightCommandStartNight, issuer, nightRecordApplied, func(ctx context.Context, tx *store.Tx, cur *store.NightSessionRecord) (nightCommandOutcome, *v1.Problem, error) {
-		if cur != nil && cur.Degraded && cur.State != nightStateStopped {
-			p := nightAmbiguousProblem(nightDegradedDetail(cur.DegradedReason))
-			return nightCommandOutcome{}, &p, nil
+		if p := nightDegradedRefusal(cur); p != nil {
+			return nightCommandOutcome{}, p, nil
 		}
 		return h.nightStartNightTx(ctx, tx, now, cur, interlockOverrides, callerHasOverrideScope, skipEnterShowLead)
 	})
 }
 
 func (h *handlers) nightRequestFinalShow(now time.Time, current *store.NightSessionRecord) (nightCommandOutcome, *v1.Problem, error) {
-	if current == nil {
-		p := nightStateRejectedProblem("No night is prepared or running, so there is no final show to request. Run Prepare site.")
-		return nightCommandOutcome{}, &p, nil
+	if p := nightFinalShowStateRefusal(current); p != nil {
+		return nightCommandOutcome{}, p, nil
 	}
 	switch current.State {
 	case nightStateLive, nightStateRestingIntershow, nightStatePreshow, nightStateTransitionToShow, nightStateTransitionToResting:
@@ -1311,11 +1246,8 @@ func (h *handlers) nightRequestFinalShow(now time.Time, current *store.NightSess
 		t := now
 		next.FinalShowRequestedAt = &t
 		return nightCommandOutcome{result: next, outcome: nightOutcomeApplied, persist: "update"}, nil, nil
-	case nightStateEndOfNightResting, nightStateFadingOut, nightStateStopped:
+	default: // the last show has already played
 		return nightCommandOutcome{result: *current, outcome: nightOutcomeIdempotentNoOp}, nil, nil
-	default: // preparing
-		p := nightStateRejectedProblem("No night is prepared or running, so there is no final show to request. Run Prepare site.")
-		return nightCommandOutcome{}, &p, nil
 	}
 }
 
@@ -1518,19 +1450,28 @@ func (h *handlers) nightPowerDownPresentationCommand(ctx context.Context, now ti
 	}
 	if !hasCurrent {
 		return h.nightRunExempt(ctx, now, nightCommandPowerDownPresentation, issuer, attributionDegraded, nightRecordApplied, func(ctx context.Context, tx *store.Tx, cur *store.NightSessionRecord) (nightCommandOutcome, *v1.Problem, error) {
-			return h.nightPowerDownPresentationApply(ctx, tx, cur, now, nil, nightShutdownOrdinary)
+			return h.nightPowerDownPresentationApply(ctx, tx, cur, now, nil, nightShutdownOrdinary, nightPowerDownRelease)
 		})
 	}
-	if current.State == nightStateStopped && current.PowerPhase != "" {
+	// Asking again after a restart lets the power down run, so it is checked again.
+	askAgain := current.Degraded && current.State != nightStateStopped && nightPowerDownAskedBefore(h.deps, current.ID)
+	if current.Degraded && nightPowerDownWaiting(current) {
+		rows, err := h.deps.NightSessions.ListNightCueOutboxRows(ctx, current.ID, current.Cycle)
+		if err != nil {
+			return nightCommandOutcome{}, nil, err
+		}
+		askAgain = nightPowerDownNotBegun(current, rows)
+	}
+	if current.State == nightStateStopped && current.PowerPhase != "" && !askAgain {
 		return h.nightRunExempt(ctx, now, nightCommandPowerDownPresentation, issuer, attributionDegraded, nightRecordApplied, func(ctx context.Context, tx *store.Tx, cur *store.NightSessionRecord) (nightCommandOutcome, *v1.Problem, error) {
-			return h.nightPowerDownPresentationApply(ctx, tx, cur, now, nil, nightShutdownOrdinary)
+			return h.nightPowerDownPresentationApply(ctx, tx, cur, now, nil, nightShutdownOrdinary, nightPowerDownRelease)
 		})
 	}
 
 	heldForFallback := h.nightSessionPlayerHeld(ctx, now, current)
 	_, shutdownChanged := applyNightShutdownEffect(now, current, "power-down", force)
 	var overrideAuditParams []map[string]any
-	if shutdownChanged || (force && current.State != nightStateStopped) {
+	if shutdownChanged || askAgain || (force && current.State != nightStateStopped) {
 		payload, err := h.getPinnedNightSessionPayload(ctx, current)
 		if err != nil {
 			return nightCommandOutcome{}, nil, err
@@ -1555,9 +1496,9 @@ func (h *handlers) nightPowerDownPresentationCommand(ctx context.Context, now ti
 	// whatever that state actually is.
 	return h.nightRunExempt(ctx, now, nightCommandPowerDownPresentation, issuer, attributionDegraded, nightRecordApplied, func(ctx context.Context, tx *store.Tx, cur *store.NightSessionRecord) (nightCommandOutcome, *v1.Problem, error) {
 		if force {
-			return h.nightPowerDownPresentationApplyWith(ctx, tx, nightDropUnlaunchedShowForHold(cur, heldForFallback), now, overrideAuditParams, nightShutdownForced, nightPowerDownSkipFade)
+			return h.nightPowerDownPresentationApplyWith(ctx, tx, nightDropUnlaunchedShowForHold(cur, heldForFallback), now, overrideAuditParams, nightShutdownForced, nightPowerDownSkipFade, nightPowerDownRelease)
 		}
-		return h.nightPowerDownPresentationApply(ctx, tx, nightDropUnlaunchedShowForHold(cur, heldForFallback), now, overrideAuditParams, nightShutdownOrdinary)
+		return h.nightPowerDownPresentationApply(ctx, tx, nightDropUnlaunchedShowForHold(cur, heldForFallback), now, overrideAuditParams, nightShutdownOrdinary, nightPowerDownRelease)
 	})
 }
 
@@ -1566,8 +1507,8 @@ func (h *handlers) nightPowerDownPresentationCommand(ctx context.Context, now ti
 // been made by [handlers.nightPowerDownPresentationCommand] before this
 // runs. The PowerPhase resolution below is bookkeeping, not a dispatch,
 // and consults no interlock.
-func (h *handlers) nightPowerDownPresentationApply(ctx context.Context, tx *store.Tx, current *store.NightSessionRecord, now time.Time, overrideAuditParams []map[string]any, force bool) (nightCommandOutcome, *v1.Problem, error) {
-	return h.nightPowerDownPresentationApplyWith(ctx, tx, current, now, overrideAuditParams, force, nightPowerDownFade)
+func (h *handlers) nightPowerDownPresentationApply(ctx context.Context, tx *store.Tx, current *store.NightSessionRecord, now time.Time, overrideAuditParams []map[string]any, force, release bool) (nightCommandOutcome, *v1.Problem, error) {
+	return h.nightPowerDownPresentationApplyWith(ctx, tx, current, now, overrideAuditParams, force, nightPowerDownFade, release)
 }
 
 // nightPowerDownFade and nightPowerDownSkipFade name
@@ -1577,18 +1518,34 @@ const (
 	nightPowerDownSkipFade = true // the operator's forced power down: stopped at once, stop unconfirmed
 )
 
-func (h *handlers) nightPowerDownPresentationApplyWith(ctx context.Context, tx *store.Tx, current *store.NightSessionRecord, now time.Time, overrideAuditParams []map[string]any, force, skipFade bool) (nightCommandOutcome, *v1.Problem, error) {
+// nightPowerDownRelease and nightPowerDownKeepParked name the release argument:
+// whether this request may run a power down that a restart left waiting. Only an
+// operator's own request for power may; a weather cancel may not.
+const (
+	nightPowerDownRelease    = true
+	nightPowerDownKeepParked = false
+)
+
+func (h *handlers) nightPowerDownPresentationApplyWith(ctx context.Context, tx *store.Tx, current *store.NightSessionRecord, now time.Time, overrideAuditParams []map[string]any, force, skipFade, release bool) (nightCommandOutcome, *v1.Problem, error) {
 	if current == nil {
 		return nightCommandOutcome{result: nightSyntheticInactiveSession(now), outcome: nightOutcomeIdempotentNoOp}, nil, nil
 	}
-	if current.State == nightStateStopped && current.PowerPhase != "" {
+	asked, askedAgain := *current, false
+	if release {
+		var err error
+		if asked, askedAgain, err = nightAskPowerDownAgainTx(ctx, tx, now, *current); err != nil {
+			return nightCommandOutcome{}, nil, err
+		}
+	}
+	if current.State == nightStateStopped && current.PowerPhase != "" && !askedAgain {
 		// Already stopped AND the power phase already resolved - truly
 		// nothing left to do. A session that reached stopped via
 		// fade-out-night has State==stopped but PowerPhase=="",
 		// and must still be allowed through below to resolve it.
 		return nightCommandOutcome{result: *current, outcome: nightOutcomeIdempotentNoOp}, nil, nil
 	}
-	next, changed := applyNightShutdownEffect(now, *current, "power-down", force)
+	next, changed := applyNightShutdownEffect(now, asked, "power-down", force)
+	changed = changed || askedAgain
 	var closeCycleOutcome *nightCloseCycleOutcome
 	if current.State == nightStateLive && next.State == nightStateFadingOut {
 		closeCycleOutcome = &nightCloseCycleOutcome{
@@ -1610,6 +1567,9 @@ func (h *handlers) nightPowerDownPresentationApplyWith(ctx context.Context, tx *
 	if next.State == nightStateStopped && next.PowerPhase == "" {
 		next.PowerPhase = h.nightResolvePowerPhaseTx(ctx, tx, next)
 		changed = true
+	}
+	if release {
+		nightForgetPowerDownAskedBefore(h.deps, current.ID)
 	}
 	if !changed {
 		return nightCommandOutcome{result: *current, outcome: nightOutcomeIdempotentNoOp}, nil, nil
@@ -1678,16 +1638,26 @@ func (h *handlers) nightResolvePowerPhaseTx(ctx context.Context, tx *store.Tx, r
 // nightEndSessionResolvePowerPhase lets the operator's End Session run a
 // requested power down: a stopped power down with no power phase gets
 // one, so its sequences run before the end session actions. A show still
-// playing gets the same unconfirmed stop a forced power down records.
+// playing gets the same unconfirmed stop a forced power down records. On a
+// degraded night whose power down was asked for before a restart, it waits.
 func (h *handlers) nightEndSessionResolvePowerPhase(ctx context.Context, tx *store.Tx, current *store.NightSessionRecord, out nightCommandOutcome) nightCommandOutcome {
 	if current == nil || out.result.State != nightStateStopped || out.result.ShutdownIntent != "power-down" || out.result.PowerPhase != "" {
 		return out
 	}
 	out.result.PowerPhase = h.nightResolvePowerPhaseTx(ctx, tx, out.result)
+	parked := out.result.Degraded && nightPowerDownWaiting(out.result) && nightPowerDownAskedBefore(h.deps, current.ID)
 	if nightShowRunning(*current) {
 		if id := h.nightShutdownStopTargetTx(ctx, tx, *current); id != "" {
-			out.result.BoundaryJSON = encodeNightBoundary(nightStopUnconfirmedBoundary(nightStopEndSessionFact, id, nil))
+			b := nightStopUnconfirmedBoundary(nightStopEndSessionFact, id, nil)
+			if parked {
+				b = nightStopUnconfirmedBoundary(nightStopEndSessionParkedFact, id, nil)
+				b.PowerDownWaits = true
+			}
+			out.result.BoundaryJSON = encodeNightBoundary(b)
 		}
+	}
+	if parked {
+		nightNoteParkedPowerDown(h.deps, out.result)
 	}
 	out.outcome = nightOutcomeApplied
 	out.persist = "update"
@@ -1864,9 +1834,8 @@ func nightValidateReadinessEpoch(current *store.NightSessionRecord, ok bool) *v1
 		p := nightNotReadyProblem("The site is not prepared, so readiness cannot run. Run Prepare site first.")
 		return &p
 	}
-	if current.Degraded && current.State != nightStateStopped {
-		p := nightAmbiguousProblem(nightDegradedDetail(current.DegradedReason))
-		return &p
+	if p := nightDegradedRefusal(current); p != nil {
+		return p
 	}
 	switch current.State {
 	case nightStateInactive, nightStateStopped, nightStateFadingOut:
@@ -2128,10 +2097,10 @@ func (h *handlers) nightCheckSequenceTestFiles(ctx context.Context, show string)
 // getPinnedNightSessionPayloadTx is [handlers.getPinnedNightSessionPayload]
 // (nightloop.go) read through tx instead of h.deps.Config, necessary so a
 // gated decide function (which already holds the store's one connection
-// via tx; resolveActiveNightSessionConfigTx's own doc comment states the
+// via tx; resolveActiveNightSessionConfig's own doc comment states the
 // identical reason) never tries to acquire a second one and deadlock the
 // single-connection pool.
-func (h *handlers) getPinnedNightSessionPayloadTx(ctx context.Context, tx *store.Tx, rec store.NightSessionRecord) (config.NightSessionPayload, error) {
+func (h *handlers) getPinnedNightSessionPayloadTx(ctx context.Context, tx nightConfigReader, rec store.NightSessionRecord) (config.NightSessionPayload, error) {
 	rev, err := tx.GetConfigRevision(ctx, config.NightSessionConfigKind, rec.ConfigObjectID, rec.ConfigRevision)
 	if err != nil {
 		return config.NightSessionPayload{}, fmt.Errorf("api: get pinned night.session revision (tx) %s/%d: %w", rec.ConfigObjectID, rec.ConfigRevision, err)
@@ -2158,13 +2127,11 @@ func nightDecodeWireChecks(wire []v1.NightReadinessCheck) []nightReadinessCheck 
 
 // --- config resolution ---
 
-// resolveActiveNightSessionConfigTx reads night.session.active and, when
-// it names a session, that session's current revision, both via tx -
-// necessary so the whole prepare-site decision shares one transaction
-// without deadlocking the single-connection pool against a
-// Store-level read.
-func (h *handlers) resolveActiveNightSessionConfigTx(ctx context.Context, tx *store.Tx) (objectID string, revision int64, problem *v1.Problem, err error) {
-	activeObj, aerr := tx.GetConfigObject(ctx, config.NightSessionActiveConfigKind, config.NightSessionActiveObjectID)
+// resolveActiveNightSessionConfig reads night.session.active and, when it
+// names a session, that session's current revision. A caller already inside a
+// transaction must pass its tx: the store has one connection.
+func resolveActiveNightSessionConfig(ctx context.Context, r nightConfigReader) (objectID string, revision int64, problem *v1.Problem, err error) {
+	activeObj, aerr := r.GetConfigObject(ctx, config.NightSessionActiveConfigKind, config.NightSessionActiveObjectID)
 	if aerr != nil {
 		if errors.Is(aerr, store.ErrConfigObjectNotFound) {
 			p := nightNotReadyProblem(nightNoDefinitionReason)
@@ -2176,7 +2143,7 @@ func (h *handlers) resolveActiveNightSessionConfigTx(ctx context.Context, tx *st
 		p := nightNotReadyProblem(nightNoDefinitionReason)
 		return "", 0, &p, nil
 	}
-	activeRev, aerr := tx.GetConfigRevision(ctx, config.NightSessionActiveConfigKind, config.NightSessionActiveObjectID, activeObj.CurrentRevision)
+	activeRev, aerr := r.GetConfigRevision(ctx, config.NightSessionActiveConfigKind, config.NightSessionActiveObjectID, activeObj.CurrentRevision)
 	if aerr != nil {
 		return "", 0, nil, aerr
 	}
@@ -2189,7 +2156,7 @@ func (h *handlers) resolveActiveNightSessionConfigTx(ctx context.Context, tx *st
 		return "", 0, &p, nil
 	}
 
-	obj, oerr := tx.GetConfigObject(ctx, config.NightSessionConfigKind, activePayload.Session)
+	obj, oerr := r.GetConfigObject(ctx, config.NightSessionConfigKind, activePayload.Session)
 	if oerr != nil || obj.CurrentRevision == 0 {
 		if oerr != nil && !errors.Is(oerr, store.ErrConfigObjectNotFound) {
 			return "", 0, nil, oerr
@@ -2237,9 +2204,13 @@ func mapNightSessionState(ctx context.Context, deps Dependencies, rec store.Nigh
 			out.Boundary.Reason = nightRestartCheckingReason
 		}
 		out.FallbackHold = mapNightFallbackHold(ctx, deps, rec, now)
+		out.WithheldCommands = nightWithheldCommands(ctx, deps, rec, now, maxAge)
 	}
 	out.Authorization = mapNightAuthorization(rec)
 	out.PowerPhase = mapNightPowerPhase(rec)
+	if nightPowerDownIsParked(deps, rec) {
+		out.PowerPhase.Reason = nightPowerDownParkedReason
+	}
 	out.Readiness = mapNightReadiness(ctx, deps, rec, now, maxAge)
 	out.Cues = mapNightCues(ctx, deps, rec)
 	out.BackgroundAudio = mapNightBackgroundAudio(ctx, deps, rec, now, current)

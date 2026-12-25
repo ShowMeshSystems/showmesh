@@ -106,6 +106,10 @@ type handlers struct {
 	// is empty outside the night loop.
 	nightLeftBefore NightRestart
 
+	// nightReopenFailed reports that a show found still playing after the
+	// restart kept its startup outcome, because reopening it failed.
+	nightReopenFailed bool
+
 	// notifyStream pokes the stream hub to render and broadcast now,
 	// rather than at the end of its ordinary recompute interval. Set by
 	// [New]; call it through [handlers.notifyStreamNow], which tolerates a

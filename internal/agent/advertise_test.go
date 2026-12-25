@@ -97,20 +97,85 @@ func TestPublishHelloTopicRetainQoSAndPayload(t *testing.T) {
 	if !hello.StartedAt.Equal(startedAt) {
 		t.Errorf("StartedAt = %v, want %v", hello.StartedAt, startedAt)
 	}
-	if len(hello.Capabilities) != 1 || hello.Capabilities[0].ID != capability.CueTestTriggers || hello.Capabilities[0].Version != 1 {
-		t.Errorf("Capabilities = %v, want only cue.testtriggers v1 (no probed capability the agent does not have)", hello.Capabilities)
+	if !onlySoftwareCapabilities(hello.Capabilities) {
+		t.Errorf("Capabilities = %v, want only cue.testtriggers at v1 (no probed capability the agent does not have)", hello.Capabilities)
 	}
 }
 
-func TestPublishHelloAdvertisesCueTestTriggersOnce(t *testing.T) {
+// onlySoftwareCapabilities reports whether caps is exactly what an agent with
+// no audio settings advertises without probing.
+func onlySoftwareCapabilities(caps capability.Set) bool {
+	return len(caps) == 1 && caps[0].ID == capability.CueTestTriggers && caps[0].Version == 1
+}
+
+func TestPublishHelloAdvertisesTheTimecodeTestOnlyWithATimecodeChannel(t *testing.T) {
+	for name, tc := range map[string]struct {
+		node audioNodeConfig
+		have bool
+		want bool
+	}{
+		"no audio settings":   {},
+		"program only":        {node: audioNodeConfig{ProgramRoute: "hw:1,0", ProgramChannels: []int{1, 2}}, have: true},
+		"with a timecode out": {node: audioNodeConfig{ProgramRoute: "hw:1,0", LTCRoute: "hw:1,0", LTCChannel: 3}, have: true, want: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			withAudioConfiguredNode(t, tc.node, tc.have)
+			for _, caps := range []capability.Set{nil, {{ID: "matrix.render", Version: 1}}} {
+				pub := newFakePublisher()
+				if _, err := publishHello(context.Background(), pub, agentconfig.Config{NodeID: "media-03"}, "boot-1", time.Now(), caps, ""); err != nil {
+					t.Fatal(err)
+				}
+				_, hello := decodeHello(t, pub.snapshot()[0].payload)
+				if _, got := hello.Capabilities.Lookup(capability.AudioLTCTest); got != tc.want {
+					t.Errorf("Capabilities = %v, want audio.ltc.test advertised: %v", hello.Capabilities, tc.want)
+				}
+			}
+		})
+	}
+}
+
+// A node with a configured capability list never runs detection, so its hello
+// must follow the timecode channel by itself.
+func TestHelloFollowsTheTimecodeChannel(t *testing.T) {
+	pub := newFakePublisher()
+	cfg := agentconfig.Config{NodeID: "media-03", Capabilities: capability.Set{{ID: "matrix.render", Version: 1}}}
+	rebuilder := &audioEngineRebuilder{}
+	installAudioCapabilityRepublish(rebuilder, context.Background(), pub, cfg, "boot-1", time.Now(), nil, discardLogger())
+	calls := 0
+	for _, step := range []struct {
+		channel int
+		publish bool
+	}{{0, false}, {3, true}, {3, false}, {0, true}} {
+		withAudioConfiguredNode(t, audioNodeConfig{LTCChannel: step.channel}, true)
+		rebuilder.onAvailabilityChange()
+		if !step.publish {
+			continue
+		}
+		calls++
+		deadline := time.Now().Add(2 * time.Second)
+		for len(pub.snapshot()) < calls && time.Now().Before(deadline) {
+			time.Sleep(time.Millisecond)
+		}
+		got := pub.snapshot()
+		if len(got) != calls {
+			t.Fatalf("channel %d: hellos = %d, want %d", step.channel, len(got), calls)
+		}
+		_, hello := decodeHello(t, got[calls-1].payload)
+		if _, ok := hello.Capabilities.Lookup(capability.AudioLTCTest); ok != (step.channel > 0) {
+			t.Errorf("channel %d: Capabilities = %v", step.channel, hello.Capabilities)
+		}
+	}
+}
+
+func TestPublishHelloAdvertisesEachSoftwareCapabilityOnce(t *testing.T) {
 	pub := newFakePublisher()
 	caps := capability.Set{{ID: "process.supervise", Version: 1}, {ID: capability.CueTestTriggers, Version: 1}}
 	if _, err := publishHello(context.Background(), pub, agentconfig.Config{NodeID: "media-03"}, "boot-1", time.Now(), caps, ""); err != nil {
 		t.Fatalf("publishHello() error = %v", err)
 	}
 	_, hello := decodeHello(t, pub.snapshot()[0].payload)
-	if len(hello.Capabilities) != 2 {
-		t.Fatalf("Capabilities = %v, want process.supervise and one cue.testtriggers", hello.Capabilities)
+	if len(hello.Capabilities) != 2 || !onlySoftwareCapabilities(hello.Capabilities[1:]) {
+		t.Fatalf("Capabilities = %v, want process.supervise and each software capability once", hello.Capabilities)
 	}
 }
 
@@ -264,8 +329,8 @@ func TestScheduleCapabilityDetectionStoresAndRepublishes(t *testing.T) {
 		t.Fatalf("len(calls) = %d, want 1 (the post-detection hello republish)", len(calls))
 	}
 	_, hello := decodeHello(t, calls[0].payload)
-	if len(hello.Capabilities) != 2 || hello.Capabilities[0].ID != "transport.ndi.send" || hello.Capabilities[1].ID != capability.CueTestTriggers {
-		t.Errorf("Capabilities = %v, want the one detected capability plus cue.testtriggers", hello.Capabilities)
+	if len(hello.Capabilities) != 2 || hello.Capabilities[0].ID != "transport.ndi.send" || !onlySoftwareCapabilities(hello.Capabilities[1:]) {
+		t.Errorf("Capabilities = %v, want the one detected capability plus the software ones", hello.Capabilities)
 	}
 }
 
@@ -447,8 +512,8 @@ func TestPublishAdvertisementReturnsPromptlyWhenCapabilityDetectionHangs(t *test
 		t.Errorf("first publish topic = %q, want hello topic %q", calls[0].topic, helloTopic)
 	}
 	_, hello := decodeHello(t, calls[0].payload)
-	if len(hello.Capabilities) != 1 || hello.Capabilities[0].ID != capability.CueTestTriggers {
-		t.Errorf("Capabilities = %v, want only cue.testtriggers: no detection has completed yet at the moment this hello had to be published", hello.Capabilities)
+	if !onlySoftwareCapabilities(hello.Capabilities) {
+		t.Errorf("Capabilities = %v, want only the software capabilities: no detection has completed yet at the moment this hello had to be published", hello.Capabilities)
 	}
 
 	// The background detection goroutine must still be running (or about

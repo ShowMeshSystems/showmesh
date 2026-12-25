@@ -296,6 +296,9 @@ func newOperationRegistry(nodeID, assetDir, assetAPIToken string, render *render
 	for action, op := range audioNodeSilenceOperations(audioMgr) {
 		ops[action] = op
 	}
+	for action, op := range audioLTCTestOperations(audioMgr) {
+		ops[action] = op
+	}
 	for action, op := range fppConnectOperations(fppConnect, assetDir, logger) {
 		ops[action] = op
 	}
@@ -308,6 +311,8 @@ func newOperationRegistry(nodeID, assetDir, assetAPIToken string, render *render
 				ops[action] = refuseWhileWeatherDelayActive(weatherDelay, reason, op)
 			}
 		}
+		ltcTestStart := string(pkgaudio.OperationLTCTestStart)
+		ops[ltcTestStart] = refuseLTCTestWhileWeatherDelayActive(weatherDelay, ops[ltcTestStart])
 	}
 	return ops
 }
@@ -839,7 +844,8 @@ func (h *CommandHandler) HandleMessage(ctx context.Context, publisher Publisher,
 	// report's own resting tick to happen to land inside it (a two-second
 	// fade at a 15s cadence is usually never sampled otherwise); the
 	// elevated-cadence machinery in audioreport.go takes over from there.
-	if cmd.Action == string(pkgaudio.OperationGainFade) && h.audioReportTrigger != nil {
+	// A timecode test is reported at once for the same reason.
+	if (cmd.Action == string(pkgaudio.OperationGainFade) || isLTCTestAction(cmd.Action)) && h.audioReportTrigger != nil {
 		select {
 		case h.audioReportTrigger <- struct{}{}:
 		default:

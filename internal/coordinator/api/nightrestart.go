@@ -47,12 +47,16 @@ type NightRestart struct {
 	// PowerDownWaiting reports a stopped session whose power down had been
 	// asked for but not finished.
 	PowerDownWaiting bool
+	// PowerDownAsked reports a session whose power down had been asked for,
+	// whatever state it was in.
+	PowerDownAsked bool
 }
 
 // leaving returns r naming rec as the session the previous process left.
 func (r NightRestart) leaving(rec store.NightSessionRecord) NightRestart {
 	r.SessionID, r.StateEnteredAt, r.SessionUnread = rec.ID, rec.StateEnteredAt, false
-	r.PowerDownWaiting = rec.State == nightStateStopped && rec.ShutdownIntent == "power-down" && rec.PowerPhase == nightPowerPhaseConfiguredNotDispatched
+	r.PowerDownWaiting = nightPowerDownWaiting(rec)
+	r.PowerDownAsked = rec.ShutdownIntent == "power-down"
 	return r
 }
 
@@ -82,6 +86,7 @@ func (h *handlers) nightRecordPickedUp(ctx context.Context, now time.Time, rec s
 func (l *NightLoop) CheckRestart(r NightRestart) {
 	l.h.nightRestart = &nightRestartCheck{lastAliveAt: r.LastAliveAt}
 	l.h.nightLeftBefore = r
+	nightNotePowerDownAskedBefore(l.h.deps, r)
 }
 
 // nightLastAliveAt is the newest stored FPP report. Zero means none.
@@ -371,8 +376,17 @@ func (h *handlers) nightReopenShowOutcome(ctx context.Context, rec store.NightSe
 		}
 		return tx.ReopenNightCycleOutcome(ctx, rec.ID, rec.Cycle, store.NightCycleOutcomeInterrupted, nightCycleRestartedReason)
 	})
+	h.nightReopenFailed = err != nil
 	if err != nil {
 		h.logWarn("night loop: failed to reopen the outcome of a show that is still playing", "sessionId", rec.ID, "cycle", rec.Cycle, "error", err)
+	}
+}
+
+// nightRetryReopenShowOutcome tries a failed reopen once more as the show
+// ends, so its real ending can still replace the startup outcome.
+func (h *handlers) nightRetryReopenShowOutcome(ctx context.Context, rec store.NightSessionRecord) {
+	if h.nightReopenFailed {
+		h.nightReopenShowOutcome(ctx, rec)
 	}
 }
 

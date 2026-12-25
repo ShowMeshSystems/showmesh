@@ -301,7 +301,18 @@ type NightSessionState struct {
 	// credential.
 	Authorization NightAuthorization `json:"authorization"`
 
+	// WithheldCommands names each night command the coordinator would refuse
+	// now. Empty means none is known to be refused; absent means this is not
+	// the current session. It is advice: commands are checked when they arrive.
+	WithheldCommands []NightWithheldCommand `json:"withheldCommands,omitzero"`
+
 	UpdatedAt string `json:"updatedAt"`
+}
+
+// NightWithheldCommand is one night command and the text its refusal would give.
+type NightWithheldCommand struct {
+	Command        string `json:"command"`
+	WithheldReason string `json:"withheldReason"`
 }
 
 // NightStopHold is who stopped the show, when, and why.

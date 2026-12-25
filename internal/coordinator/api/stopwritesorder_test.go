@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	v1 "github.com/showmeshsystems/showmesh/internal/coordinator/api/v1"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/config"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/identity"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/store"
@@ -127,7 +128,11 @@ func TestStopWrites_TheAnswerReportsALostAuditEntry(t *testing.T) {
 			r.createLiveSession()
 			execRawSQL(t, r.storeDir, `CREATE TRIGGER fail_audit BEFORE INSERT ON audit_log BEGIN SELECT RAISE(ABORT, 'injected'); END;`)
 
-			if out := postEmergencyStop(t, r.api, r.token, route); out == nil || out.Error != "" || out.Reason != stopAuditUnsavedReason {
+			want := stopAuditUnsavedReason
+			if route == "stop-power-down" {
+				want = nightNothingRanUnsavedReason // This night also has nothing to power off.
+			}
+			if out := postEmergencyStop(t, r.api, r.token, route); out == nil || out.Error != "" || out.Reason != want {
 				t.Fatalf("night step = %+v, want the lost audit entry reported and no error", out)
 			}
 		})
@@ -254,5 +259,36 @@ func TestStopWrites_AStuckHistoryCloseDoesNotHoldUpTheShutdownSequence(t *testin
 		default:
 			t.Fatalf("%d steps were sent, want 3", i)
 		}
+	}
+}
+
+func TestStopWrites_ALossIsAddedToTheReasonAlreadyThere(t *testing.T) {
+	for name, tc := range map[string]struct {
+		reason               string
+		auditLost, cycleLost bool
+		want                 string
+	}{
+		"nothing lost":                  {nightNothingToRunReason, false, false, nightNothingToRunReason},
+		"nothing to run, cycle lost":    {nightNothingToRunReason, false, true, nightNothingToRunUnsavedReason},
+		"nothing to run, audit lost":    {nightNothingToRunReason, true, false, nightNothingRanUnsavedReason},
+		"nothing to run, both lost":     {nightNothingToRunReason, true, true, nightNothingRanUnsavedReason},
+		"already finished, cycle lost":  {nightNothingRanFinishedReason, false, true, nightNothingRanUnsavedReason},
+		"sequences unread, audit lost":  {nightSequencesUnreadReason, true, false, nightUnreadUnsavedReason},
+		"no earlier reason, cycle lost": {"", false, true, nightCycleUnsavedReason},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newResumeHarness(t)
+			r.createLiveSession()
+			if tc.cycleLost {
+				execRawSQL(t, r.storeDir, `CREATE TRIGGER fail_close BEFORE UPDATE ON night_cycle_outcomes BEGIN SELECT RAISE(ABORT, 'injected'); END;`)
+			}
+			out := v1.EmergencyStopNightSessionOutcome{Present: true, Reason: tc.reason}
+			r.api.h.saveEmergencyStopHistory(context.Background(), r.now, &out, nightStopHistory{auditLost: tc.auditLost,
+				cycle: &nightCloseCycleOutcome{sessionID: "sess-1", cycle: 3, endedAt: r.now, outcome: store.NightCycleOutcomeStopped, reason: nightStopHoldCycleReason}},
+				identity.AuditEntry{Timestamp: r.now, Action: auditActionEmergencyStop, Target: "stop", Kind: identity.AuditOutcome})
+			if out.Reason != tc.want {
+				t.Fatalf("reason = %q, want %q", out.Reason, tc.want)
+			}
+		})
 	}
 }

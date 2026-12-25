@@ -161,6 +161,7 @@ func (h *handlers) nightTick(ctx context.Context, now time.Time) {
 		if ok {
 			h.nightLeftBefore = h.nightLeftBefore.leaving(rec)
 		}
+		nightNotePowerDownAskedBefore(h.deps, h.nightLeftBefore)
 	}
 	if !ok {
 		return
@@ -174,8 +175,12 @@ func (h *handlers) nightTick(ctx context.Context, now time.Time) {
 	if rec.Degraded && rec.State != nightStateFadingOut {
 		// A degraded power down still runs its sequences, the stop
 		// resend, and end session actions; nothing that starts output.
-		if rec.State == nightStateStopped && rec.ShutdownIntent == "power-down" && h.nightDegradedPowerOffArmed(ctx, rec) {
-			h.nightAdvancePowerOff(ctx, now, rec)
+		if rec.State == nightStateStopped && rec.ShutdownIntent == "power-down" {
+			if h.nightDegradedPowerOffArmed(ctx, rec) {
+				h.nightAdvancePowerOff(ctx, now, rec)
+			} else {
+				h.nightResendUnconfirmedStop(ctx, now, rec)
+			}
 		}
 		return
 	}
@@ -289,10 +294,7 @@ func (h *handlers) nightTick(ctx context.Context, now time.Time) {
 // may run. One the previous process left asked for but never begun is left
 // alone. One asked for since then runs, even if the night had already stopped.
 func (h *handlers) nightDegradedPowerOffArmed(ctx context.Context, rec store.NightSessionRecord) bool {
-	if !h.nightPredatesStart(rec) || !h.nightLeftBefore.PowerDownWaiting {
-		return true
-	}
-	if b, ok := decodeNightBoundary(rec.BoundaryJSON); ok && b.Kind == nightBoundaryKindStopUnconfirmed {
+	if !nightPowerDownIsParked(h.deps, rec) && (!h.nightPredatesStart(rec) || !h.nightLeftBefore.PowerDownWaiting) {
 		return true
 	}
 	rows, err := h.deps.NightSessions.ListNightCueOutboxRows(ctx, rec.ID, rec.Cycle)
@@ -300,14 +302,11 @@ func (h *handlers) nightDegradedPowerOffArmed(ctx context.Context, rec store.Nig
 		h.logWarn("night loop: failed to read whether a degraded power down began", "sessionId", rec.ID, "error", err)
 		return false
 	}
-	for _, row := range rows {
-		switch {
-		case row.Phase == nightPhaseShutdownStep && row.CueName != nightEmergencySelectionName,
-			row.Phase == nightPhaseEndSession && row.CueName != nightEndSessionSkippedName:
-			return true
-		}
+	if nightPowerDownNotBegun(rec, rows) {
+		nightNoteParkedPowerDown(h.deps, rec)
+		return false
 	}
-	return false
+	return true
 }
 
 // nightTickDuringWeatherDelay advances only what reduces or removes
@@ -1114,6 +1113,7 @@ func (h *handlers) nightAdvanceLive(ctx context.Context, now time.Time, rec stor
 	if unmet != "" {
 		h.nightNudgeAtItemEnd(ctx, now, anchor.FPPInstanceID)
 		if now.Sub(rec.StateEnteredAt) >= nightAdvanceLiveDeadline {
+			h.nightRetryReopenShowOutcome(ctx, rec)
 			if err := h.deps.NightSessions.CloseNightCycleOutcome(ctx, rec.ID, rec.Cycle, now, store.NightCycleOutcomeInterrupted,
 				"FPP stopped reporting the show before it was confirmed finished."); err != nil && err != store.ErrNightCycleOutcomeNotFound {
 				h.logWarn("night loop: failed to close night cycle outcome record", "sessionId", rec.ID, "cycle", rec.Cycle, "error", err)
@@ -1125,6 +1125,7 @@ func (h *handlers) nightAdvanceLive(ctx context.Context, now time.Time, rec stor
 		return
 	}
 	outcome, reason := h.nightResolveCycleOutcome(ctx, rec, anchor)
+	h.nightRetryReopenShowOutcome(ctx, rec)
 	if err := h.deps.NightSessions.CloseNightCycleOutcome(ctx, rec.ID, rec.Cycle, now, outcome, reason); err != nil && err != store.ErrNightCycleOutcomeNotFound {
 		h.logWarn("night loop: failed to close night cycle outcome record", "sessionId", rec.ID, "cycle", rec.Cycle, "error", err)
 	}

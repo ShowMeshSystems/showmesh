@@ -889,6 +889,66 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/nodes/{nodeId}/audio/ltc-test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Whether a node may send test timecode now
+         * @description Behind `audio:command`. Says whether POST /nodes/{nodeId}/audio/ltc-test/start would be allowed now, and how long a test lasts. `testRunning` is the node's own report that a test, and not a show, holds its timecode. The state, time and rate it is sending are its `node.audio.ltc.*` observations.
+         */
+        get: operations["getNodeLtcTest"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/nodes/{nodeId}/audio/ltc-test/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Send test timecode from the node that carries it
+         * @description Behind `audio:command`. Starts timecode with no show, to check the equipment that receives it, and replaces a test already running. An absent field uses the audio settings. A `200` response is not itself success: timecode is running only when `command.outcome` is `started`, which the node answers after its audio engine confirms output. The test ends when it is stopped, when a show session starts, when a night opens or show mode turns on, on a silence or an emergency stop, when a weather delay starts, when the node's audio engine is rebuilt, and by itself after `command.timeLimitSeconds`. It does not start again after the node's agent restarts.
+         */
+        post: operations["startNodeLtcTest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/nodes/{nodeId}/audio/ltc-test/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Stop the node's test timecode
+         * @description Behind `audio:command`. Takes no body. Never refused for the show mode or an open night, and never stops a show session's own timecode. The coordinator also stops a running test itself when a night opens or show mode turns on, and again when the node reconnects during either. If the node does not confirm such an automatic stop, a warning event with category `audio.ltc_test.stop_unconfirmed` is recorded, and an `audio.ltc_test.stopped` event when it confirms a later stop or silence. `command.outcome` is `stopped` when the node confirms that no test is running, including when there was none.
+         */
+        post: operations["stopNodeLtcTest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/nodes/{nodeId}/audio/routing-choices": {
         parameters: {
             query?: never;
@@ -3449,6 +3509,8 @@ export interface paths {
          *
          *     If no session has ever been created (the coordinator has never seen `prepare-site`), this still answers `200` with `session.state` = `"inactive"` and every identity field empty, rather than `404` - "no session yet" is itself a real, renderable state.
          *
+         *     `session.withheldCommands` names each night command the coordinator would refuse now, with the reason. It changes on the `nightSession.changed` stream event as its causes change. While no session has ever been created that event is not sent, so this route is the only source and a client should read it again.
+         *
          *     `backgroundAudio.pinnedMaxGainDb` is populated only while `session.state` is a running state (owner ruling 2026-08-30); it is null once the night has ended or before it has begun, so this route never reports a past night's ceiling as if it were live. `/night/sessions/{id}` below reports that value unconditionally instead, since it is a historical, by-id lookup.
          */
         get: operations["getCurrentNightSession"];
@@ -3505,7 +3567,7 @@ export interface paths {
          *
          *     `force` (optional request body field) is honored only by `power-down-presentation`; any other command sent with `force: true` is refused with `400`. A forced power down does not wait for a running show or the fade: it reaches `stopped` at once, records the stop as unconfirmed, starts the power down sequences, and sends the FPP stop until FPP reports idle. Its interlock is still evaluated and can still refuse it with `409`; force never overrides a rule. The audit entry records `force: true`.
          *
-         *     `end-session` on a session whose power down was requested but has not started resolves the power down, so its sequences run before the end session actions.
+         *     `end-session` on a session whose power down was requested but has not started resolves the power down, so its sequences run before the end session actions. The exception is a degraded session whose power down was requested before the coordinator restarted and not again since. Its power down does not run, `powerPhase.reason` says so, and `power-down-presentation` runs it.
          *
          *     `interlockOverrides` (optional request body field, Track F seam F6) names configured "block" interlock rules to override for THIS command. `night:command` alone never authorizes an override: a rule is bypassed only when it declares `overridePolicy: authorized-operator` AND the caller separately holds `night:override` (RESTING-MODE.md §10.1; IDENTIFIER-REGISTER.md: starting a night must not, by itself, authorize bypassing a blocking interlock).
          *
@@ -5569,6 +5631,65 @@ export interface components {
             /** @description A `contentHash` from GET /nodes/{nodeId}/audio/test. The hash of the uploaded file is accepted too when the node holds the file converted from it. */
             contentHash: string;
         };
+        /** @description The body of a successful (200) response from GET /nodes/{nodeId}/audio/ltc-test. */
+        NodeLtcTestResponse: {
+            /** Format: date-time */
+            serverTime: string;
+            nodeId: string;
+            /** @description Whether a timecode test may start now. */
+            allowed: boolean;
+            /** @description Why a test may not start now. Empty when `allowed` is true. */
+            notAllowedReason: string;
+            /** @description How long after its start the node ends a test by itself. */
+            timeLimitSeconds: number;
+            /** @description Whether the node reports that a timecode test is running. False while a show sends the timecode. Null when that is not known: the node has no recent report, or its ShowMesh version does not say. */
+            testRunning: boolean | null;
+        };
+        /** @description The body of POST /nodes/{nodeId}/audio/ltc-test/start. */
+        NodeLtcTestStartRequest: {
+            /** @description The first timecode sent, as HH:MM:SS:FF. The frame number must be below the frame rate, and below 30 at 29.97. Absent uses `ltcDefaultStartOffset` from the audio settings. */
+            startTimecode?: string;
+            /**
+             * @description Absent uses `ltcFrameRate` from the audio settings.
+             * @enum {string}
+             */
+            frameRate?: "24" | "25" | "29.97" | "30";
+        };
+        /** @description The body of a successful (200) response from starting or stopping a timecode test. */
+        NodeLtcTestCommandResponse: {
+            /** Format: date-time */
+            serverTime: string;
+            command: components["schemas"]["NodeLtcTestCommandResult"];
+        };
+        /** @description What the node answered to one timecode test command. */
+        NodeLtcTestCommandResult: {
+            commandId: string;
+            /** @enum {string} */
+            action: "audio.ltc_test.start" | "audio.ltc_test.stop";
+            nodeId: string;
+            /**
+             * @description `started` and `stopped` are the only successes. `unconfirmable` means the node did not answer or could not confirm, so timecode may still be running.
+             * @enum {string}
+             */
+            outcome: "started" | "stopped" | "refused" | "failed" | "unconfirmable";
+            /** @description Why the command did not succeed, as text to show. Empty on success. */
+            reason: string;
+            /** @description The first timecode asked for. Absent from a stop. */
+            startTimecode?: string;
+            /** @description The frame rate asked for. Absent from a stop. */
+            frameRate?: string;
+            /** @description How long after its start the node ends the test by itself. Absent from a stop. */
+            timeLimitSeconds?: number;
+            /** Format: date-time */
+            dispatchedAt: string;
+            /**
+             * Format: date-time
+             * @description When the node answered, or null when it did not.
+             */
+            resolvedAt: string | null;
+            /** @description True when the command ran but its audit record could not be written. */
+            attributionDegraded: boolean;
+        };
         /** @description The body of POST /nodes/{nodeId}/audio/silence. audio.node.silence takes no params of its own, so idempotencyKey is the only field - unlike AudioSessionNoParamsRequest, there is no revision here. */
         AudioNodeSilenceRequest: {
             /** @description Optional; a fresh key is minted server-side when omitted. A replayed key (same node) dispatches nothing and returns the original command's own result, flagged `replay: true` - see the `409` response for what happens when the SAME key is reused against a DIFFERENT node. */
@@ -7301,7 +7422,7 @@ export interface components {
             present: boolean;
             sessionId?: string;
             outcome?: string;
-            /** @description Set when part of the record of this stop was not saved, such as its audit entry or how the stopped show ended. It can be set with present false. It is not a failure of the stop. */
+            /** @description Present when the operator should know more: why stop and power down ran no power off actions, or that part of the record of this stop was not saved, such as its audit entry or how the stopped show ended. It can be set with present false. It is not a failure of the stop. */
             reason?: string;
             error?: string;
         };
@@ -9245,8 +9366,20 @@ export interface components {
             /** @description True once any command on this session ran without its audit entry being saved (ADR-024 decision 11), or an autonomous dispatch ran with no authorizing principal recorded. Never cleared once true. */
             attributionDegraded: boolean;
             authorization: components["schemas"]["NightAuthorization"];
+            /** @description The night commands the coordinator would refuse now, each with the text the refusal would give, in the order a night runs them. Empty when none is known to be refused. Absent on a session that is not the current one, and from a coordinator older than this field. This is advice: every command is checked again when it arrives. A command not listed can still be refused, for example by a safety check that has to read a live signal or that an override can pass. A command whose rules could not be read is not listed. */
+            withheldCommands?: components["schemas"]["NightWithheldCommand"][];
             /** Format: date-time */
             updatedAt: string;
+        };
+        /** @description One night command the coordinator would refuse now, and why. */
+        NightWithheldCommand: {
+            /**
+             * @description The command as it appears in `/night/commands/{command}`.
+             * @enum {string}
+             */
+            command: "prepare-site" | "run-readiness" | "start-preshow" | "start-night" | "request-final-show" | "fade-out-night" | "power-down-presentation" | "end-session" | "resume-show";
+            /** @description The same text the refusal gives. */
+            withheldReason: string;
         };
         /** @description Present while a level 1 emergency stop holds the night session (ADR-054): the night loop starts no playlist, background audio, cue or announcement until `resume-show`. Absent when no hold stands. A hard stop, power-down or end-session ends the session and the hold with it; a weather delay resume clears it too. */
         NightStopHold: {
@@ -11973,6 +12106,134 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
             /** @description The idempotency key was already used for a different command. */
+            409: {
+                headers: {
+                    "ShowMesh-API-Version": components["headers"]["ShowMesh-API-Version"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            500: components["responses"]["InternalError"];
+        };
+    };
+    getNodeLtcTest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                nodeId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "ShowMesh-API-Version": components["headers"]["ShowMesh-API-Version"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeLtcTestResponse"];
+                };
+            };
+            400: components["responses"]["InvalidParameter"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            /** @description This coordinator does not know the node. */
+            404: {
+                headers: {
+                    "ShowMesh-API-Version": components["headers"]["ShowMesh-API-Version"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            405: components["responses"]["MethodNotAllowed"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    startNodeLtcTest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                nodeId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["NodeLtcTestStartRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "ShowMesh-API-Version": components["headers"]["ShowMesh-API-Version"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeLtcTestCommandResponse"];
+                };
+            };
+            400: components["responses"]["InvalidParameter"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            /** @description This coordinator does not know the node. */
+            404: {
+                headers: {
+                    "ShowMesh-API-Version": components["headers"]["ShowMesh-API-Version"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            405: components["responses"]["MethodNotAllowed"];
+            /** @description A test may not start now, and `detail` says why: the node is not the one that sends timecode, it has no timecode channel, show mode is on or could not be read, a night session is open or could not be read, a weather delay is active or could not be read, the node does not offer timecode tests (its audio settings have not reached it, or its ShowMesh is too old), the node is not online, or a show session is sending timecode. Also returned when show mode or a night began while the test was starting; the test is then stopped. */
+            409: {
+                headers: {
+                    "ShowMesh-API-Version": components["headers"]["ShowMesh-API-Version"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            500: components["responses"]["InternalError"];
+        };
+    };
+    stopNodeLtcTest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                nodeId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "ShowMesh-API-Version": components["headers"]["ShowMesh-API-Version"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeLtcTestCommandResponse"];
+                };
+            };
+            400: components["responses"]["InvalidParameter"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            /** @description The node does not offer timecode tests, because it has no timecode channel or its ShowMesh is too old. It has no test to stop and was not sent the command. */
             409: {
                 headers: {
                     "ShowMesh-API-Version": components["headers"]["ShowMesh-API-Version"];

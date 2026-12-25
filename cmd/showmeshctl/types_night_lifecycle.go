@@ -143,6 +143,12 @@ type nightAuthorizationWire struct {
 	RecordedAt    *string `json:"recordedAt"`
 }
 
+// nightWithheldCommandWire mirrors v1.NightWithheldCommand.
+type nightWithheldCommandWire struct {
+	Command        string `json:"command"`
+	WithheldReason string `json:"withheldReason"`
+}
+
 type nightSessionStateWire struct {
 	ID             string `json:"id"`
 	ConfigObjectID string `json:"configObjectId"`
@@ -181,6 +187,8 @@ type nightSessionStateWire struct {
 	AttributionDegraded bool               `json:"attributionDegraded"`
 
 	Authorization nightAuthorizationWire `json:"authorization"`
+
+	WithheldCommands []nightWithheldCommandWire `json:"withheldCommands,omitzero"`
 
 	UpdatedAt string `json:"updatedAt"`
 }

@@ -10,6 +10,8 @@ export type LifecycleCommandSpec = {
   disabled?: boolean
   /** Shown as the button's title, and in place of `detail`, while disabled. */
   disabledReason?: string | undefined
+  /** Disables the command and shows these words as text in both layouts. */
+  withheldReason?: string | undefined
   onRun: () => void
   /**
    * Renders under the consequence line, inside this command's own cell --
@@ -26,13 +28,20 @@ export type LifecycleCommandGroup = {
   commands: readonly LifecycleCommandSpec[]
 }
 
-function LifecycleCommandCell({ command, label, detail, disabled = false, disabledReason, onRun, options, dense = false }: LifecycleCommandSpec & { dense?: boolean }) {
+function LifecycleCommandCell({ command, label, detail, disabled = false, disabledReason, withheldReason, onRun, options, dense = false }: LifecycleCommandSpec & { dense?: boolean }) {
   return (
     <div className={`sm-lifecycle-command sm-lifecycle-command--${command}`}>
-      <Button size="gloved" disabled={disabled} title={disabled ? disabledReason : dense ? detail : undefined} onClick={onRun}>
+      <Button
+        size="gloved"
+        disabled={disabled || withheldReason !== undefined}
+        title={disabled ? disabledReason : (withheldReason ?? (dense ? detail : undefined))}
+        onClick={onRun}
+      >
         {label}
       </Button>
-      {!dense && <p className="sm-small sm-muted">{disabled && disabledReason !== undefined ? disabledReason : detail}</p>}
+      {(!dense || withheldReason !== undefined) && (
+        <p className="sm-small sm-muted">{disabled && disabledReason !== undefined ? disabledReason : (withheldReason ?? detail)}</p>
+      )}
       {options !== undefined && <div className="sm-lifecycle-command__options">{options}</div>}
     </div>
   )

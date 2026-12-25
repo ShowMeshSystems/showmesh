@@ -483,6 +483,12 @@ func nodeObservations(ctx context.Context, nodeID string, rep report, clockSrc L
 		obs = append(obs, ltcTimecodeAbsent(res, source, p, observedAt, rep))
 	}
 
+	if p.LTCTestRunning != nil {
+		obs = append(obs, buildValue(nodeID, SignalLTCTestRunning, *p.LTCTestRunning, observedAt, rep))
+	} else {
+		obs = append(obs, notCollected(res, SignalLTCTestRunning, source, "This node's ShowMesh version does not report timecode tests.", rep.receivedAt))
+	}
+
 	obs = append(obs, engineGlitchObservations(nodeID, p, observedAt, rep)...)
 	obs = append(obs, engineRestoreObservations(nodeID, p, observedAt, rep)...)
 	obs = append(obs, engineBackendObservations(nodeID, p, observedAt, rep)...)

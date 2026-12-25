@@ -326,12 +326,62 @@ describe('Live Control', () => {
     bootstrapRequired: false,
   } as never
 
-  it('puts Resume beside the stop buttons, disabled with a hint when the show is not stopped', () => {
-    renderScreen({ session: nightCommandSession, nightSession: { state: 'live' } as never })
-    const region = screen.getByRole('region', { name: 'Emergency stop' })
-    const resume = within(region).getByRole('button', { name: 'Resume' })
-    expect(resume).toBeDisabled()
-    expect(resume).toHaveAttribute('title', 'Resume requires a stopped show.')
+  const live = { kind: 'live', connectedAt: 0 } as const
+  const reason = 'Coordinator words for this refusal.'
+  const listed = (...commands: string[]) =>
+    ({ state: 'live', withheldCommands: commands.map((command) => ({ command, withheldReason: reason })) }) as never
+  const tree = (model: Partial<Model>) => (
+    <ModelContext.Provider value={{ ...initialModel(), connection: live, session: nightCommandSession, ...model }}>
+      <MemoryRouter>
+        <WeatherDelayProvider>
+          <LiveControl />
+        </WeatherDelayProvider>
+      </MemoryRouter>
+    </ModelContext.Provider>
+  )
+  const lifecycle = (name: string) => within(screen.getByRole('region', { name: 'Night lifecycle' })).getByRole('button', { name })
+  const resumeButton = () => within(screen.getByRole('region', { name: 'Emergency stop' })).getByRole('button', { name: 'Resume' })
+
+  it('disables a listed command, Resume beside the stop buttons included, and shows the reason', () => {
+    render(tree({ nightSession: listed('start-preshow', 'resume-show') }))
+    expect(lifecycle('Start preshow')).toBeDisabled()
+    expect(resumeButton()).toBeDisabled()
+    expect(screen.getByText(reason)).toBeInTheDocument()
+    expect(screen.getByText(`Resume: ${reason}`)).toBeInTheDocument()
+    expect(lifecycle('Run readiness')).toBeEnabled()
+  })
+
+  it('leaves every night command enabled when the coordinator sends no list', () => {
+    render(tree({ nightSession: { state: 'live' } as never }))
+    expect(lifecycle('Start preshow')).toBeEnabled()
+    expect(resumeButton()).toBeEnabled()
+  })
+
+  it('shows the missing permission and not the coordinator reason', () => {
+    render(tree({ nightSession: listed('start-preshow', 'resume-show'), session: { ...(nightCommandSession as object), scopes: [] } as never }))
+    expect(lifecycle('Start preshow')).toBeDisabled()
+    expect(lifecycle('Start preshow').getAttribute('title')).toContain('night:command')
+    expect(screen.queryByText(reason)).not.toBeInTheDocument()
+  })
+
+  it('enables the command again when the stream drops the reason', () => {
+    const view = render(tree({ nightSession: listed('start-preshow') }))
+    expect(lifecycle('Start preshow')).toBeDisabled()
+    view.rerender(tree({ nightSession: listed() }))
+    expect(lifecycle('Start preshow')).toBeEnabled()
+    expect(screen.queryByText(reason)).not.toBeInTheDocument()
+  })
+
+  it('enables listed commands while the connection is lost', () => {
+    const lost = { kind: 'reconnecting', attempt: 1, nextAttemptAt: 0, lastError: 'gone' } as const
+    render(tree({ nightSession: listed('start-preshow', 'resume-show'), connection: lost }))
+    expect(lifecycle('Start preshow')).toBeEnabled()
+    expect(resumeButton()).toBeEnabled()
+  })
+
+  it('never disables the commands that end a night', () => {
+    render(tree({ nightSession: listed('fade-out-night', 'power-down-presentation', 'end-session') }))
+    for (const name of ['Fade out night', 'Power down presentation', 'End session']) expect(lifecycle(name)).toBeEnabled()
   })
 
   it('sends resume-show from Live Control while Stop holds the night', async () => {
@@ -506,6 +556,26 @@ describe('Live Control', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Arm hard stop' }))
     expect(await screen.findByText(/The arm token expired\. Arm again, then fire promptly\./)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Fire hard stop' })).toBeDisabled()
+  })
+
+  it('says why Stop and power down ran no power off actions', async () => {
+    const reason = 'The power down already finished, so no power off actions ran. Turn power off by hand if it is back on.'
+    stubs.emergencyStopPowerDown = vi.fn(() =>
+      Promise.resolve({
+        level: 'stop-power-down',
+        idempotencyKey: 'k4',
+        stopOutcomes: [],
+        noInstancesConfigured: true,
+        nightSession: { present: true, sessionId: 'sess-1', outcome: 'idempotent_no_op', reason },
+        followUps: [],
+        shutdownSequences: [],
+      }),
+    )
+    renderScreen({ session: emergencyAllowedSession })
+    fireEvent.click(screen.getByRole('button', { name: 'Stop and power down' }))
+    const dialog = within(await screen.findByRole('dialog'))
+    fireEvent.click(dialog.getByRole('button', { name: 'Stop and power down' }))
+    expect(await screen.findByText(reason)).toBeInTheDocument()
   })
 
   it('lets a live arm token be replaced by re-arming, and fires with the newest token', async () => {

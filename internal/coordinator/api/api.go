@@ -2081,6 +2081,10 @@ func New(deps Dependencies, opts Options) *API {
 	mux.HandleFunc("POST /api/v1/nodes/{nodeId}/audio/test/resume", h.writeGuard(&scopeAudioCommand, h.handleResumeNodeAudioTest))
 	mux.HandleFunc("POST /api/v1/nodes/{nodeId}/audio/test/stop", h.writeGuard(&scopeAudioCommand, h.handleStopNodeAudioTest))
 
+	// Send test timecode from the node that carries it (nodeltctest.go).
+	mux.HandleFunc("GET /api/v1/nodes/{nodeId}/audio/ltc-test", h.requireScope(scopeAudioCommand, h.handleGetNodeLTCTest))
+	mux.HandleFunc("POST /api/v1/nodes/{nodeId}/audio/ltc-test/start", h.writeGuard(&scopeAudioCommand, h.handleStartNodeLTCTest))
+	mux.HandleFunc("POST /api/v1/nodes/{nodeId}/audio/ltc-test/stop", h.writeGuard(&scopeAudioCommand, h.handleStopNodeLTCTest))
 	// Long-run program-to-LTC drift recording, coordinator-side only.
 	// Start/stop are audio:command; reads are observation:read.
 	mux.HandleFunc("POST /api/v1/nodes/{nodeId}/audio/alignment-runs", h.writeGuard(&scopeAudioCommand, h.handleStartAlignmentRun))

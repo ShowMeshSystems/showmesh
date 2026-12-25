@@ -298,7 +298,7 @@ func TestNightPowerDownPresentationApply_ForcedFromLiveDescribesCycleOutcomeAsSt
 	var out nightCommandOutcome
 	err := st.InTx(context.Background(), func(ctx context.Context, tx *store.Tx) error {
 		var derr error
-		out, _, derr = h.nightPowerDownPresentationApply(ctx, tx, &current, testNow, nil, nightShutdownForced)
+		out, _, derr = h.nightPowerDownPresentationApply(ctx, tx, &current, testNow, nil, nightShutdownForced, nightPowerDownRelease)
 		return derr
 	})
 	if err != nil {
@@ -333,7 +333,7 @@ func TestNightPowerDownPresentationCommand_ForcedFromLiveClosesCycleOutcomeAsSto
 	var attributionDegraded bool
 	out, _, err := h.nightRunExempt(context.Background(), testNow, nightCommandPowerDownPresentation, identity.AuditEntry{}, &attributionDegraded, nightOmitApplied,
 		func(ctx context.Context, tx *store.Tx, cur *store.NightSessionRecord) (nightCommandOutcome, *v1.Problem, error) {
-			return h.nightPowerDownPresentationApply(ctx, tx, cur, testNow, nil, nightShutdownForced)
+			return h.nightPowerDownPresentationApply(ctx, tx, cur, testNow, nil, nightShutdownForced, nightPowerDownRelease)
 		})
 	if err != nil {
 		t.Fatalf("nightRunExempt: %v", err)

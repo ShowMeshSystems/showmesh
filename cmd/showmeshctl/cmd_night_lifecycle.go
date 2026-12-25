@@ -238,7 +238,7 @@ func cmdNightPowerDown(args []string, stdout, stderr io.Writer, clock func() tim
 
 func cmdNightEndSession(args []string, stdout, stderr io.Writer, clock func() time.Time) int {
 	return runSimpleNightLifecycleCommand(args, stdout, stderr, clock, "night end-session", "end-session",
-		"Abandons the current night without stopping FPP. A power down already\nrequested still runs its sequences.\nUse fade-out-night or power-down-presentation first when either works.\nRun \"night prepare-site\" afterward to recover a degraded night.\n\nThese still work while the night is degraded:\n  request-final-show        admit no more after one more show\n  fade-out-night            fade out and stop FPP\n  power-down-presentation   fade out, stop FPP, then power off\n  end-session               abandon the night\nThe first three end the night in order. Only end-session abandons it.")
+		"Abandons the current night without stopping FPP. A power down already\nrequested still runs its sequences, unless the night is degraded and the\ncoordinator restarted since the request. Then power stays on until you run\n\"night power-down\".\nUse fade-out-night or power-down-presentation first when either works.\nRun \"night prepare-site\" afterward to recover a degraded night.\n\nThese still work while the night is degraded:\n  request-final-show        admit no more after one more show\n  fade-out-night            fade out and stop FPP\n  power-down-presentation   fade out, stop FPP, then power off\n  end-session               abandon the night\nThe first three end the night in order. Only end-session abandons it.")
 }
 
 func cmdNightResumeShow(args []string, stdout, stderr io.Writer, clock func() time.Time) int {

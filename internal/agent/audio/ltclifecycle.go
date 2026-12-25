@@ -9,15 +9,22 @@ import (
 	pkgaudio "github.com/showmeshsystems/showmesh/pkg/audio"
 )
 
-// ltcOwner tracks which session, if any, currently owns this node's one
-// LTC run — [LTCGenerator] is handle-less because there is exactly one,
+// ltcOwner tracks which session or test, if any, currently owns this node's
+// one LTC run. [LTCGenerator] is handle-less because there is exactly one,
 // so only the session that started it may stop it, and a lower-priority
 // session's own pause or stop must never silence a show session it does
-// not own.
+// not own. mu is held across the engine call that goes with each change, so
+// a claim and its run, or a release and its stop, are one step.
 type ltcOwner struct {
 	mu    sync.Mutex
 	id    pkgaudio.SessionID
 	owned bool
+
+	// test is the running timecode test, 0 when there is none. Only a show
+	// session may take the run from it, and it never coexists with owned.
+	test      uint64
+	lastTest  uint64
+	testTimer *time.Timer
 }
 
 // LTCClaimState is a session's own standing relationship to this node's
@@ -38,14 +45,12 @@ const (
 	LTCClaimRefused LTCClaimState = "refused"
 )
 
-// claim gives id the LTC run when it is free or already id's own,
+// claimLocked gives id the LTC run when it is free or already id's own,
 // reporting the current owner when another session holds it. LTC is never
 // taken from a session that still holds it: re-anchoring a running show's
 // timecode from under it is a show-visible failure, and doing it silently
-// is worse than not doing it at all.
-func (o *ltcOwner) claim(id pkgaudio.SessionID) (holder pkgaudio.SessionID, ok bool) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
+// is worse than not doing it at all. Caller holds o.mu.
+func (o *ltcOwner) claimLocked(id pkgaudio.SessionID) (holder pkgaudio.SessionID, ok bool) {
 	if o.owned && o.id != id {
 		return o.id, false
 	}
@@ -58,6 +63,10 @@ func (o *ltcOwner) claim(id pkgaudio.SessionID) (holder pkgaudio.SessionID, ok b
 func (o *ltcOwner) release(id pkgaudio.SessionID) bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	return o.releaseLocked(id)
+}
+
+func (o *ltcOwner) releaseLocked(id pkgaudio.SessionID) bool {
 	if !o.owned || o.id != id {
 		return false
 	}
@@ -103,7 +112,8 @@ func (m *Manager) resolveLTCSpec() (rate pkgaudio.LTCFrameRate, defaultOffset pk
 // or unconfigured settings. A [LTCGenerator.StartLTC] failure is logged
 // and never propagated: program audio continues, and the failure is
 // reported as LTC evidence via [LTCObservation] instead — see
-// [Manager.ObserveLTC]. Caller holds s.mu.
+// [Manager.ObserveLTC]. A timecode test always ends here, even when s then
+// sends no timecode of its own. Caller holds s.mu.
 func (m *Manager) startLTCLocked(ctx context.Context, s *Session, position time.Duration) {
 	if !isShowSessionLocked(s) {
 		return
@@ -114,16 +124,20 @@ func (m *Manager) startLTCLocked(ctx context.Context, s *Session, position time.
 	}
 	rate, defaultOffset, ok, reason := m.resolveLTCSpec()
 	if !ok {
+		_ = m.endLTCTest(ctx, 0)
 		m.logLTC(s.id, "audio: LTC not started", reason)
 		return
 	}
 	base := ResolveLTCStartOffset(s.desired.LTCStartOffset, defaultOffset)
 	tc, err := base.Advance(position, rate)
 	if err != nil {
+		_ = m.endLTCTest(ctx, 0)
 		m.logLTC(s.id, "audio: could not resolve this session's LTC start timecode", err.Error())
 		return
 	}
-	if holder, free := m.ltc.claim(s.id); !free {
+	m.ltc.mu.Lock()
+	defer m.ltc.mu.Unlock()
+	if holder, free := m.ltc.claimLocked(s.id); !free {
 		reason := "this node's one LTC run is held by session " + string(holder)
 		s.ltcClaimState, s.ltcClaimReason = LTCClaimRefused, reason
 		m.logLTC(s.id, "audio: LTC not started", reason)
@@ -134,12 +148,18 @@ func (m *Manager) startLTCLocked(ctx context.Context, s *Session, position time.
 	_, err = gen.StartLTC(startCtx, LTCSpec{FrameRate: rate, StartTimecode: tc})
 	cancel()
 	if err != nil {
-		m.ltc.release(s.id)
+		m.ltc.releaseLocked(s.id)
 		s.ltcClaimState, s.ltcClaimReason = LTCClaimNone, ""
+		// A test that will not stop keeps its time limit.
+		if m.ltc.test != 0 && m.stopEngineLTC(ctx) == nil {
+			m.ltc.clearTestLocked()
+		}
 		if !errors.Is(err, ErrNoLTCOutput) {
 			m.logLTC(s.id, "audio: StartLTC failed", err.Error())
 		}
+		return
 	}
+	m.ltc.clearTestLocked()
 }
 
 // stopLTCLocked clears s's own standing claim on this node's one LTC run
@@ -153,7 +173,9 @@ func (m *Manager) startLTCLocked(ctx context.Context, s *Session, position time.
 // [LTCGenerator.StopLTC] failure is logged and never propagated, the
 // same rule [Manager.startLTCLocked] follows. Caller holds s.mu.
 func (m *Manager) stopLTCLocked(ctx context.Context, s *Session) {
-	held := m.ltc.release(s.id)
+	m.ltc.mu.Lock()
+	defer m.ltc.mu.Unlock()
+	held := m.ltc.releaseLocked(s.id)
 	s.ltcClaimState, s.ltcClaimReason = LTCClaimNone, ""
 	if !held {
 		return
@@ -178,7 +200,12 @@ func (m *Manager) logLTC(id pkgaudio.SessionID, msg, reason string) {
 
 // ObserveLTC returns this node's fresh LTC evidence straight from the
 // wired engine, satisfying the report loop's ltcObserver interface (see
-// internal/agent/audioreport.go).
+// internal/agent/audioreport.go). The run and whether a test holds it are
+// read as one step, so a show's run is never reported as a test's.
 func (m *Manager) ObserveLTC(ctx context.Context) LTCObservation {
-	return ObserveEngineLTC(ctx, m.engine, m.now())
+	m.ltc.mu.Lock()
+	defer m.ltc.mu.Unlock()
+	obs := ObserveEngineLTC(ctx, m.engine, m.now())
+	obs.TestRunning = m.ltc.test != 0
+	return obs
 }

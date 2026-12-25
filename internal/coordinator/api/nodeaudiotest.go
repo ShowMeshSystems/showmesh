@@ -643,10 +643,11 @@ func (h *handlers) nodeAudioTestMayBeRunning(ctx context.Context, now time.Time,
 	return err != nil || !over || !current || !collectedAt.After(rec.UpdatedAt.Add(nodeAudioTestReportMargin))
 }
 
-// stopNodeAudioTests stops every node's test when a night opens or the mode
+// stopNodeAudioTests stops every node's audio and timecode test when a night opens or the mode
 // becomes show. It works in the background, so it never delays or fails either;
 // ctx must outlive the request that called it.
 func (h *handlers) stopNodeAudioTests(ctx context.Context) {
+	h.stopNodeLTCTests(ctx)
 	h.nodeAudioTestStops.Add(1)
 	go func() {
 		defer h.nodeAudioTestStops.Done()
@@ -671,7 +672,7 @@ func (h *handlers) stopNodeAudioTests(ctx context.Context) {
 	}()
 }
 
-// stopNodeAudioTestOnHello stops a reconnected node's test in the background
+// stopNodeAudioTestOnHello stops a reconnected node's tests in the background
 // when tests are closed. The report held now may be from before the node was
 // away, so only a stored test already marked over excuses the node.
 func (h *handlers) stopNodeAudioTestOnHello(ctx context.Context, nodeID string) {
@@ -681,6 +682,11 @@ func (h *handlers) stopNodeAudioTestOnHello(ctx context.Context, nodeID string) 
 		if h.nodeAudioTestClosedReason(ctx) == "" {
 			return
 		}
+		h.nodeAudioTestStops.Add(1)
+		go func() {
+			defer h.nodeAudioTestStops.Done()
+			h.stopNodeLTCTestOnHello(ctx, nodeID)
+		}()
 		rec, err := h.deps.AudioSessions.GetAudioSession(ctx, nodeID, nodeAudioTestSessionID)
 		unsettled := err == nil && rec.DesiredJSON != nodeAudioTestStoppedDesired
 		if unsettled || h.nodeAudioTestMayBeRunning(ctx, h.now(), nodeID) {

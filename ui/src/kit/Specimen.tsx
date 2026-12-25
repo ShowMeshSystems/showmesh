@@ -743,6 +743,13 @@ export function Specimen() {
                 commands: [
                   { command: 'prepare-site', label: 'Prepare site', detail: 'Opens a new preparation.', onRun: () => {} },
                   {
+                    command: 'start-preshow',
+                    label: 'Start preshow',
+                    detail: 'Enters preshow.',
+                    withheldReason: 'Prepare site has not run since the last preshow. Run Prepare site first.',
+                    onRun: () => {},
+                  },
+                  {
                     command: 'start-night',
                     label: 'Start night',
                     detail: 'Commits the armed show and starts the first cycle.',
@@ -759,6 +766,21 @@ export function Specimen() {
                     disabledReason: 'Requires night:command.',
                     onRun: () => {},
                   },
+                ],
+              },
+            ]}
+          />
+          <p className="sm-small sm-muted" style={{ marginTop: '20px' }}>
+            Dense, with a withheld reason shown as text:
+          </p>
+          <LifecycleCommands
+            dense
+            groups={[
+              {
+                id: 'specimen-lc-dense',
+                commands: [
+                  { command: 'run-readiness', label: 'Run readiness', detail: 'Runs all checks.', withheldReason: 'Run Prepare site first.', onRun: () => {} },
+                  { command: 'end-session', label: 'End session', detail: 'Abandons the session.', onRun: () => {} },
                 ],
               },
             ]}

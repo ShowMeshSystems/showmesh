@@ -1154,14 +1154,33 @@ func TestSourceForAndNodeFromSourceRoundTrip(t *testing.T) {
 	}
 }
 
+func TestLTCTestRunningIsNotKnownFromAnOlderAgent(t *testing.T) {
+	running, stopped := true, false
+	for _, reported := range []*bool{&running, &stopped, nil} {
+		payload := samplePayload()
+		payload.LTCTestRunning = reported
+		st := NewStore()
+		st.Put("audio-01", payload, time.Now())
+		obs, _ := New(st).Poll(context.Background())
+		got := findObs(t, obs, SignalLTCTestRunning)
+		if reported == nil {
+			if got.Absence != observation.StateNotCollected || got.Value != nil {
+				t.Errorf("unreported = %+v, want not collected", got)
+			}
+		} else if got.Value != *reported {
+			t.Errorf("value = %v, want %v", got.Value, *reported)
+		}
+	}
+}
+
 func TestAllSignalIDsAreValid(t *testing.T) {
 	for _, sig := range AllSignalIDs {
 		if err := observation.ValidateSignalID(sig); err != nil {
 			t.Errorf("ValidateSignalID(%q) = %v, want nil", sig, err)
 		}
 	}
-	if len(AllSignalIDs) != 44 {
-		t.Errorf("AllSignalIDs has %d entries, want 44", len(AllSignalIDs))
+	if len(AllSignalIDs) != 45 {
+		t.Errorf("AllSignalIDs has %d entries, want 45", len(AllSignalIDs))
 	}
 }
 

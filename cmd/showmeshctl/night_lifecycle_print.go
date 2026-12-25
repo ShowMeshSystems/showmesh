@@ -32,6 +32,7 @@ func printNightSessionStateDetail(w io.Writer, s nightSessionStateWire) {
 	}
 	if s.ID == "" {
 		_, _ = fmt.Fprintf(w, "Session:     (no session has ever been created)\n")
+		printNightWithheldCommands(w, s.WithheldCommands)
 		return
 	}
 	_, _ = fmt.Fprintf(w, "Session ID:  %s\n", s.ID)
@@ -66,6 +67,8 @@ func printNightSessionStateDetail(w io.Writer, s nightSessionStateWire) {
 	if s.AttributionDegraded {
 		_, _ = fmt.Fprintf(w, "ATTRIBUTION DEGRADED: this applied, but its audit entry was not written\n")
 	}
+
+	printNightWithheldCommands(w, s.WithheldCommands)
 
 	if s.Authorization.State == "recorded" {
 		_, _ = fmt.Fprintf(w, "Authorized by: %s", s.Authorization.PrincipalName)
@@ -201,6 +204,17 @@ func printNightSessionStateDetail(w io.Writer, s nightSessionStateWire) {
 		_, _ = fmt.Fprintf(w, "\nAnnouncement sessions:\n")
 		printNightAudioSteps(w, announcement)
 	}
+}
+
+func printNightWithheldCommands(w io.Writer, withheld []nightWithheldCommandWire) {
+	if len(withheld) == 0 {
+		return
+	}
+	_, _ = fmt.Fprintf(w, "\nCommands that would be refused now:\n")
+	for _, c := range withheld {
+		_, _ = fmt.Fprintf(w, "  - %s: %s\n", c.Command, c.WithheldReason)
+	}
+	_, _ = fmt.Fprintln(w)
 }
 
 // printNightAudioPlan lists the bed the session will play, from its own

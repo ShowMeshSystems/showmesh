@@ -118,21 +118,39 @@ func nightSessionsForShow(ctx context.Context, r nightConfigReader, show string)
 // pinned is the session an open night already holds, nil before Prepare site.
 // A coordinator with no selected show has nothing to compare and passes.
 func nightShowMatch(ctx context.Context, r nightConfigReader, pinned *nightNamedSession) nightReadinessCheck {
-	check := nightReadinessCheck{name: nightShowMatchCheckName, health: nightHealthHealthy()}
-	unreadable := func(err error) nightReadinessCheck {
-		return nightReadinessCheck{name: nightShowMatchCheckName, health: nightHealthUnknown(), cause: err,
-			reason: "The coordinator could not read the selected show or the night session. Run readiness again."}
+	check, candidateShow := nightShowMatchRule(ctx, r, pinned)
+	if candidateShow == "" {
+		return check
 	}
+	candidates, err := nightSessionsForShow(ctx, r, candidateShow)
+	if err != nil {
+		return nightShowUnreadable(err)
+	}
+	if len(candidates) == 1 {
+		check.candidate = &v1.NightSessionCandidate{ID: candidates[0].id, Label: candidates[0].name()}
+	}
+	return check
+}
+
+func nightShowUnreadable(err error) nightReadinessCheck {
+	return nightReadinessCheck{name: nightShowMatchCheckName, health: nightHealthUnknown(), cause: err,
+		reason: "The coordinator could not read the selected show or the night session. Run readiness again."}
+}
+
+// nightShowMatchRule is nightShowMatch without the suggestion. candidateShow is
+// the show to suggest a session for, or "" when none applies.
+func nightShowMatchRule(ctx context.Context, r nightConfigReader, pinned *nightNamedSession) (check nightReadinessCheck, candidateShow string) {
+	check = nightReadinessCheck{name: nightShowMatchCheckName, health: nightHealthHealthy()}
 	selected, err := nightSelectedShow(ctx, r)
 	if err != nil {
-		return unreadable(err)
+		return nightShowUnreadable(err), ""
 	}
 	if selected == "" {
-		return check
+		return check, ""
 	}
 	active, hasActive, err := nightActiveSession(ctx, r)
 	if err != nil {
-		return unreadable(err)
+		return nightShowUnreadable(err), ""
 	}
 	selectedName := nightShowName(ctx, r, selected)
 
@@ -144,20 +162,13 @@ func nightShowMatch(ctx context.Context, r nightConfigReader, pinned *nightNamed
 		check.health = nightHealthFailed()
 		check.reason = fmt.Sprintf("Night session %s plays %s, not the selected show %s. %s",
 			active.name(), nightShowName(ctx, r, active.show), selectedName, action)
-		candidates, err := nightSessionsForShow(ctx, r, selected)
-		if err != nil {
-			return unreadable(err)
-		}
-		if len(candidates) == 1 {
-			check.candidate = &v1.NightSessionCandidate{ID: candidates[0].id, Label: candidates[0].name()}
-		}
-		return check
+		return check, selected
 	}
 	if pinned != nil && pinned.show != selected {
 		check.health = nightHealthFailed()
 		check.reason = nightPinnedMismatchReason(pinned.name(), nightShowName(ctx, r, pinned.show), selectedName)
 	}
-	return check
+	return check, ""
 }
 
 // nightShowMatchRefusal turns a failed or unreadable show-match check into
@@ -170,15 +181,24 @@ func nightShowMatchRefusal(check nightReadinessCheck) *v1.Problem {
 	return &p
 }
 
-// nightPinnedShowMatchTx is the show-match rule for a command acting on an
-// open night: only the session that night holds matters, read inside that
-// command's own transaction.
-func (h *handlers) nightPinnedShowMatchTx(ctx context.Context, tx *store.Tx, current store.NightSessionRecord) (*v1.Problem, error) {
-	payload, err := h.getPinnedNightSessionPayloadTx(ctx, tx, current)
+// nightNewNightShowRefusal is the show-match rule for prepare-site opening a new night.
+func nightNewNightShowRefusal(ctx context.Context, r nightConfigReader) (*v1.Problem, error) {
+	check, _ := nightShowMatchRule(ctx, r, nil)
+	if check.cause != nil {
+		return nil, check.cause
+	}
+	return nightShowMatchRefusal(check), nil
+}
+
+// nightPinnedShowRefusal is the show-match rule for a command acting on an
+// open night: only the session that night holds matters. A command passes its
+// own transaction as r.
+func (h *handlers) nightPinnedShowRefusal(ctx context.Context, r nightConfigReader, current store.NightSessionRecord) (*v1.Problem, error) {
+	payload, err := h.getPinnedNightSessionPayloadTx(ctx, r, current)
 	if err != nil {
 		return nil, err
 	}
-	selected, err := nightSelectedShow(ctx, tx)
+	selected, err := nightSelectedShow(ctx, r)
 	if err != nil {
 		return nil, err
 	}
@@ -186,7 +206,7 @@ func (h *handlers) nightPinnedShowMatchTx(ctx context.Context, tx *store.Tx, cur
 		return nil, nil
 	}
 	pinned := nightNamedSession{id: current.ConfigObjectID, label: payload.Label, show: payload.Show}
-	p := nightNotReadyProblem(nightPinnedMismatchReason(pinned.name(), nightShowName(ctx, tx, pinned.show), nightShowName(ctx, tx, selected)))
+	p := nightNotReadyProblem(nightPinnedMismatchReason(pinned.name(), nightShowName(ctx, r, pinned.show), nightShowName(ctx, r, selected)))
 	return &p, nil
 }
 

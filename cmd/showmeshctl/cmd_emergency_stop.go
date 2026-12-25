@@ -356,7 +356,7 @@ func reportEmergencyStopResult(stdout io.Writer, cmdLabel string, result emergen
 			_, _ = fmt.Fprintln(stdout, "night session: none active")
 		}
 		if result.NightSession.Reason != "" {
-			_, _ = fmt.Fprintf(stdout, "history: %s\n", result.NightSession.Reason)
+			_, _ = fmt.Fprintf(stdout, "night session note: %s\n", result.NightSession.Reason)
 		}
 	}
 	if result.FollowUpConfigError != "" {
