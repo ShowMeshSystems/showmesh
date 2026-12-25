@@ -208,14 +208,8 @@ func TestHandleMessageRetainedHealthNeverGoesOnline(t *testing.T) {
 	}
 }
 
-// TestHandleMessageRetainedLWTHasNilObservedAt is the inventory-level half
-// of the LWT retained-freshness fix: a retained LWT delivery — exactly what
-// a just-restarted coordinator receives on subscribe, per the shared
-// contract's "retained-message freshness trap" — must be stored with
-// ObservedAt nil and provenance retained_broker_state, never with the
-// coordinator's own receipt time. Before this fix, handleLWT stamped
-// m.now() unconditionally, so a six-hour-old retained "online: true" would
-// have looked observed just now.
+// A retained LWT is stored with nil ObservedAt and provenance retained_broker_state, never
+// the receipt time, or a six-hour-old "online: true" looks observed just now.
 func TestHandleMessageRetainedLWTHasNilObservedAt(t *testing.T) {
 	clock := &fakeClock{t: time.Date(2026, 8, 10, 12, 0, 0, 0, time.UTC)}
 	m := newTestManager(t, clock)
@@ -253,12 +247,8 @@ func TestHandleMessageRetainedLWTHasNilObservedAt(t *testing.T) {
 	}
 }
 
-// TestHandleMessageLiveLWTHasObservedAtAndAgentReportProvenance is the
-// inventory-level regression test for the mislabeling half of the same
-// finding: an agent's own live "online: true" publish must be stored as
-// ProvenanceAgentReport, not the old hardcoded ProvenanceBrokerLastWill,
-// since there is no wire-level way to tell a broker-fired Will apart from
-// the agent's own live publish to the same topic.
+// A live "online: true" is ProvenanceAgentReport: the wire cannot tell a broker-fired Will
+// from the agent's own publish to the same topic.
 func TestHandleMessageLiveLWTHasObservedAtAndAgentReportProvenance(t *testing.T) {
 	clock := &fakeClock{t: time.Date(2026, 8, 10, 12, 0, 0, 0, time.UTC)}
 	m := newTestManager(t, clock)
@@ -520,18 +510,8 @@ func TestRecordLivenessTransitionAppendsEventOnlyOnRealChange(t *testing.T) {
 	}
 }
 
-// TestRecordLivenessObservationDetectsStalenessOnlyTransition is the
-// regression guard for Step 3 review finding 3.4: recordLivenessTransition
-// alone only ever fires from HandleMessage, so a node whose heartbeats
-// simply stop — no further message, no last will, ever — could transition
-// online -> offline by staleness alone with nothing recording it to event
-// history. This proves the exported entry point that closes that gap
-// (RecordLivenessObservation, which internal/coordinator/apiwiring.go's
-// livenessObservingNodeLister calls after every Snapshot) records exactly
-// the same kind of event with zero HandleMessage calls driving it, shares
-// the once-per-actual-transition dedup recordLivenessTransition already
-// relies on (Manager.lastLiveness), and does not double-record on a
-// repeated, unchanged call.
+// RecordLivenessObservation records a staleness-only transition with no HandleMessage call,
+// once per actual transition, sharing Manager.lastLiveness with the message path.
 func TestRecordLivenessObservationDetectsStalenessOnlyTransition(t *testing.T) {
 	m := newTestManager(t, nil)
 	ctx := context.Background()

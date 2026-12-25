@@ -228,13 +228,8 @@ func TestMountServesAlongsideBuiltInRoutes(t *testing.T) {
 	}
 }
 
-// TestUnmatchedPathGetsProblemJSONNotFound is Step 3 review finding 4.9:
-// GET /nope (or any other path outside /healthz, /readyz, /version, and
-// /api/) must get the same RFC 9457 problem+json shape and
-// ShowMesh-API-Version header every /api/v1 response carries, never
-// net/http's bare "404 page not found" plain-text default. Checked both
-// with and without a mounted /api/ handler, since Mount runs after
-// NewServer in every real caller and must not remove this fallback route.
+// Unmatched paths get problem+json and the ShowMesh-API-Version header, never net/http's
+// plain 404, with or without a mounted /api/ handler since Mount runs after NewServer.
 func TestUnmatchedPathGetsProblemJSONNotFound(t *testing.T) {
 	srv := NewServer(":0", fakeReadinessSource{report: readiness.Report{Ready: true, ObservedAt: time.Now()}}, nil)
 	srv.Mount("/api/", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

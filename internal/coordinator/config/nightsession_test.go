@@ -92,12 +92,8 @@ func TestDecodeNightSessionPayloadValid(t *testing.T) {
 	}
 }
 
-// TestEncodeNightSessionPayloadRoundTrips re-decodes the encoded payload
-// through DecodeNightSessionPayload itself, not a plain json.Unmarshal:
-// the validator, not just the Go struct tags, is what a real PUT-after-GET
-// actually exercises, and a bug where the validator rejects its own
-// encoded output is invisible to a bare json.Unmarshal re-decode (review
-// finding 1).
+// The re-decode uses DecodeNightSessionPayload, not json.Unmarshal: only the validator
+// catches output that the validator itself rejects.
 func TestEncodeNightSessionPayloadRoundTrips(t *testing.T) {
 	p := decodeValidNightSession(t)
 	raw, err := EncodeNightSessionPayload(p)
@@ -116,18 +112,8 @@ func TestEncodeNightSessionPayloadRoundTrips(t *testing.T) {
 	}
 }
 
-// TestEncodeNightSessionPayloadRoundTripsCrossfadeZero is the review's
-// finding 1, restated as a test that can actually fail: crossfadeMs is a
-// legal 0 when itemTransition is "crossfade", and the validator requires
-// the KEY present in that case. A plain json.Unmarshal re-decode (this
-// file's own prior version of TestEncodeNightSessionPayloadRoundTrips)
-// cannot catch a field the wire form silently dropped.
-//
-// Broken and confirmed to fail: reverted CrossfadeMs to a plain int with
-// "omitempty" — this test failed with field-required on crossfadeMs on
-// the re-decode, exactly the operator-facing "PUT what GET just returned"
-// bug the review found end to end through the real route. Restored
-// afterward.
+// crossfadeMs 0 is legal with itemTransition "crossfade" and the key is required, so the
+// encoder must not drop it.
 func TestEncodeNightSessionPayloadRoundTripsCrossfadeZero(t *testing.T) {
 	raw := strings.Replace(validNightSessionJSON, `"itemTransition": "sequential"`, `"itemTransition": "crossfade", "crossfadeMs": 0`, 1)
 	p, verr := DecodeNightSessionPayload(raw, nightSessionTestEndpoints, alwaysTrueAssetCurrent, alwaysTrueActionResolver, alwaysTrueInterlockSignalResolver, alwaysTrueMediaPlaylistCurrent, alwaysTrueAudioNodeExists, nil)
@@ -228,10 +214,7 @@ func TestDecodeNightSessionPayloadRejectsEmptySiteControl(t *testing.T) {
 	}
 }
 
-// TestDecodeNightSessionPayloadRejectsNestedSiteControlAsUnknownKey is
-// review finding 8's original property, restated for real decoding:
-// "resting" never accepted "siteControl" and still does not; a nested
-// occurrence is refused by resting's own closed key set.
+// "resting" does not accept "siteControl"; its closed key set refuses a nested occurrence.
 func TestDecodeNightSessionPayloadRejectsNestedSiteControlAsUnknownKey(t *testing.T) {
 	raw := strings.Replace(validNightSessionJSON, `"endOfNightRepeat": true,`, `"endOfNightRepeat": true, "siteControl": {},`, 1)
 	_, verr := DecodeNightSessionPayload(raw, nightSessionTestEndpoints, alwaysTrueAssetCurrent, alwaysTrueActionResolver, alwaysTrueInterlockSignalResolver, alwaysTrueMediaPlaylistCurrent, alwaysTrueAudioNodeExists, nil)
@@ -282,11 +265,8 @@ func TestDecodeNightSessionPayloadUnknownRestingInstance(t *testing.T) {
 	}
 }
 
-// --- endOfNightPlaylist: absent, null, and explicitly empty are three
-// different things (review finding 4). Absent means "use the default
-// (the resting playlist)"; null and empty are both rejected, since an
-// operator writing "" almost certainly meant to clear an override this
-// field has no way to represent — omitting the key already means that.
+// --- endOfNightPlaylist: absent means "use the resting playlist"; null and an explicit ""
+// are both rejected, since omitting the key is how an override is cleared.
 
 func TestDecodeNightSessionPayloadEndOfNightPlaylistAbsentDefaultsToPlaylist(t *testing.T) {
 	// validNightSessionJSON omits endOfNightPlaylist entirely.
@@ -629,12 +609,8 @@ func TestDecodeNightSessionPayloadDanglingCueAction(t *testing.T) {
 	}
 }
 
-// TestDecodeNightSessionPayloadCueActionCrossShowRejected is the review's
-// finding 2/ruling, restated as a test: a cue's action resolving to a
-// DIFFERENT show than this session's own must be rejected, not merely
-// checked for existence — ADR-027's namespace rule, which the prior
-// ActionExists callback could not express because it never read or
-// compared the action's own show.
+// A cue's action belonging to a different show than the session is rejected, not merely
+// checked for existence (ADR-027's namespace rule).
 func TestDecodeNightSessionPayloadCueActionCrossShowRejected(t *testing.T) {
 	christmasResolver := func(string) (string, bool) { return "christmas-2026", true }
 	_, verr := DecodeNightSessionPayload(validNightSessionJSON, nightSessionTestEndpoints, alwaysTrueAssetCurrent, christmasResolver, alwaysTrueInterlockSignalResolver, alwaysTrueMediaPlaylistCurrent, alwaysTrueAudioNodeExists, nil)
@@ -669,13 +645,8 @@ func TestDecodeNightSessionPayloadBackgroundAudioItemCrossShowRejected(t *testin
 	}
 }
 
-// TestDecodeNightSessionPayloadTwoBackgroundAudioItemsSameAssetIsLegal is
-// the review's OTHER open question, ruled the reading was already
-// correct (no code change): two items with distinct itemIds pointing at
-// the identical (show, sequence, target) asset stay legal. Playing the
-// same track twice in a resting playlist is a real thing an operator
-// wants, and itemId — not the asset tuple — is the identity the pinned
-// playlist travels on.
+// Two items with distinct itemIds may point at the same (show, sequence, target) asset:
+// replaying a track is legal, and itemId is the identity the pinned playlist travels on.
 func TestDecodeNightSessionPayloadTwoBackgroundAudioItemsSameAssetIsLegal(t *testing.T) {
 	raw := strings.Replace(validNightSessionJSON,
 		`"items": [

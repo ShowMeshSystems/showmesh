@@ -300,23 +300,8 @@ func TestExpectedAssetsForNodeNoGapWithoutSurface(t *testing.T) {
 	}
 }
 
-// TestExpectedAssetsForNodeGapsReachAudioSequenceThroughAudioBranch proves
-// [NodeCueSequenceIDs]'s audio branch (added alongside PR #209's target
-// resolution -- resolving a Cue's audio, LTC and announcement outputs to
-// their target node) is a real, exercised consumer of "which sequences
-// does this node's own Cues reference": a node holding a show.surface
-// (required to reach gap detection at all -- see
-// [TestExpectedAssetsForNodeNoGapWithoutSurface]) that ALSO holds an
-// audio.node, whose own audio-only Cue names a sequence with NO current
-// asset anywhere, reads that sequence as a Gap. Dropping or misordering
-// NodeCueSequenceIDs' audio branch removes this Gap silently, which is
-// exactly the failure this test exists to catch: this is the only place
-// NodeCueSequenceIDs' return value is ever consumed (ExpectedAssetsForNode's
-// own Gaps computation), and Gaps itself is read only by the asset-manifest
-// API route and showmeshctl assets output (internal/coordinator/api/
-// assetmanifest.go, cmd/showmeshctl/cmd_assets.go) -- readiness
-// (fppreconcile.assetsMissingReadiness) deliberately never reads Gaps at
-// all, so it is not and cannot be this branch's consumer.
+// An audio-only Cue whose sequence has no current asset must surface as a Gap through
+// [NodeCueSequenceIDs]' audio branch. Gaps is its only consumer; readiness never reads it.
 func TestExpectedAssetsForNodeGapsReachAudioSequenceThroughAudioBranch(t *testing.T) {
 	st := openTestStore(t)
 	putShow(t, st, "halloween-2026", "Halloween 2026")

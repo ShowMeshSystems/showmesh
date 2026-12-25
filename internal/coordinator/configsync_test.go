@@ -42,10 +42,8 @@ type discardWriter struct{}
 
 func (discardWriter) Write(p []byte) (int, error) { return len(p), nil }
 
-// capturingLogger returns a logger writing plain text into a buffer a test
-// can inspect, and the buffer itself — used by the defect-3b and defect-6
-// regression tests below to prove a WARN actually fires, not merely that
-// the function returns the right value.
+// capturingLogger returns a plain-text logger and the buffer it writes to, so a test can
+// prove a WARN fires and not merely that the return value is right.
 func capturingLogger() (*slog.Logger, *strings.Builder) {
 	var buf strings.Builder
 	return slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})), &buf
@@ -230,17 +228,8 @@ func TestSyncFPPEndpointsConfigEnvUnsetAfterMigrationUsesStore(t *testing.T) {
 	}
 }
 
-// TestResolveAuthoritativeFPPEndpointsUsesStoreOverEnv is the acceptance
-// criterion Step 7 seam A review finding 1 named: "an existing deployment
-// with SHOWMESH_FPP_ENDPOINTS set migrates into the configuration table
-// without losing an endpoint, and the migrated deployment still collects
-// from every host it collected from before." It exercises the actual
-// config-resolution path Run() calls (resolveAuthoritativeFPPEndpoints),
-// not just syncFPPEndpointsConfig's own return value, so it fails if
-// resolveAuthoritativeFPPEndpoints ever stops overwriting
-// cfg.FPPEndpoints with the store-authoritative list — the assignment
-// every downstream FPP collector consumer (fppInstanceLister, the
-// collector construction loop, api.Dependencies.Collectors) depends on.
+// Migrating SHOWMESH_FPP_ENDPOINTS must not lose an endpoint. This drives the resolver Run
+// calls, so it fails if cfg.FPPEndpoints is not overwritten with the store's list.
 func TestResolveAuthoritativeFPPEndpointsUsesStoreOverEnv(t *testing.T) {
 	st, svc := newTestConfigSyncDeps(t)
 
@@ -264,16 +253,8 @@ func TestResolveAuthoritativeFPPEndpointsUsesStoreOverEnv(t *testing.T) {
 	}
 }
 
-// TestDiffFPPEndpointsNamesEveryKindOfDifference proves diffFPPEndpoints
-// names an id present only in the store, an id present only in the
-// environment, and an id with a differing URL, all in one message.
-// TestSyncFPPEndpointsConfigMigrationWarnsOnTheMigratingBoot is Step 7
-// seam A review defect 3b's regression test. Before this fix, the "the
-// store is now authoritative, you may remove this variable" warning
-// existed ONLY in syncFPPEndpointsConfig's identical-values branch, which
-// cannot run on the boot that performs the migration (that branch
-// requires a store configuration to ALREADY exist). This is the boot
-// where the guidance first becomes true, and previously it was silent.
+// The boot that performs the migration must warn that the store is now authoritative and
+// the variable may be removed.
 func TestSyncFPPEndpointsConfigMigrationWarnsOnTheMigratingBoot(t *testing.T) {
 	st, svc := newTestConfigSyncDeps(t)
 	logger, buf := capturingLogger()
@@ -303,28 +284,8 @@ func newTestConfigSyncDepsWithDataDir(t *testing.T) (*store.Store, identity.Serv
 	return st, identity.NewService(st, time.Now, t.TempDir(), identity.WithLogger(discardLogger())), dir
 }
 
-// makeTableUnwritable installs a BEFORE INSERT trigger that aborts every
-// insert into table, over a second connection to the same SQLite file the
-// live *store.Store is using. This is how the two migration-failure tests
-// below fail a write, and the choice is load-bearing rather than
-// stylistic.
-//
-// A fake identity.Service overriding AuditedWrite was tried first and a
-// review rejected it, correctly. The assertion these tests exist to make
-// is that NOTHING is persisted, and the whole reason that assertion holds
-// is ADR-024 decision 11's same-transaction rule inside the REAL
-// identity.svc.AuditedWrite: fn's config revision and its audit row share
-// one transaction, so the audit failure rolls the revision back too. A
-// fake that substitutes its own transaction proves that property about
-// the fake. Rewriting AuditedWrite to commit fn's work and append the
-// audit row separately — a direct violation of decision 11 — would have
-// left those tests green.
-//
-// Aborting inside the transaction is also a truer fault than an error
-// returned from a stub: it is what a full volume, a read-only mount, or a
-// damaged database actually does, and it is the same mechanism the
-// real-binary verification in the build log used against a real
-// coordinator process.
+// makeTableUnwritable aborts inserts into table with a trigger, so the real
+// identity.AuditedWrite transaction rolls back and ADR-024 decision 11 is what gets tested.
 func makeTableUnwritable(t *testing.T, dataDir, table string) {
 	t.Helper()
 	db, err := sql.Open("sqlite", filepath.Join(dataDir, "showmesh.db"))
@@ -364,23 +325,8 @@ func assertNoFPPEndpointsConfig(t *testing.T, st *store.Store) {
 	}
 }
 
-// TestSyncFPPEndpointsConfigAuditWriteFailureStartsWithoutMigrating is the
-// regression test for the failure direction this branch shipped backwards
-// in Step 7: an unwritable audit_log made the coordinator exit 1, and
-// because deploy/docker-compose.yml sets restart: unless-stopped, that is
-// a restart loop with no API, no change stream, and no dashboard. It is
-// reachable only on the first boot after an existing deployment upgrades
-// into Step 7, so the operator would read it as the upgrade having broken
-// their coordinator. See migrateFPPEndpointsFromEnv's doc comment for the
-// full argument; the short version is that ADR-024 decision 11's
-// fail-closed rule protects an operator from an unaccountable actor, and
-// this migration has no actor.
-//
-// The three assertions are load-bearing together. Starting proves the
-// direction; returning envEndpoints proves the collector is not silently
-// left with nothing (defect 7's case); and persisting NOTHING is what
-// keeps decision 11 satisfied rather than exempted, which is the whole
-// reason this fix needs no ADR change.
+// An unwritable audit_log at the migrating boot must not stop startup: the env endpoints are
+// returned and nothing is persisted, since this migration has no actor to account for.
 func TestSyncFPPEndpointsConfigAuditWriteFailureStartsWithoutMigrating(t *testing.T) {
 	st, svc, dir := newTestConfigSyncDepsWithDataDir(t)
 	makeTableUnwritable(t, dir, "audit_log")
@@ -415,20 +361,8 @@ func TestSyncFPPEndpointsConfigAuditWriteFailureStartsWithoutMigrating(t *testin
 	}
 }
 
-// TestSyncFPPEndpointsConfigRevisionWriteFailureStartsWithoutMigrating is
-// the same direction for the OTHER failure mode identity.AuditedWrite
-// keeps distinguishable: fn's own error, returned unwrapped, meaning the
-// config revision itself could not be written. The argument is identical
-// (a store write failing at boot must not cost the operator the read API
-// either) and only the remedy differs, so only the message does.
-//
-// An earlier version of this test produced its failure by calling
-// migrateFPPEndpointsFromEnv twice, hitting store.ErrConfigRevisionExists.
-// A review pointed out that syncFPPEndpointsConfig only ever calls that
-// function on ErrConfigObjectNotFound, so the state under test was
-// unreachable in production and the test's name named a function it never
-// called. It now goes through syncFPPEndpointsConfig from a genuinely
-// empty store, with config_revisions itself unwritable.
+// A config revision that cannot be written must not stop startup either. It goes through
+// syncFPPEndpointsConfig from an empty store, the only production path to that state.
 func TestSyncFPPEndpointsConfigRevisionWriteFailureStartsWithoutMigrating(t *testing.T) {
 	st, svc, dir := newTestConfigSyncDepsWithDataDir(t)
 	makeTableUnwritable(t, dir, "config_revisions")
@@ -534,13 +468,8 @@ func TestSyncFPPEndpointsConfigDeferredMigrationRetriesOnNextBoot(t *testing.T) 
 	}
 }
 
-// TestSyncFPPEndpointsConfigZeroCurrentRevisionStartsWithWarning is Step 7
-// seam A review defect 6's regression test, the CurrentRevision == 0 half:
-// the store-integrity defence handleGetFPPEndpointsConfig already has
-// (internal/coordinator/api/config.go) must ALSO cover the boot path — a
-// coordinator that refuses to start over a store-integrity condition, when
-// "treat it as unconfigured" is available and safe, violates constraint
-// 13 ("the coordinator must start and stay up").
+// CurrentRevision == 0 is a store-integrity condition: boot treats it as unconfigured and
+// warns, because the coordinator must start and stay up.
 func TestSyncFPPEndpointsConfigZeroCurrentRevisionStartsWithWarning(t *testing.T) {
 	st, svc := newTestConfigSyncDeps(t)
 	logger, buf := capturingLogger()
@@ -569,13 +498,8 @@ func TestSyncFPPEndpointsConfigZeroCurrentRevisionStartsWithWarning(t *testing.T
 	}
 }
 
-// TestSyncFPPEndpointsConfigDanglingRevisionPointerStartsWithWarning is
-// defect 6's other half: obj.CurrentRevision names a revision this store
-// does not hold (a store-integrity condition GetConfigRevision reports as
-// [store.ErrConfigRevisionNotFound]). Before this fix, syncFPPEndpointsConfig
-// ran the identical GetConfigRevision call with no defence at all and
-// turned this into a fatal startup error; this test pins the safer
-// outcome instead.
+// A CurrentRevision naming a revision the store does not hold
+// ([store.ErrConfigRevisionNotFound]) starts with a warning, never a fatal error.
 func TestSyncFPPEndpointsConfigDanglingRevisionPointerStartsWithWarning(t *testing.T) {
 	st, svc := newTestConfigSyncDeps(t)
 	logger, buf := capturingLogger()

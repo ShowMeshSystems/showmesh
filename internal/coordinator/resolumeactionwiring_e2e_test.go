@@ -141,15 +141,8 @@ func (a *e2eFakeArena) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			e2eDecoyClipID)
 
 	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/composition/clips/by-id/"+e2eClipID+"/connect":
-		// Arena's own OpenAPI specification (defect 6, 2026-08-15): "If
-		// omitted, true and false are both sent — as if a short click was
-		// generated" — the vendor's own documented complete gesture is an
-		// OMITTED body, which is what this seam's Client.ConnectClip now
-		// sends. A `false` body is still measured to return 204 and do
-		// nothing at all, so this handler performs the connect for an
-		// omitted body or a literal `true`, matching real Arena's own
-		// documented behavior rather than any one body this seam happens
-		// to send.
+		// Arena's OpenAPI spec: an omitted body sends true and false, like a short click. A `false`
+		// body returns 204 and does nothing, so only an omitted body or `true` connects here.
 		body, _ := io.ReadAll(r.Body)
 		if trimmed := strings.TrimSpace(string(body)); trimmed != "" && trimmed != "true" {
 			w.WriteHeader(http.StatusNoContent)
@@ -300,9 +293,7 @@ func TestResolumeActionEndToEndLaunchClipReachesArena(t *testing.T) {
 	if resp.Result.DispatchedAt == nil {
 		t.Error("dispatchedAt is null on a confirmed outcome")
 	}
-	// Review finding 8: the object id this launchClip actually addressed
-	// stays visible in the response, even though the request that reached
-	// it never named one.
+	// The response reports the object id launchClip addressed, though the request named none.
 	if resp.Result.ResolvedID != e2eClipID {
 		t.Errorf("resolvedId = %q, want %q (the object id \"E2E Clip\" resolved to)", resp.Result.ResolvedID, e2eClipID)
 	}
@@ -692,13 +683,8 @@ func TestResolumeActionEndToEndSafetyClassSurvivesTranslationUnderAuditFailure(t
 		t.Errorf("arena never received the blackout dispatch (POST /api/v1/composition/disconnect-all); requests = %v", arena.requestLog())
 	}
 
-	// launchClip: NOT exempt, so it degrades rather than exempts. ADR-024
-	// decision 11's amendment (owner ruling, 2026-08-26) removed the
-	// fail-closed default this test used to assert for every non-exempt
-	// action: it must still dispatch (a 200, and a real connect request
-	// reaching Arena) with degraded attribution, and the reported reason
-	// must name audit unavailability, not the safety-class exemption
-	// blackout used above, since launchClip is not a member of that class.
+	// launchClip is not audit-exempt, yet must still dispatch with degraded attribution (ADR-024
+	// decision 11), and the reason must name audit unavailability, not the safety exemption.
 	status, body, stderrOutput := doDispatchCapturingStderr("launchClip", "e2e-audit-launchclip-1", `{"clip":"E2E Clip","deck":"Deck One"}`)
 	if status != http.StatusOK {
 		t.Fatalf("launchClip (not exempt) status = %d, want 200 despite the audit store failing; body: %s", status, body)

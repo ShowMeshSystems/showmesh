@@ -150,15 +150,8 @@ func TestReconcileIdentityUnavailable(t *testing.T) {
 	}
 }
 
-// TestReconcileIdentityUnavailableNeverFallsBackToFilenameMatchingEvenWhenABindingExists
-// is review fix item 9: TestReconcileIdentityUnavailable alone runs
-// against an empty store, so an implementation that quietly fell back to
-// matching by filename whenever SOME binding existed for the instance
-// would still pass it. This is the sharper test the fixlist calls for: a
-// real, active-show binding IS present, and its entry's expected
-// filenames are made to equal the unavailable observation's own reported
-// filenames exactly (the strongest possible temptation to "just match
-// it"), and it must still resolve to nothing.
+// With identity unavailable, a present, active-show binding whose filenames match the
+// observation exactly must still resolve to nothing: never fall back to filename matching.
 func TestReconcileIdentityUnavailableNeverFallsBackToFilenameMatchingEvenWhenABindingExists(t *testing.T) {
 	st := openTestStore(t)
 	putShow(t, st, "show-1", "Show One")
@@ -361,14 +354,8 @@ func TestReconcileCrossShow(t *testing.T) {
 	}
 }
 
-// TestReconcileTwoBindingsOnOneInstanceChoosesByHashThenActiveShow proves
-// item 1 of the H2 review fix list: when two show.playlist objects (in two
-// different shows) bind the SAME fpp instanceUuid, the candidate whose
-// playlistHash matches the observation and whose show is active must win,
-// even when the OTHER candidate sorts first by object id and the
-// observation's playlistName does not disambiguate. Before the fix, the
-// tiebreak was playlist-name-then-smallest-object-id, which would have
-// picked "playlist-a" here: the stale-hash, non-active-show binding.
+// When two shows bind one instanceUuid, the candidate with a matching playlistHash and an
+// active show wins, even if the other sorts first and playlistName does not disambiguate.
 func TestReconcileTwoBindingsOnOneInstanceChoosesByHashThenActiveShow(t *testing.T) {
 	st := openTestStore(t)
 	putShow(t, st, "show-1", "Show One")
@@ -389,8 +376,7 @@ func TestReconcileTwoBindingsOnOneInstanceChoosesByHashThenActiveShow(t *testing
 	putPlaylist(t, st, "playlist-b", pB)
 
 	obs := baseObservation("inst-1")
-	// Deliberately not "Alpha" or "Beta": the playlistName tiebreak must
-	// not be what resolves this, so the fix is what is under test.
+	// Deliberately neither "Alpha" nor "Beta": the playlistName tiebreak must not resolve this.
 	obs.PlaylistName = "Unrelated"
 	obs.PlaylistHash = activeHash
 	obs.Section = "mainPlaylist"

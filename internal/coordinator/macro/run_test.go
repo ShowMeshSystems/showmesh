@@ -185,10 +185,8 @@ func TestOnFailureContinueDoesNotAbort(t *testing.T) {
 
 	run := submitAndWait(t, e, api.MacroSubmitRequest{MacroObjectID: "m1", IdempotencyKey: "k1", Trigger: "api", Issuer: testIssuer()})
 
-	// completed is false because a step FAILED, which is independent of
-	// whether the run continued past it: onFailure decides the sequence,
-	// completed reports the outcome. Before 2026-08-14 these were the same
-	// flag, which is why this assertion used to read "want true".
+	// completed is false because a step failed, even though the run continued past it: onFailure
+	// decides the sequence, completed reports the outcome.
 	if run.Run.Completed == nil || *run.Run.Completed {
 		t.Fatalf("Completed = %v, want false (a failed step is not a completed run, even when the run continues)", run.Run.Completed)
 	}
@@ -339,26 +337,8 @@ func TestReconcileFinishesStrandedRunsNotCompleted(t *testing.T) {
 	}
 }
 
-// TestReconcileDoesNotRecordADispatchedStepAsSkipped is this task's own
-// required break-test: a real coordinator was SIGKILLed partway through a
-// four-step macro. Step 0 had already resolved before the kill. Step 1 had
-// DISPATCHED — its command reached FPP and changed the volume to 42 — but
-// the process died before the dispatch call returned, so
-// macro_run_steps.dispatched_at/command_id for step 1 were never written.
-// Steps 2 and 3 never started at all.
-//
-// This reproduces that shape directly against the store (bypassing
-// SubmitRun/executeRun, exactly like TestReconcileFinishesStrandedRunsNotCompleted
-// above): a "running" run with all-pending steps, plus a commands row
-// inserted and resolved under step 1's own deterministic idempotency key —
-// api.ReconcileStrandedFPPCommands' own job, simulated here since this
-// package does not import that function — to stand in for "the command-side
-// reconciler already ran and found this command stranded."
-//
-// Before the fix, Reconcile blanket-marked every unresolved step "skipped",
-// including step 1, discarding the fact that it had dispatched and erasing
-// its command_id. After the fix, step 1 must read resolved with its
-// command's own recorded outcome, never skipped.
+// A run killed after a step dispatched but before its command_id was stored: Reconcile must
+// resolve that step from its command's outcome, found by idempotency key, never "skipped".
 func TestReconcileDoesNotRecordADispatchedStepAsSkipped(t *testing.T) {
 	st, svc, _ := newTestStoreAndIdentity(t, time.Now)
 	e, _ := newTestExecutor(t, st, svc, &fakeDispatcher{}, &fakeBrokers{})
@@ -408,9 +388,8 @@ func TestReconcileDoesNotRecordADispatchedStepAsSkipped(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("insert stranded command: %v", err)
 	}
-	// Simulate api.ReconcileStrandedFPPCommands having already resolved
-	// this command — the real reason text it writes, verbatim, since the
-	// fix must propagate it rather than replace it.
+	// Simulate api.ReconcileStrandedFPPCommands having resolved this command, with the reason
+	// text it writes, which Reconcile must propagate.
 	cmdOutcomeReason := "resolved by startup reconciliation, not by this command's own original request (see this coordinator's " +
 		"own log for why: a restart or an abandoned connection left it dispatched but never resolved): no fpp.volume reading has " +
 		"arrived since this command was dispatched; the most recent evidence predates dispatch, it cannot confirm this command"

@@ -24,12 +24,8 @@ import (
 	"github.com/showmeshsystems/showmesh/pkg/observation"
 )
 
-// openTestStore is this package's own minimal store fixture — apiwiring.go
-// had no tests at all before Step 3 review finding 4.5 noted that, and the
-// three fixes this file exercises (findings 3.4, 3.7, 3.8) all live at this
-// exact wiring seam, so a fake dependency in internal/coordinator/api's own
-// test suite would prove nothing about them: they only exist where a real
-// *store.Store meets a real *inventory.Manager or real config.FPPEndpoints.
+// openTestStore is this package's minimal store fixture. Wiring tests use a real
+// *store.Store because a fake in the api package would prove nothing about this seam.
 func openTestStore(t *testing.T) *store.Store {
 	t.Helper()
 	st, err := store.Open(context.Background(), t.TempDir(), nil)
@@ -49,17 +45,8 @@ func mustEnvelopeBytes(t *testing.T, env mqttproto.Envelope) []byte {
 	return b
 }
 
-// TestLivenessObservingNodeListerRecordsStalenessOnlyTransition is the
-// wiring-level half of Step 3 review finding 3.4 (the unit-level half
-// lives in internal/coordinator/inventory's own test suite): a node
-// brought online by real MQTT messages, then never heard from again, must
-// still have its eventual online -> unknown/offline transition — driven by
-// nothing but the passage of time — recorded to event history the moment
-// something calls Snapshot with a later now, exactly as api.Hub's own
-// fixed render tick does in production. No second message is sent
-// anywhere in this test; if this passes, the transition can only have
-// been detected via [livenessObservingNodeLister], not via
-// HandleMessage's message-arrival path.
+// A node that goes silent must still have its offline transition recorded on the next
+// Snapshot. No second message is sent, so only [livenessObservingNodeLister] can detect it.
 func TestLivenessObservingNodeListerRecordsStalenessOnlyTransition(t *testing.T) {
 	st := openTestStore(t)
 	ctx := context.Background()
@@ -155,29 +142,8 @@ func TestLivenessObservingNodeListerRecordsStalenessOnlyTransition(t *testing.T)
 	}
 }
 
-// TestFPPInstanceListerSynthesizesNotYetPolledObservations is Step 3
-// review finding 3.8's regression guard, extended by Step 5 contract
-// section 5.4: a configured FPP instance the store holds nothing for yet
-// (no poll has ever completed, from either collector source) must render
-// one not_collected [observation.Observation] per STATIC signal the FPP
-// REST collector can produce — never a bare empty Observations list, which
-// a UI would show as a blank panel indistinguishable from "this instance
-// supports nothing" — and LastPollAt/LastPollError must still read as "no
-// poll yet" (nil), not be fooled by the synthesized placeholders' own
-// CollectedAt.
-//
-// The len(v.Observations) == len(fppSignals) assertion below is
-// necessarily tautological — notYetPolledObservations is defined as "one
-// placeholder per fppSignals entry", so this can never fail on its own —
-// and is kept anyway as a cheap regression guard against a future edit
-// that makes the two diverge (e.g. a filter added to one but not the
-// other). It must NOT be read as proving fppSignals contains "every
-// signal this instance will ever report": see
-// TestFPPSignalsExcludesDynamicSignalFamilies immediately below for the
-// property that actually matters after Step 5 — fppSignals (now
-// [fpp.AllSignals] itself) is deliberately restricted to the static
-// vocabulary, and per-port/per-sensor signals simply do not exist in the
-// API at all until a real poll observes them.
+// An unpolled FPP instance reports one not_collected observation per static signal and nil
+// LastPollAt/LastPollError. The length check only guards the two lists against diverging.
 func TestFPPInstanceListerSynthesizesNotYetPolledObservations(t *testing.T) {
 	st := openTestStore(t)
 	ctx := context.Background()
@@ -266,14 +232,8 @@ func TestFPPInstanceListerUsesRealObservationsWhenPresent(t *testing.T) {
 	}
 }
 
-// TestFPPCollectorStatusListerHasStableID is Step 3 review finding 3.7's
-// regression guard: the FPP REST collector's own "collectors" entry must
-// report the same id, [fppCollectorSourceID], regardless of how many
-// instances happen to be configured — never one row per endpoint, which
-// gave the collector no single, stable identity at all — and its State
-// must be drawn from [api.CollectorRunState]'s closed vocabulary, never
-// the evidence-absence vocabulary ([observation.State]) a previous version
-// of this code borrowed for the zero-endpoints case.
+// The FPP REST collector has one entry with id [fppCollectorSourceID] for any number of
+// instances, and its State comes from [api.CollectorRunState], never [observation.State].
 func TestFPPCollectorStatusListerHasStableID(t *testing.T) {
 	zero := fppCollectorStatusLister{}
 	states, err := zero.CollectorStatuses(context.Background())
@@ -311,12 +271,6 @@ func TestFPPCollectorStatusListerHasStableID(t *testing.T) {
 		t.Errorf("Reason = %v, want nil while running", states[0].Reason)
 	}
 }
-
-// [fppMQTTCollectorStatusLister]'s own regression guard used to live here.
-// Track G seam G-3 (ADR-039) replaced that startup-snapshot type with
-// *fppMQTTManager, whose live CollectorStatuses behavior — including the
-// not_configured/running transition — is now covered by
-// fppmqttmanager_test.go's TestFPPMQTTManagerReconcileZeroToOneToZero.
 
 // TestMultiCollectorStatusListerConcatenatesBothSources is contract section
 // 5.4's "generalize fppCollectorStatusLister... so both collectors appear"
@@ -738,16 +692,8 @@ func loadFixture(t *testing.T, name string) []byte {
 	return b
 }
 
-// TestFPPSinkRealPortFixturesPruneGhostRowsOnEmptyDelivery is the task's
-// named reproduction, driven end to end through a real fpp.Collector (not
-// hand-built observations) against the exact fleet captures that exposed
-// the defect: fpp-remote-b reporting 48 port elements
-// (live_remote04_fppd_ports.json), then fpp-player reporting none
-// (live_main_fppd_ports.json, a real "[]" from a Pi with no output cape —
-// see fpp/doc.go). Before this fix, the second poll's fpp.port.<key>.*
-// rows from the first poll would still be sitting in the store, aging
-// toward stale forever and rendering in the UI's port grid as ports of a
-// cape that is no longer installed.
+// An empty port list must prune the earlier port rows, or they age in the UI as ports of an
+// absent cape. Driven through a real fpp.Collector with 48 ports, then "[]" (no output cape).
 func TestFPPSinkRealPortFixturesPruneGhostRowsOnEmptyDelivery(t *testing.T) {
 	st := openTestStore(t)
 	ctx := context.Background()

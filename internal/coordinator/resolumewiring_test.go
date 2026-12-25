@@ -127,17 +127,8 @@ func TestResolumeWiringSurfacesReachableObservation(t *testing.T) {
 	// this test waits on — only before the OBSERVATION becomes visible in
 	// the store, which is what waitForObservation's retry loop is for.
 	go runner.Run(ctx)
-	// The watcher's own WebSocket connection is exercised by
-	// internal/coordinator/collector/resolume's own test suite
-	// (watch_test.go); this test's srv serves REST only, so the watcher
-	// would sit in its dial-error backoff loop harmlessly for the
-	// duration of this test — started anyway so this test proves what
-	// coordinator.go's real Run does: both goroutines alive together,
-	// neither blocking the other. There used to be a third goroutine here
-	// (wire.adapter.Run) that owned the only GET /composition read this
-	// seam performed; ADR-032 decision 2 forbids that call outright — it
-	// is known to crash the target Arena build — so the adapter, and this
-	// test's own exercise of it, are gone along with it.
+	// The watcher's WebSocket is tested in watch_test.go; this srv serves REST only, so it idles
+	// in dial backoff. It is started to show that Run's two goroutines do not block each other.
 	go wire.watcher.Run(ctx)
 
 	obs := waitForObservation(t, st, "resolume-test", "resolume.reachable", 5*time.Second)
@@ -205,14 +196,8 @@ func TestResolumeWiringDisabledWhenURLUnset(t *testing.T) {
 	}
 }
 
-// TestResolumeInstanceListerSynthesizesNotYetPolledBeforeFirstPoll is
-// finding 5's regression guard (owner review, 2026-08-16): before the
-// first successful poll for a freshly configured Resolume instance (or
-// immediately after a coordinator restart), GET /resolume/instances must
-// report a stated not_collected row per static signal, not an empty
-// observations array — mirroring apiwiring_test.go's identical FPP-side
-// case for notYetPolledObservations (the Step 3 review finding both
-// repeat: an empty array renders as blank, and blank reads as fine).
+// Before the first successful poll, GET /resolume/instances reports a not_collected row per
+// static signal. An empty array renders as blank, and blank reads as fine.
 func TestResolumeInstanceListerSynthesizesNotYetPolledBeforeFirstPoll(t *testing.T) {
 	st := openTestStore(t)
 	lister := resolumeInstanceLister{st: st, instanceID: "resolume-test"}

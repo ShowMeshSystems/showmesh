@@ -333,15 +333,8 @@ func TestServiceReadyNodeIsNeverDispatchedTo(t *testing.T) {
 	}
 }
 
-// TestServiceDispatchesWhenHeldUnderWrongFilename is
-// TestServiceReadyNodeIsNeverDispatchedTo's own inverse, pinning the
-// rehearsal-rig defect: pi-audio-01 already reports the EXPECTED content
-// hash, but under a filename it fetched for a since-retired show-scoped
-// row, never the one this asset is registered under. That is not the
-// registered copy (internal/agent/audio/mediaprobe.go opens the expected
-// filename verbatim, ADR-028 decision 1), so the sync service must still
-// dispatch a fetch that lands a correctly-named second copy — the accepted
-// duplicate-copy tradeoff, never a rename or a hard link.
+// The right hash under the wrong filename is not the registered copy, since the node opens
+// the expected filename (ADR-028 decision 1). A second, correctly named copy is fetched.
 func TestServiceDispatchesWhenHeldUnderWrongFilename(t *testing.T) {
 	st := openTestStore(t)
 	putShow(t, st, "halloween-2026", "Halloween 2026")
@@ -530,12 +523,8 @@ func TestServiceDispatchFailureIsNotCountedInFlight(t *testing.T) {
 // read uses, and dispatches nothing when that verdict is unknown for any
 // cause ---
 
-// TestServiceNeverReportedNodeDispatchesNothing is P4b's core claim: before
-// this fix, syncNode dispatched to a node regardless of whether it had ever
-// reported at all. A node with zero evidence is a node syncNode cannot
-// currently read, and "you cannot know what is missing from a node you
-// cannot read" applies to silence exactly as much as to a stale or
-// incomplete report.
+// A node that has never reported is dispatched nothing: what is missing from a node cannot
+// be known until it can be read.
 func TestServiceNeverReportedNodeDispatchesNothing(t *testing.T) {
 	st := openTestStore(t)
 	putShow(t, st, "halloween-2026", "Halloween 2026")
@@ -553,14 +542,8 @@ func TestServiceNeverReportedNodeDispatchesNothing(t *testing.T) {
 	}
 }
 
-// TestServiceTransientIncompleteReportDoesNotCauseRedispatchStorm is P4's
-// own end-to-end scenario, both halves together: a node already holding
-// everything goes transiently unreadable (complete:false, no items) for
-// several ticks. Before the fix: (a) store.replaceNodeAssetInventory
-// (P4a) deleted the node's held rows on the very first incomplete report,
-// and (b) syncNode (P4b) then saw nothing held and re-dispatched every
-// expected asset on every tick until the outage ended — "two at a time,
-// every tick" per the review's own description. Neither may happen now.
+// A node that is transiently unreadable (complete:false, no items) keeps its held rows and
+// gets no re-dispatch.
 func TestServiceTransientIncompleteReportDoesNotCauseRedispatchStorm(t *testing.T) {
 	st := openTestStore(t)
 	putShow(t, st, "halloween-2026", "Halloween 2026")

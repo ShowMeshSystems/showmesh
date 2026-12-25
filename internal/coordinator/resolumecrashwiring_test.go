@@ -1,19 +1,7 @@
 package coordinator
 
-// This file is review finding B1's own proof (2026-08-16): before this
-// finding was fixed, newResolumeWiring had no parameter for
-// resolume.Options.OnUnreachableTransition, so production never supplied
-// anything for it, [resolume.Recovery.CaptureCrashTarget] was never called
-// by a real crash, and [resolume.Recovery.HandleReachableTransition]'s own
-// takeCrashTarget always came back empty on the return that followed —
-// the automatic restore silently reported nothing_to_do after every real
-// crash. resolumewiring_test.go's own tests never exercised this because
-// they pass nil for onReachableTransition/onUnreachableTransition and
-// never drive a crash-return sequence; this file does both, through the
-// SAME production wiring functions (newResolumeWiring,
-// newResolumeRecoveryWiring) coordinator.go's own Run calls, against a
-// fake Arena that can genuinely go unreachable and come back — proof that
-// the hook reaches CaptureCrashTarget, not just that the parameter exists.
+// This file drives a crash and return through the production wiring (newResolumeWiring,
+// newResolumeRecoveryWiring) against a fake Arena, proving the unreachable hook is connected.
 
 import (
 	"context"
@@ -30,17 +18,8 @@ import (
 	"github.com/showmeshsystems/showmesh/internal/coordinator/identity"
 )
 
-// TestResolumeCrashWiringReachesCaptureCrashTarget drives a real crash and
-// a real return through the actual production wiring path — newResolumeWiring
-// wired the identical way coordinator.go's own Run wires it (an
-// atomic.Pointer[resolume.Recovery] late-binding cell backing BOTH hooks) —
-// and asserts the automatic restore that follows the return actually
-// RESTORES the layer a pre-crash confirmed action established, rather than
-// reporting nothing_to_do. nothing_to_do is exactly what a caller sees
-// when CaptureCrashTarget was never wired in at all (takeCrashTarget
-// finds nothing), so this outcome is the proof this finding asks for: the
-// unreachable transition reached CaptureCrashTarget, not merely that a
-// callback of the right shape was passed somewhere.
+// The restore after a return must actually restore the pre-crash layer. nothing_to_do means
+// the unreachable transition never reached CaptureCrashTarget.
 func TestResolumeCrashWiringReachesCaptureCrashTarget(t *testing.T) {
 	arena := newE2EFakeArena()
 

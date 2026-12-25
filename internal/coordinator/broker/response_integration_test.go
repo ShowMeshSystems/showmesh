@@ -171,75 +171,9 @@ func newConnectedTestBrokerManager(t *testing.T, brokerURL, clientID string) *Br
 	return bm
 }
 
-// TestIntegrationRetainedResponseDoesNotConfirm is acceptance criterion 4
-// from this step's specification, proved against a real broker: a
-// home-automation-style retained value on the response topic must never
-// resolve AwaitResponse. A separate BrokerManager stands in for the
-// external system (Home Assistant/Node-RED), an independent MQTT client on
-// the same real broker rather than sharing the coordinator's own
-// connection.
-//
-// Review finding 2 on commit 9dcab74: the original version of this test set
-// the retained value BEFORE calling AwaitResponse at all, so the
-// coordinator's own initial SUBSCRIBE received the replay immediately —
-// which happens strictly before AwaitResponse stamps publishedAt (that
-// happens after Subscribe returns, right before its own Publish call — see
-// AwaitResponse's doc comment). That made the delivery predate the publish,
-// so AwaitResponse's own step-5 publish fence discarded it independently of
-// line 236's RETAIN check: deleting line 236 left this test passing,
-// because it measured the fence, not the rule it is named for.
-//
-// The fix reproduces the actual production scenario the finding named:
-// registerResponseWaiter subscribes unconditionally for EVERY waiter, even
-// when the topic already has one (see that method's doc comment), and
-// RetainHandling is left at its default (send retained messages at every
-// subscribe — see registerResponseWaiter's SubscribeOptions for why
-// finding 2's optional RetainHandling=2 hardening is deliberately not
-// applied, since it would make this exact scenario unreachable and this
-// test unable to prove anything). So a SECOND, independent
-// registerResponseWaiter call on the SAME topic — standing in for a second
-// concurrent macro run's step, "run B" in the finding's own scenario —
-// makes the real broker replay the pre-existing retained value a SECOND
-// time, well after the first AwaitResponse call's own publishedAt, and
-// dispatchToWaiters fans that replay to EVERY live waiter on the topic,
-// including the original AwaitResponse call's. That delivery arrives after
-// the publish, so it is NOT caught by the publish fence — only line 236 can
-// stop it from confirming, which is what this test now actually pins.
-//
-// Run B used to fire from a background goroutine after a blind 100ms sleep
-// and report its own registration failure with t.Errorf. Verified
-// 2026-08-14: against a real broker this occasionally failed with "no
-// connection available" — a transient state, not a defect in the code under
-// test — which made the WHOLE test a coin flip that failed regardless of
-// whether dispatchToWaiters' RETAIN check was correct. Worse, a silent run B
-// failure let the rest of the test still pass off the ordinary live
-// delivery, proving nothing about the RETAIN check while reporting green.
-//
-// Run B now registers synchronously in the main test goroutine, and a
-// failure there is a synchronous t.Fatalf: this test cannot trigger the
-// replay it exists to prove discards correctly, so it must fail loudly as
-// inconclusive rather than pass quietly for the wrong reason. The wait for
-// "run A is actually ready for run B to fire" races two conditions, not one
-// — and the second one was found chasing the first fix down: a bare
-// respTopics poll (waiting for run A's own waiter to appear) intermittently
-// timed out with an empty routing table even though run A HAD registered,
-// logged and all. The cause was a second race entirely, already present
-// before this fix and orthogonal to run B: run A's own initial SUBSCRIBE
-// (against the retained value already sitting on the topic — see below) can
-// itself receive that retained replay, and whether it arrives before or
-// after AwaitResponse stamps publishedAt is a genuine, microsecond-scale
-// race between two independent goroutines. In a broken implementation (the
-// RETAIN check missing) that race can resolve run A's own AwaitResponse
-// call in well under a millisecond, off its own retained replay, before run
-// B — or this test's own poll loop — ever gets a look in; AwaitResponse's
-// deferred releaseResponseWaiter then removes run A's waiter from the
-// routing table on its way out, so a poll that only checks "is a waiter
-// registered" finds nothing, forever, and reports a misleading "connection
-// unavailable". It is a second, earlier way the SAME missing check can
-// reveal itself, not a new defect and not flakiness in this test's
-// synchronization — so the wait below treats "run A already resolved" as a
-// legitimate, informative outcome to assert on directly, rather than a
-// timeout to misreport.
+// A retained value on the response topic must never resolve AwaitResponse. A second waiter
+// registers synchronously so the broker replays it after publish, past the publish fence,
+// leaving only the RETAIN check. Run A may also resolve early from its own initial replay.
 func TestIntegrationRetainedResponseDoesNotConfirm(t *testing.T) {
 	brokerURL := startTestMosquitto(t)
 
@@ -337,12 +271,8 @@ func TestIntegrationRetainedResponseDoesNotConfirm(t *testing.T) {
 	}
 
 	if sawEarly {
-		// AwaitResponse resolved before run B ever got to register — see
-		// this test's own doc comment for why that is possible and what it
-		// means. Assert on it directly: this is a legitimate, if earlier,
-		// way for the exact defect this test exists to catch to reveal
-		// itself, and forcing run B to run against a call that has already
-		// ended would only produce a confusing second error.
+		// Run A can resolve off its own retained replay before run B registers. That reveals the
+		// same defect, so assert on it directly.
 		if early.err != nil {
 			t.Fatalf("AwaitResponse: unexpected error: %v", early.err)
 		}
@@ -577,26 +507,8 @@ func TestIntegrationDeadlineExceededIsDistinctOutcome(t *testing.T) {
 	t.Logf("deadline outcome: %v (after %v)", err, elapsed)
 }
 
-// TestIntegrationReconnectResubscribesResponseWaiterTopic is review finding
-// 1's missing proof. broker.go's NewBrokerManager wires OnConnectionUp to
-// call bm.subscriptionsToResubscribe() — which folds every LIVE response
-// waiter's topic in alongside the fixed subscription set (see that
-// method's own unit tests in broker_test.go) — but nothing before this test
-// proved the call site itself: reverting that one line to the pre-fix
-// subscribeAll(ctx, cm, subscriptionsToOptions(bm.fixedSubs), logger) left
-// both the unit suite AND the rest of this file's integration suite green.
-//
-// This coordinator is constructed with an EMPTY fixed subscription set
-// (newConnectedTestBrokerManager passes nil for subs), so the distinction
-// is stark: with the fix, a broker restart mid-wait still resends the
-// response-topic subscription on reconnect (via subscriptionsToResubscribe);
-// with the pre-fix call, resubscribing an empty fixed set is a no-op
-// (subscribeAll returns immediately — see that function's own guard), so
-// the coordinator would come back from the restart subscribed to nothing at
-// all, and the live answer published afterward would never be routed
-// anywhere. AwaitResponse would then time out, indistinguishable from a
-// projector that never answered — exactly the failure scenario the finding
-// names.
+// A broker restart mid-wait must resubscribe live response-waiter topics on reconnect. The
+// fixed subscription set is empty here, so only subscriptionsToResubscribe can restore it.
 func TestIntegrationReconnectResubscribesResponseWaiterTopic(t *testing.T) {
 	requireDocker(t)
 

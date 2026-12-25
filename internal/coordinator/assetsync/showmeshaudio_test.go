@@ -151,14 +151,8 @@ func TestResolveShowmeshAudioPlaylistRefRefusesWrongMediaTypeAsset(t *testing.T)
 	}
 }
 
-// TestResolveShowmeshAudioPlaylistRefRefusesCueDeclaringLTC proves TRACK-
-// H-cues-and-playlists.md section H5 build item 5's own ruling: a
-// background-Playlist entry whose Cue declares an ltc output is refused
-// visibly, not silently dropped. Before this fix, [resolveCueOutputs]-
-// style resolution never even looked at Outputs.LTC for a background
-// entry, so the declared LTC start offset simply vanished with no trace —
-// exactly the one option H0.4/H5 forbid ("a Cue must not alter LTC unless
-// it declares that output").
+// A background-Playlist entry whose Cue declares an ltc output is refused visibly, never
+// silently dropped (TRACK-H-cues-and-playlists.md section H5 build item 5).
 func TestResolveShowmeshAudioPlaylistRefRefusesCueDeclaringLTC(t *testing.T) {
 	st := openTestStore(t)
 	ctx := context.Background()
@@ -287,15 +281,8 @@ func TestCueCatalogEntriesOfOnePlaylistNeverConflict(t *testing.T) {
 	}
 }
 
-// TestCueCatalogSameSinglePlaylistExemptsACueReferencedByTwoPlaylists
-// proves TRACK-H-cues-and-playlists.md section H5 build item 2's own bug
-// fix: sameSinglePlaylist used to require BOTH sides to be referenced by
-// exactly one playlist each, so a Cue referenced by two playlists stopped
-// exempting against ANYTHING — including an ordinary sibling entry of one
-// of its own playlists — and the catalog refused an entirely unremarkable
-// authoring shape. cue-a is here an entry of BOTH "background" and an
-// unrelated fpp-runner playlist "main"; cue-b is an ordinary sibling
-// entry of "background" alone. They must not conflict.
+// A Cue referenced by two playlists still exempts against a sibling entry of either one, so
+// the catalog accepts it (TRACK-H-cues-and-playlists.md section H5 build item 2).
 func TestCueCatalogSameSinglePlaylistExemptsACueReferencedByTwoPlaylists(t *testing.T) {
 	st := openTestStore(t)
 	ctx := context.Background()
@@ -310,12 +297,7 @@ func TestCueCatalogSameSinglePlaylistExemptsACueReferencedByTwoPlaylists(t *test
 		Name: "B", Outputs: config.ShowCueOutputs{Audio: &config.ShowCueAudioOutput{Asset: "b-audio"}},
 	})
 	putPlaylist(t, st, "background", showmeshAudioPlaylist("halloween-2026", []string{"cue-a", "cue-b"}, config.ShowPlaylistShowmeshAudioRepeatNone))
-	// cue-a is ALSO an entry of an unrelated fpp-runner playlist — giving
-	// it TWO playlist memberships ({background, main}) while cue-b keeps
-	// exactly one ({background}). Under the pre-fix rule
-	// (len(a.playlists)==1 required on BOTH sides), sameSinglePlaylist(a,
-	// b) would return false here even though they are plain sequential
-	// entries of the SAME "background" Playlist.
+	// cue-a is in two playlists and cue-b in one; they are still siblings in "background".
 	putPlaylist(t, st, "main", config.ShowPlaylistPayload{
 		Show: "halloween-2026", Name: "main", Runner: config.ShowPlaylistRunnerFPP,
 		MismatchPolicy: config.ShowPlaylistMismatchPolicyHold,
