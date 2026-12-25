@@ -102,20 +102,3 @@ func (h *handlers) expectedFSEQHash(ctx context.Context, showID, nodeID, filenam
 	}
 	return "", nil
 }
-
-// storedShowSurfacePayload returns surface id's current stored payload, if any.
-func (h *handlers) storedShowSurfacePayload(ctx context.Context, id string) (config.ShowSurfacePayload, bool) {
-	obj, err := h.deps.Config.GetConfigObject(ctx, config.ShowSurfaceConfigKind, id)
-	if err != nil || obj.CurrentRevision == 0 {
-		return config.ShowSurfacePayload{}, false
-	}
-	rev, err := h.deps.Config.GetConfigRevision(ctx, config.ShowSurfaceConfigKind, id, obj.CurrentRevision)
-	if err != nil {
-		return config.ShowSurfacePayload{}, false
-	}
-	payload, verr := config.DecodeShowSurfacePayload(rev.PayloadJSON, alwaysTrue, alwaysTrue)
-	if verr != nil {
-		return config.ShowSurfacePayload{}, false
-	}
-	return payload, true
-}

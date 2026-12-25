@@ -191,46 +191,90 @@ func (h *handlers) getActiveShowConfigRevision(ctx context.Context, kind, id str
 	return rev, obj, nil, nil
 }
 
-// refuseShowChange refuses a PUT to kind/id that would change its stored
-// "show" (TRACK-H-H1-SPEC.md section 2: "a PUT whose show differs from
-// the stored revision's is refused, naming both"). id having no active
-// revision yet has no stored show to compare against, so a first-time PUT
-// is never refused here: (nil, nil) means "nothing stored, proceed", a
-// non-nil *v1.Problem means "refuse this write", and a non-nil error means
-// the store lookup itself failed. Shared by every show-scoped kind's PUT
-// handler rather than duplicated: each carries "show" at the same JSON
-// path and refuses the same way.
-func (h *handlers) refuseShowChange(ctx context.Context, kind, id, incomingShow string) (*v1.Problem, error) {
-	obj, err := h.deps.Config.GetConfigObject(ctx, kind, id)
+// configRevisionReader is the read half [ConfigStore] and [*store.Tx] share.
+type configRevisionReader interface {
+	GetConfigObject(ctx context.Context, kind, id string) (store.ConfigObjectRecord, error)
+	GetConfigRevision(ctx context.Context, kind, id string, revision int64) (store.ConfigRevisionRecord, error)
+	ListConfigObjects(ctx context.Context, kind string) ([]store.ConfigObjectRecord, error)
+}
+
+// showChangeError carries a refused show change out of the write
+// transaction so the handler can answer it as a validation refusal.
+type showChangeError struct{ verr *config.ValidationError }
+
+func (e *showChangeError) Error() string { return e.verr.Detail }
+
+// checkShowUnchanged returns a [*showChangeError] when kind/id is stored in a
+// show other than incomingShow. An id with nothing live stored always passes.
+func checkShowUnchanged(ctx context.Context, reader configRevisionReader, kind, id, incomingShow string) error {
+	obj, err := reader.GetConfigObject(ctx, kind, id)
 	if errors.Is(err, store.ErrConfigObjectNotFound) {
-		return nil, nil
+		return nil
 	}
 	if err != nil {
-		return nil, err
+		return fmt.Errorf("check stored %s show: %w", kind, err)
 	}
 	if obj.CurrentRevision == 0 {
-		return nil, nil
+		return nil
 	}
-	rev, err := h.deps.Config.GetConfigRevision(ctx, kind, id, obj.CurrentRevision)
+	rev, err := reader.GetConfigRevision(ctx, kind, id, obj.CurrentRevision)
 	if err != nil {
-		return nil, err
+		return fmt.Errorf("check stored %s show: %w", kind, err)
 	}
 	var head struct {
 		Show string `json:"show"`
 	}
 	if err := jsonUnmarshalStrict(rev.PayloadJSON, &head); err != nil {
-		return nil, err
+		return fmt.Errorf("check stored %s show: %w", kind, err)
 	}
 	if head.Show == incomingShow {
-		return nil, nil
+		return nil
 	}
-	p := mapValidationError(&config.ValidationError{
+	return &showChangeError{verr: &config.ValidationError{
 		Code: config.ValidationCodeCrossShowReference, Field: "show",
 		Detail: fmt.Sprintf(
 			"The %s %s belongs to show %s and cannot move to show %s. Create a new %s in show %s instead.",
 			configKindNoun(kind), id, head.Show, incomingShow, configKindNoun(kind), incomingShow),
-	})
-	return &p, nil
+	}}
+}
+
+// refuseShowChange runs the show check before the write, only so a show
+// change is refused ahead of later refusals. [refuseShowChangeInTx] is the
+// authority. A nil problem and nil error mean proceed.
+func (h *handlers) refuseShowChange(ctx context.Context, kind, id, incomingShow string) (*v1.Problem, error) {
+	err := checkShowUnchanged(ctx, h.deps.Config, kind, id, incomingShow)
+	if problem := showScopedSaveProblem(err); problem != nil {
+		return problem, nil
+	}
+	return nil, err
+}
+
+// refuseShowChangeInTx is the authoritative show check: it reads inside the
+// write transaction, so no save can land between the check and the write.
+func refuseShowChangeInTx(kind, id, incomingShow string) func(ctx context.Context, tx *store.Tx) error {
+	return func(ctx context.Context, tx *store.Tx) error {
+		return checkShowUnchanged(ctx, tx, kind, id, incomingShow)
+	}
+}
+
+// showScopedSaveProblem is the refusal a failed save of a show-scoped kind
+// answers with, or nil when err is not a refusal.
+func showScopedSaveProblem(err error) *v1.Problem {
+	var showChange *showChangeError
+	if errors.As(err, &showChange) {
+		p := mapValidationError(showChange.verr)
+		return &p
+	}
+	var claim *playlistClaimError
+	if errors.As(err, &claim) {
+		return &claim.problem
+	}
+	var conflict *errConfigRevisionPreconditionFailed
+	if errors.As(err, &conflict) {
+		p := configRevisionConflictProblem(conflict)
+		return &p
+	}
+	return nil
 }
 
 func (h *handlers) handleGetShowAction(w http.ResponseWriter, r *http.Request) {
@@ -571,12 +615,11 @@ func (h *handlers) handlePutShowAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	activated, nextRevisionNo, writeErr := h.writeShowConfigRevision(r, now, ac, config.ShowActionConfigKind, id, payloadJSON, precondition,
-		map[string]any{"show": payload.Show, "safetyClass": payload.SafetyClass, "integration": payload.Target.Integration})
+	activated, nextRevisionNo, writeErr := h.writeShowConfigRevisionChecked(r, now, ac, config.ShowActionConfigKind, id, payloadJSON, precondition,
+		map[string]any{"show": payload.Show, "safetyClass": payload.SafetyClass, "integration": payload.Target.Integration}, refuseShowChangeInTx(config.ShowActionConfigKind, id, payload.Show))
 	if writeErr != nil {
-		var conflict *errConfigRevisionPreconditionFailed
-		if errors.As(writeErr, &conflict) {
-			writeProblem(w, h.logger, now, configRevisionConflictProblem(conflict))
+		if problem := showScopedSaveProblem(writeErr); problem != nil {
+			writeProblem(w, h.logger, now, *problem)
 			return
 		}
 		h.writeInternalError(w, now, "write show.action config revision", writeErr)
@@ -629,12 +672,11 @@ func (h *handlers) handlePutShowMacro(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	activated, nextRevisionNo, writeErr := h.writeShowConfigRevision(r, now, ac, config.ShowMacroConfigKind, id, payloadJSON, precondition,
-		map[string]any{"show": payload.Show, "stepCount": len(payload.Steps)})
+	activated, nextRevisionNo, writeErr := h.writeShowConfigRevisionChecked(r, now, ac, config.ShowMacroConfigKind, id, payloadJSON, precondition,
+		map[string]any{"show": payload.Show, "stepCount": len(payload.Steps)}, refuseShowChangeInTx(config.ShowMacroConfigKind, id, payload.Show))
 	if writeErr != nil {
-		var conflict *errConfigRevisionPreconditionFailed
-		if errors.As(writeErr, &conflict) {
-			writeProblem(w, h.logger, now, configRevisionConflictProblem(conflict))
+		if problem := showScopedSaveProblem(writeErr); problem != nil {
+			writeProblem(w, h.logger, now, *problem)
 			return
 		}
 		h.writeInternalError(w, now, "write show.macro config revision", writeErr)
