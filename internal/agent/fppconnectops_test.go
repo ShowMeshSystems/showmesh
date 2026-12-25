@@ -217,11 +217,8 @@ func TestFPPConnectConfigureRefusesMissingField(t *testing.T) {
 	}
 }
 
-// TestFPPConnectConfigureRefusesInvalidSettings proves the agent
-// re-validates settings itself rather than trusting the coordinator's
-// push blindly, the review finding this closes: a null settings object,
-// or a negative/zero byte cap, must be refused and must never reach
-// state.Settings().
+// The agent re-validates pushed settings: a null settings object or a zero or
+// negative byte cap is refused and never reaches state.Settings().
 func TestFPPConnectConfigureRefusesInvalidSettings(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -265,12 +262,9 @@ func TestFPPConnectOperationsNilStateRegistersNothing(t *testing.T) {
 	}
 }
 
-// TestFPPConnectConfigureClampsOverlongChannelRangesButAppliesTheRest
-// proves the review-round-2 fix: an over-long channelRanges is clamped to
-// "" rather than rejecting the whole command, and activeShow, showNames,
-// and settings still apply and persist, the coordinator's own equivalent
-// degrade shape (internal/coordinator/fppconnectpush drops only the
-// range), mirrored on the agent's decode boundary.
+// An over-long channelRanges is clamped to "" without rejecting the command, so
+// activeShow, showNames, and settings still apply and persist, matching
+// internal/coordinator/fppconnectpush, which drops only the range.
 func TestFPPConnectConfigureClampsOverlongChannelRangesButAppliesTheRest(t *testing.T) {
 	dir := t.TempDir()
 	state := newFPPConnectState()
@@ -314,10 +308,8 @@ func TestFPPConnectConfigureClampsOverlongChannelRangesButAppliesTheRest(t *test
 	}
 }
 
-// TestFPPConnectConfigureSaveFailureLeavesStateUnchanged proves the
-// review-round-2 fix: when persisting fails, the live in-memory holder is
-// never updated, a restart must never silently revert state a failed
-// Save never actually wrote.
+// When persisting fails, the in-memory holder must not change, so a restart
+// never silently reverts state that was live but never saved.
 func TestFPPConnectConfigureSaveFailureLeavesStateUnchanged(t *testing.T) {
 	dir := t.TempDir()
 	// Occupy the state subdirectory's own path with a file, so MkdirAll
@@ -363,17 +355,9 @@ func baseFPPConnectConfigureCmd(commandID, idempotencyKey string) mqttproto.CmdP
 	}
 }
 
-// TestHandleMessageFPPConnectConfigureSaveFailureDoesNotStrandTheIdempotencyKey
-// proves the review-round-2 fix for the bug review round 1 introduced: a
-// Save failure must not occupy the idempotency cache under its key,
-// because the coordinator's own key for a config push is deterministic in
-// the resolved state (internal/coordinator/fppconnectpush) and a real
-// redelivery (the node's own next hello, or the coordinator's periodic
-// re-push) would otherwise carry the SAME key and be answered from the
-// cached failure without ever executing again. This drives the real
-// CommandHandler.HandleMessage path (not fppConnectConfigureOperation.
-// configure directly), because the fix lives in HandleMessage's own
-// cache-vs-release decision, not in the operation.
+// A Save failure must not hold its idempotency key: a config push redelivers the
+// same key, which must execute again. Driven through HandleMessage, which makes
+// the cache-or-release decision.
 func TestHandleMessageFPPConnectConfigureSaveFailureDoesNotStrandTheIdempotencyKey(t *testing.T) {
 	dir := t.TempDir()
 	state := newFPPConnectState()

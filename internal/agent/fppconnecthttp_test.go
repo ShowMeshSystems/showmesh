@@ -373,12 +373,9 @@ func TestFPPConnectPlaylistRoute(t *testing.T) {
 	})
 }
 
-// TestFPPConnectRejectsOversizedOrChunkedBody is the regression test for
-// review round 2 finding C: none of this listener's routes read the
-// request body, so http.MaxBytesReader alone never rejects anything, since
-// nothing ever calls Read. A declared Content-Length over the cap, and a
-// chunked request (Content-Length unknown, reported as -1), must both be
-// refused outright rather than left to sit until ReadTimeout.
+// No route reads the request body, so http.MaxBytesReader alone rejects nothing.
+// A Content-Length over the cap and a chunked request (length -1) must both be
+// refused outright, not left until ReadTimeout.
 func TestFPPConnectRejectsOversizedOrChunkedBody(t *testing.T) {
 	view := fakeFPPConnectView{enabled: true}
 	srv := startFPPConnectTestServer(t, view, "node-1", nil)
@@ -568,12 +565,9 @@ func TestRunFPPConnectHTTPListenerBindFailure(t *testing.T) {
 	}
 }
 
-// TestFPPConnectDirtyPathsNeverRedirect is the regression test for review
-// finding 1: http.ServeMux 301-redirects, with a text/html body, any
-// request whose path needs cleaning, regardless of which patterns are
-// registered. route() must never hand such a request to anything that
-// would do that: every case here must come back as this listener's own
-// plain-text 404, never a redirect and never HTML.
+// http.ServeMux 301-redirects, with a text/html body, any path that needs
+// cleaning. route() must answer each such path with this listener's own
+// plain-text 404, never a redirect or HTML.
 func TestFPPConnectDirtyPathsNeverRedirect(t *testing.T) {
 	view := fakeFPPConnectView{enabled: true, showNames: []string{"Halloween"}}
 	srv := startFPPConnectTestServer(t, view, "node-1", nil)
@@ -584,7 +578,7 @@ func TestFPPConnectDirtyPathsNeverRedirect(t *testing.T) {
 	for _, path := range []string{
 		"//api/system/info",
 		"/api/playlist/../system/info",
-		"/api/playlist/My%2FShow", // legitimate percent-encoding; still an invalid name (contains "/" once decoded, finding 7), so still 404, but must not be a redirect either
+		"/api/playlist/My%2FShow", // legitimate percent-encoding; still an invalid name (contains "/" once decoded), so still 404, but must not be a redirect either
 	} {
 		resp, body := getBody(t, srv.URL+path)
 		if resp.StatusCode != http.StatusNotFound {
@@ -602,10 +596,8 @@ func TestFPPConnectDirtyPathsNeverRedirect(t *testing.T) {
 	}
 }
 
-// TestFPPConnectNonGETIs404NotAllowed is the regression test for review
-// finding 2: ADR-044 decision 1 says everything outside the four routes is
-// 404, not http.ServeMux's own 405-plus-Allow-header answer for a wrong
-// method on a registered path.
+// ADR-044 decision 1: everything outside the four routes is 404, not
+// http.ServeMux's 405 with an Allow header for a wrong method.
 func TestFPPConnectNonGETIs404NotAllowed(t *testing.T) {
 	view := fakeFPPConnectView{enabled: true}
 	srv := startFPPConnectTestServer(t, view, "node-1", nil)
@@ -628,11 +620,9 @@ func TestFPPConnectNonGETIs404NotAllowed(t *testing.T) {
 		}
 	}
 
-	// "OPTIONS * HTTP/1.1" is the one request net/http answers itself,
-	// with a 200 and no body, before the registered Handler ever runs,
-	// unless DisableGeneralOptionsHandler is set (review round 2 finding
-	// A). "*" is not a URL http.NewRequest can build, so this probes the
-	// raw request line over a socket instead.
+	// net/http answers "OPTIONS * HTTP/1.1" with a 200 before the Handler runs unless
+	// DisableGeneralOptionsHandler is set. http.NewRequest cannot build "*", so this
+	// writes the raw request line over a socket.
 	t.Run("OPTIONS * is 404, not net/http's built-in 200", func(t *testing.T) {
 		host := strings.TrimPrefix(srv.URL, "http://")
 		conn, err := net.Dial("tcp", host)
@@ -683,9 +673,8 @@ func TestFPPConnectHeadRequestHasNoBody(t *testing.T) {
 	}
 }
 
-// TestFPPConnectPlaylistRejectsTraversalName is the regression test for
-// review finding 7: a percent-encoded name that decodes to a path
-// containing "/" must never reach the show-name membership check.
+// A percent-encoded name that decodes to a path containing "/" must never reach
+// the show-name membership check.
 func TestFPPConnectPlaylistRejectsTraversalName(t *testing.T) {
 	view := fakeFPPConnectView{enabled: true, showNames: []string{"Halloween"}}
 	srv := startFPPConnectTestServer(t, view, "node-1", nil)
@@ -696,8 +685,7 @@ func TestFPPConnectPlaylistRejectsTraversalName(t *testing.T) {
 	}
 }
 
-// TestFPPConnectValidPlaylistName unit-tests the validation review finding
-// 7 requires directly, independent of routing.
+// Tests playlist name validation directly, independent of routing.
 func TestFPPConnectValidPlaylistName(t *testing.T) {
 	tests := []struct {
 		name string
@@ -711,10 +699,8 @@ func TestFPPConnectValidPlaylistName(t *testing.T) {
 		{"embedded NUL", "a\x00b", false},
 		{"exactly dot-dot", "..", false},
 		{"starts with dot-dot but is not one", "..foo", true},
-		// Review round 1 finding 9: "." passed every check above (it is
-		// not "..", contains no separator) and then failed FC2's rename
-		// into the held area with a 500 instead of being refused up
-		// front.
+		// "." is not ".." and has no separator, but must be refused up front or the
+		// rename into the held area fails with a 500.
 		{"exactly a single dot", ".", false},
 		{"a dot with an extension is fine", ".hidden", true},
 	}
@@ -727,10 +713,8 @@ func TestFPPConnectValidPlaylistName(t *testing.T) {
 	}
 }
 
-// TestFPPConnectPollEnabledTransitionsBothWays is the regression test for
-// review finding 3: the status must reflect view.Enabled() going false
-// (listening stays true; reason becomes fppConnectDisabledReason) and going
-// back true (reason clears), independent of any real ticker tick.
+// The status must follow view.Enabled() both ways without a real ticker: false
+// keeps listening true with reason fppConnectDisabledReason, true clears it.
 func TestFPPConnectPollEnabledTransitionsBothWays(t *testing.T) {
 	status := newFPPConnectHTTPStatus()
 
@@ -763,16 +747,9 @@ func TestFPPConnectStateViewEnabledDefaultsTrueBeforePush(t *testing.T) {
 	}
 }
 
-// TestFPPConnectStateViewDisabledEndToEnd proves the disabled path is
-// reachable through the real production wiring, not just
-// fakeFPPConnectView: pushing an fppconnect.settings enabled=false snapshot
-// through fppConnectState.Apply (the same call fppconnectops.go's
-// "fppconnect.configure" operation makes) must make fppConnectStateView's
-// Enabled() report false, which must make every route on a listener built
-// over that view answer 404 (review round 2 finding 3: the same route list
-// TestFPPConnectDisabledServesEvery404 checks, plus FC2's own upload
-// routes, not just /api/system/info), and must make fppConnectPollEnabled
-// record the listener as disabled on fppConnectHTTPStatus.
+// An enabled=false push through fppConnectState.Apply must make every route,
+// upload routes included, answer 404 over fppConnectStateView, and must make
+// fppConnectPollEnabled record the listener as disabled.
 func TestFPPConnectStateViewDisabledEndToEnd(t *testing.T) {
 	state := newFPPConnectState()
 	state.Apply(fppConnectSnapshot{
