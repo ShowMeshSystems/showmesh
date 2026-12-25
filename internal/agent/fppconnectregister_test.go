@@ -130,16 +130,9 @@ func problemBody(t *testing.T, problemType, detail string) string {
 	return string(body)
 }
 
-// fppConnectTestBackoff and fppConnectTestMaxBackoff are a millisecond-scale
-// stand-in for the real 10s initial / 5m max backoff (review round 5
-// finding 5): registerLoop's backoff is a field on the registrar
-// specifically so a test can substitute this schedule on the one registrar
-// that needs it (via reg.initialBackoff/reg.maxBackoff, after construction)
-// rather than every registrar newTestFPPConnectRegistrar builds, which
-// would otherwise make every OTHER test's own background retry loop far
-// more active than its own timing assumptions expect. fppConnectWaitPastBackoff
-// sleeps comfortably past several of these fast intervals (10+20+40+80ms,
-// capped at fppConnectTestMaxBackoff, well past "at least two").
+// Millisecond-scale stand-ins for the real 10s initial / 5m max backoff, set on
+// one registrar's initialBackoff/maxBackoff so other tests' retry loops stay
+// quiet. fppConnectWaitPastBackoff sleeps past several of these intervals.
 const (
 	fppConnectTestBackoff    = 10 * time.Millisecond
 	fppConnectTestMaxBackoff = 100 * time.Millisecond
@@ -147,16 +140,9 @@ const (
 
 func fppConnectWaitPastBackoff() { time.Sleep(250 * time.Millisecond) }
 
-// newTestFPPConnectRegistrar wires a registrar over held whose retry loops
-// share ctx (canceled automatically at test cleanup) and whose inventory
-// trigger signals the returned channel, matching agent.go's own wiring of
-// assetFetchTrigger. The push callback mirrors agent.go's own composition
-// exactly (RebindPendingShowIDs before Wake), so a test simulating a push
-// via state.Apply/state.notifyPush exercises the identical rebind path a
-// real "fppconnect.configure" push does (review round 3 finding 2). The
-// returned registrar keeps the real production backoff schedule; a test
-// that needs the fast one sets reg.initialBackoff/reg.maxBackoff itself
-// (fppConnectTestBackoff/fppConnectTestMaxBackoff) right after this call.
+// Retry loops are canceled at test cleanup, and the push callback mirrors
+// agent.go (RebindPendingShowIDs, then Wake). Backoff is the production one;
+// set reg.initialBackoff/reg.maxBackoff right after this call for the fast one.
 func newTestFPPConnectRegistrar(t *testing.T, held *fppConnectHeldStore, coordinatorBaseURL, token string) (*fppConnectRegistrar, *fppConnectState, chan struct{}) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -456,15 +442,9 @@ func TestFPPConnectRegisterEmptyBaseURLPendingUntilConfigured(t *testing.T) {
 	waitForRegistrationState(t, held, "sequences", "NoURL.fseq", fppConnectRegistrationRegistered)
 }
 
-// TestFPPConnectRegisterTerminalStatusesAreNeverRetried proves a 400, 403,
-// 405, or 413 is recorded as a failure, verbatim, and never retried. Uses
-// fppConnectTestBackoff/fppConnectTestMaxBackoff on this test's own
-// registrar (review round 5 finding 5): the real 10s initial backoff made
-// the "never retried" assertion below pass regardless of whether the code
-// under test actually classified the status as terminal, since no retry
-// could fire within any sleep this test could afford either way. 401 is
-// deliberately NOT in this table — see
-// TestFPPConnectRegister401IsRetryableAndRecovers below.
+// A 400, 403, 405, or 413 is recorded verbatim as a failure and never retried;
+// 401 is retryable. The fast backoff is required: with the real 10s initial
+// delay, "never retried" passes whether or not the status is terminal.
 func TestFPPConnectRegisterTerminalStatusesAreNeverRetried(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
@@ -507,20 +487,9 @@ func TestFPPConnectRegisterTerminalStatusesAreNeverRetried(t *testing.T) {
 	}
 }
 
-// TestFPPConnectRegister401IsRetryableAndRecovers proves the fix for the
-// node-install defect this file's fppConnectRegisterTerminalStatuses doc
-// comment describes: a 401 (no valid credential presented) leaves the
-// record "pending," not "failed," retries on its own schedule, and
-// registers successfully once a valid credential is in place — with no
-// re-upload needed. The scenario is simulated exactly as it happens in
-// production: SHOWMESH_AGENT_API_TOKEN is read once at process start
-// (config.LoadConfig), so an operator who corrects it must restart the
-// agent, never just poke the running one. This test does the same —
-// canceling and joining the first (no-token) registrar before starting a
-// second (corrected-token) one over the SAME held store, whose BootWalk
-// (agent.go's own post-restart call) resumes the still-pending record —
-// rather than mutating a live registrar's token field, which would race
-// against that registrar's own retry loop reading it concurrently.
+// A 401 leaves the record "pending" and a later run with a valid token registers
+// it without re-upload. The token is read once at start, so the test restarts
+// the registrar rather than mutate its field and race the retry loop.
 func TestFPPConnectRegister401IsRetryableAndRecovers(t *testing.T) {
 	held, _ := newTestHeldStore(t)
 
@@ -618,10 +587,8 @@ func TestFPPConnectRegister5xxAndStorageFullAreRetried(t *testing.T) {
 	}
 }
 
-// TestFPPConnectRegisterSequenceFieldIsSlugified proves the sent
-// "sequence" field is the slugified stem (review round 1 finding 2), not
-// the raw file name, for a name containing spaces, underscores, and
-// uppercase, and that the same value is visible on the held record.
+// The sent "sequence" field, also visible on the held record, is the slugified
+// stem, not the raw file name with its spaces, underscores, and uppercase.
 func TestFPPConnectRegisterSequenceFieldIsSlugified(t *testing.T) {
 	held, _ := newTestHeldStore(t)
 	data := []byte("slug-me")
@@ -650,10 +617,8 @@ func TestFPPConnectRegisterSequenceFieldIsSlugified(t *testing.T) {
 	}
 }
 
-// TestFPPConnectRegisterEmptySlugFailsWithoutRequest proves a name whose
-// stem slugifies to "" (review round 1 finding 2) is recorded as a failure
-// with no registration request ever sent: no coordinatorBaseUrl or retry
-// would ever make an empty sequence valid.
+// A name whose stem slugifies to "" is recorded as a failure with no request
+// sent: no retry could ever make an empty sequence valid.
 func TestFPPConnectRegisterEmptySlugFailsWithoutRequest(t *testing.T) {
 	held, _ := newTestHeldStore(t)
 
@@ -678,13 +643,9 @@ func TestFPPConnectRegisterEmptySlugFailsWithoutRequest(t *testing.T) {
 	}
 }
 
-// TestFPPConnectRegisterDoublePlaylistPostRegistersOnce is review round 1
-// finding 3's own regression test: xLights fires POST
-// /api/playlist/{name} up to twice per target, re-firing FC2's OnHeld for
-// an already-registered (or already in-flight) record. Binding the same
-// file twice must produce exactly one registration request and exactly
-// one inventory trigger, never two concurrent goroutines racing the same
-// key.
+// xLights fires POST /api/playlist/{name} up to twice per target, so binding the
+// same file twice must produce exactly one registration request and one
+// inventory trigger.
 func TestFPPConnectRegisterDoublePlaylistPostRegistersOnce(t *testing.T) {
 	held, _ := newTestHeldStore(t)
 	data := []byte("bind-twice")
@@ -837,28 +798,9 @@ func TestFPPConnectRegisterVideoFileIsSkipped(t *testing.T) {
 	}
 }
 
-// TestFPPConnectRegistrarWaitJoinsRegisterLoops is review round 1 finding
-// 4's own regression test, driving the real shutdown ordering review
-// round 2 finding A fixed: agent.go used to spawn a goroutine that called
-// fppConnectRegistrar.Wait right after BootWalk and joined that goroutine
-// through its own done channel; since BootWalk found nothing to register
-// on a fresh store, the WaitGroup's counter was already zero, so that
-// early Wait returned immediately and its done channel closed during
-// startup, before any upload ever completed, meaning shutdown never
-// actually joined a single real registration. This uses two separate
-// registrars, one per half of that sequence (review round 5 finding 3
-// changed Wait into a one-shot operation: it permanently marks its own
-// registrar closed to every future startLoop call, so the ORIGINAL
-// single-registrar "Wait early, then bind, then Wait again" sequence this
-// test used to drive is no longer a scenario any real registrar's own
-// caller could hit twice; agent.go's own contract already said as much,
-// "must be called directly in the shutdown sequence," and now the
-// registrar enforces it). The first registrar proves a Wait call with
-// nothing ever registered returns immediately, the harmless case that hid
-// the bug; the second proves agent.go's own shutdown-path call, made
-// after a real registerLoop against an unreachable coordinator has
-// already started, blocks on that loop and unblocks only once its
-// context is canceled.
+// Shutdown's Wait, called after a registerLoop has started, must block until its
+// context is canceled. Wait closes its registrar to later startLoop calls, so
+// the nothing-registered case, which returns at once, uses a second registrar.
 func TestFPPConnectRegistrarWaitJoinsRegisterLoops(t *testing.T) {
 	emptyHeld, _ := newTestHeldStore(t)
 	earlyCtx, earlyCancel := context.WithCancel(context.Background())
@@ -920,18 +862,9 @@ func TestFPPConnectRegistrarWaitJoinsRegisterLoops(t *testing.T) {
 	}
 }
 
-// TestFPPConnectRegistrarStartLoopRefusesAfterWaitStarted is review round 5
-// finding 3's own regression test: startLoop's r.ctx.Err() check and its
-// wg.Add(1) used to be two separate, unguarded steps, so a late OnHeld (the
-// "fppconnect.configure" push path, never gated by the HTTP listener's own
-// shutdown, see startLoop's own doc comment) could pass the ctx check and
-// then call wg.Add after Wait had already observed the WaitGroup's counter
-// reach zero and returned, a documented sync.WaitGroup misuse. Wait's own
-// doc comment states its closed flag is set, under the same lock startLoop
-// now shares, before Wait ever calls wg.Wait: this test drives that exact
-// state directly (there is nothing in flight yet for a real Wait call to
-// usefully block on) and proves a late OnHeld arriving after it neither
-// starts a registerLoop nor calls wg.Add at all.
+// Wait sets closed under the lock startLoop shares, before wg.Wait, so a late
+// OnHeld starts no registerLoop and never calls wg.Add after Wait returned,
+// which would be sync.WaitGroup misuse. The test drives that state directly.
 func TestFPPConnectRegistrarStartLoopRefusesAfterWaitStarted(t *testing.T) {
 	held, _ := newTestHeldStore(t)
 
@@ -976,17 +909,9 @@ func TestFPPConnectRegistrarStartLoopRefusesAfterWaitStarted(t *testing.T) {
 	}
 }
 
-// TestFPPConnectRegistrarWaitBeforeRetryPausesOnSupersession is review
-// round 6 finding 4's own regression test: every "superseded" continue
-// path in registerLoop used to reset backoff and loop straight back to
-// the top with no wait at all, so a record superseded in a tight loop
-// (offset-0 re-uploads of a file this lane never registers, which
-// supersede and skip without ever doing any I/O) would spin the retry
-// goroutine hot, pegging a CPU core for as long as the superseding kept
-// happening. waitBeforeRetry now pauses first: this proves a real pause
-// elapses before it returns true, and that Wake() lets a caller skip the
-// rest of that pause early, exactly like the normal backoff wait already
-// does.
+// waitBeforeRetry must pause before a superseded record is retried, or repeated
+// supersession spins the retry goroutine hot. Wake() ends the pause early, as it
+// does the normal backoff wait.
 func TestFPPConnectRegistrarWaitBeforeRetryPausesOnSupersession(t *testing.T) {
 	held, _ := newTestHeldStore(t)
 	reg, _, _ := newTestFPPConnectRegistrar(t, held, "", "")
@@ -1017,13 +942,8 @@ func TestFPPConnectRegistrarWaitBeforeRetryPausesOnSupersession(t *testing.T) {
 	}
 }
 
-// TestFPPConnectRegisterMalformedBaseURLDoesNotLeakTheWriterGoroutine is
-// review round 1 finding 5's own regression test: when
-// http.NewRequestWithContext fails (here, a coordinatorBaseUrl containing
-// a raw control character), the multipart writer goroutine must never be
-// started at all, rather than left blocked forever on a pipe nothing
-// reads. Uses the identical runtime.NumGoroutine() baseline pattern
-// internal/coordinator/collector's own leak regression test uses.
+// When http.NewRequestWithContext fails, the multipart writer goroutine must
+// never start, or it blocks forever on a pipe nothing reads.
 func TestFPPConnectRegisterMalformedBaseURLDoesNotLeakTheWriterGoroutine(t *testing.T) {
 	held, _ := newTestHeldStore(t)
 	newTestFPPConnectRegistrar(t, held, "http://exa\nmple.com", "")
@@ -1056,16 +976,9 @@ func TestFPPConnectRegisterMalformedBaseURLDoesNotLeakTheWriterGoroutine(t *test
 	}
 }
 
-// TestFPPConnectRegisterSupersedingUploadDuringInFlightAttemptStillRegisters
-// is review round 2 finding B's own regression test: a second upload of
-// the same (dir, name) that completes WHILE the first upload's own
-// registration attempt is already in flight must still end up registered.
-// startLoop's in-flight guard refuses to start a second registerLoop for
-// the same key while the first one owns it, so the ONLY way the second
-// upload's bytes ever get registered is the first loop's own terminal
-// branch treating its setter's false return (a content-hash mismatch
-// against the now-superseding record) as "pick up the new record and
-// keep going" rather than "give up."
+// A second upload of (dir, name) completing during the first's registration must
+// still register. startLoop allows one loop per key, so that loop treats the
+// setter's false return as "pick up the new record", not "give up".
 func TestFPPConnectRegisterSupersedingUploadDuringInFlightAttemptStillRegisters(t *testing.T) {
 	held, _ := newTestHeldStore(t)
 
@@ -1120,17 +1033,9 @@ func TestFPPConnectRegisterSupersedingUploadDuringInFlightAttemptStillRegisters(
 	}
 }
 
-// TestFPPConnectRegisterRebindDuringInFlightAttemptRegistersUnderNewIdentity
-// is review round 6 finding 1's own regression test: a rebind (BindShow)
-// that lands while a registration attempt is already in flight used to be
-// lost. setRegistrationLocked guarded only on ContentHash, which a rebind
-// never changes, so the in-flight attempt's own stale write would stamp
-// "registered" on a record that had already moved to a different show,
-// and no loop was left running to register it for real under the new
-// identity. The fix carries the attempt's own (ShowID, LogicalSequence)
-// into the setters, so that stale write is refused exactly like a
-// content-hash mismatch already is, and registerLoop's own continue path
-// re-attempts fresh under the new identity.
+// A BindShow during an in-flight attempt keeps the ContentHash, so the setters
+// also check (ShowID, LogicalSequence). The stale write is refused and
+// registerLoop attempts again under the new identity.
 func TestFPPConnectRegisterRebindDuringInFlightAttemptRegistersUnderNewIdentity(t *testing.T) {
 	held, _ := newTestHeldStore(t)
 
@@ -1176,17 +1081,9 @@ func TestFPPConnectRegisterRebindDuringInFlightAttemptRegistersUnderNewIdentity(
 	}
 }
 
-// TestFPPConnectRegisterCollidingSlugsStayPendingBehindTheEarlierOne is
-// review round 2 finding C's own regression test: two distinct file name
-// stems that slugify to the identical sequence id under the same show
-// ("My Show.fseq" and "my_show.fseq" both slug to "my-show") must never
-// both register: the earlier-received one registers normally, and the
-// later one stays pending, naming the earlier file, without ever sending
-// a request. Pending, not failed (review round 7 finding 3): a collision
-// loss is never permanent on its own, only the coordinator's own terminal
-// refusals, a content-hash mismatch, and an empty slug are, so a losing
-// file can still recover automatically if its winner is ever discarded,
-// rebound, or itself fails, without requiring a fresh re-upload.
+// Two stems with the same slug under one show must never both register: the
+// earlier-received one does, and the later stays pending, naming it, with no
+// request sent. It is not failed, so it can recover without a re-upload.
 func TestFPPConnectRegisterCollidingSlugsStayPendingBehindTheEarlierOne(t *testing.T) {
 	held, _ := newTestHeldStore(t)
 
@@ -1225,19 +1122,9 @@ func TestFPPConnectRegisterCollidingSlugsStayPendingBehindTheEarlierOne(t *testi
 	}
 }
 
-// TestFPPConnectRegisterThreeCollidingSlugsNeverDisplaceTheRegisteredOwner
-// is review round 7 finding 1's own regression test: with three or more
-// files sharing one identity, CollidingRecord used to return only the
-// first match a map iteration happened to produce, which could be a
-// competitor that was neither the registered owner nor in flight. Seeing
-// that as "the" competitor, claimIdentity's own stale-owner check (round 5
-// finding 2) would find it did not match the cached owner, delete the
-// cached owner, and re-decide by ReceivedAt among the wrong two records,
-// letting a later file win a real registration attempt and potentially
-// supersede the actual owner's asset even though that owner's own held
-// record still said "registered." Both losers here must always name the
-// true registered owner, never each other, and the owner must never be
-// displaced.
+// With three or more files sharing one identity, both losers must always name
+// the registered owner, never each other, and the owner is never displaced
+// whatever order the held records are iterated in.
 func TestFPPConnectRegisterThreeCollidingSlugsNeverDisplaceTheRegisteredOwner(t *testing.T) {
 	held, _ := newTestHeldStore(t)
 
@@ -1283,17 +1170,9 @@ func TestFPPConnectRegisterThreeCollidingSlugsNeverDisplaceTheRegisteredOwner(t 
 	}
 }
 
-// TestFPPConnectStrongestCompetitorTieBreaksDeterministically is review
-// round 8 finding 3's own regression test: two candidates that tie on
-// both tier and ReceivedAt (BindShow's own single call could bind several
-// files with the identical `at` timestamp) used to let whichever one a
-// strongerThan loop happened to visit first decide both the chosen
-// competitor and its own awaitingShowID flag, which could differ run to
-// run purely from Go's randomized map iteration order. strongestCompetitor
-// now sorts candidates by (tier, ReceivedAt, Name) before choosing, and
-// decides awaitingShowID from the sorted choice alone: this proves the
-// same two candidates, passed in either order, always produce the
-// identical strongest competitor and the identical awaitingShowID.
+// strongestCompetitor sorts by (tier, ReceivedAt, Name), so candidates tying on
+// tier and ReceivedAt give the same competitor and awaitingShowID in either
+// order, despite randomized map iteration.
 func TestFPPConnectStrongestCompetitorTieBreaksDeterministically(t *testing.T) {
 	held, _ := newTestHeldStore(t)
 	reg, _, _ := newTestFPPConnectRegistrar(t, held, "", "")
@@ -1330,13 +1209,9 @@ func TestFPPConnectStrongestCompetitorTieBreaksDeterministically(t *testing.T) {
 	}
 }
 
-// TestFPPConnectRegisterLateBindingNeverSupersedesAlreadyRegistered is
-// review round 3 finding 1's own regression test: an unbound file (A) that
-// completed uploading FIRST must not be able to supersede a colliding file
-// (B) that bound and registered LATER but before A was ever bound. Binding
-// order, not upload order, decides when a registration attempt starts, so
-// comparing ReceivedAt alone let A's later binding win the collision check
-// against an already-registered B.
+// A file uploaded first but bound later must not supersede a colliding file
+// already registered. Binding order, not upload order, decides when an attempt
+// starts, so ReceivedAt alone cannot decide.
 func TestFPPConnectRegisterLateBindingNeverSupersedesAlreadyRegistered(t *testing.T) {
 	held, _ := newTestHeldStore(t)
 
@@ -1404,18 +1279,9 @@ func TestFPPConnectRegisterLateBindingNeverSupersedesAlreadyRegistered(t *testin
 	}
 }
 
-// TestFPPConnectRegisterLoserRetriesAfterWinnerFailsTerminally is review
-// round 5 finding 2's own regression test: claimIdentity's identityOwner
-// cache used to be permanent for the registrar's whole life, so once A won
-// a slug collision against B, A's own key stayed the recorded owner even
-// after A itself later failed terminally for a reason that has nothing to
-// do with the collision (its own non-retryable coordinator refusal) and so
-// will never attempt registration again. B, the loser, stayed "failed"
-// forever: even a fresh re-upload giving B a real second chance still lost
-// to a dead owner that could never actually win the identity for real. The
-// fix clears a cached owner the moment it no longer matches what the held
-// store currently reports for that identity, so B's fresh attempt here
-// correctly wins once A is confirmed terminally failed.
+// A cached identity owner is cleared once the held store no longer reports it
+// for that identity, so a loser can register after the winner fails terminally
+// for an unrelated reason.
 func TestFPPConnectRegisterLoserRetriesAfterWinnerFailsTerminally(t *testing.T) {
 	held, _ := newTestHeldStore(t)
 
@@ -1455,14 +1321,9 @@ func TestFPPConnectRegisterLoserRetriesAfterWinnerFailsTerminally(t *testing.T) 
 	}
 }
 
-// TestFPPConnectRegisterReadyFileStaysPendingBehindAwaitingCompetitor is
-// review round 6 finding 3's own regression test: a ready, bound file that
-// loses a slug collision to a competitor that is only awaiting its own
-// show id used to be marked terminally failed; if that competitor never
-// actually bound, nobody would ever register the sequence at all. It must
-// instead stay pending, naming the competitor, and be retried on the
-// normal wake/backoff cycle, winning once the competitor's show id is
-// confirmed resolvable but it still has not bound.
+// A ready, bound file that collides with a competitor only awaiting its show id
+// must not be marked failed, or the sequence may never register. It wins once
+// that show id is resolvable and the competitor has still not bound.
 func TestFPPConnectRegisterReadyFileStaysPendingBehindAwaitingCompetitor(t *testing.T) {
 	held, _ := newTestHeldStore(t)
 
@@ -1530,16 +1391,8 @@ func TestFPPConnectRegisterReadyFileStaysPendingBehindAwaitingCompetitor(t *test
 	}
 }
 
-// TestFPPConnectRegisterLoserRegistersOnNextWakeAfterWinnerFailsTerminally
-// is review round 7 finding 3's own regression test: a record that lost a
-// slug collision used to be marked terminally failed, so once its winner
-// later failed terminally (or was discarded), the loser could never
-// recover except by a fresh re-upload, since nothing else ever starts a
-// new attempt for an already-terminal record. A collision loss is now
-// pending instead, retried on the registrar's normal wake/backoff cycle
-// like any other pending state: this proves the loser registers on its
-// very next wake after the winner fails with a 400, with no re-upload
-// involved at all.
+// A collision loss is pending, not terminal: the loser registers on its next
+// wake after the winner fails with a 400, with no re-upload.
 func TestFPPConnectRegisterLoserRegistersOnNextWakeAfterWinnerFailsTerminally(t *testing.T) {
 	held, _ := newTestHeldStore(t)
 
@@ -1589,11 +1442,8 @@ func TestFPPConnectRegisterLoserRegistersOnNextWakeAfterWinnerFailsTerminally(t 
 	reg.Wake()
 	waitForRegistrationState(t, held, "sequences", "My Show.fseq", fppConnectRegistrationFailed)
 
-	// A second Wake, after A is confirmed terminally failed, reaches B's
-	// own retry loop (which may not have been back in its own wait at the
-	// moment of the first Wake): B's next attempt re-evaluates the
-	// collision fresh, finds A no longer contests it, and registers for
-	// real, with no re-upload of B ever required.
+	// B's retry loop may not have been waiting at the first Wake, so wake again now
+	// that A is terminally failed. B then registers with no re-upload.
 	reg.Wake()
 	registeredB := waitForRegistrationState(t, held, "sequences", "my_show.fseq", fppConnectRegistrationRegistered)
 	if registeredB.RegistrationAssetID != "asset-b" {
@@ -1606,15 +1456,9 @@ func TestFPPConnectRegisterLoserRegistersOnNextWakeAfterWinnerFailsTerminally(t 
 	}
 }
 
-// TestFPPConnectRegisterActiveShowKnownButIDNotPushedRebindsOnLaterPush is
-// review round 3 finding 2's own regression test: an active show whose
-// display name is already known (ShowNames) but whose config object id
-// has not been pushed yet must be held unbound with
-// fppConnectUnboundReasonShowIDNotPushed and Show set to the show's name,
-// not the old generic "does not currently resolve" reason with Show left
-// empty, which RebindPendingShowIDs could never match. A later push that
-// carries the show's id must then rebind the record automatically, and
-// registration must follow with no operator action required.
+// An active show in ShowNames with no pushed config object id is held unbound
+// with fppConnectUnboundReasonShowIDNotPushed and Show set, so a later push can
+// rebind it and registration follows with no operator action.
 func TestFPPConnectRegisterActiveShowKnownButIDNotPushedRebindsOnLaterPush(t *testing.T) {
 	held, _ := newTestHeldStore(t)
 
@@ -1674,28 +1518,9 @@ func TestFPPConnectRegisterActiveShowKnownButIDNotPushedRebindsOnLaterPush(t *te
 	}
 }
 
-// TestFPPConnectRegisterCollidingAwaitingShowIDCompetesFairly is review
-// round 5 finding 4's own regression test: BindPendingShowID temporarily
-// unbinds a record awaiting its show's config object id
-// (fppConnectUnboundReasonShowIDNotPushed), and CollidingRecord used to
-// skip every unbound record outright, making that record invisible to a
-// colliding file's own collision check for as long as the wait lasted.
-// The fix keeps LogicalSequence on a record awaiting its show id and has
-// CollidingRecord match it by intended show name, so a competitor
-// attempting while the other waits still finds it. Review round 6 finding
-// 3 refined what happens next: a competitor merely awaiting its own show
-// id must never permanently block a ready file, since if that competitor
-// never actually binds, nobody would ever register the sequence at all.
-// Here the show's id is always independently confirmed resolvable
-// (state.SetShows, below) before the attempting file's own bind can ever
-// succeed at all, since both files share the identical show name; the
-// awaiting file's own record is deliberately never rebound (notifyPush,
-// the only thing that would trigger RebindPendingShowIDs, is never
-// called), so the attempting file always finds a competitor whose id is
-// confirmed resolvable but who still has not bound, and must win outright
-// rather than wait on it forever. This drives the interleaving both ways:
-// the awaiting file can have EITHER the earlier or the later ReceivedAt,
-// and either way the attempting file ends up registered.
+// A record awaiting its show id keeps LogicalSequence, so CollidingRecord still
+// finds it by show name. Once that id is resolvable, an attempting file must win
+// over the still-unbound competitor, whichever has the earlier ReceivedAt.
 func TestFPPConnectRegisterCollidingAwaitingShowIDCompetesFairly(t *testing.T) {
 	// run uploads earlierFile then laterFile (in that order, so
 	// earlierFile always has the earlier ReceivedAt), binds awaitingFile's
@@ -1749,17 +1574,9 @@ func TestFPPConnectRegisterCollidingAwaitingShowIDCompetesFairly(t *testing.T) {
 			t.Fatalf("%s = %+v, want Show=Halloween and LogicalSequence=my-show preserved while awaiting the show id", awaitingFile, awaiting)
 		}
 
-		// The show's id becomes resolvable for a FRESH lookup (the
-		// coordinator has pushed it via SetShows, properly synchronized
-		// through state's own mutex), but nothing has walked awaitingFile's
-		// own already-awaiting record to rebind it yet: notifyPush, the
-		// only thing that would trigger RebindPendingShowIDs, is
-		// deliberately never called in this test. This is the exact
-		// interleaving window review round 5 finding 4 covers: a real
-		// push's Apply and its RebindPendingShowIDs sweep are two
-		// separate steps too, so a brand new file's own bind can
-		// legitimately observe the updated id before the sweep ever
-		// reaches an existing awaiting record.
+		// The show id is now resolvable, but notifyPush is never called, so awaitingFile
+		// is not rebound. A real push has the same window between its Apply and its
+		// RebindPendingShowIDs sweep.
 		state.SetShows([]fppConnectShowIDName{{ID: "halloween-2026", Name: "Halloween"}})
 
 		postAttempting := []byte(`{"mainPlaylist":[{"sequenceName":"` + attemptingFile + `"}]}`)
@@ -1767,12 +1584,8 @@ func TestFPPConnectRegisterCollidingAwaitingShowIDCompetesFairly(t *testing.T) {
 			t.Fatalf("POST playlist (attempting): status = %d, body=%s", resp.StatusCode, body)
 		}
 
-		// Review round 6 finding 3: the awaiting competitor's own show id
-		// is already confirmed resolvable (proven above, and required for
-		// attemptingFile's own bind to have succeeded at all, since both
-		// share the identical show name), yet it still has not bound.
-		// attemptingFile must not wait on it forever, regardless of
-		// ReceivedAt: it wins outright.
+		// The competitor's show id is resolvable but it has not bound, so attemptingFile
+		// must win regardless of ReceivedAt.
 		registered := waitForRegistrationState(t, held, "sequences", attemptingFile, fppConnectRegistrationRegistered)
 		if registered.LogicalSequence != "my-show" {
 			t.Fatalf("%s registered = %+v, want LogicalSequence my-show", attemptingFile, registered)

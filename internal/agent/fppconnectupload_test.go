@@ -113,9 +113,8 @@ func hasEventKind(held *fppConnectHeldStore, kind, name string) bool {
 	return false
 }
 
-// TestFPPConnectLogicalSequenceSlug is review round 1 finding 2's own
-// regression test: the assets API's `sequence` field must satisfy
-// config.ValidateShowObjectID's slug rule, not a raw file name stem.
+// The assets API's `sequence` field must satisfy config.ValidateShowObjectID's
+// slug rule, so a raw file name stem is not sent as is.
 func TestFPPConnectLogicalSequenceSlug(t *testing.T) {
 	cases := []struct {
 		name string
@@ -340,18 +339,12 @@ func TestFPPConnectUploadDirectoryAllowlist(t *testing.T) {
 		}
 	})
 
-	// "." is covered by TestFPPConnectUploadNameBoundCases below, along
-	// with the empty and ".." cases review round 3 finding 6 asked be
-	// turned into a table alongside it.
+	// "." sits with the empty and ".." cases in the
+	// TestFPPConnectUploadNameBoundCases table below.
 }
 
-// TestFPPConnectBadDirEventDirIsBounded is review round 5 finding 2's
-// regression test: a "bad-dir" refusal records dir, the raw {dir} URL
-// segment, straight from route()'s decode, with no length limit of its
-// own short of whatever the server accepts on a request line. Before this
-// fix, fppConnectBoundEvent bounded Name and Reason but never Dir, so an
-// oversized directory segment rode every subsequent render report at full
-// length, on the one event field the round 4 fix missed.
+// A "bad-dir" event records the raw {dir} URL segment, whose length only the
+// server's request line limit caps, so Dir is bounded like Name and Reason.
 func TestFPPConnectBadDirEventDirIsBounded(t *testing.T) {
 	held, _ := newTestHeldStore(t)
 	view := fakeFPPConnectView{enabled: true}
@@ -381,11 +374,8 @@ func TestFPPConnectBadDirEventDirIsBounded(t *testing.T) {
 	}
 }
 
-// TestFPPConnectUploadNameBoundCases is review round 3 finding 6's table:
-// an empty, ".", or ".." Upload-Name must all take fppConnectValidPlaylistName's
-// 403 bad-name path, with an event recorded, never the generic 400
-// "headers required" path an empty name fell into before this fix (which
-// also recorded no evidence at all).
+// An empty, ".", or ".." Upload-Name must take the 403 bad-name path and record
+// an event, never the generic 400 "headers required" path.
 func TestFPPConnectUploadNameBoundCases(t *testing.T) {
 	cases := []struct {
 		name string
@@ -517,16 +507,9 @@ func (f *closeFailsFile) Close() error {
 	return f.closeErr
 }
 
-// TestOSFPPConnectChunkWriterReturnsCloseError is review round 7 finding
-// 2's own regression test: osFPPConnectChunkWriter.WriteChunk used to
-// discard f.Close()'s own error entirely, so a write failure surfacing
-// only at Close (delayed allocation ENOSPC, a network mount) was reported
-// as a successful chunk, and a held record ended up with a content hash
-// for bytes that were never actually committed to disk. This calls the
-// real osFPPConnectChunkWriter directly, injecting a Close failure via
-// fppConnectOpenChunkFile, and proves the error comes back from WriteChunk
-// itself, classifiable by fppConnectIsDiskFull exactly like a write-time
-// ENOSPC already is.
+// Close can report a full disk (delayed allocation, a network mount), so
+// WriteChunk returns its error, classifiable by fppConnectIsDiskFull like a
+// write-time ENOSPC.
 func TestOSFPPConnectChunkWriterReturnsCloseError(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "chunk.bin")
@@ -552,22 +535,16 @@ func TestOSFPPConnectChunkWriterReturnsCloseError(t *testing.T) {
 		t.Fatalf("written = %d, want 3 (io.Copy's own count, independent of the later Close failure)", written)
 	}
 
-	// The real file descriptor was actually closed by closeFailsFile
-	// despite the injected error, so a real filesystem never leaks an fd
-	// here; the fix is about the RETURNED error, not about skipping the
-	// real close.
+	// closeFailsFile still closes the real descriptor despite the injected error,
+	// so the test leaks no fd.
 	if _, statErr := os.Stat(path); statErr != nil {
 		t.Fatalf("the file was not actually created/closed: %v", statErr)
 	}
 }
 
-// TestFPPConnectUploadCloseFailureIsTreatedAsWriteFailure is review round
-// 7 finding 2's own end-to-end regression test: a chunk whose write
-// succeeds but whose Close fails must never complete as a held record
-// with a hash for bytes that were never actually committed. Uses the real
-// osFPPConnectChunkWriter (via fppConnectOpenChunkFile injection), not a
-// fake fppConnectChunkWriter, so this exercises the real fix's own code
-// path end to end through the HTTP upload route.
+// A chunk whose write succeeds but whose Close fails must never complete as a
+// held record with a hash for bytes that were never committed. This drives the
+// real osFPPConnectChunkWriter through the HTTP upload route.
 func TestFPPConnectUploadCloseFailureIsTreatedAsWriteFailure(t *testing.T) {
 	dir := t.TempDir()
 
@@ -761,11 +738,9 @@ func TestFPPConnectUploadActiveShowFallback(t *testing.T) {
 		}
 	})
 
-	// Review round 1 finding 8: known==true with an empty show name bound
-	// to the empty show, a silent wrong guess ADR-044 decision 8
-	// forbids. A known-but-empty active show must leave the file unbound
-	// with its own distinct reason, never the never-pushed or pushed-null
-	// reasons above.
+	// A known-but-empty active show name must leave the file unbound with its own
+	// reason (ADR-044 decision 8), never bind to the empty show or reuse the
+	// never-pushed or pushed-null reasons.
 	t.Run("known but empty active show name leaves it held unbound with a distinct reason", func(t *testing.T) {
 		held, _ := newTestHeldStore(t)
 		view := fakeFPPConnectView{enabled: true, activeShowName: "", activeShowKnown: true, activeShowEver: true}
@@ -858,12 +833,9 @@ func TestFPPConnectPlaylistPostAmbiguousName(t *testing.T) {
 	}
 }
 
-// TestFPPConnectPlaylistPostShowIDNotPushedYet is review round 2 finding
-// D's own regression test: a name that resolves to exactly one show by
-// display name, but whose config object id has not been pushed yet
-// (ShowNames has it, Shows does not), must record its own "show-id-not-
-// pushed" evidence and its own distinct unbound reason, never the
-// "ambiguous" event a genuine two-shows-share-a-name collision produces.
+// A show name that resolves to one show whose config object id is not pushed
+// yet (in ShowNames, not in Shows) records "show-id-not-pushed" with its own
+// unbound reason, never the "ambiguous" event of two shows sharing a name.
 func TestFPPConnectPlaylistPostShowIDNotPushedYet(t *testing.T) {
 	held, _ := newTestHeldStore(t)
 	// showNames carries "Halloween" (an unambiguous match), but shows is
@@ -913,12 +885,9 @@ func TestFPPConnectPlaylistPostShowIDNotPushedYet(t *testing.T) {
 	}
 }
 
-// TestFPPConnectRebindPendingShowIDsOnLaterPush is review round 2 finding
-// D's second regression test: once a later push resolves the show name a
-// node already knew, every record held pending only for that reason binds
-// automatically, whether it was already a completed held record, already
-// a pending (not-yet-uploaded) binding, or still pending when the file
-// finally completes after the rebind.
+// Once a later push resolves a known show name, every record pending only for
+// that reason binds: already held, still a pending binding, or completed after
+// the rebind.
 func TestFPPConnectRebindPendingShowIDsOnLaterPush(t *testing.T) {
 	held, _ := newTestHeldStore(t)
 	view := fakeFPPConnectView{enabled: true, showNames: []string{"Halloween"}}
@@ -984,12 +953,9 @@ func TestFPPConnectRebindPendingShowIDsOnLaterPush(t *testing.T) {
 	}
 }
 
-// TestFPPConnectBindPendingShowIDSkipsAlreadyBoundRecord is review round 3
-// finding 5's own regression test: a record already bound with a
-// non-empty ShowID must never be knocked back to unbound by
-// BindPendingShowID, even when a later playlist POST names the identical
-// file for a show whose id this node's current snapshot no longer (or not
-// yet) resolves, e.g. a push that regressed shows back to empty.
+// BindPendingShowID must never unbind a record that already has a ShowID, even
+// when a later playlist POST names that file for a show whose id the current
+// snapshot does not resolve.
 func TestFPPConnectBindPendingShowIDSkipsAlreadyBoundRecord(t *testing.T) {
 	held, _ := newTestHeldStore(t)
 
@@ -1021,18 +987,9 @@ func TestFPPConnectBindPendingShowIDSkipsAlreadyBoundRecord(t *testing.T) {
 	}
 }
 
-// TestFPPConnectBindShowToNewIdentityResetsRegistration is review round 5
-// finding 1's own regression test: BindShow rebinding an already-registered
-// record to a different show used to leave RegistrationState,
-// RegistrationAssetID, and RegistrationReason exactly as they were, so a
-// file registered under one show that a later playlist POST names into a
-// different show kept reporting "registered" for the new show even though
-// no asset exists there at all, and OnHeld's own terminal-state check
-// (fppConnectRegistrationTerminal) would then treat the record as done and
-// never even try to register it for real. BindShow must reset registration
-// to unregistered ("") whenever the resolved ShowID changes on a record
-// that already carries registration progress, keeping the superseded asset
-// id in RegistrationReason as evidence.
+// BindShow to a different show must reset registration to unregistered (""),
+// or the record reports "registered" with no asset for the new show and is never
+// registered. RegistrationReason keeps the superseded asset id as evidence.
 func TestFPPConnectBindShowToNewIdentityResetsRegistration(t *testing.T) {
 	held, _ := newTestHeldStore(t)
 
@@ -1077,8 +1034,7 @@ func TestFPPConnectBindShowToNewIdentityResetsRegistration(t *testing.T) {
 		t.Fatalf("RegistrationReason = %q, want it to keep the superseded asset id asset-halloween as evidence", after.RegistrationReason)
 	}
 
-	// Rebinding to the SAME show a second time must not disturb the reset
-	// state further (BindShow's own idempotence, unaffected by this fix).
+	// Rebinding to the same show again must leave the reset state alone.
 	held.BindShow("Christmas", "christmas-2026", []string{"Rebound.fseq"}, nil, time.Now())
 	still, ok := findHeldRecord(t, held, "sequences", "Rebound.fseq")
 	if !ok || still.RegistrationState != "" || still.RegistrationReason != after.RegistrationReason {
@@ -1119,12 +1075,8 @@ func TestFPPConnectUploadBootSweepKeepsHeld(t *testing.T) {
 	}
 }
 
-// TestFPPConnectLoadTrimsOversizedPendingAndEvents is review round 3
-// finding 9's regression test: a persisted index.json that already
-// exceeds fppConnectMaxPending or fppConnectMaxEvents (predating either
-// cap, or edited outside this store's own writes) must be trimmed on
-// load, the same as addPendingLocked/appendEventLocked enforce for every
-// mutation afterward, oldest evicted first.
+// load must trim a persisted index.json that exceeds fppConnectMaxPending or
+// fppConnectMaxEvents, oldest evicted first.
 func TestFPPConnectLoadTrimsOversizedPendingAndEvents(t *testing.T) {
 	dir := t.TempDir()
 
@@ -1187,18 +1139,9 @@ func TestFPPConnectLoadTrimsOversizedPendingAndEvents(t *testing.T) {
 	}
 }
 
-// TestFPPConnectLoadToleratesOldShapePendingValues is review round 2
-// finding E's own regression test: an index.json written by the pre-FC3
-// build has "pending" as map[string]string (a bare show display name, no
-// id); this build's own Pending type is map[string]fppConnectPendingBinding.
-// Decoding the whole document strictly against the current shape used to
-// fail the ENTIRE unmarshal on that one field, which meant Records was
-// discarded too and the node started reporting as if it held nothing,
-// while the actual files stayed on disk, orphaned from this store's own
-// memory of them. Loading the old shape must keep Records intact and
-// convert the legacy pending entries to the current shape with an empty
-// ShowID (the same "not resolved yet" state a fresh show-id-not-pushed
-// pending entry has).
+// An index.json whose "pending" is map[string]string (show display name, no id)
+// must load with Records intact, so held files are not orphaned. Each pending
+// entry converts to the current shape with an empty ShowID.
 func TestFPPConnectLoadToleratesOldShapePendingValues(t *testing.T) {
 	dir := t.TempDir()
 
@@ -1252,18 +1195,9 @@ func TestFPPConnectLoadToleratesOldShapePendingValues(t *testing.T) {
 	}
 }
 
-// TestFPPConnectLoadRepairsPreFC3BoundRecordWithNoShowID is review round 6
-// finding 2's own regression test: a held index a pre-FC3 build persisted
-// predates ShowID and LogicalSequence entirely (ADR-028 decision 8), so a
-// bound record it wrote decodes with both at their zero value, "". Left
-// alone, attemptRegister would send an empty show field forever, a
-// request the coordinator can only ever refuse terminally, with nothing
-// left to retry it: RebindPendingShowIDs only ever walks a record whose
-// UnboundReason already names it as awaiting an id, and nothing rebinds an
-// already-bound record on its own. load must repair such a record into
-// that exact awaiting-id shape instead: unbound,
-// fppConnectUnboundReasonShowIDNotPushed, Show (a pre-FC3 field, already
-// correct) kept, LogicalSequence recomputed from the file name.
+// A bound record with no ShowID or LogicalSequence would be refused by the
+// coordinator forever, so load leaves it unbound with
+// fppConnectUnboundReasonShowIDNotPushed, keeps Show, and recomputes LogicalSequence.
 func TestFPPConnectLoadRepairsPreFC3BoundRecordWithNoShowID(t *testing.T) {
 	dir := t.TempDir()
 
@@ -1374,17 +1308,9 @@ func TestFPPConnectUploadRoutesNoProductIdentityLeak(t *testing.T) {
 	check("POST /api/file/sequences (no-op)", resp3, body3)
 }
 
-// TestFPPConnectUploadConcurrentReservationsPreventDirCapOvercommit is
-// review round 1 finding 5's regression test. Before this fix, the
-// asset-directory cap was checked only against bytes already on disk at
-// offset 0, so two uploads interleaved at the chunk level (A's first
-// chunk lands, then B's offset-0 check runs before A finishes) could each
-// individually pass that check and together exceed the cap: A's own
-// still-undelivered remainder was invisible to B's check. WriteChunk is
-// called directly, twice, with neither upload completing in between, to
-// exercise exactly that interleaving deterministically (the store's own
-// mutex would otherwise serialize two real concurrent HTTP requests
-// anyway, making a goroutine-based test no more meaningful than this).
+// The asset-directory cap must count the undelivered remainder of in-flight
+// uploads, or interleaved uploads together exceed it. WriteChunk is called
+// directly to produce that interleaving deterministically.
 func TestFPPConnectUploadConcurrentReservationsPreventDirCapOvercommit(t *testing.T) {
 	held, _ := newTestHeldStore(t)
 	neverActive := func() (string, bool, bool) { return "", false, false }
@@ -1401,11 +1327,9 @@ func TestFPPConnectUploadConcurrentReservationsPreventDirCapOvercommit(t *testin
 		t.Fatalf("upload A chunk 1: outcome = %v reason = %q, want accepted", outcome, reason)
 	}
 
-	// Upload B also declares 100 bytes, all in its first chunk. Bytes
-	// actually on disk right now are only A's 10, which alone would fit
-	// under 150 alongside B's 100 (110 total): the exact shape of the
-	// bug. Correct behavior adds A's outstanding 90-byte remainder to the
-	// check (10 + 90 + 100 = 200 > 150) and refuses B.
+	// Upload B declares 100 bytes in one chunk. Only 10 are on disk, so B fits
+	// under 150 by that count, but A's outstanding 90 must count too
+	// (10 + 90 + 100 > 150) and B is refused.
 	outcome, reason, _ = held.WriteChunk("sequences", "B.fseq", 0, 100, strings.NewReader(strings.Repeat("B", 100)), 100, 1<<30, maxDir, time.Now(), neverActive, neverResolveShowID, neverShowNames)
 	if outcome != fppConnectChunkDirFull {
 		t.Fatalf("upload B: outcome = %v reason = %q, want dir-full (A's in-flight remainder must count against the cap)", outcome, reason)
@@ -1420,11 +1344,8 @@ func TestFPPConnectUploadConcurrentReservationsPreventDirCapOvercommit(t *testin
 	// check considered A's reservation at all.
 }
 
-// TestFPPConnectPendingBindingsAreBoundedAndEvictOldestFirst is review
-// round 1 finding 6's regression test: a single POST /api/playlist/{name}
-// body can carry many sequenceName/mediaName entries with no held file to
-// match yet, and every one becomes a pending binding. Without a cap that
-// map (and the index.json it is persisted in) grows without bound.
+// One playlist POST can name many files that are not held yet, so pending
+// bindings are capped, oldest evicted first, to bound the map and index.json.
 func TestFPPConnectPendingBindingsAreBoundedAndEvictOldestFirst(t *testing.T) {
 	held, _ := newTestHeldStore(t)
 
@@ -1456,21 +1377,9 @@ func TestFPPConnectPendingBindingsAreBoundedAndEvictOldestFirst(t *testing.T) {
 	}
 }
 
-// TestFPPConnectPendingBindingKeyIsBoundedAndStillMatchesALaterUpload is
-// review round 8 finding 1's own regression test: a pending binding's key
-// comes straight from a playlist POST body's file name list, with no
-// length bound of its own, unlike every other string this store persists
-// (fppConnectBoundEventString's 256-byte cap). A single POST could name a
-// file whose stem alone runs into the hundreds of kilobytes, and up to
-// fppConnectMaxPending of those, each that large, would all land in
-// index.json verbatim. addPendingLocked, deletePendingLocked, and
-// completeLocked's own lookup all now apply the identical bound, so a
-// later completion of the SAME (unbounded) name still finds and consumes
-// the pending entry, exactly as any shorter name already does.
-// completeLocked is called directly here (bypassing the real chunked
-// upload path entirely): a name this long could never survive a real
-// filesystem write, whose own path-component length limit is far below
-// even fppConnectMaxHeaderBytes, let alone this test's 900 KiB.
+// A pending key comes from an unbounded playlist POST file name, so add, delete
+// and completion lookup apply one bound and a later completion still matches.
+// completeLocked is called directly: no filesystem accepts a name this long.
 func TestFPPConnectPendingBindingKeyIsBoundedAndStillMatchesALaterUpload(t *testing.T) {
 	held, _ := newTestHeldStore(t)
 
@@ -1519,13 +1428,9 @@ func TestFPPConnectPendingBindingKeyIsBoundedAndStillMatchesALaterUpload(t *test
 	}
 }
 
-// TestFPPConnectLoadBoundsOversizedPendingKeys is review round 8 finding
-// 1's own load()-repair regression test: a persisted index written before
-// addPendingLocked bounded its own key (or one edited or corrupted
-// outside this store's own writes) can hold a pending key far longer than
-// fppConnectMaxEventStringBytes. load must repair it into the identical
-// bounded form addPendingLocked would already produce today, so a later
-// completion of that same file still matches it.
+// load must cut a persisted pending key longer than
+// fppConnectMaxEventStringBytes to the form addPendingLocked produces, so a
+// later completion of that file still matches it.
 func TestFPPConnectLoadBoundsOversizedPendingKeys(t *testing.T) {
 	dir := t.TempDir()
 
@@ -1595,14 +1500,9 @@ func mustMarshalJSON(t *testing.T, v any) json.RawMessage {
 	return data
 }
 
-// TestFPPConnectChunkWriterTruncatesStaleTailOnOffsetZero is review round
-// 1 finding 7's regression test, exercised directly against
-// osFPPConnectChunkWriter rather than through discardFragment's best-
-// effort os.Remove (whose own error is deliberately ignored, so a test
-// relying on it succeeding would not prove the fix): a longer stale file
-// already at path, then a shorter offset-0, truncate=true write, must
-// leave the file at exactly the new, shorter length, never the old
-// longer one.
+// An offset-0, truncate=true write over a longer stale file must leave exactly
+// the new length. The writer is called directly because discardFragment's
+// os.Remove is best effort and could hide a missing truncate.
 func TestFPPConnectChunkWriterTruncatesStaleTailOnOffsetZero(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "stale.partial")
@@ -1630,10 +1530,8 @@ func TestFPPConnectChunkWriterTruncatesStaleTailOnOffsetZero(t *testing.T) {
 	}
 }
 
-// blockingChunkWriter blocks inside WriteChunk until release is closed,
-// signaling started first so a test can synchronize on "the copy has
-// actually begun." Used to prove the store's mutex is released during the
-// copy (review round 3 finding 3).
+// blockingChunkWriter signals started, then blocks in WriteChunk until release
+// is closed, so a test can observe the store while a copy is in progress.
 type blockingChunkWriter struct {
 	started chan struct{}
 	release chan struct{}
@@ -1645,12 +1543,9 @@ func (w *blockingChunkWriter) WriteChunk(path string, offset int64, r io.Reader,
 	return osFPPConnectChunkWriter{}.WriteChunk(path, offset, r, n, truncate)
 }
 
-// TestFPPConnectWriteChunkReleasesLockDuringCopy is review round 3
-// finding 3's regression test: before this fix, WriteChunk held the
-// store's mutex across the whole network read, so a slow client blocked
-// Held() and Events() (and so render report publication) for up to the
-// file read deadline. Held()/Events() must complete promptly while a
-// chunk copy is still blocked mid-write.
+// Held() and Events() must complete while a chunk copy is blocked, so a slow
+// client cannot stall render report publication. The store's mutex is not held
+// during the copy.
 func TestFPPConnectWriteChunkReleasesLockDuringCopy(t *testing.T) {
 	dir := t.TempDir()
 	w := &blockingChunkWriter{started: make(chan struct{}), release: make(chan struct{})}
@@ -1696,11 +1591,8 @@ func TestFPPConnectWriteChunkReleasesLockDuringCopy(t *testing.T) {
 	}
 }
 
-// TestFPPConnectWriteChunkSweepsIdleInFlightReservations is review round 3
-// finding 4's regression test: an abandoned upload's asset-directory-cap
-// reservation must not survive past fppConnectInFlightTTL, using a fake
-// clock (the at parameter WriteChunk already takes) rather than a real
-// sleep.
+// An abandoned upload's asset-directory-cap reservation must not outlive
+// fppConnectInFlightTTL. The clock is faked through WriteChunk's at parameter.
 func TestFPPConnectWriteChunkSweepsIdleInFlightReservations(t *testing.T) {
 	held, _ := newTestHeldStore(t)
 	neverActive := func() (string, bool, bool) { return "", false, false }
@@ -1740,11 +1632,9 @@ func TestFPPConnectWriteChunkSweepsIdleInFlightReservations(t *testing.T) {
 	}
 }
 
-// TestFPPConnectUploadLengthMustMatchOffsetZeroDeclaration is review round
-// 3 finding 5's regression test for the reachable half of the fix: a
-// later chunk declaring a different Upload-Length than offset 0's is
-// refused (409) with a length-mismatch event, rather than silently
-// trusted and left to corrupt the asset-directory-cap reservation.
+// A later chunk declaring a different Upload-Length than offset 0 did is
+// refused (409) with a length-mismatch event, so it cannot corrupt the
+// asset-directory-cap reservation.
 func TestFPPConnectUploadLengthMustMatchOffsetZeroDeclaration(t *testing.T) {
 	held, _ := newTestHeldStore(t)
 	view := fakeFPPConnectView{enabled: true}
@@ -1769,13 +1659,9 @@ func TestFPPConnectUploadLengthMustMatchOffsetZeroDeclaration(t *testing.T) {
 	}
 }
 
-// TestFPPConnectReservationClampsAtZero is review round 3 finding 5's
-// regression test for the defense-in-depth half of the fix: even if an
-// in-flight entry's bytesReceived somehow exceeds its own uploadLength
-// (the exact state the length-mismatch check above now prevents from
-// arising through the public API), its contribution to another upload's
-// asset-directory-cap check must clamp at zero rather than going
-// negative and manufacturing headroom that is not really there.
+// An in-flight entry whose bytesReceived exceeds its uploadLength must count as
+// zero in another upload's asset-directory-cap check, never negative, which
+// would manufacture headroom.
 func TestFPPConnectReservationClampsAtZero(t *testing.T) {
 	held, _ := newTestHeldStore(t)
 	held.mu.Lock()
@@ -1798,10 +1684,8 @@ func TestFPPConnectReservationClampsAtZero(t *testing.T) {
 	}
 }
 
-// TestFPPConnectInFlightReservationClearsOnCompletionAndDiscard is review
-// round 1 finding 5's missing assertions (round 3 finding 7): the
-// in-flight reservation must be gone, not merely inert, both after a
-// clean completion and after a discarded (gapped) upload.
+// The in-flight reservation must be removed, not merely inert, after both a
+// clean completion and a discarded (gapped) upload.
 func TestFPPConnectInFlightReservationClearsOnCompletionAndDiscard(t *testing.T) {
 	neverActive := func() (string, bool, bool) { return "", false, false }
 	neverResolveShowID := func(string) (string, bool) { return "", false }
@@ -1862,14 +1746,9 @@ func (w *panicOnceChunkWriter) WriteChunk(path string, offset int64, r io.Reader
 	return w.inner.WriteChunk(path, offset, r, n, truncate)
 }
 
-// TestFPPConnectWriteChunkClearsWritingFlagOnPanic is review round 4
-// finding 5's regression test: before this fix, a panic during the
-// unlocked chunk copy (recovered per connection by net/http in
-// production, so the process itself survives) left the in-flight entry's
-// writing flag stuck true forever, since finishChunkLocked, the only
-// place that ever cleared it, was never reached. Every later request for
-// the same key, including a fresh offset-0 retry, would then be refused
-// as "already in progress" with no way back short of a process restart.
+// A panic during the unlocked chunk copy, which net/http recovers, must not
+// leave writing set, or every retry of that key is refused as "already in
+// progress" until restart.
 func TestFPPConnectWriteChunkClearsWritingFlagOnPanic(t *testing.T) {
 	dir := t.TempDir()
 	writer := &panicOnceChunkWriter{inner: osFPPConnectChunkWriter{}}
@@ -1887,10 +1766,8 @@ func TestFPPConnectWriteChunkClearsWritingFlagOnPanic(t *testing.T) {
 		held.WriteChunk("sequences", "Panicky.fseq", 0, 3, strings.NewReader("abc"), 3, 1<<30, 1<<30, time.Now(), neverActive, neverResolveShowID, neverShowNames)
 	}()
 
-	// The deferred reset must have cleared writing before the panic
-	// propagated, so this retry at the same offset is treated as an
-	// ordinary retry, never refused as "another request ... already in
-	// progress."
+	// writing is reset before the panic propagates, so this retry is not refused as
+	// "already in progress".
 	outcome, reason, rec := held.WriteChunk("sequences", "Panicky.fseq", 0, 3, strings.NewReader("abc"), 3, 1<<30, 1<<30, time.Now(), neverActive, neverResolveShowID, neverShowNames)
 	if outcome != fppConnectChunkCompleted {
 		t.Fatalf("outcome = %v reason = %q, want completed (a retry after a panic must succeed normally, not stay refused as still in progress)", outcome, reason)
@@ -1900,19 +1777,9 @@ func TestFPPConnectWriteChunkClearsWritingFlagOnPanic(t *testing.T) {
 	}
 }
 
-// TestFPPConnectWriteChunkDiscardsFragmentOnPanicMidUpload is review round
-// 5 finding 1's regression test: a panic mid-copy is recovered only after
-// TeeReader has already fed whatever bytes the writer read into the
-// in-flight entry's running hash, but before finishChunkLocked ever runs
-// to advance bytesReceived to match. Merely resetting writing back to
-// false (round 4's fix) left that hash/offset mismatch in place, so a
-// retry at the offset the client still believed was correct would be
-// accepted as an ordinary continuation, feed the same bytes into the
-// already-poisoned hash a second time, and complete with a ContentHash
-// that does not match the bytes actually on disk. This proves the whole
-// fragment is discarded instead: the retry at that same offset is refused
-// as a gap, requiring the client to restart at offset 0, and a real
-// offset-0 restart then completes with the correct hash.
+// A panic mid-copy leaves the running hash ahead of bytesReceived, so the whole
+// fragment is discarded: a retry at that offset is refused as a gap, and an
+// offset-0 restart completes with the correct hash.
 func TestFPPConnectWriteChunkDiscardsFragmentOnPanicMidUpload(t *testing.T) {
 	dir := t.TempDir()
 	writer := &panicOnceChunkWriter{panicOffset: 2, inner: osFPPConnectChunkWriter{}}
@@ -1970,13 +1837,9 @@ func TestFPPConnectWriteChunkDiscardsFragmentOnPanicMidUpload(t *testing.T) {
 	}
 }
 
-// TestFPPConnectSweepReclaimsStuckWritingEntry is review round 4 finding
-// 5's regression test for its second, independent safety net: an
-// in-flight entry stuck writing==true (its owning goroutine gone some way
-// other than the panic the deferred reset above already covers) must
-// still eventually be reclaimed once it is far older than any legitimate
-// chunk transfer could still be in progress, but never reclaimed while it
-// is merely a normal, still-in-flight write.
+// An entry stuck writing==true without a panic must still be reclaimed once far
+// older than any legitimate chunk transfer, but never while a write could still
+// be in flight.
 func TestFPPConnectSweepReclaimsStuckWritingEntry(t *testing.T) {
 	held, _ := newTestHeldStore(t)
 	stuckSince := time.Now()
@@ -2012,18 +1875,9 @@ func TestFPPConnectSweepReclaimsStuckWritingEntry(t *testing.T) {
 	}
 }
 
-// TestFPPConnectUploadDrippedOverTenSeconds is review round 3 finding 1's
-// regression test: a chunk body that arrives slower than the old,
-// removed, server-wide 10s WriteTimeout must still complete successfully
-// against a server built the production way, proving the per-route write
-// deadline (set only after WriteChunk returns) never overlaps, and is
-// never armed early enough to be tripped by, the slow read. Built through
-// newFPPConnectProductionServer, the same constructor
-// runFPPConnectHTTPListener itself calls (review round 4 finding 6), not
-// a hand-copied field set of this test's own that a future change to the
-// real one could silently drift out of sync with: a regression that
-// re-adds a server-wide WriteTimeout to that one constructor fails this
-// test directly.
+// A chunk body dripped over more than 10s must complete, so the server sets no
+// server-wide WriteTimeout and arms the route's write deadline only after
+// WriteChunk. newFPPConnectProductionServer is the production constructor.
 func TestFPPConnectUploadDrippedOverTenSeconds(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping an eleven-second drip test in -short mode")
@@ -2072,11 +1926,8 @@ func TestFPPConnectUploadDrippedOverTenSeconds(t *testing.T) {
 	}
 }
 
-// slowDripReader delivers data one byte at a time, sleeping delay before
-// each byte, so a caller reading it to EOF takes roughly
-// len(data)*delay: TestFPPConnectUploadDrippedOverTenSeconds's way of
-// exceeding the old, removed, 10s WriteTimeout without depending on any
-// real network conditions.
+// slowDripReader returns one byte at a time, sleeping delay before each, so
+// reading it takes about len(data)*delay with no real network conditions.
 type slowDripReader struct {
 	data  []byte
 	pos   int
