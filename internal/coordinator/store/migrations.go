@@ -540,12 +540,8 @@ ALTER TABLE observations_v4 RENAME TO observations;
 //
 // ON DELETE CASCADE on principal_id in principal_tokens and
 // principal_sessions matches the FK style schemaV1 already established for
-// node_lwt/node_health referencing nodes: deleting a principal (there is no
-// repository method for this yet — Step 6 adds no delete-principal
-// endpoint — but the constraint is cheap to have correct now rather than
-// discovered missing later) takes its tokens and sessions with it rather
-// than leaving orphaned rows an unrelated future principal's row could
-// collide with if ids were ever reused.
+// node_lwt/node_health referencing nodes: deleting a principal takes its
+// tokens and sessions with it rather than leaving orphaned rows.
 const schemaV5 = `
 CREATE TABLE principals (
 	id            TEXT PRIMARY KEY,

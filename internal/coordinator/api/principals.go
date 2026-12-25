@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	v1 "github.com/showmeshsystems/showmesh/internal/coordinator/api/v1"
+	"github.com/showmeshsystems/showmesh/internal/coordinator/enrollment"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/identity"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/store"
 	"github.com/showmeshsystems/showmesh/pkg/observation"
@@ -179,6 +180,98 @@ func (h *handlers) handleCreatePrincipal(w http.ResponseWriter, r *http.Request)
 	jsonWrite(w, v1.PrincipalResponse{ServerTime: formatTime(now), Principal: mapPrincipalObject(created)})
 }
 
+// handleDeletePrincipal serves DELETE /api/v1/principals/{id}. Requires
+// principal:write. Refuses the caller's own account, the built-in recovery
+// account, and the last administrator who can sign in.
+func (h *handlers) handleDeletePrincipal(w http.ResponseWriter, r *http.Request) {
+	now := h.now()
+	id := r.PathValue("id")
+
+	if decodeConfigDeleteConfirmBody(r) != nil {
+		writeProblem(w, h.logger, now, invalidParameterProblem(
+			"This delete was not confirmed. Send it again with confirm set to true."))
+		return
+	}
+	if id == authFromContext(r.Context()).result.Principal.ID {
+		writeProblem(w, h.logger, now, principalDeleteSelfProblem())
+		return
+	}
+	if id == identity.ReservedResolumeRecoveryPrincipalID {
+		writeProblem(w, h.logger, now, invalidParameterProblem("The built-in Resolume recovery account cannot be deleted."))
+		return
+	}
+
+	h.principalAdminMu.Lock()
+	defer h.principalAdminMu.Unlock()
+
+	notFound := func() {
+		writeProblem(w, h.logger, now, resourceNotFoundProblem("This account does not exist. Reload the list and try again."))
+	}
+	target, err := h.deps.Identity.GetPrincipal(r.Context(), id)
+	if errors.Is(err, store.ErrPrincipalNotFound) {
+		notFound()
+		return
+	}
+	if err != nil {
+		h.writeInternalError(w, now, "get principal", err)
+		return
+	}
+	if isEnabledAdmin(target) {
+		locked, lerr := h.wouldLockOutAdministration(r.Context(), now, id, "")
+		if lerr != nil {
+			h.writeInternalError(w, now, "check administrator lockout", lerr)
+			return
+		}
+		if locked {
+			writeProblem(w, h.logger, now, principalLockoutProblem(
+				"This is the last administrator who can sign in. Make another account an administrator first."))
+			return
+		}
+	}
+
+	// A delete that has started finishes and records its outcome even if the
+	// caller goes away: a cancelled context can report a completed write as failed.
+	r = r.WithContext(context.WithoutCancel(r.Context()))
+	deleteAccount := h.deps.Identity.DeletePrincipal
+	if h.deps.NodeEnrollment != nil {
+		deleteAccount = h.deps.NodeEnrollment.DeletePrincipal
+	}
+	mutateErr, dispatchOK := h.auditPrincipalWrite(w, r, now, "principal.delete", id,
+		map[string]any{"name": target.Name, "kind": string(target.Kind), "role": string(target.Role)},
+		func() error { return deleteAccount(r.Context(), id) })
+	if !dispatchOK {
+		return
+	}
+	if errors.Is(mutateErr, enrollment.ErrBrokerLoginNotRestored) {
+		h.writeBrokerLoginProblem(w, now, mutateErr,
+			"The account was not deleted, but its broker login was removed. Enroll the node again to restore it.")
+		return
+	}
+	if errors.Is(mutateErr, enrollment.ErrBrokerFilesUnavailable) {
+		h.writeBrokerLoginProblem(w, now, mutateErr,
+			"The account was not deleted because its broker login could not be removed. See the coordinator log for the cause.")
+		return
+	}
+	if errors.Is(mutateErr, store.ErrPrincipalNotFound) {
+		notFound()
+		return
+	}
+	if mutateErr != nil {
+		h.writeInternalError(w, now, "delete principal", mutateErr)
+		return
+	}
+	h.fppPairings.forgetPrincipal(id)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *handlers) writeBrokerLoginProblem(w http.ResponseWriter, now time.Time, cause error, detail string) {
+	if h.logger != nil {
+		h.logger.Error("api: deleting a node account failed", "error", cause)
+	}
+	writeProblem(w, h.logger, now, enrollmentProblem(http.StatusServiceUnavailable,
+		ProblemTypeNodeEnrollmentUnavailable, "Account not deleted", detail))
+}
+
 // handleSetPrincipalRole serves PUT /api/v1/principals/{id}/role. Requires
 // principal:write. Guarded by [handlers.wouldLockOutAdministration] when
 // the requested role would no longer hold principal:write — demoting the
@@ -201,6 +294,8 @@ func (h *handlers) handleSetPrincipalRole(w http.ResponseWriter, r *http.Request
 	}
 
 	if !role.Has(identity.ScopePrincipalWrite) {
+		h.principalAdminMu.Lock()
+		defer h.principalAdminMu.Unlock()
 		locked, lerr := h.wouldLockOutAdministration(r.Context(), now, id, "")
 		if lerr != nil {
 			h.writeInternalError(w, now, "check administrator lockout", lerr)
@@ -208,7 +303,7 @@ func (h *handlers) handleSetPrincipalRole(w http.ResponseWriter, r *http.Request
 		}
 		if locked {
 			writeProblem(w, h.logger, now, principalLockoutProblem(
-				"This would leave no one able to manage principals. Make another principal an admin first."))
+				"This would leave no one able to manage accounts. Make another account an administrator first."))
 			return
 		}
 	}
@@ -251,6 +346,8 @@ func (h *handlers) setPrincipalDisabled(w http.ResponseWriter, r *http.Request, 
 	id := r.PathValue("id")
 
 	if disabled {
+		h.principalAdminMu.Lock()
+		defer h.principalAdminMu.Unlock()
 		locked, lerr := h.wouldLockOutAdministration(r.Context(), now, id, "")
 		if lerr != nil {
 			h.writeInternalError(w, now, "check administrator lockout", lerr)
@@ -437,6 +534,8 @@ func (h *handlers) handleRevokeToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	h.principalAdminMu.Lock()
+	defer h.principalAdminMu.Unlock()
 	locked, lerr := h.wouldLockOutAdministration(r.Context(), now, "", tokenID)
 	if lerr != nil {
 		h.writeInternalError(w, now, "check administrator lockout", lerr)

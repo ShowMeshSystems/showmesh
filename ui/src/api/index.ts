@@ -551,6 +551,7 @@ export {
   listPrincipals,
   createPrincipal,
   setPrincipalRole,
+  deletePrincipal,
   disablePrincipal,
   enablePrincipal,
   resetPrincipalPassword,

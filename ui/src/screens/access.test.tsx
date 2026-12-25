@@ -9,6 +9,7 @@ const stubs = vi.hoisted(() => ({
   listPrincipals: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
   listPrincipalTokens: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
   createPrincipal: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
+  deletePrincipal: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
   issuePrincipalToken: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
   revokePrincipalToken: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
   getCurrentNightSession: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
@@ -25,6 +26,7 @@ vi.mock('../api', async () => {
     listPrincipals: (...args: never[]) => stubs.listPrincipals(...args),
     listPrincipalTokens: (...args: never[]) => stubs.listPrincipalTokens(...args),
     createPrincipal: (...args: never[]) => stubs.createPrincipal(...args),
+    deletePrincipal: (...args: never[]) => stubs.deletePrincipal(...args),
     issuePrincipalToken: (...args: never[]) => stubs.issuePrincipalToken(...args),
     revokePrincipalToken: (...args: never[]) => stubs.revokePrincipalToken(...args),
     getCurrentNightSession: (...args: never[]) => stubs.getCurrentNightSession(...args),
@@ -492,6 +494,85 @@ describe('Access', () => {
     fireEvent.change(confirmInput, { target: { value: 'old-laptop' } })
     fireEvent.click(screen.getByRole('button', { name: 'Disable user' }))
     await waitFor(() => expect(received).toBe('p2'))
+  })
+
+  it('deletes a user only once the typed name matches, then closes the inspector and reloads', async () => {
+    const other = principal({ id: 'p2', name: 'old-laptop', role: 'operator' })
+    let listReads = 0
+    stubs.listPrincipals = () => {
+      listReads += 1
+      return Promise.resolve({ serverTime: '2026-08-30T21:07:00Z', principals: listReads === 1 ? [principal(), other] : [principal()] })
+    }
+    stubs.listPrincipalTokens = () => Promise.resolve({ serverTime: '2026-08-30T21:07:00Z', tokens: [] })
+    const sent: unknown[] = []
+    stubs.deletePrincipal = (...args: never[]) => {
+      sent.push(args[0])
+      return Promise.resolve()
+    }
+    renderScreen()
+    await screen.findByText('old-laptop')
+
+    // The signed-in user's own row cannot be deleted, and says why.
+    expect(screen.getByText('You cannot delete your own signed-in user. Sign in as another administrator to delete it.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Delete' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Delete' })).toHaveAttribute(
+      'title',
+      'You cannot delete your own signed-in user. Sign in as another administrator to delete it.',
+    )
+
+    fireEvent.click(screen.getByRole('row', { name: 'View credentials for old-laptop' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
+    const button = await screen.findByRole('button', { name: 'Delete user' })
+    expect(button).toBeDisabled()
+    expect(screen.getByText('This cannot be undone. Its tokens and sign-ins stop working at once.')).toBeInTheDocument()
+    expect(screen.getByText('An FPP plugin or companion using this account loses access.')).toBeInTheDocument()
+    fireEvent.change(await screen.findByLabelText('Type old-laptop to confirm'), { target: { value: 'old-laptop' } })
+    fireEvent.click(button)
+
+    await waitFor(() => expect(screen.queryByText('old-laptop')).not.toBeInTheDocument())
+    expect(sent).toEqual(['p2'])
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('shows the coordinator’s refusal when a delete is rejected, and disables delete for the built-in user', async () => {
+    stubs.listPrincipals = () =>
+      Promise.resolve({
+        serverTime: '2026-08-30T21:07:00Z',
+        principals: [
+          principal(),
+          principal({ id: 'p2', name: 'old-laptop', role: 'operator' }),
+          principal({ id: 'r1', name: 'recovery-user', kind: 'machine', role: 'recovery', reserved: true }),
+        ],
+      })
+    stubs.listPrincipalTokens = () => Promise.resolve({ serverTime: '2026-08-30T21:07:00Z', tokens: [] })
+    stubs.deletePrincipal = () => Promise.reject(new Error('This is the last administrator who can sign in.'))
+    renderScreen()
+    await screen.findByText('old-laptop')
+
+    fireEvent.click(screen.getByRole('row', { name: 'View credentials for recovery-user' }))
+    expect(await screen.findByText('The Resolume recovery user cannot be deleted.')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('row', { name: 'View credentials for old-laptop' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
+    fireEvent.change(await screen.findByLabelText('Type old-laptop to confirm'), { target: { value: 'old-laptop' } })
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete user' }))
+    await screen.findByText(/last administrator who can sign in/)
+  })
+
+  it('warns that deleting a node account removes its broker login, and Cancel closes the panel', async () => {
+    stubs.listPrincipals = () =>
+      Promise.resolve({
+        serverTime: '2026-08-30T21:07:00Z',
+        principals: [principal(), principal({ id: 'p2', name: 'render-01 agent', kind: 'machine', role: 'node' })],
+      })
+    stubs.listPrincipalTokens = () => Promise.resolve({ serverTime: '2026-08-30T21:07:00Z', tokens: [] })
+    renderScreen()
+    fireEvent.click(await screen.findByRole('row', { name: 'View credentials for render-01 agent' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
+    expect(await screen.findByText(/its broker login is removed/)).toBeInTheDocument()
+    expect(screen.getByText(/the shared node login cannot be removed for one node/)).toBeInTheDocument()
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Delete user' })).not.toBeInTheDocument())
   })
 
   it('enables a disabled principal with a single click, sending its id', async () => {

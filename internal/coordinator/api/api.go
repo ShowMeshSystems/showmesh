@@ -2709,6 +2709,7 @@ func New(deps Dependencies, opts Options) *API {
 	mux.HandleFunc("GET /api/v1/principals", h.requireScope(identity.ScopePrincipalRead, h.handleListPrincipals))
 	mux.HandleFunc("POST /api/v1/principals", h.writeGuard(&scopePrincipalWrite, h.handleCreatePrincipal))
 	mux.HandleFunc("GET /api/v1/principals/{id}", h.requireScope(identity.ScopePrincipalRead, h.handleGetPrincipal))
+	mux.HandleFunc("DELETE /api/v1/principals/{id}", h.writeGuard(&scopePrincipalWrite, h.handleDeletePrincipal))
 	mux.HandleFunc("PUT /api/v1/principals/{id}/role", h.writeGuard(&scopePrincipalWrite, h.handleSetPrincipalRole))
 	mux.HandleFunc("POST /api/v1/principals/{id}/enable", h.writeGuard(&scopePrincipalWrite, h.handleEnablePrincipal))
 	mux.HandleFunc("POST /api/v1/principals/{id}/disable", h.writeGuard(&scopePrincipalWrite, h.handleDisablePrincipal))
