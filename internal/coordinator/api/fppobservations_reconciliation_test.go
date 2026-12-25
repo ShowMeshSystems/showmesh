@@ -78,8 +78,8 @@ func fppObservationBodyForHash(t *testing.T, instanceUUID string, sequence int64
 // observation that contradicts the coordinator's own binding (a stale
 // FPP import, mid-show) carries both additive fields, asserted on the
 // exact wire values: the mismatch outcome fppreconcile.Reconcile computes,
-// and the operator-facing instruction fppreconcile.Outcome.IsMismatch and
-// fppreconcile.OperatorMismatchInstruction name for it.
+// and the operator-facing instruction
+// fppreconcile.Result.OperatorInstruction gives for it.
 func TestFPPObservationPostRendersMismatchReconciliation(t *testing.T) {
 	setup := newFPPObservationTestSetup(t, fixedClock(testNow))
 	api := New(setup.deps(), Options{Clock: fixedClock(testNow), Logger: testLogger()})
@@ -104,7 +104,7 @@ func TestFPPObservationPostRendersMismatchReconciliation(t *testing.T) {
 	if reconciliation, _ := m["reconciliation"].(string); reconciliation != wantOutcome {
 		t.Fatalf("reconciliation = %q, want %q; body: %v", reconciliation, wantOutcome, m)
 	}
-	const wantInstruction = "Restart FPP, or re-import the playlist so the coordinator's binding and FPP agree."
+	const wantInstruction = "Press Update from FPP on this playlist in ShowMesh."
 	instruction, present := m["operatorInstruction"]
 	if !present {
 		t.Fatalf("operatorInstruction absent for a mismatched (stale-import) reconciliation; body: %v", m)

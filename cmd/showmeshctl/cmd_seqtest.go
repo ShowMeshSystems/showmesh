@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"strings"
 	"time"
@@ -22,6 +23,7 @@ type seqTestConfigResponse struct {
 	Source           string    `json:"source"`
 	Running          bool      `json:"running"`
 	NotRunningReason string    `json:"notRunningReason"`
+	Warnings         []string  `json:"warnings"`
 	Payload          struct {
 		Show    string `json:"show"`
 		Entries []struct {
@@ -119,7 +121,7 @@ func cmdSeqTestSet(args []string, stdout, stderr io.Writer, clock func() time.Ti
 	if err != nil {
 		return reportError(stderr, cmdLabel, newCLIError(exitUsage, "%v", err))
 	}
-	payloadRevision, _ := wrapperRevision(raw)
+	payloadRevision, hasPayloadRevision := wrapperRevision(raw)
 	raw, err = unwrapConfigGetResponse(raw)
 	if err != nil {
 		return reportError(stderr, cmdLabel, newCLIError(exitUsage, "%v", err))
@@ -134,7 +136,9 @@ func cmdSeqTestSet(args []string, stdout, stderr io.Writer, clock func() time.Ti
 	ctx, cancel := context.WithTimeout(context.Background(), g.timeout)
 	defer cancel()
 	ifMatchRevision, ifMatchSet := ifMatchFlag()
-	ifMatch, err := resolveIfMatch(forceFlag(), ifMatchRevision, ifMatchSet, payloadRevision, func() (int64, error) {
+	// Revision 0 means nothing is saved yet, which only If-None-Match can name.
+	createOnly := !forceFlag() && !ifMatchSet && hasPayloadRevision && payloadRevision == 0
+	ifMatch, err := resolveIfMatch(forceFlag() || createOnly, ifMatchRevision, ifMatchSet, payloadRevision, func() (int64, error) {
 		var r seqTestConfigResponse
 		if err := c.getJSON(ctx, seqTestConfigPath(show), nil, &r); err != nil {
 			return 0, err
@@ -144,12 +148,15 @@ func cmdSeqTestSet(args []string, stdout, stderr io.Writer, clock func() time.Ti
 	if err != nil {
 		return reportError(stderr, cmdLabel, err)
 	}
-	// Nothing saved yet is revision 0, which If-Match cannot name.
-	if ifMatch == ifMatchHeaderValue(0) {
-		ifMatch = ""
+	var headers map[string]string
+	switch {
+	case createOnly || ifMatch == ifMatchHeaderValue(0):
+		headers = map[string]string{"If-None-Match": "*"}
+	case ifMatch != "":
+		headers = map[string]string{"If-Match": ifMatch}
 	}
 	var out json.RawMessage
-	if err := c.putJSON(ctx, seqTestConfigPath(show), ifMatch, json.RawMessage(raw), &out); err != nil {
+	if err := c.writeJSONHeaders(ctx, http.MethodPut, seqTestConfigPath(show), json.RawMessage(raw), headers, &out); err != nil {
 		return reportError(stderr, cmdLabel, err)
 	}
 	return printSeqTestConfig(stdout, stderr, cmdLabel, g, out, clock)
@@ -178,6 +185,9 @@ func printSeqTestConfig(stdout, stderr io.Writer, cmdLabel string, g *globalFlag
 	}
 	for _, e := range resp.Payload.Entries {
 		_, _ = fmt.Fprintf(stdout, "  %s -> cue %s\n", e.SequenceFilename, e.Cue)
+	}
+	for _, w := range resp.Warnings {
+		_, _ = fmt.Fprintf(stdout, "  warning: %s\n", w)
 	}
 	return exitOK
 }
@@ -230,7 +240,11 @@ func cmdSeqTestSequences(args []string, stdout, stderr io.Writer, clock func() t
 		_, _ = fmt.Fprintln(stdout, "no sequence files")
 	}
 	for _, s := range resp.Sequences {
-		_, _ = fmt.Fprintf(stdout, "%s  (%s)\n", s.Filename, strings.Join(s.Instances, ", "))
+		note := ""
+		if strings.ContainsAny(s.Filename, "/\\") {
+			note = "  In a subfolder, so it cannot be tested. Move it out of the subfolder on FPP."
+		}
+		_, _ = fmt.Fprintf(stdout, "%s  (%s)%s\n", s.Filename, strings.Join(s.Instances, ", "), note)
 	}
 	return exitOK
 }

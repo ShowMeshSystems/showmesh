@@ -62,11 +62,11 @@ var ErrPrincipalNameTaken = errors.New("store: principal name already in use")
 const ReservedPrincipalID = "system-resolume-recovery"
 
 // ErrReservedPrincipal is returned by [Store.CreatePrincipal],
-// [Store.SetPrincipalDisabled], [Store.SetPrincipalRole], and
-// [Store.SetPrincipalPasswordHash] for any attempt to create, disable,
-// re-role, or re-credential [ReservedPrincipalID] through the ordinary
+// [Store.SetPrincipalDisabled], [Store.SetPrincipalRole],
+// [Store.SetPrincipalPasswordHash], and [Store.DeletePrincipal] for any attempt
+// to create, disable, re-role, re-credential, or delete [ReservedPrincipalID] through the ordinary
 // path. [Store.EnsureReservedPrincipal] is the one path that may create it.
-var ErrReservedPrincipal = errors.New("store: this is the reserved built-in Resolume recovery principal and cannot be created, disabled, re-roled, or re-credentialed through this path")
+var ErrReservedPrincipal = errors.New("store: this is the reserved built-in Resolume recovery principal and cannot be created, disabled, re-roled, re-credentialed, or deleted through this path")
 
 func insertPrincipal(ctx context.Context, s *Store, rec PrincipalRecord) (PrincipalRecord, error) {
 	now := s.now()
@@ -299,15 +299,72 @@ func (s *Store) SetPrincipalDisabled(ctx context.Context, principalID string, di
 // decision 12 also requires a stale scope list to read as unknown, never
 // silently keep serving the principal's old (narrower OR wider) view
 // from a cookie a client is still holding.
+//
+// Writing the role the principal already has changes nothing and returns the
+// current generation, so its tokens and sessions keep working.
 func (s *Store) SetPrincipalRole(ctx context.Context, principalID, role string) (uint64, error) {
 	guardNotInTx(ctx, "Store.SetPrincipalRole")
 	if principalID == ReservedPrincipalID {
 		return 0, ErrReservedPrincipal
 	}
-	return s.bumpPrincipalGenerationTx(ctx, principalID, func(tx *sql.Tx, now string) error {
-		_, err := tx.ExecContext(ctx, `UPDATE principals SET role = ? WHERE id = ?`, role, principalID)
-		return err
-	})
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("store: begin set role for %q: %w", principalID, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var current string
+	var generation uint64
+	if err := tx.QueryRowContext(ctx, `SELECT role, generation FROM principals WHERE id = ?`, principalID).Scan(&current, &generation); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			err = ErrPrincipalNotFound
+		}
+		return 0, fmt.Errorf("store: read role for %q: %w", principalID, err)
+	}
+	if current == role {
+		return generation, nil
+	}
+	generation++
+	if _, err := tx.ExecContext(ctx, `UPDATE principals SET role = ?, generation = ?, updated_at = ? WHERE id = ?`,
+		role, generation, timeToDB(s.now()), principalID); err != nil {
+		return 0, fmt.Errorf("store: set role for %q: %w", principalID, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("store: commit set role for %q: %w", principalID, err)
+	}
+	return generation, nil
+}
+
+// DeletePrincipal removes principalID. Its tokens and sessions go with it by
+// foreign-key cascade; audit rows keep the id and name as plain text.
+func (s *Store) DeletePrincipal(ctx context.Context, principalID string) error {
+	guardNotInTx(ctx, "Store.DeletePrincipal")
+	return deletePrincipal(ctx, s.db, principalID)
+}
+
+// DeletePrincipal is [Store.DeletePrincipal]'s [Tx] form.
+func (t *Tx) DeletePrincipal(ctx context.Context, principalID string) error {
+	return deletePrincipal(ctx, t.tx, principalID)
+}
+
+func deletePrincipal(ctx context.Context, q interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, principalID string) error {
+	if principalID == ReservedPrincipalID {
+		return ErrReservedPrincipal
+	}
+	res, err := q.ExecContext(ctx, `DELETE FROM principals WHERE id = ?`, principalID)
+	if err != nil {
+		return fmt.Errorf("store: delete principal %q: %w", principalID, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("store: delete principal %q: %w", principalID, err)
+	}
+	if n == 0 {
+		return ErrPrincipalNotFound
+	}
+	return nil
 }
 
 // BumpPrincipalGeneration increments principalID's generation with no

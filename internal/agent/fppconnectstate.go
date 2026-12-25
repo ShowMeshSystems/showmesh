@@ -384,12 +384,10 @@ func fppConnectStatePath(assetDir string) string {
 // Save atomically persists s's current state under assetDir (temp file
 // then rename). Unlike internal/agent/heldcatalog.FileStore.Save's fixed
 // ".tmp" suffix, this uses [os.CreateTemp] to give every call its own
-// uniquely-named temp file in the same directory: "fppconnect.configure"
-// is handled in its own goroutine per inbound MQTT message
-// (mqtt.go's "go cmdHandler.HandleMessage(...)"), so two pushes reaching
-// this node close together (an ordinary occurrence, e.g. a "show" write
-// and a "show.active" write both trigger their own push) call Save
-// concurrently. A shared fixed tmp path under plain os.WriteFile (which
+// uniquely-named temp file in the same directory. Pushes are applied one at
+// a time in arrival order ([CommandHandler.receive]), so they never save
+// concurrently; the private file keeps any other concurrent callers safe.
+// A shared fixed tmp path under plain os.WriteFile (which
 // truncates and writes, with no exclusivity between two writers) lets one
 // goroutine's write interleave with another's rename, risking a truncated
 // or mixed-content file landing at target; a private tmp file per call

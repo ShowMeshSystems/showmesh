@@ -67,7 +67,7 @@ func (h *handlers) handleGetResolumeInstancesConfig(w http.ResponseWriter, r *ht
 			return
 		}
 		writeProblem(w, h.logger, now, resourceNotFoundProblem(
-			"no resolume.instances configuration has been created yet; PUT one to create it"))
+			"No Resolume instances are set up yet. Add one in Settings, Connections."))
 		return
 	}
 	if err != nil {
@@ -76,7 +76,7 @@ func (h *handlers) handleGetResolumeInstancesConfig(w http.ResponseWriter, r *ht
 	}
 	if obj.CurrentRevision == 0 {
 		writeProblem(w, h.logger, now, resourceNotFoundProblem(
-			"no resolume.instances configuration has been created yet; PUT one to create it"))
+			"No Resolume instances are set up yet. Add one in Settings, Connections."))
 		return
 	}
 
@@ -241,6 +241,11 @@ func (h *handlers) handlePutResolumeInstancesConfig(w http.ResponseWriter, r *ht
 		activated      store.ConfigRevisionRecord
 		nextRevisionNo int64
 	)
+	keptIDs := make([]string, 0, len(instances))
+	for _, entry := range instances {
+		keptIDs = append(keptIDs, entry.ID)
+	}
+	delay, _ := h.deps.WeatherDelay.GetWeatherDelayState(r.Context())
 	writeErr := h.deps.Identity.AuditedWrite(ctx, func(ctx context.Context, tx *store.Tx) (identity.AuditEntry, error) {
 		currentRevision := int64(0)
 		nextRevisionNo = 1
@@ -251,6 +256,9 @@ func (h *handlers) handlePutResolumeInstancesConfig(w http.ResponseWriter, r *ht
 			return identity.AuditEntry{}, gerr
 		}
 		if err := checkRevisionPrecondition(config.ResolumeInstancesConfigKind, config.ResolumeInstancesConfigObjectID, precondition, currentRevision, false); err != nil {
+			return identity.AuditEntry{}, err
+		}
+		if err := checkDroppedConnections(ctx, tx, resolumeConnectionKind(), currentRevision, keptIDs, delay); err != nil {
 			return identity.AuditEntry{}, err
 		}
 
@@ -293,6 +301,11 @@ func (h *handlers) handlePutResolumeInstancesConfig(w http.ResponseWriter, r *ht
 		var conflict *errConfigRevisionPreconditionFailed
 		if errors.As(writeErr, &conflict) {
 			writeProblem(w, h.logger, now, configRevisionConflictProblem(conflict))
+			return
+		}
+		var inUse *errConnectionInUse
+		if errors.As(writeErr, &inUse) {
+			writeProblem(w, h.logger, now, inUse.problem(false))
 			return
 		}
 		h.writeInternalError(w, now, "write resolume.instances config revision", writeErr)

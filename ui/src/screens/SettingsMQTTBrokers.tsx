@@ -7,7 +7,7 @@ import { brokerDraftDirty, brokerDraftError, brokerRequest, draftFrom, emptyDraf
 
 type LoadState =
   | { kind: 'loading' }
-  | ({ kind: 'loaded'; editsBlocked: string } & BrokerCards)
+  | ({ kind: 'loaded'; editsBlocked: string; notices: string[] } & BrokerCards)
   | { kind: 'failed'; reason: string }
 
 /** `card` is the broker id, or null for the new broker card. `id` is the broker the request named. */
@@ -30,7 +30,7 @@ export function SettingsMQTTBrokers() {
       .then((response) => {
         if (cancelled) return
         const drafts = response.brokers.filter((b) => !b.builtIn).map(draftFrom)
-        setLoad({ kind: 'loaded', editsBlocked: response.editsBlocked, brokers: response.brokers, drafts })
+        setLoad({ kind: 'loaded', editsBlocked: response.editsBlocked, notices: response.notices, brokers: response.brokers, drafts })
       })
       .catch((err: unknown) => {
         if (!cancelled) setLoad({ kind: 'failed', reason: describeApiError(err) })
@@ -131,6 +131,9 @@ export function SettingsMQTTBrokers() {
       ) : (
         <>
           {blocked && <RuledStrip absence="stale" label="Set on the coordinator" fact={load.editsBlocked} />}
+          {load.notices.map((notice) => (
+            <RuledStrip key={notice} absence="failed" label="Needs attention" fact={notice} />
+          ))}
 
           {load.brokers.filter((b) => b.builtIn).map((b) => (
             <Section key={b.id} id="st-mqtt-builtin" title="Built-in broker" detail="ShowMesh credentials permit access only to the topics below.">
@@ -147,7 +150,7 @@ export function SettingsMQTTBrokers() {
           <Section id="st-mqtt-brokers" title="Other brokers" detail="A password is stored and never shown again.">
             {gone !== null && <RuledStrip absence="empty" label="Removed" fact={`The ${gone} broker was removed. You can add it again.`} />}
             {drafts.length === 0 && adding === null ? (
-              <RuledStrip absence="empty" label="No other brokers" fact="Only the built-in broker is set. Add another broker to publish somewhere else." />
+              <RuledStrip absence="empty" label="No other brokers" fact={load.brokers.some((b) => b.builtIn) ? 'Only the built-in broker is set. Add another broker to publish somewhere else.' : 'No broker is available to MQTT actions. Add a broker to publish to.'} />
             ) : (
               <div className="sm-stack-4">
                 {drafts.map((draft) => {
@@ -218,7 +221,7 @@ export function SettingsMQTTBrokers() {
       <ConfirmDialog
         open={removing !== null}
         title={removing === null ? '' : `Remove the ${removing.id} broker?`}
-        detail="Actions that use it must move to another broker first. Its saved password is deleted."
+        detail="Actions and Home Assistant event settings that use it must move to another broker first. Its saved password is deleted."
         confirmLabel="Remove broker"
         busy={busy !== null}
         onConfirm={() => removing !== null && remove(removing)}

@@ -38,6 +38,9 @@ var exemptWritePaths = map[string]string{
 	"/session": "POST mints and DELETE destroys a browser session cookie; this CLI is bearer-only and " +
 		"never holds one. GET /session (whoami against whatever --token resolves to) IS covered — see " +
 		"cmd_session.go — only the cookie-minting/destroying half is exempt.",
+	"/companion-status": "POST is a ShowMesh Companion's own report about its computer, sent every few " +
+		"seconds under the companion role's token. A hand-typed one would be a false claim about that " +
+		"computer. The READ half, GET on this path, IS covered by showmeshctl companion list|show.",
 	"/companion-reports": "POST is evidence ingestion from a ShowMesh Companion: a file the companion " +
 		"read from its own machine, hashed, and uploaded under the companion role's token. A hand-typed " +
 		"crash report is not an operator capability. The READ half, GET on this path and on " +
@@ -197,6 +200,14 @@ var dynamicWritePathCoverage = map[string]string{
 		"cmdAudioSessionLikeDispatch with pathSuffix=output/mute (showmeshctl audio output mute)",
 	"POST /nodes/{nodeId}/audio/sessions/{sessionId}/output/unmute": "cmd_audio_gain.go cmdAudioOutput calls " +
 		"cmdAudioSessionLikeDispatch with pathSuffix=output/unmute (showmeshctl audio output unmute)",
+	"POST /nodes/{nodeId}/audio/test/play": "cmd_audio_testplay.go cmdAudioTestCommand builds " +
+		"/api/v1/nodes/<nodeId>/audio/test/<op> with op=play (showmeshctl audio test play)",
+	"POST /nodes/{nodeId}/audio/test/pause": "cmd_audio_testplay.go cmdAudioTestCommand builds " +
+		"/api/v1/nodes/<nodeId>/audio/test/<op> with op=pause (showmeshctl audio test pause)",
+	"POST /nodes/{nodeId}/audio/test/resume": "cmd_audio_testplay.go cmdAudioTestCommand builds " +
+		"/api/v1/nodes/<nodeId>/audio/test/<op> with op=resume (showmeshctl audio test resume)",
+	"POST /nodes/{nodeId}/audio/test/stop": "cmd_audio_testplay.go cmdAudioTestCommand builds " +
+		"/api/v1/nodes/<nodeId>/audio/test/<op> with op=stop (showmeshctl audio test stop)",
 	"POST /emergency-stop/stop": "cmd_emergency_stop.go cmdEmergencyStopLevel builds its own apiPath " +
 		"parameter, called with \"/api/v1/emergency-stop/stop\" from cmdEmergencyStop's own \"stop\" case " +
 		"(showmeshctl emergency-stop stop)",
@@ -359,6 +370,7 @@ var writeCallArgIndex = map[string]int{
 	"putJSON":            1,
 	"postJSON":           1,
 	"deleteJSON":         1,
+	"deleteJSONIfMatch":  1,
 	"postAssetMultipart": 2,
 	"postComposition":    2,
 }

@@ -28,6 +28,7 @@ type integrationBrokersListResponse struct {
 	ServerTime   time.Time           `json:"serverTime"`
 	Brokers      []integrationBroker `json:"brokers"`
 	EditsBlocked string              `json:"editsBlocked"`
+	Notices      []string            `json:"notices"`
 }
 
 type integrationBrokerResponse struct {
@@ -47,7 +48,7 @@ prefix it shows.
   revisions <id>                         list one broker's saved changes, newest first
   set <id> --url <url> [--username <name>] [--password-file <path>|--clear-password]
                                          add or change a broker (requires config:write)
-  remove <id>                            remove a broker no action uses (requires config:write)
+  remove <id>                            remove an unused broker (requires config:write)
 
 The password is a secret: it is read from a file ("-" for standard input) and
 never shown again.
@@ -130,6 +131,9 @@ func cmdMQTTBrokerList(args []string, stdout, stderr io.Writer, clock func() tim
 	}
 	if resp.EditsBlocked != "" {
 		_, _ = fmt.Fprintln(stdout, resp.EditsBlocked)
+	}
+	for _, notice := range resp.Notices {
+		_, _ = fmt.Fprintln(stdout, notice)
 	}
 	return exitOK
 }
@@ -262,7 +266,7 @@ func cmdMQTTBrokerRemove(args []string, stdout, stderr io.Writer) int {
 	fs.Usage = func() {
 		_, _ = fmt.Fprintln(stderr, "usage: showmeshctl mqtt-broker remove <id>")
 		_, _ = fmt.Fprintln(stderr, "\nRemove an MQTT broker and its stored password (requires config:write). It is")
-		_, _ = fmt.Fprintln(stderr, "refused while any action still uses the broker.")
+		_, _ = fmt.Fprintln(stderr, "refused while any action or the Home Assistant event settings use the broker.")
 		fs.PrintDefaults()
 	}
 	pos, err := parseInterleaved(fs, args)

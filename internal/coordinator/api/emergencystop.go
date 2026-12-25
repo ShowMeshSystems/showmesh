@@ -617,7 +617,7 @@ func (h *handlers) nightEmergencyPowerDown(ctx context.Context, now time.Time, i
 		h.logWarn("emergency stop: could not mark the power down as forced by emergency stop", "sessionId", current.ID, "error", err)
 	}
 	var attributionDegraded bool
-	out, problem, err := h.nightRunExempt(ctx, now, nightCommandPowerDownPresentation, issuer, &attributionDegraded, func(ctx context.Context, tx *store.Tx, cur *store.NightSessionRecord) (nightCommandOutcome, *v1.Problem, error) {
+	out, problem, err := h.nightRunExempt(ctx, now, nightCommandPowerDownPresentation, issuer, &attributionDegraded, nightOmitApplied, func(ctx context.Context, tx *store.Tx, cur *store.NightSessionRecord) (nightCommandOutcome, *v1.Problem, error) {
 		return h.nightPowerDownPresentationApply(ctx, tx, cur, now, nil, nightShutdownForced)
 	})
 	if err != nil {
@@ -666,7 +666,7 @@ func (h *handlers) nightEmergencyEndSession(ctx context.Context, now time.Time, 
 		h.logWarn("emergency stop: could not mark end session actions as skipped", "sessionId", current.ID, "error", err)
 	}
 	var attributionDegraded bool
-	out, problem, err := h.nightRunExempt(ctx, now, nightCommandEndSession, issuer, &attributionDegraded, func(ctx context.Context, tx *store.Tx, cur *store.NightSessionRecord) (nightCommandOutcome, *v1.Problem, error) {
+	out, problem, err := h.nightRunExempt(ctx, now, nightCommandEndSession, issuer, &attributionDegraded, nightOmitApplied, func(ctx context.Context, tx *store.Tx, cur *store.NightSessionRecord) (nightCommandOutcome, *v1.Problem, error) {
 		return h.nightEndSessionDecide(now, cur), nil, nil
 	})
 	if err != nil {

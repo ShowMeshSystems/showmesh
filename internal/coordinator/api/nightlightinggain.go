@@ -2,7 +2,9 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 
@@ -124,11 +126,21 @@ func (h *handlers) nightApplyLightingFade(ctx context.Context, cueName string, t
 	wg.Wait()
 
 	var res nightGainResult
-	var failedOn []string
+	var failedOn, noPlugin, noAnswer, denied, errored []string
 	for i, ep := range endpoints {
 		if errs[i] != nil {
 			h.logWarn("night loop: lighting fade could not be written", "cue", cueName, "instanceId", ep.ID, "targetPercent", fade.TargetPercent, "error", errs[i])
 			failedOn = append(failedOn, ep.ID)
+			switch {
+			case errors.Is(errs[i], fppcommand.ErrPluginRouteMissing):
+				noPlugin = append(noPlugin, ep.ID)
+			case outcomes[i].StatusCode == 0:
+				noAnswer = append(noAnswer, ep.ID)
+			case outcomes[i].StatusCode == http.StatusUnauthorized || outcomes[i].StatusCode == http.StatusForbidden:
+				denied = append(denied, ep.ID)
+			default:
+				errored = append(errored, ep.ID)
+			}
 			continue
 		}
 		if len(res.accepted) == 0 {
@@ -138,18 +150,41 @@ func (h *handlers) nightApplyLightingFade(ctx context.Context, cueName string, t
 		h.logDebug("night loop: lighting fade written", "cue", cueName, "instanceId", ep.ID, "applied", outcomes[i].Applied, "ceiling", outcomes[i].Ceiling, "effectiveOutput", outcomes[i].EffectiveOutput)
 	}
 	if len(failedOn) > 0 {
-		failed := strings.Join(failedOn, ", ")
 		res.failed = true
-		res.note = fmt.Sprintf("The lights on %s could not be faded to %d%%. Check the brightness on those players.", failed, fade.TargetPercent)
+		consequence := fmt.Sprintf("The lights on %s could not be faded to %d%%", strings.Join(failedOn, ", "), fade.TargetPercent)
 		if len(res.accepted) > 0 {
-			res.note = fmt.Sprintf("The lights on %s could not be faded to %d%%, but %s took the fade. Check the brightness on %s.",
-				failed, fade.TargetPercent, strings.Join(res.accepted, ", "), failed)
+			consequence += fmt.Sprintf(" although %s took the fade", strings.Join(res.accepted, ", "))
 		}
+		res.note = nightGainFailureNote(consequence, noPlugin, noAnswer, denied, errored)
 		return res
 	}
 	// Recorded on a repeat too, so a resumed transition shows it acted.
 	res.note = fmt.Sprintf("The lights are fading to %d%% over %d seconds.", fade.TargetPercent, fade.FadeSeconds)
 	return res
+}
+
+// nightGainFailureNote is one sentence naming each failed player's cause,
+// then one action.
+func nightGainFailureNote(consequence string, noPlugin, noAnswer, denied, errored []string) string {
+	var causes, actions []string
+	add := func(players []string, cause, action string) {
+		if len(players) > 0 {
+			causes = append(causes, fmt.Sprintf(cause, strings.Join(players, ", ")))
+			actions = append(actions, action)
+		}
+	}
+	add(noPlugin, "the ShowMesh plugin on %s is not loaded or is too old", "Install or reinstall it in FPP's Plugin Manager.")
+	add(noAnswer, "%s did not answer", "Check that FPP is on and reachable there.")
+	add(denied, "%s refused the request", "ShowMesh sends no password, so check the password settings there.")
+	add(errored, "%s answered with an error", "Check that FPP is running there.")
+	if len(causes) == 1 {
+		return consequence + " because " + causes[0] + ". " + actions[0]
+	}
+	action := "Check FPP on those players."
+	if len(noPlugin) > 0 {
+		action = "Install or reinstall the ShowMesh plugin where it is not loaded, and check FPP on the others."
+	}
+	return consequence + ": " + strings.Join(causes, "; ") + ". " + action
 }
 
 // nightCueReasonWith appends a gain note to a dispatch's own reason,

@@ -49,6 +49,7 @@ import {
   type ResolumeActionResult,
   type WeatherDelayTargetOutcome,
   randomUUIDv4,
+  type AudioSessionApplyParams,
 } from '../api'
 import {
   Button,
@@ -56,6 +57,7 @@ import {
   ButtonRule,
   Callout,
   Choice,
+  ChoiceGroup,
   ConfirmDialog,
   DefinitionStrip,
   Drawer,
@@ -1301,7 +1303,7 @@ function audioSessionSignal(observations: ObservationEntry[], sessionId: string,
  * `showmeshctl audio session apply`'s optional positional argument. A parse
  * or shape failure never reaches the network: it is reported locally.
  */
-function parseAudioSessionApplyParams(raw: string): { params: Record<string, unknown> | undefined } | { error: string } {
+function parseAudioSessionApplyParams(raw: string): { params: AudioSessionApplyParams | undefined } | { error: string } {
   const trimmed = raw.trim()
   if (trimmed === '') return { params: undefined }
   let parsed: unknown
@@ -1316,7 +1318,7 @@ function parseAudioSessionApplyParams(raw: string): { params: Record<string, unk
       error: `Not sent. The payload must be a JSON object, not ${kind}.`,
     }
   }
-  return { params: parsed as Record<string, unknown> }
+  return { params: parsed as AudioSessionApplyParams }
 }
 
 /**
@@ -1340,7 +1342,7 @@ function AudioSessionsBlock({ gate, show, nowIso }: { gate: Gate; show: string |
   const [fadeTargetDb, setFadeTargetDb] = useState('')
   const [fadeDurationMs, setFadeDurationMs] = useState('')
   const [scheduledAtNs, setScheduledAtNs] = useState('')
-  const [alignedNodeIds, setAlignedNodeIds] = useState('')
+  const [alignedNodeIds, setAlignedNodeIds] = useState<string[]>([])
   const [clearConfirm, setClearConfirm] = useState('')
   const [applyPayload, setApplyPayload] = useState('')
   const [applyConfirm, setApplyConfirm] = useState('')
@@ -1392,19 +1394,15 @@ function AudioSessionsBlock({ gate, show, nowIso }: { gate: Gate; show: string |
   const canStart = canDispatch && scheduledAtNsError === null
   const startTitle = scheduledAtNsError ?? dispatchTitle
 
-  // The aligned group is the selected node plus any others typed in, in
-  // that order. Duplicates are dropped here rather than sent: the
-  // coordinator refuses a repeated node id outright, and the selected
-  // node being retyped is the obvious way to hit that.
-  const alignedGroup = [nodeId, ...alignedNodeIds.split(',').map((id) => id.trim())].filter(
-    (id, index, all) => id !== '' && all.indexOf(id) === index,
-  )
+  // The coordinator refuses a repeated node id, so the controlled node is never offered or kept as a partner.
+  const alignChoices = nodesState.kind === 'loaded' ? nodesState.nodes.filter((node) => node.id !== nodeId) : []
+  const alignedGroup = [nodeId, ...alignedNodeIds]
   const canAlignedStart = canDispatch && alignedGroup.length > 1
   const alignedTitle = !canDispatch
     ? dispatchTitle
     : alignedGroup.length > 1
       ? undefined
-      : 'Name at least one more node to align with.'
+      : 'Choose at least one more node to align with.'
 
   const run = useCallback((action: string, call: () => Promise<AudioSessionCommandResult>) => {
     call()
@@ -1479,7 +1477,15 @@ function AudioSessionsBlock({ gate, show, nowIso }: { gate: Gate; show: string |
             <h3 className="sm-subsection__title">Target</h3>
             <Field label="Node">
               {(props) => (
-                <Select {...props} value={nodeId} onChange={(event) => setSelectedNodeId(event.target.value)}>
+                <Select
+                  {...props}
+                  value={nodeId}
+                  onChange={(event) => {
+                    const next = event.target.value
+                    setSelectedNodeId(next)
+                    setAlignedNodeIds((ids) => ids.filter((id) => id !== next))
+                  }}
+                >
                   {nodesState.kind === 'loaded' &&
                     nodesState.nodes.map((node) => (
                       <option key={node.id} value={node.id} title={node.label}>
@@ -1687,20 +1693,18 @@ function AudioSessionsBlock({ gate, show, nowIso }: { gate: Gate; show: string |
                     />
                   )}
                 </Field>
-                <div className="sm-volume">
-                  <Field
+                {alignChoices.length === 0 ? (
+                  <RuledStrip absence="empty" label="None" fact="No other audio node is declared to align with. Add one in Settings › Node routing." />
+                ) : (
+                  <ChoiceGroup
                     label="Align with"
-                    help="Other node ids, comma separated. All start at the same instant."
-                  >
-                    {(props) => (
-                      <Input
-                        {...props}
-                        value={alignedNodeIds}
-                        onChange={(event) => setAlignedNodeIds(event.target.value)}
-                        placeholder="node-b, node-c"
-                      />
-                    )}
-                  </Field>
+                    help="All start at the same instant."
+                    options={alignChoices.map((node) => ({ value: node.id, label: audioNodeIdentityText(node, fleet) }))}
+                    value={alignedNodeIds}
+                    onChange={setAlignedNodeIds}
+                  />
+                )}
+                <ButtonRow>
                   <Button
                     disabled={!canAlignedStart}
                     title={alignedTitle}
@@ -1708,7 +1712,7 @@ function AudioSessionsBlock({ gate, show, nowIso }: { gate: Gate; show: string |
                   >
                     Aligned start
                   </Button>
-                </div>
+                </ButtonRow>
               </div>
 
               <div className="sm-panel">

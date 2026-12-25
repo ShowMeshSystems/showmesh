@@ -115,6 +115,7 @@ type fppPendingPairing struct {
 	code        string
 	instanceID  string
 	principalID string
+	openedBy    string
 	expiresAt   time.Time
 }
 
@@ -217,6 +218,23 @@ func (s *fppPairingStore) claim(code string, now time.Time) (claimed fppPendingP
 		return p, true
 	}
 	return fppPendingPairing{}, false
+}
+
+// forgetPrincipal drops every pairing bound to a deleted account, and every
+// open pairing that account started.
+func (s *fppPairingStore) forgetPrincipal(principalID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id, p := range s.pending {
+		if p.principalID == principalID || p.openedBy == principalID {
+			delete(s.pending, id)
+		}
+	}
+	for id, p := range s.paired {
+		if p.principalID == principalID {
+			delete(s.paired, id)
+		}
+	}
 }
 
 // state reports one instance's pairing state, dropping an expired pending
@@ -334,6 +352,11 @@ func (h *handlers) handleStartFPPPairing(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	unlock, ok := h.lockCallerAccount(w, r, now)
+	if !ok {
+		return
+	}
+	defer unlock()
 	principal, problem, err := h.ensureFPPPluginPrincipal(ctx, instanceID)
 	if err != nil {
 		h.writeInternalError(w, now, "ensure the fpp plugin principal for a pairing", err)
@@ -345,7 +368,7 @@ func (h *handlers) handleStartFPPPairing(w http.ResponseWriter, r *http.Request)
 	}
 
 	expiresAt := now.Add(fppPairingTTL)
-	pending := fppPendingPairing{code: code, instanceID: instanceID, principalID: principal.ID, expiresAt: expiresAt}
+	pending := fppPendingPairing{code: code, instanceID: instanceID, principalID: principal.ID, openedBy: ac.result.Principal.ID, expiresAt: expiresAt}
 	if other := h.fppPairings.open(pending, now); other != "" {
 		writeProblem(w, h.logger, now, fppPairingCodeTakenProblem(other))
 		return
@@ -375,21 +398,9 @@ func (h *handlers) ensureFPPPluginPrincipal(ctx context.Context, instanceID stri
 		if p.Name != name {
 			continue
 		}
-		// A name match is not enough to mint a credential against. A
-		// disabled account was switched off deliberately, and one whose
-		// role or kind was changed is no longer the machine account this
-		// route owns, so re-crediting either would quietly undo a
-		// decision an administrator made.
-		switch {
-		case p.Disabled:
-			return identity.Principal{}, problemPtr(fppPairingPrincipalUnusableProblem(
-				fmt.Sprintf("The plugin's account %s is switched off. Turn it back on, or delete it and pair again.", name))), nil
-		case p.Role != identity.RoleScheduler:
-			return identity.Principal{}, problemPtr(fppPairingPrincipalUnusableProblem(
-				fmt.Sprintf("The plugin's account %s has the %s role, not scheduler. Set the role back to scheduler, or delete the account and pair again.", name, p.Role))), nil
-		case p.Kind != identity.KindMachine:
-			return identity.Principal{}, problemPtr(fppPairingPrincipalUnusableProblem(
-				fmt.Sprintf("The plugin's account %s belongs to a person, not a machine. Rename or delete it and pair again.", name))), nil
+		// A name match is not enough to mint a credential against.
+		if problem := fppPluginPrincipalProblem(p); problem != nil {
+			return identity.Principal{}, problem, nil
 		}
 		return p, nil, nil
 	}
@@ -398,6 +409,23 @@ func (h *handlers) ensureFPPPluginPrincipal(ctx context.Context, instanceID stri
 		return identity.Principal{}, nil, fmt.Errorf("api: creating the principal for a pairing: %w", err)
 	}
 	return p, nil, nil
+}
+
+// fppPluginPrincipalProblem refuses an account that is no longer the machine
+// account pairing owns: re-crediting it would undo an administrator's change.
+func fppPluginPrincipalProblem(p identity.Principal) *v1.Problem {
+	switch {
+	case p.Disabled:
+		return problemPtr(fppPairingPrincipalUnusableProblem(
+			fmt.Sprintf("The plugin's account %s is switched off. Turn it back on, or delete it and pair again.", p.Name)))
+	case p.Role != identity.RoleScheduler:
+		return problemPtr(fppPairingPrincipalUnusableProblem(
+			fmt.Sprintf("The plugin's account %s has the %s role, not scheduler. Set the role back to scheduler, or delete the account and pair again.", p.Name, p.Role)))
+	case p.Kind != identity.KindMachine:
+		return problemPtr(fppPairingPrincipalUnusableProblem(
+			fmt.Sprintf("The plugin's account %s belongs to a person, not a machine. Rename or delete it and pair again.", p.Name)))
+	}
+	return nil
 }
 
 // problemPtr exists because a switch arm cannot take the address of a
@@ -496,6 +524,11 @@ func (h *handlers) handleClaimFPPPairing(w http.ResponseWriter, r *http.Request)
 		writeProblem(w, h.logger, now, fppPairingNotWaitingProblem())
 		return
 	}
+	// Held from before the entry is consumed, so no delete lands mid-claim.
+	h.principalAdminMu.Lock()
+	defer h.principalAdminMu.Unlock()
+	// Read again: a pairing can expire while the body arrives or the lock is held.
+	now = h.now()
 	pending, ok := h.fppPairings.claim(code, now)
 	if !ok {
 		writeProblem(w, h.logger, now, fppPairingNotWaitingProblem())
@@ -503,14 +536,19 @@ func (h *handlers) handleClaimFPPPairing(w http.ResponseWriter, r *http.Request)
 	}
 
 	// The token is minted only now, and never expires, so an unclaimed
-	// pairing holds no credential and a paired plugin keeps working.
-	principal, problem, err := h.ensureFPPPluginPrincipal(ctx, pending.instanceID)
-	if err != nil {
-		h.fppPairings.restore(pending)
-		h.writeInternalError(w, now, "ensure the fpp plugin principal for a claim", err)
+	// pairing holds no credential and a paired plugin keeps working. A claim
+	// never creates the account: only the administrator's start call does.
+	principal, err := h.deps.Identity.GetPrincipal(ctx, pending.principalID)
+	if errors.Is(err, store.ErrPrincipalNotFound) {
+		writeProblem(w, h.logger, now, fppPairingNotWaitingProblem())
 		return
 	}
-	if problem != nil {
+	if err != nil {
+		h.fppPairings.restore(pending)
+		h.writeInternalError(w, now, "read the fpp plugin principal for a claim", err)
+		return
+	}
+	if problem := fppPluginPrincipalProblem(principal); problem != nil {
 		h.logWarn("refused to mint a token for a paired fpp plugin", "instanceId", pending.instanceID, "reason", problem.Detail)
 		writeProblem(w, h.logger, now, fppPairingNotWaitingProblem())
 		return

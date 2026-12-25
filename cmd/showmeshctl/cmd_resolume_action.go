@@ -280,9 +280,9 @@ Subcommands:
                                                  --duration-ms, over OSC (write)
   launch-group-column --group <n> --deck <deck> <column name>
                                                  launch a column in one layer
-                                                 group, over OSC (write)
+                                                 group (write)
   clear-group <group number>                    clear every layer in a layer
-                                                 group, over OSC (write)
+                                                 group (write)
 
 --layer disambiguates a clip name that occurs more than once; --deck and
 --persistent are mutually exclusive and exactly one is required for
@@ -624,8 +624,9 @@ func cmdResolumeLaunchGroupColumn(args []string, stdout, stderr io.Writer, clock
 	fs.StringVar(&deck, "deck", "", "the deck this column lives on (required)")
 	fs.Usage = func() {
 		_, _ = fmt.Fprintf(stderr, "usage: showmeshctl %s --group <n> --deck <deck> <column name> [flags]\n\n"+
-			"Launch a column inside one layer group, sent over OSC.\n"+
-			"Resolume does not answer OSC, so the result is never confirmed.\nRequires resolume:action.\n", cmdLabel)
+			"Launch a column inside one layer group.\n"+
+			"With REST control the column's deck must already be selected.\n"+
+			"With OSC control Resolume does not answer, so the result is never confirmed.\nRequires resolume:action.\n", cmdLabel)
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
@@ -659,8 +660,8 @@ func cmdResolumeClearGroup(args []string, stdout, stderr io.Writer, clock func()
 	fs, g := newFlagSet("showmeshctl "+cmdLabel, stderr)
 	fs.Usage = func() {
 		_, _ = fmt.Fprintf(stderr, "usage: showmeshctl %s <group number> [flags]\n\n"+
-			"Clear every layer in one layer group, sent over OSC.\n"+
-			"Resolume does not answer OSC, so the result is never confirmed.\nRequires resolume:action.\n", cmdLabel)
+			"Clear every layer in one layer group.\n"+
+			"With OSC control Resolume does not answer, so the result is never confirmed.\nRequires resolume:action.\n", cmdLabel)
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {

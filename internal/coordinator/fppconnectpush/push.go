@@ -42,6 +42,7 @@ type ConfigStore interface {
 	GetConfigObject(ctx context.Context, kind, id string) (store.ConfigObjectRecord, error)
 	GetConfigRevision(ctx context.Context, kind, id string, revision int64) (store.ConfigRevisionRecord, error)
 	ListConfigObjects(ctx context.Context, kind string) ([]store.ConfigObjectRecord, error)
+	ListDeletedConfigObjects(ctx context.Context, kind string) ([]store.ConfigObjectRecord, error)
 }
 
 // Publisher is this package's MQTT publish dependency, *broker.
@@ -109,6 +110,10 @@ type resolvedFPPConnectState struct {
 	revisions []string
 }
 
+// pushTimeout bounds one node's push, counted from the start of its turn so
+// a push that waited still has time to send the latest state.
+const pushTimeout = 5 * time.Second
+
 // ToNode resolves nodeID's current channel ranges, active show, show name
 // list, and fppconnect.settings, and publishes them as one
 // "fppconnect.configure" command. A node with no configured show.surface
@@ -131,7 +136,18 @@ type resolvedFPPConnectState struct {
 // Recorded regardless of whether the publish below succeeds: the
 // formatting outcome is a fact about the RESOLVED state, independent of
 // transport delivery.
+//
+// Pushes to one node that share a statusStore run one at a time, from
+// resolve to publish, so none sends an older state after a newer one.
 func ToNode(ctx context.Context, cs ConfigStore, pub Publisher, now func() time.Time, nodeID string, logger *slog.Logger, statusStore *StatusStore) error {
+	endTurn, err := statusStore.takeTurn(ctx, nodeID)
+	if err != nil {
+		return fmt.Errorf("wait for an earlier fppconnect push to %s: %w", nodeID, err)
+	}
+	defer endTurn()
+	ctx, cancel := context.WithTimeout(ctx, pushTimeout)
+	defer cancel()
+
 	resolved, rangeStatus, err := resolveForNode(ctx, cs, nodeID, logger)
 	if err != nil {
 		return fmt.Errorf("resolve fppconnect state for %s: %w", nodeID, err)
@@ -267,7 +283,9 @@ func resolveForNode(ctx context.Context, cs ConfigStore, nodeID string, logger *
 // node advertising a range it no longer owns. Including every
 // show.surface object's revision regardless of ownership means a move
 // always changes at least one entry in the fingerprint, on both the
-// gaining and the losing node's push.
+// gaining and the losing node's push. A deleted surface stays in the list
+// as "show.surface/{id}@{revision}:deleted" for the same reason: without
+// it, a delete would restore the key from before the surface existed.
 //
 // Decode failures propagate (a stored payload this store already
 // validated at write time that fails to decode is a store-integrity
@@ -303,6 +321,13 @@ func nodeChannelRanges(ctx context.Context, cs ConfigStore, nodeID string) ([]fp
 			StartChannel: payload.ChannelRange.StartChannel,
 			ChannelCount: payload.ChannelRange.ChannelCount,
 		})
+	}
+	deleted, err := cs.ListDeletedConfigObjects(ctx, config.ShowSurfaceConfigKind)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, obj := range deleted {
+		revisions = append(revisions, fmt.Sprintf("show.surface/%s@%d:deleted", obj.ID, obj.CurrentRevision))
 	}
 	return out, revisions, nil
 }

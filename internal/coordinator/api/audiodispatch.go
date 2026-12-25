@@ -432,6 +432,10 @@ type AudioDispatchInput struct {
 
 	// OnResponded, when set, receives the node's own answer time (its clock).
 	OnResponded func(time.Time)
+
+	// nodeAudioTest is set only by the audio test itself, the one caller that
+	// may create or start the reserved test session.
+	nodeAudioTest bool
 }
 
 // executeAudioSessionDispatch records the command and its ADR-024
@@ -445,6 +449,10 @@ type AudioDispatchInput struct {
 func (h *handlers) executeAudioSessionDispatch(ctx context.Context, now time.Time, in AudioDispatchInput) (v1.AudioSessionCommandResult, *v1.Problem, error) {
 	if h.deps.Commands == nil {
 		return v1.AudioSessionCommandResult{}, nil, errors.New("no command store is configured")
+	}
+	if in.SessionID == nodeAudioTestSessionID && !in.nodeAudioTest && !nodeAudioTestSharedActions[in.Action] {
+		p := invalidParameterProblem(nodeAudioTestReservedReason)
+		return v1.AudioSessionCommandResult{}, &p, nil
 	}
 	if weatherDelayHeldAudioActions[in.Action] {
 		if p, err := h.weatherDelayHeldProblem(ctx, "A weather delay is active. Resume the show to start audio."); err != nil || p != nil {

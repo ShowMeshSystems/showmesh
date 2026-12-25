@@ -88,6 +88,34 @@ func passwdHasUser(passwd []byte, username string) bool {
 	return false
 }
 
+// passwdAccepts reports whether passwd names username and every line that does accepts password.
+func passwdAccepts(passwd []byte, username, password string) bool {
+	found := false
+	for _, line := range strings.Split(string(passwd), "\n") {
+		if user, _, _ := strings.Cut(line, ":"); user != username {
+			continue
+		}
+		if !verifyPasswdEntry(line, username, password) {
+			return false
+		}
+		found = true
+	}
+	return found
+}
+
+// removePasswdEntry drops every line naming username, leaving every other line
+// byte for byte as it was.
+func removePasswdEntry(passwd []byte, username string) []byte {
+	var out bytes.Buffer
+	for _, line := range bytes.SplitAfter(passwd, []byte("\n")) {
+		user, _, _ := bytes.Cut(bytes.TrimSuffix(line, []byte("\n")), []byte(":"))
+		if string(user) != username {
+			out.Write(line)
+		}
+	}
+	return out.Bytes()
+}
+
 // upsertPasswdEntry replaces username's line in passwd with entry, or
 // appends entry, leaving every other line byte for byte as it was.
 func upsertPasswdEntry(passwd []byte, username, entry string) []byte {

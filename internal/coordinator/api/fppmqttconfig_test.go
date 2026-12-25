@@ -6,9 +6,9 @@ import (
 	"errors"
 	"net/http"
 	"strings"
-	"sync"
 	"testing"
 
+	"github.com/showmeshsystems/showmesh/internal/coordinator/config"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/identity"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/store"
 )
@@ -18,57 +18,39 @@ import (
 // credential-specific cases ADR-039 decision 7 names explicitly: GET never
 // returns the password, and a GET-then-PUT round trip must not erase it.
 
-// fakeFPPMQTTSecretStore is an in-memory [FPPMQTTSecretStore]: the
-// filesystem mechanics are already covered by
-// internal/coordinator/config's fppmqttsecret_test.go, so this test suite
-// only needs a working Has/Set/Clear, not a real file.
+// fakeFPPMQTTSecretStore reads password presence from the test store, which a PUT writes to.
 type fakeFPPMQTTSecretStore struct {
-	mu       sync.Mutex
-	password string
-	present  bool
+	st *store.Store
 
-	// hasErr, when set, is returned by HasFPPMQTTPassword instead of a
-	// presence answer, used to prove GET's error path never leaks the
-	// password (it structurally cannot: this interface has no channel for
-	// the value at all, only presence), see
-	// TestGetFPPMQTTConfigErrorPathNeverLeaksPassword.
+	// hasErr, when set, is returned by HasFPPMQTTPassword instead of a presence answer.
 	hasErr error
 }
 
-func (f *fakeFPPMQTTSecretStore) HasFPPMQTTPassword(context.Context) (bool, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
+func (f *fakeFPPMQTTSecretStore) HasFPPMQTTPassword(ctx context.Context) (bool, error) {
 	if f.hasErr != nil {
 		return false, f.hasErr
 	}
-	return f.present, nil
+	return f.st.HasCredential(ctx, config.FPPMQTTConfigKind, config.FPPMQTTConfigObjectID, config.FPPMQTTPasswordCredentialField)
 }
 
-func (f *fakeFPPMQTTSecretStore) SetFPPMQTTPassword(_ context.Context, password string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.password = password
-	f.present = true
-	return nil
-}
-
-func (f *fakeFPPMQTTSecretStore) ClearFPPMQTTPassword(context.Context) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.password = ""
-	f.present = false
-	return nil
+func storedFPPMQTTPassword(t *testing.T, st *store.Store) string {
+	t.Helper()
+	value, _, err := st.GetCredential(context.Background(), config.FPPMQTTConfigKind, config.FPPMQTTConfigObjectID, config.FPPMQTTPasswordCredentialField)
+	if err != nil {
+		t.Fatalf("GetCredential: %v", err)
+	}
+	return value
 }
 
 // fppMQTTConfigTestDeps mirrors configTestDeps, additionally wiring
-// FPPMQTTSecret (an in-memory fake) and an FPP lister that already knows
+// FPPMQTTSecret (read from the test store) and an FPP lister that already knows
 // about "player-01" — every test body in this file names that id as an
 // fpp.mqtt host, and [config.ValidateFPPMQTTConfigKind] refuses a host id
 // that is not a configured fpp.endpoints id.
 func fppMQTTConfigTestDeps(svc identity.Service, st *store.Store) (Dependencies, *fakeFPPMQTTSecretStore) {
 	deps := configTestDeps(svc, st)
 	deps.FPP = &fakeFPPLister{views: []FPPInstanceView{{InstanceID: "player-01", Endpoint: "http://10.0.1.20"}}}
-	secret := &fakeFPPMQTTSecretStore{}
+	secret := &fakeFPPMQTTSecretStore{st: st}
 	deps.FPPMQTTSecret = secret
 	return deps, secret
 }
@@ -347,7 +329,6 @@ func TestGetFPPMQTTConfigErrorPathNeverLeaksPassword(t *testing.T) {
 		t.Fatalf("PUT error body echoed the injected error's own text: %s", putBody)
 	}
 
-	secret.present = true
 	getResp, getBody := doRequest(t, api.Handler, "GET", "/api/v1/config/fpp.mqtt", auth)
 	if getResp.StatusCode != http.StatusNotFound {
 		t.Fatalf("GET status = %d, want 404: the failed PUT above must not have created a revision", getResp.StatusCode)
@@ -377,8 +358,8 @@ func TestPutFPPMQTTConfigGetThenPutRoundTripPreservesPassword(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("setup PUT status = %d, want 200; body: %s", resp.StatusCode, body)
 	}
-	if secret.password != "original-secret" {
-		t.Fatalf("secret store password = %q after setup, want %q", secret.password, "original-secret")
+	if got := storedFPPMQTTPassword(t, st); got != "original-secret" {
+		t.Fatalf("stored password = %q after setup, want %q", got, "original-secret")
 	}
 
 	// 2. GET the current configuration — the client never sees the password.
@@ -410,8 +391,8 @@ func TestPutFPPMQTTConfigGetThenPutRoundTripPreservesPassword(t *testing.T) {
 	}
 
 	// 4. The password must have survived, unchanged, in the secret store.
-	if secret.password != "original-secret" {
-		t.Fatalf("secret store password = %q after a GET-then-PUT round trip with no password key, want it unchanged at %q", secret.password, "original-secret")
+	if got := storedFPPMQTTPassword(t, st); got != "original-secret" {
+		t.Fatalf("secret store password = %q after a GET-then-PUT round trip with no password key, want it unchanged at %q", got, "original-secret")
 	}
 	present, err := secret.HasFPPMQTTPassword(context.Background())
 	if err != nil {
@@ -603,5 +584,55 @@ func TestPutFPPMQTTConfigRevisionPreconditionWiring(t *testing.T) {
 	payload, _ := decodeMap(t, getBody)["payload"].(map[string]any)
 	if payload["brokerURL"] != "tcp://10.0.1.6:1883" {
 		t.Errorf("payload.brokerURL = %v, want the matching-If-Match writer's value, which must have survived the refused stale write; body: %s", payload["brokerURL"], getBody)
+	}
+}
+
+// A save refused by either precondition must not have touched the password.
+func TestPutFPPMQTTConfigRefusedSaveLeavesPassword(t *testing.T) {
+	svc, st, _ := newTestIdentityServiceWithStore(t, fixedClock(testNow))
+	admin := mustCreatePrincipal(t, svc, "admin-1", identity.RoleAdmin)
+	adminToken := mustIssueToken(t, svc, admin.ID)
+	deps, _ := fppMQTTConfigTestDeps(svc, st)
+	api := New(deps, Options{Clock: fixedClock(testNow), Logger: testLogger()})
+
+	put := func(body string, headers map[string]string) (*http.Response, []byte) {
+		h := map[string]string{"Authorization": "Bearer " + adminToken}
+		for k, v := range headers {
+			h[k] = v
+		}
+		req := newJSONRequest(t, http.MethodPut, "/api/v1/config/fpp.mqtt", body, h)
+		return doRawRequest(t, api.Handler, req)
+	}
+
+	setup := `{"brokerURL":"tcp://10.0.1.5:1883","hosts":{"player-01":"FPP-Player"},"password":"first"}`
+	if resp, body := put(setup, map[string]string{"If-None-Match": "*"}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("first save: status = %d, want 200; body: %s", resp.StatusCode, body)
+	}
+	if resp, body := put(`{"password":"second"}`, map[string]string{"If-Match": `"1"`}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("matching If-Match: status = %d, want 200; body: %s", resp.StatusCode, body)
+	}
+	if got := storedFPPMQTTPassword(t, st); got != "second" {
+		t.Fatalf("stored password = %q after an accepted save, want %q", got, "second")
+	}
+
+	for name, headers := range map[string]map[string]string{
+		"stale If-Match":        {"If-Match": `"1"`},
+		"refused If-None-Match": {"If-None-Match": "*"},
+	} {
+		for _, body := range []string{`{"password":"refused"}`, `{"password":""}`} {
+			if resp, respBody := put(body, headers); resp.StatusCode != http.StatusConflict {
+				t.Fatalf("%s %s: status = %d, want 409; body: %s", name, body, resp.StatusCode, respBody)
+			}
+			if got := storedFPPMQTTPassword(t, st); got != "second" {
+				t.Errorf("%s %s: stored password = %q, want it unchanged at %q", name, body, got, "second")
+			}
+		}
+	}
+
+	if resp, body := put(`{"topicPrefix":"show"}`, map[string]string{"If-Match": `"2"`}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("save without a password: status = %d, want 200; body: %s", resp.StatusCode, body)
+	}
+	if got := storedFPPMQTTPassword(t, st); got != "second" {
+		t.Errorf("stored password = %q after a save without one, want %q", got, "second")
 	}
 }

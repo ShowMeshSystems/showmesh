@@ -172,8 +172,8 @@ function withContents(kind: string, cues: ConfigObjectSummary[], playlists: Conf
   return Promise.resolve({ serverTime: '2026-08-30T21:00:00Z', kind, objects: [] })
 }
 
-function renderWorkspace(model: Partial<Model> = {}, path = '/shows/winter-ridge-2026/cues') {
-  return render(
+function workspace(model: Partial<Model> = {}, path = '/shows/winter-ridge-2026/cues') {
+  return (
     <ModelContext.Provider value={{ ...initialModel(), ...model }}>
       <MemoryRouter initialEntries={[path]}>
         <Routes>
@@ -183,8 +183,12 @@ function renderWorkspace(model: Partial<Model> = {}, path = '/shows/winter-ridge
           </Route>
         </Routes>
       </MemoryRouter>
-    </ModelContext.Provider>,
+    </ModelContext.Provider>
   )
+}
+
+function renderWorkspace(model: Partial<Model> = {}, path?: string) {
+  return render(workspace(model, path))
 }
 
 describe('Shows · Cues tab', () => {
@@ -1310,6 +1314,24 @@ describe('Shows · Cues tab', () => {
       await waitFor(() => expect(button).toHaveAttribute('title', expect.not.stringContaining('declares no nodes')))
       expect(button).toBeDisabled()
       expect(button.getAttribute('title')).not.toBe("Reading this show's nodes.")
+    })
+
+    it('sends no further node once another show is activated mid-deploy', async () => {
+      const sent: unknown[] = []
+      let finish: (value: unknown) => void = () => {}
+      stubs.deployNodeCueCatalog = (...args: unknown[]) => {
+        sent.push(args[0])
+        return new Promise((resolve) => (finish = resolve))
+      }
+      const view = setupDeploy()
+      const button = await screen.findByRole('button', { name: 'Deploy cue catalog' })
+      await waitFor(() => expect(button).toBeEnabled())
+      fireEvent.click(button)
+      await waitFor(() => expect(sent).toHaveLength(1))
+      view.rerender(workspace({ session: signedIn(['config:write', 'cuecatalog:deploy']), currentRuns: { serverTime: '2026-08-30T21:00:00Z', activeShow: { configured: true, show: 'other-show', generation: 2 }, runs: [] } as never }))
+      finish({ outcome: 'confirmed', revision: 'r1', show: 'winter-ridge-2026' })
+      expect(await screen.findByText(/· Not deployed$/)).toBeInTheDocument()
+      expect(sent).toHaveLength(1)
     })
 
     it('stays disabled with a reason when this show is not the active show', async () => {

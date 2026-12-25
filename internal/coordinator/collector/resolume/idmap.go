@@ -192,6 +192,9 @@ type TrackedPersistentClip struct {
 	ID   ObjectID
 	Name string
 
+	// ColumnIndex is the 0-based column this clip fills on every deck.
+	ColumnIndex int
+
 	// LayerID: see [TrackedClip.LayerID]'s own doc comment — identical
 	// meaning and identical resolution rule, applied to a persistent
 	// clip's own layerIndex attribute (present on the enclosing
@@ -570,7 +573,7 @@ func BuildTrackedComposition(comp *resolumecomp.Composition) (*TrackedCompositio
 		if err != nil {
 			return nil, err
 		}
-		persistentClips = append(persistentClips, TrackedPersistentClip{ID: id, Name: c.Name, LayerID: resolveLayerID(c.LayerIndex)})
+		persistentClips = append(persistentClips, TrackedPersistentClip{ID: id, Name: c.Name, ColumnIndex: c.ColumnIndex, LayerID: resolveLayerID(c.LayerIndex)})
 	}
 
 	return &TrackedComposition{

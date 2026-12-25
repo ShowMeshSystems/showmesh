@@ -332,6 +332,9 @@ func Run() int {
 	// clockconfigpush) follows the identical precedent, best-effort
 	// alongside it.
 	var bm *broker.BrokerManager
+	// helloAPI is set once the API exists; its startup pass covers hellos
+	// that arrive before then.
+	var helloAPI atomic.Pointer[api.API]
 	onHello := func(nodeID string) {
 		if bm == nil {
 			return
@@ -343,6 +346,9 @@ func Run() int {
 		// internal/coordinator/fppconnectpush.
 		go fppconnectpush.BestEffort(ctx, st, bm, time.Now, nodeID, logger, fppConnectStatus)
 		go nightstatepush.BestEffort(ctx, st, bm, time.Now, nodeID, logger)
+		if a := helloAPI.Load(); a != nil {
+			a.NodeHello(ctx, nodeID)
+		}
 	}
 
 	// assetSync is constructed further down (it needs bm itself as its
@@ -551,9 +557,9 @@ func Run() int {
 	// login, plus every stored integration.broker. Connected before apiDeps
 	// because the macro executor and the action dispatcher share the registry.
 	brokerFiles := enrollment.NewBrokerFiles(cfg.BrokerConfigDir)
-	builtInBroker := ensureBuiltInIntegrationBroker(ctx, cfg, brokerFiles, st, logger)
+	builtInBrokerLogin := newBuiltInLogin(cfg, brokerFiles, st, logger)
 	envBrokerFallback := migrateIntegrationBrokersFromEnv(ctx, st, identitySvc, cfg.IntegrationBrokers, time.Now, logger)
-	integrationBrokerSet := newIntegrationBrokerSet(st, cfg.MQTTClientID, builtInBroker, envBrokerFallback, logger)
+	integrationBrokerSet := newIntegrationBrokerSet(ctx, st, cfg.MQTTClientID, builtInBrokerLogin, cfg.IntegrationBrokers, envBrokerFallback, logger)
 	integrationBrokerSet.reconcile(ctx)
 	integrationBrokers := integrationBrokerSet.registry
 
@@ -865,6 +871,7 @@ func Run() int {
 		// AssetManifests/Config/Assets/Commands/Discovery already are.
 		FallbackPrograms:      st,
 		CompanionReports:      st,
+		CompanionStatus:       st,
 		FallbackProgramNudger: fallbackReconcile,
 		FallbackHolds:         fallbackHolds,
 		// FPPReconciliation wraps the SAME *st: api.StoreFPPReconciliation
@@ -1135,6 +1142,8 @@ func Run() int {
 		Identity: identitySvc,
 		Dispatch: macroDispatcher,
 		Brokers:  integrationBrokers,
+
+		IntegrationBrokers: integrationBrokerSet,
 		// ResolumeActions is the SAME value apiDeps.ResolumeActions holds
 		// (resolumeMgr, wired above) — Track D seam C's own "one dispatch
 		// path" rule: a macro's Resolume step and the HTTP endpoint dispatch
@@ -1457,6 +1466,8 @@ func Run() int {
 		weatherDelayEnforcer.Run(ctx)
 	})
 	weatherDelayAdopter.Store(api.NewWeatherDelayAdopter(apiDeps, apiOpts))
+	helloAPI.Store(apiInst)
+	apiInst.StopNodeAudioTestsIfClosed(ctx)
 	// weatherDelayTriggerLoop always runs: an unconfigured triggers.nws
 	// (the default) leaves it applying only pending-decision deadlines,
 	// of which there is never one until an inbound trigger raises one.

@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -9,6 +10,8 @@ import (
 
 	v1 "github.com/showmeshsystems/showmesh/internal/coordinator/api/v1"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/assetsync"
+	"github.com/showmeshsystems/showmesh/internal/coordinator/fppcommand"
+	"github.com/showmeshsystems/showmesh/internal/coordinator/fppplugin"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/identity"
 )
 
@@ -551,6 +554,17 @@ func assetsSettingsMigrationDeferredProblem() v1.Problem {
 // declared node in the installation reading not_seen, because whichever
 // run's RecordNodeDiscoverySeen pass lands last wins "the most recent run"
 // regardless of which one an operator actually meant to be looking at.
+
+// principalDeleteSelfProblem refuses deleting the account making the request.
+func principalDeleteSelfProblem() v1.Problem {
+	return v1.Problem{
+		Type:   ProblemTypeConflict,
+		Title:  "Refused: you are signed in with this account",
+		Status: http.StatusConflict,
+		Detail: "You cannot delete the account you are signed in with. Sign in as another administrator to delete it.",
+	}
+}
+
 // principalLockoutProblem is Track G seam G-5's own 409 (requirement 3 /
 // ADR-039 decision 8): the request would leave no enabled principal able
 // to reach principal:write, either by disabling the last enabled admin, by
@@ -588,7 +602,7 @@ func cueCatalogClaimConflictProblem(nodeID string, conflicts []assetsync.Catalog
 	}
 }
 
-// showmeshAudioPlaylistConflictProblem is [handlers.handlePutShowPlaylist]'s
+// showmeshAudioPlaylistConflictProblem is [checkOnlyShowmeshAudioPlaylist]'s
 // own 409 (TRACK-H-cues-and-playlists.md section H5 build item 8): a Show
 // may hold at most one showmesh-audio playlist, because there is exactly
 // one background-audio session per node ([cueactivation.BackgroundSessionID])
@@ -608,7 +622,7 @@ func showmeshAudioPlaylistConflictProblem(existingID, newID string) v1.Problem {
 }
 
 // sequenceFilenameClaimConflictProblem is
-// [handlers.checkSequenceFilenameClaims]'s own 400 (ADR-051 decision 2):
+// [checkSequenceFilenameClaims]'s own 400 (ADR-051 decision 2):
 // entries in this Show's fpp-runner show.playlist objects declare
 // fpp.expectedSequenceFilename filename for two different Cues, cueA and
 // cueB. Naming both Cues and the filename, on
@@ -753,12 +767,20 @@ func fppStartPlaylistBusyProblem(instanceID, currentlyPlaying string) v1.Problem
 // wording, and paraphrasing it would cost the operator the only
 // description of what the FPP host actually said.
 func fppDefinitionRepublishFailedProblem(instanceID string, err error) v1.Problem {
+	detail := fmt.Sprintf("FPP %q playlist resend returned no usable result: %v", instanceID, err)
+	if errors.Is(err, fppcommand.ErrPluginRouteMissing) {
+		detail = fppDefinitionRepublishPluginMissing(instanceID)
+	}
 	return v1.Problem{
 		Type:   ProblemTypeFPPDefinitionRepublishFailed,
 		Title:  "FPP playlist definition republish failed",
 		Status: http.StatusBadGateway,
-		Detail: fmt.Sprintf("FPP %q playlist resend returned no usable result: %v", instanceID, err),
+		Detail: detail,
 	}
+}
+
+func fppDefinitionRepublishPluginMissing(instanceID string) string {
+	return fppplugin.Missing(fmt.Sprintf("FPP %q did not resend its playlists", instanceID), "it")
 }
 
 // fppPairingNotWaitingProblem is the claim route's single refusal. The

@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
-
-	"github.com/showmeshsystems/showmesh/pkg/mqttproto"
 )
 
 // Track G seam G-3 (ADR-039): the "fpp.mqtt" configuration kind for the
@@ -122,6 +120,12 @@ func fppMQTTHostsEqual(a, b map[string]string) bool {
 	return true
 }
 
+// validateFPPMQTTHostID is [validateFPPID] for a host map row. players is nil
+// where the players list is not checked.
+func validateFPPMQTTHostID(id, hostName string, used, players map[string]bool) error {
+	return validateFPPID(id, used, &fppIDRow{hostName: hostName, players: players})
+}
+
 // ValidateFPPMQTTConfigKind validates one fpp.mqtt payload: the same
 // broker URL/host shape [validateFPPMQTTConfig] already applies to the
 // environment-sourced Config, applied to the store-backed struct, plus
@@ -144,10 +148,18 @@ func ValidateFPPMQTTConfigKind(cfg FPPMQTTConfig, fppEndpoints []FPPEndpoint) er
 		}
 	}
 
+	used := make(map[string]bool, len(cfg.Hosts))
+	for id := range cfg.Hosts {
+		used[id] = true
+	}
+	players := make(map[string]bool, len(fppEndpoints))
+	for _, ep := range fppEndpoints {
+		players[ep.ID] = true
+	}
 	seenHostNames := make(map[string]string, len(cfg.Hosts))
 	for id, hostName := range cfg.Hosts {
-		if err := mqttproto.ValidateNodeID(id); err != nil {
-			return fmt.Errorf("fpp.mqtt: instance id %q: %w", id, err)
+		if err := validateFPPMQTTHostID(id, hostName, used, players); err != nil {
+			return err
 		}
 		if err := validateFPPMQTTHostName(hostName); err != nil {
 			return fmt.Errorf("fpp.mqtt: instance %q: %w", id, err)

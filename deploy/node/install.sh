@@ -23,7 +23,7 @@ UNIT_DEST=/etc/systemd/system/showmesh-agent.service
 UNIT_NAME=showmesh-agent.service
 
 if [ "$(id -u)" -ne 0 ]; then
-  echo "install.sh: must be run as root" >&2
+  echo "install.sh: This script needs root. Run it again with sudo." >&2
   exit 1
 fi
 
@@ -33,7 +33,7 @@ if [ $# -ne 1 ]; then
 fi
 BIN_SRC="$1"
 if [ ! -f "$BIN_SRC" ]; then
-  echo "install.sh: $BIN_SRC does not exist" >&2
+  echo "install.sh: $BIN_SRC does not exist. Pass the path to the showmesh-agent-native binary." >&2
   exit 1
 fi
 
@@ -44,14 +44,14 @@ if [ -r /etc/os-release ]; then
   if [ "${ID:-}" = "debian" ]; then
     major="${VERSION_ID%%.*}"
     if [ -z "${major:-}" ] || ! [ "$major" -ge 13 ] 2>/dev/null; then
-      echo "install.sh: refusing to install on Debian ${VERSION_ID:-unknown}. The ShowMesh agent's cgo build requires Debian 13 (trixie) or newer (measured: it does not build against Debian 12's GLib 2.74). Install onto a Debian 13+ host." >&2
+      echo "install.sh: Refusing to install on Debian ${VERSION_ID:-unknown}, because the agent does not build below Debian 13. Install onto a Debian 13 or newer host." >&2
       exit 1
     fi
   else
-    echo "install.sh: WARNING: /etc/os-release reports ID=${ID:-unknown}, not debian. This installer has only been verified on Debian 13. Proceeding, but this platform is unverified: press Ctrl-C now to abort." >&2
+    echo "install.sh: WARNING: /etc/os-release reports ID=${ID:-unknown}, not debian, and only Debian 13 has been verified. The install continues, so press Ctrl-C now to stop it." >&2
   fi
 else
-  echo "install.sh: WARNING: /etc/os-release not found; cannot verify the Debian 13 floor. Proceeding, but this platform is unverified." >&2
+  echo "install.sh: WARNING: /etc/os-release was not found, so the Debian 13 requirement was not checked. The install continues on an unverified platform." >&2
 fi
 
 # install.sh always installs an already-built binary, so it checks only
@@ -60,7 +60,7 @@ fi
 # (C compiler, -dev packages, pkg-config) as well.
 echo "install.sh: running runtime preflight checks..."
 if ! "$SCRIPT_DIR/preflight.sh" --runtime-only; then
-  echo "install.sh: preflight failed; refusing to install until the checks above pass." >&2
+  echo "install.sh: The checks failed, so nothing was installed. Fix the items listed above and run install.sh again." >&2
   exit 1
 fi
 
@@ -85,14 +85,18 @@ fi
 if command -v ldd >/dev/null 2>&1; then
   LDD_OUT="$(ldd -r "$BIN_SRC" 2>&1 || true)"
   if echo "$LDD_OUT" | grep -qE 'not found|undefined symbol'; then
-    echo "install.sh: refusing to install: $BIN_SRC depends on shared libraries this host cannot resolve, or resolves against a library missing a symbol it needs (a too-old or missing runtime library fails loudly, at load, rather than misbehaving quietly):" >&2
-    echo "$LDD_OUT" | grep -E 'not found|undefined symbol' >&2
-    echo "install.sh: install the runtime packages named in deploy/node/README.md and re-run." >&2
+    echo "install.sh: Refusing to install, because this host cannot satisfy the shared libraries of $BIN_SRC. Install the runtime packages named in deploy/node/README.md and run install.sh again." >&2
+    LDD_BAD="$(echo "$LDD_OUT" | grep -E 'not found|undefined symbol')"
+    printf '%s\n' "$LDD_BAD" | sed -n '1,10p' >&2
+    LDD_BAD_COUNT="$(printf '%s\n' "$LDD_BAD" | grep -c '')"
+    if [ "$LDD_BAD_COUNT" -gt 10 ]; then
+      echo "Lines not shown: $((LDD_BAD_COUNT - 10)). Run 'ldd -r $BIN_SRC' to see them all." >&2
+    fi
     exit 1
   fi
   echo "install.sh: OK: every shared library $BIN_SRC links resolves on this host, symbols included"
 else
-  echo "install.sh: WARNING: ldd not found; cannot verify the binary's runtime libraries resolve. Proceeding without this check." >&2
+  echo "install.sh: WARNING: ldd was not found, so the binary's runtime libraries were not checked. The install continues without that check." >&2
 fi
 
 # --- System user/group (idempotent) ---
@@ -112,7 +116,7 @@ if ! getent passwd "$SERVICE_USER" >/dev/null 2>&1; then
   # installs. Do this even for a freshly created user; not fatal if the
   # group doesn't exist (e.g. a container with no ALSA at all).
   usermod -aG audio "$SERVICE_USER" 2>/dev/null || \
-    echo "install.sh: WARNING: could not add $SERVICE_USER to the 'audio' group (group may not exist on this host); ALSA device access may need manual attention."
+    echo "install.sh: WARNING: could not add $SERVICE_USER to the 'audio' group, so audio devices may be out of reach. Check that the group exists, then run: usermod -aG audio $SERVICE_USER"
 else
   # A pre-existing "showmesh" account is adopted, not refused outright: an
   # ordinary login shell and an ordinary home directory hand the agent
@@ -129,7 +133,7 @@ else
   existing_home="$(getent passwd "$SERVICE_USER" | cut -d: -f6)"
 
   if [ "$existing_uid" -eq 0 ]; then
-    echo "install.sh: refusing to adopt existing account '$SERVICE_USER' (uid=0) as the agent's service account: this installer will not run the agent as root. Use a different account name: edit SERVICE_USER in $SCRIPT_DIR/install.sh, then re-run." >&2
+    echo "install.sh: Did not adopt the existing account '$SERVICE_USER', because it is uid 0 and the agent must not run as root. Change SERVICE_USER in $SCRIPT_DIR/install.sh to another name and run it again." >&2
     exit 1
   fi
 
@@ -184,12 +188,12 @@ else
     if [ "$installer_own_shape" -eq 1 ]; then
       echo "install.sh: user $SERVICE_USER already exists (system account, matches the shape this installer creates: uid=$existing_uid, shell=$existing_shell, home=$existing_home); adopting it"
     elif [ "$home_hazard" -eq 1 ]; then
-      echo "install.sh: refusing to adopt existing account '$SERVICE_USER' (home=$existing_home) as the agent's service account: installing chowns and chmod 0750s $STATE_DIR, which is that account's home directory or an ancestor of it. Use a different account name: edit SERVICE_USER in $SCRIPT_DIR/install.sh, then re-run." >&2
+      echo "install.sh: Did not adopt the existing account '$SERVICE_USER', because installing would change the owner and mode of $STATE_DIR, which is its home directory $existing_home or inside it. Change SERVICE_USER in $SCRIPT_DIR/install.sh to another name and run it again." >&2
       exit 1
     elif [ "${SHOWMESH_ADOPT_EXISTING_ACCOUNT:-}" = "1" ]; then
       echo "install.sh: SHOWMESH_ADOPT_EXISTING_ACCOUNT=1 set; adopting existing account '$SERVICE_USER' (uid=$existing_uid, shell=$existing_shell, home=$existing_home) as the agent's service account"
     else
-      echo "install.sh: refusing to adopt existing account '$SERVICE_USER' (uid=$existing_uid, shell=$existing_shell, home=$existing_home) as the agent's service account: this is a fresh install (no systemd unit on this host currently names it as the agent's account), so it may be an unrelated account that happens to share this name. If it should run the agent, re-run with SHOWMESH_ADOPT_EXISTING_ACCOUNT=1 set. If it should not, edit SERVICE_USER in $SCRIPT_DIR/install.sh to use a different account name, then re-run." >&2
+      echo "install.sh: Did not adopt the existing account '$SERVICE_USER' with uid=$existing_uid, shell=$existing_shell, home=$existing_home, because the agent is not installed under it and it may belong to something else. To use it, run again with SHOWMESH_ADOPT_EXISTING_ACCOUNT=1; otherwise change SERVICE_USER in $SCRIPT_DIR/install.sh." >&2
       exit 1
     fi
   fi
@@ -242,7 +246,8 @@ rm -f "$UNIT_TMP"
 SYSTEMD_AVAILABLE=1
 if ! systemctl daemon-reload 2>/tmp/showmesh-install-systemctl-err; then
   SYSTEMD_AVAILABLE=0
-  echo "install.sh: WARNING: systemctl daemon-reload failed ($(tr -d '\n' < /tmp/showmesh-install-systemctl-err)). This host is not running systemd as PID 1 (expected inside a plain container; not expected on a real node). The unit file is installed at $UNIT_DEST but NOT enabled or started. Run 'systemctl daemon-reload && systemctl enable --now $UNIT_NAME' once this host is running under systemd." >&2
+  echo "install.sh: WARNING: systemctl daemon-reload failed, so $UNIT_DEST is installed but not enabled or started. Once this host runs systemd, run: systemctl daemon-reload && systemctl enable --now $UNIT_NAME" >&2
+  sed 's/^/  /' /tmp/showmesh-install-systemctl-err >&2
   rm -f /tmp/showmesh-install-systemctl-err
 fi
 
@@ -273,13 +278,13 @@ if [ "$SYSTEMD_AVAILABLE" -eq 1 ]; then
     # audio correctly, and this install must not turn that gap into a
     # stopped agent.
     if ! grep -q '^SHOWMESH_AGENT_API_TOKEN=.\+' "$ENV_FILE" 2>/dev/null; then
-      echo "install.sh: WARNING: $ENV_FILE has no SHOWMESH_AGENT_API_TOKEN set. This node's FPP Connect HTTP listener accepts uploads unconditionally, but every uploaded sequence will fail to register, permanently, with no visible error at upload time. Provision a machine principal and an admin-role token from the coordinator (showmeshctl principal create ...; showmeshctl token issue <principalId>), set SHOWMESH_AGENT_API_TOKEN in $ENV_FILE, then: systemctl restart $UNIT_NAME" >&2
+      echo "install.sh: WARNING: $ENV_FILE has no SHOWMESH_AGENT_API_TOKEN, so uploads to this node will be accepted and then never registered. On the coordinator, run 'showmeshctl principal create -name <node-id> -kind machine -role node' and then 'showmeshctl token issue <id>', set SHOWMESH_AGENT_API_TOKEN in $ENV_FILE, then run: systemctl restart $UNIT_NAME" >&2
     fi
     systemctl "$ACTIVATE_VERB" "$UNIT_NAME"
   else
-    echo "install.sh: $ENV_FILE has no SHOWMESH_NODE_ID set yet. Edit it (at minimum SHOWMESH_NODE_ID, SHOWMESH_MQTT_BROKER, SHOWMESH_MQTT_USERNAME, SHOWMESH_MQTT_PASSWORD), then run: systemctl $ACTIVATE_VERB $UNIT_NAME"
+    echo "install.sh: $ENV_FILE has no SHOWMESH_NODE_ID set yet. Set SHOWMESH_NODE_ID, SHOWMESH_MQTT_BROKER, SHOWMESH_MQTT_USERNAME and SHOWMESH_MQTT_PASSWORD in it, then run: systemctl $ACTIVATE_VERB $UNIT_NAME"
   fi
   echo "install.sh: done. Check status with: systemctl status $UNIT_NAME"
 else
-  echo "install.sh: done (unit installed but not activated; see the systemd warning above)."
+  echo "install.sh: Done. The unit is installed but not activated; see the systemd warning above."
 fi

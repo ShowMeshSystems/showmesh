@@ -386,6 +386,31 @@ func (t *Tx) ListConfigObjects(ctx context.Context, kind string) ([]ConfigObject
 	return listConfigObjects(ctx, t.tx, kind)
 }
 
+// ListDeletedConfigObjects returns every deleted config_objects row of kind,
+// ordered by id. CurrentRevision is the revision each one was deleted at.
+// Every read of live configuration wants [Store.ListConfigObjects] instead.
+func (s *Store) ListDeletedConfigObjects(ctx context.Context, kind string) ([]ConfigObjectRecord, error) {
+	guardNotInTx(ctx, "Store.ListDeletedConfigObjects")
+	rows, err := s.db.QueryContext(ctx, `SELECT `+configObjectColumns+` FROM config_objects WHERE kind = ? AND deleted_at IS NOT NULL ORDER BY id`, kind)
+	if err != nil {
+		return nil, fmt.Errorf("store: list deleted config objects: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []ConfigObjectRecord
+	for rows.Next() {
+		rec, err := scanConfigObject(rows)
+		if err != nil {
+			return nil, fmt.Errorf("store: list deleted config objects: %w", err)
+		}
+		out = append(out, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: list deleted config objects: %w", err)
+	}
+	return out, nil
+}
+
 // activateConfigRevision's upsert unconditionally clears deleted_at, on
 // both the INSERT branch (a fresh row has no tombstone to begin with) and
 // the ON CONFLICT UPDATE branch (an existing row's deleted_at is set back
