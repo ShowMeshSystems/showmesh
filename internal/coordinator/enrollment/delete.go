@@ -3,15 +3,20 @@ package enrollment
 import (
 	"context"
 	"errors"
+	"time"
+
+	"github.com/showmeshsystems/showmesh/internal/coordinator/store"
 )
 
 // ErrBrokerLoginNotRestored marks a delete that failed after the node's broker
 // login was removed and could not be put back.
 var ErrBrokerLoginNotRestored = errors.New("enrollment: broker login not restored")
 
-// DeletePrincipal deletes an account. When it is the account of a node's latest
-// enrollment, that node's built-in broker login is removed too, or neither is.
-func (s *Service) DeletePrincipal(ctx context.Context, principalID string) error {
+// DeletePrincipal deletes an account and cancels its pending codes. When it is
+// the account of a node's latest enrollment, that node's built-in broker login
+// is removed too. All of it happens or none of it does. It returns the ids of
+// the codes it cancelled.
+func (s *Service) DeletePrincipal(ctx context.Context, principalID string, now time.Time) ([]string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -27,20 +32,28 @@ func (s *Service) DeletePrincipal(ctx context.Context, principalID string) error
 	if s.cfg.BrokerMode == BrokerModeBuiltin {
 		nodeIDs, err := s.nodesEnrolledAs(ctx, principalID)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		for _, nodeID := range nodeIDs {
 			restore, err := s.broker.Remove(nodeID)
 			if err != nil {
-				return undo(err)
+				return nil, undo(err)
 			}
 			undos = append(undos, restore)
 		}
 	}
-	if err := s.ids.DeletePrincipal(ctx, principalID); err != nil {
-		return undo(err)
+	var cancelled []string
+	err := s.st.InTx(ctx, func(ctx context.Context, tx *store.Tx) error {
+		var err error
+		if cancelled, err = tx.CancelNodeEnrollmentCodesOfPrincipal(ctx, principalID, now); err != nil {
+			return err
+		}
+		return tx.DeletePrincipal(ctx, principalID)
+	})
+	if err != nil {
+		return nil, undo(err)
 	}
-	return nil
+	return cancelled, nil
 }
 
 // nodesEnrolledAs lists the nodes whose latest redeemed enrollment uses

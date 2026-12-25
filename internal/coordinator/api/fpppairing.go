@@ -115,6 +115,7 @@ type fppPendingPairing struct {
 	code        string
 	instanceID  string
 	principalID string
+	openedBy    string
 	expiresAt   time.Time
 }
 
@@ -219,12 +220,13 @@ func (s *fppPairingStore) claim(code string, now time.Time) (claimed fppPendingP
 	return fppPendingPairing{}, false
 }
 
-// forgetPrincipal drops every pairing bound to a deleted account.
+// forgetPrincipal drops every pairing bound to a deleted account, and every
+// open pairing that account started.
 func (s *fppPairingStore) forgetPrincipal(principalID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for id, p := range s.pending {
-		if p.principalID == principalID {
+		if p.principalID == principalID || p.openedBy == principalID {
 			delete(s.pending, id)
 		}
 	}
@@ -350,8 +352,11 @@ func (h *handlers) handleStartFPPPairing(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	h.principalAdminMu.Lock()
-	defer h.principalAdminMu.Unlock()
+	unlock, ok := h.lockCallerAccount(w, r, now)
+	if !ok {
+		return
+	}
+	defer unlock()
 	principal, problem, err := h.ensureFPPPluginPrincipal(ctx, instanceID)
 	if err != nil {
 		h.writeInternalError(w, now, "ensure the fpp plugin principal for a pairing", err)
@@ -363,7 +368,7 @@ func (h *handlers) handleStartFPPPairing(w http.ResponseWriter, r *http.Request)
 	}
 
 	expiresAt := now.Add(fppPairingTTL)
-	pending := fppPendingPairing{code: code, instanceID: instanceID, principalID: principal.ID, expiresAt: expiresAt}
+	pending := fppPendingPairing{code: code, instanceID: instanceID, principalID: principal.ID, openedBy: ac.result.Principal.ID, expiresAt: expiresAt}
 	if other := h.fppPairings.open(pending, now); other != "" {
 		writeProblem(w, h.logger, now, fppPairingCodeTakenProblem(other))
 		return
@@ -519,6 +524,11 @@ func (h *handlers) handleClaimFPPPairing(w http.ResponseWriter, r *http.Request)
 		writeProblem(w, h.logger, now, fppPairingNotWaitingProblem())
 		return
 	}
+	// Held from before the entry is consumed, so no delete lands mid-claim.
+	h.principalAdminMu.Lock()
+	defer h.principalAdminMu.Unlock()
+	// Read again: a pairing can expire while the body arrives or the lock is held.
+	now = h.now()
 	pending, ok := h.fppPairings.claim(code, now)
 	if !ok {
 		writeProblem(w, h.logger, now, fppPairingNotWaitingProblem())
@@ -528,8 +538,6 @@ func (h *handlers) handleClaimFPPPairing(w http.ResponseWriter, r *http.Request)
 	// The token is minted only now, and never expires, so an unclaimed
 	// pairing holds no credential and a paired plugin keeps working. A claim
 	// never creates the account: only the administrator's start call does.
-	h.principalAdminMu.Lock()
-	defer h.principalAdminMu.Unlock()
 	principal, err := h.deps.Identity.GetPrincipal(ctx, pending.principalID)
 	if errors.Is(err, store.ErrPrincipalNotFound) {
 		writeProblem(w, h.logger, now, fppPairingNotWaitingProblem())

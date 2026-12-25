@@ -525,6 +525,7 @@ describe('Access', () => {
     const button = await screen.findByRole('button', { name: 'Delete user' })
     expect(button).toBeDisabled()
     expect(screen.getByText('This cannot be undone. Its tokens and sign-ins stop working at once.')).toBeInTheDocument()
+    expect(screen.getByText('Unused enrollment codes and open pairings it created are cancelled.')).toBeInTheDocument()
     expect(screen.getByText('An FPP plugin or companion using this account loses access.')).toBeInTheDocument()
     fireEvent.change(await screen.findByLabelText('Type old-laptop to confirm'), { target: { value: 'old-laptop' } })
     fireEvent.click(button)
