@@ -464,7 +464,7 @@ describe('Shows · Assets tab', () => {
     fireEvent.click(await screen.findByRole('row', { name: 'View carol-of-the-bells for showmesh-node-01' }))
     await waitFor(() => expect(screen.getByRole('heading', { name: 'carol-of-the-bells' })).toBeInTheDocument())
 
-    expect(screen.getByText('pi-audio-01')).toBeInTheDocument()
+    expect(await screen.findByText('pi-audio-01')).toBeInTheDocument()
     expect(screen.getByText('Copied from showmesh-node-01 because night bed halloween-2026 plays on this node.')).toBeInTheDocument()
     // The node this asset row was itself uploaded for still shows, Unknown, since this fixture gave it no manifest entry of its own.
     expect(screen.getAllByText('showmesh-node-01').length).toBeGreaterThan(0)

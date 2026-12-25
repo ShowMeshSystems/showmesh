@@ -155,13 +155,14 @@ describe('Assets library', () => {
     expect(submit).toBeDisabled()
     expect(submit).toHaveAttribute('title', expect.stringMatching(/show/i))
 
+    await screen.findByRole('option', { name: /Winter Ridge 2026/ })
     fireEvent.change(screen.getByLabelText('Show'), { target: { value: 'winter-ridge-2026' } })
     expect(submit).not.toBeDisabled()
   })
 
   it('omits the four facts the coordinator does not report', async () => {
     setup(['asset:write'], [asset()])
-    await screen.findByRole('heading', { name: 'Assets' })
+    await screen.findByRole('row', { name: 'View carol-of-the-bells for media-front' })
 
     expect(screen.queryByText('On node')).not.toBeInTheDocument()
     expect(screen.queryByText('On target')).not.toBeInTheDocument()
@@ -282,7 +283,8 @@ describe('Assets library', () => {
   async function uploadWithHeldReload() {
     setup(['asset:write'], [], [{ id: 'winter-ridge-2026', label: 'Winter Ridge 2026' }])
     fireEvent.click(await screen.findByRole('button', { name: 'Upload' }))
-    fireEvent.change(await screen.findByLabelText('Show'), { target: { value: 'winter-ridge-2026' } })
+    await screen.findByRole('option', { name: /Winter Ridge 2026/ })
+    fireEvent.change(screen.getByLabelText('Show'), { target: { value: 'winter-ridge-2026' } })
     fireEvent.change(screen.getByLabelText('Logical sequence'), { target: { value: 'rooftop-finale' } })
     fireEvent.change(screen.getByLabelText(/Choose a file/i, { selector: 'input' }), {
       target: { files: [new File(['bytes'], 'rooftop-finale.fseq')] },

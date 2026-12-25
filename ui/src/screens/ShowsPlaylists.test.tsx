@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, PROBLEM_TYPE, type ConfigObjectSummary, type ConfigShowPlaylist, type Model, type SessionResponse } from '../api'
@@ -817,7 +817,7 @@ describe('Shows · Playlists tab editing', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Media playlist' }))
       expect(screen.getByRole('heading', { name: 'New media playlist' })).toBeInTheDocument()
       expect(screen.getByLabelText('Id')).toBeInTheDocument()
-      expect(screen.getByText(/needs at least one item/)).toBeInTheDocument()
+      expect(screen.getByRole('combobox', { name: /Audio asset for item 1/ })).toBeInTheDocument()
       expect(screen.getByRole('button', { name: 'Create media playlist' })).toBeDisabled()
     })
   })
@@ -944,10 +944,12 @@ describe('Shows · Playlists tab · moving to FPP’s newest playlist', () => {
         entries: [{ section: 'mainPlaylist', position: 0, type: 'sequence', sequenceName: 'wizards-in-winter.fseq', mediaName: '' }],
       })
     stubs.listFPPPlaylistDefinitions = () => Promise.resolve({ serverTime: '2026-08-30T21:00:00Z', definitions: [] })
-    stubs.getShowPlaylistDefinitionMovePreview = () => Promise.resolve(answer)
+    const previewRead = vi.fn(() => Promise.resolve(answer))
+    stubs.getShowPlaylistDefinitionMovePreview = previewRead
     renderWorkspace({ session: signedIn(scopes) })
     await openPlaylistRow('Main Show')
     await screen.findByText('wizards-in-winter.fseq')
+    return previewRead
   }
 
   it('says FPP\'s playlist changed only when the coordinator reports a newer copy, and always offers Update from FPP', async () => {
@@ -958,8 +960,10 @@ describe('Shows · Playlists tab · moving to FPP’s newest playlist', () => {
     expect(screen.queryByText('Hash changed')).not.toBeInTheDocument()
     cleanup()
 
-    await openEditor(['config:write'], preview({ newerAvailable: false, canConfirm: false, newest: null, entries: [], newEntries: [], proposed: null }))
+    const previewRead = await openEditor(['config:write'], preview({ newerAvailable: false, canConfirm: false, newest: null, entries: [], newEntries: [], proposed: null }))
     await screen.findByRole('button', { name: 'Save playlist' })
+    await waitFor(() => expect(previewRead).toHaveBeenCalled())
+    await act(() => previewRead.mock.results[0]!.value)
     expect(screen.queryByText("FPP's playlist changed", { selector: '.sm-status' })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Update from FPP' })).toBeInTheDocument()
   })

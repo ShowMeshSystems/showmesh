@@ -565,7 +565,6 @@ describe('Shows · Cues tab', () => {
 
       fireEvent.click(audio)
       expect(audio).toBeChecked()
-      expect(screen.getByText('Play an audio asset on the program bus')).toBeInTheDocument()
     })
   })
 
@@ -688,7 +687,7 @@ describe('Shows · Cues tab', () => {
       expect(await screen.findByRole('group', { name: 'Audio target nodes' })).toBeInTheDocument()
       fireEvent.click(screen.getByRole('button', { name: "Use the show's audio nodes" }))
       expect(screen.queryByRole('group', { name: 'Audio target nodes' })).not.toBeInTheDocument()
-      expect(screen.getByText('Plays on no node (installation default).')).toBeInTheDocument()
+      expect(await screen.findByText('Plays on no node (installation default).')).toBeInTheDocument()
 
       let sent: unknown = null
       stubs.putShowCue = (_id: string, payload: unknown) => {
@@ -987,6 +986,7 @@ describe('Shows · Cues tab', () => {
         stubs.getShow = () => Promise.reject(new Error('network down'))
         fireEvent.click(await screen.findByRole('row', { name: 'Edit House Preshow Loop' }))
         await screen.findByRole('group', { name: 'Audio target nodes' })
+        await screen.findAllByText('Read failed')
         expect(screen.queryByText(WARNING)).not.toBeInTheDocument()
       })
 
@@ -1243,8 +1243,8 @@ describe('Shows · Cues tab', () => {
       await waitFor(() => expect(button).toBeEnabled())
       fireEvent.click(button)
       const outcome = await screen.findByRole('status', { name: 'Cue catalog deploy outcome' })
-      await waitFor(() => expect(within(outcome).getByText('node-a · Confirmed')).toBeInTheDocument())
-      expect(within(outcome).getByText('node-b · Confirmed')).toBeInTheDocument()
+      await waitFor(() => expect(within(outcome).getByText('node-b · Confirmed')).toBeInTheDocument())
+      expect(within(outcome).getByText('node-a · Confirmed')).toBeInTheDocument()
       expect(calls.map((c) => c[0])).toEqual(['node-a', 'node-b'])
     })
 

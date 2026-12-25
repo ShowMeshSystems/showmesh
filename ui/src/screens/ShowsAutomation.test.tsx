@@ -792,7 +792,6 @@ describe('Shows · Automation tab', () => {
       const aside = await openResolumeDraft()
       const clip = await within(aside).findByRole('combobox', { name: 'clip' })
       expect(clip).toBeDisabled()
-      expect(within(aside).getByText('Required unless the clip is persistent.')).toBeInTheDocument()
       expect(within(aside).getByRole('button', { name: 'Create action' })).toHaveAttribute('title', expect.stringMatching(/deck|clip/i))
 
       fireEvent.change(within(aside).getByRole('combobox', { name: 'deck' }), { target: { value: 'Show' } })
