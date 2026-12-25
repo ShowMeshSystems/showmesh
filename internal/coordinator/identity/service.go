@@ -283,6 +283,8 @@ type TokenInfo struct {
 	CreatedAt   time.Time
 	ExpiresAt   *time.Time
 	LastUsedAt  *time.Time
+	// Generation below the owning principal's means the token no longer signs in.
+	Generation uint64
 }
 
 // svc is [Service]'s concrete implementation over *store.Store, unexported
@@ -445,6 +447,7 @@ func tokenInfoFromRecord(rec store.TokenRecord) TokenInfo {
 		CreatedAt:   rec.CreatedAt,
 		ExpiresAt:   rec.ExpiresAt,
 		LastUsedAt:  rec.LastUsedAt,
+		Generation:  rec.Generation,
 	}
 }
 

@@ -22,6 +22,7 @@ type SequenceTestConfigResponse struct {
 	Payload                ConfigSequenceTestPayload `json:"payload"`
 	Running                bool                      `json:"running"`
 	NotRunningReason       string                    `json:"notRunningReason,omitempty"`
+	Warnings               []string                  `json:"warnings"`
 	UpdatedAt              string                    `json:"updatedAt"`
 	CreatedByPrincipalID   *string                   `json:"createdByPrincipalId"`
 	CreatedByPrincipalName *string                   `json:"createdByPrincipalName"`

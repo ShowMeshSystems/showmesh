@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { ApiError, getSequenceTestConfig, listConfigObjects, listFPPSequences, putSequenceTestConfig, type ConfigSequenceTestEntry, type FPPSequenceListResponse, type SequenceTestConfigResponse } from '../api'
-import { Button, Callout, RuledStrip, Section, Select, Table, TableWrap } from '../kit'
+import { Button, Callout, Notice, RuledStrip, Section, Select, Table, TableWrap } from '../kit'
 import { useModelContext } from '../app/ModelContext'
 import { staleOutcome } from '../domain/save'
 import { describeApiError, evaluateScope } from '../domain/session'
@@ -98,6 +98,9 @@ export function ShowsSequenceTesting() {
       detail="Playing a listed FPP sequence runs its cue, including audio, projection, LTC and actions; test triggers are disabled during a night session."
     >
       {!loaded.running && loaded.notRunningReason !== undefined && <Callout>{loaded.notRunningReason}</Callout>}
+      {loaded.warnings.map((warning) => (
+        <Notice key={warning} tone="warn" live="status" headline={warning} />
+      ))}
       {fppFailed && <RuledStrip absence="failed" label="FPP files" fact="The FPP file list could not be loaded. Reload the page to try again." />}
       {unreachable.map((inst) => (
         <RuledStrip key={inst.id} absence="failed" label={`FPP ${inst.id}`} fact={inst.error ?? ''} />
