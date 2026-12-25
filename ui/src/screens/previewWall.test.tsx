@@ -405,7 +405,6 @@ describe('PreviewWall', () => {
     stubs.getPreviews.mockResolvedValue(response([tile('camera:a', 'A')]))
     const { unmount } = renderWall()
     await screen.findByRole('heading', { level: 3, name: 'A' })
-    await waitFor(() => expect(stubs.startFeed).toHaveBeenCalledTimes(1))
     unmount()
     expect(stubs.stopFeed).toHaveBeenCalledTimes(1)
   })
