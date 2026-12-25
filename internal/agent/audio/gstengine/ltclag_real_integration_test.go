@@ -167,6 +167,10 @@ func newLTCLagEngine(t *testing.T) (*Engine, *ltcLagCapture) {
 		t.Fatalf("New: unexpected structural config error: %v", err)
 	}
 	if ok, reason := e.Available(); !ok {
+		if reason == mixerEndedReason {
+			_ = e.Close()
+			t.Fatalf("a mixer ended its stream while the engine was starting: %s", reason)
+		}
 		t.Skipf("skipping: gstengine unavailable in this environment: %s", reason)
 	}
 
