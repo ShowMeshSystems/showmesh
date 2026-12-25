@@ -1287,6 +1287,8 @@ describe('Live Control', () => {
     stubs.pauseAudioSession = vi.fn(() => Promise.resolve(audioCommandResult({ action: 'audio.session.pause' })))
     renderScreen({ session: audioAllowedSession })
 
+    const trigger = await screen.findByRole('button', { name: /Audio sessions/ })
+    await waitFor(() => expect(trigger.getAttribute('title')).toContain('1 known session.'))
     const dialog = await openAudioDrawer()
     fireEvent.change(within(dialog).getByLabelText('Session id'), { target: { value: 'bg-holiday-01' } })
     fireEvent.click(within(dialog).getByRole('button', { name: 'Open' }))
