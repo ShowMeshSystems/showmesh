@@ -113,8 +113,9 @@ Closes the session after ShowMesh has observed that playback stopped and the fad
 Abandons the current session, reaches `stopped`, and launches nothing. FPP does not invoke it;
 it exists for an operator facing a session ShowMesh cannot safely resume.
 
-A coordinator restart mid-transition leaves the session degraded, because ShowMesh cannot confirm
-what is safe to resume and will not guess (§4.4, §11). Without a way out that state is permanent.
+After a coordinator restart the night carries on when new FPP reports show what is safe (§11).
+When they do not, the session is left degraded, because ShowMesh will not guess (§4.4). Without a
+way out that state is permanent.
 `end-session` is the way out: after it, the operator runs `prepare-site` and the ordinary sequence
 with readiness evaluated fresh.
 
@@ -342,12 +343,21 @@ The night-session record persists at minimum:
 
 The controller is event-driven and does not continuously reissue commands to force desired state.
 
-On coordinator restart:
+On coordinator restart, a session that was live, resting between shows, in end-of-night resting, or in either transition waits for FPP reports collected after the new process started, for two minutes at most. Reports stored by the previous process never decide anything except how long the coordinator was down. Then:
 
 - if FPP is live, observe without disturbing playback, mark the show final if that intent was persisted, and resume only the post-show transition after observed completion;
 - if the exact one-shot resting playlist/item is playing and its position is trustworthy, reconstruct the boundary and arm only future cues;
 - if end-of-night repeat is observed and the persisted state agrees, restore observation without starting a show;
-- if evidence is ambiguous, hold the current presentation, mark the session degraded, and require operator recovery rather than guessing or launching a playlist.
+- on the way to a show, if FPP is playing the show playlist, adopt it as the live show and never start it again;
+- on the way to a show, if a start may already have reached FPP but FPP is still idle one minute after the restart, never send it again: record that cycle's outcome as unknown and go to resting. If FPP is still on the resting playlist at that point, mark the session degraded;
+- on the way to a show that was never started, with FPP idle or on the resting playlist, carry on to the start;
+- on the way to resting, adopt the expected playlist if it is playing, and start it if FPP is idle;
+- if a cue the show waits for was interrupted by the restart, mark the session degraded and name the cue;
+- if FPP plays another playlist, is paused, or does not report, or if the coordinator was down for more than ten minutes or for an unknown time, hold the current presentation, restore the lights, mark the session degraded with that reason, and require operator recovery rather than guessing or launching a playlist.
+
+Weather delay, stop, and fallback holds come before this check. A shutdown that was waiting for the show goes from the resting transition to fading out without waiting for it, and operator stop commands stay accepted throughout. The time limit is measured from the last FPP report stored before the restart, so a show starts at most about that much late because of an outage.
+
+The memory of light fades does not survive a restart. Until the resting playlist has stopped or the show has started, the controller assumes a fade-out ran and does not light the resting look again.
 
 Pending cue outbox records are resolved before ordinary boundary reconstruction: observe first, retry only with the same end-to-end idempotency identity, and otherwise stop at an explicit ambiguous outcome. A pending show-launch barrier never becomes satisfied merely because the coordinator restarted.
 

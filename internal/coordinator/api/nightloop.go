@@ -139,6 +139,8 @@ func (h *handlers) resolveFPPEndpoint(ctx context.Context, instanceID string) (e
 }
 
 func (h *handlers) nightTick(ctx context.Context, now time.Time) {
+	waitingFor := ""
+	defer func() { nightNoteRestartWaiting(h.deps, waitingFor, waitingFor != "") }()
 	delayed, err := h.weatherDelayActive(ctx)
 	if err != nil {
 		h.logWarn("night loop: failed to read weather delay state; holding output-starting transitions this tick as a precaution", "error", err)
@@ -178,6 +180,13 @@ func (h *handlers) nightTick(ctx context.Context, now time.Time) {
 	// ADR-048 decision 4. A shutdown that was asked for is never held,
 	// and a held player is never sent a start.
 	if h.nightDropShowForHeldPlayer(ctx, now, rec) || h.nightHeldForFallback(ctx, now, rec) {
+		return
+	}
+	switch h.nightCheckRestart(ctx, now, rec) {
+	case nightRestartWait:
+		waitingFor = rec.ID
+		return
+	case nightRestartDecided:
 		return
 	}
 	switch rec.State {
@@ -782,7 +791,7 @@ func (h *handlers) nightAdvanceTransitionToShow(ctx context.Context, now time.Ti
 		if anchor, has := decodeNightContentAnchor(rec.ContentAnchorJSON); has && anchor.Purpose == nightAnchorPurposeRestingOneShot {
 			obsNow := nightObservePlayback(ctx, h.deps.Observations, anchor.FPPInstanceID, time.Time{}, now)
 			if bad, reason := nightBoundaryContradicted(anchor, obsNow, now); bad {
-				if h.lights().fadeOutRan(rec) || payload.LightsFadeOutMs != nil || nightRenderFadeOutMs(payload) != nil {
+				if h.nightPredatesStart(rec) || h.lights().fadeOutRan(rec) || payload.LightsFadeOutMs != nil || nightRenderFadeOutMs(payload) != nil {
 					h.nightLightsRestore(ctx, now, rec, payload, "abandon")
 				}
 				h.nightCommit(ctx, now, rec.ID, rec.State, func(cur store.NightSessionRecord) store.NightSessionRecord {
@@ -822,6 +831,11 @@ func (h *handlers) nightAdvanceTransitionToShow(ctx context.Context, now time.Ti
 		return
 	}
 	lastTick := now
+
+	if cue, ok := h.nightInterruptedBarrierCue(ctx, rec, nightPhaseEnterShow, payload.EnterShow.Cues); ok {
+		h.nightDegradeSession(ctx, now, rec, nightDegradedReason(nightDegradedCueInterruptedFact, cue))
+		return
+	}
 
 	// Cues run every tick regardless of hold: an offset cue may legitimately
 	// fire before the hold elapses. The launch itself (below) waits on both
@@ -912,6 +926,12 @@ func (h *handlers) nightAdvanceTransitionToShow(ctx context.Context, now time.Ti
 		h.nightCommitAnchor(ctx, now, rec, anchor, nightBoundary{State: nightBoundaryStateArmed, ExpectedAt: &boundaryE, LastTickAt: &lastTick, Reason: anchor.Source})
 		return
 	}
+	h.nightCommitLive(ctx, now, rec, anchor)
+}
+
+// nightCommitLive records that FPP is playing the show and opens the cycle's
+// own outcome record.
+func (h *handlers) nightCommitLive(ctx context.Context, now time.Time, rec store.NightSessionRecord, anchor nightContentAnchor) {
 	h.nightCommit(ctx, now, rec.ID, rec.State, func(cur store.NightSessionRecord) store.NightSessionRecord {
 		cur.State = nightStateLive
 		cur.StateEnteredAt = now
@@ -1213,6 +1233,18 @@ func nightEnterRestingCues(rec store.NightSessionRecord, payload config.NightSes
 	return phase, payload.EndOfNightCues(), payload.EndOfNightBlackoutAfterShowMs()
 }
 
+// nightRestingStarted reports that the playlist this transition starts was
+// already sent, or that a restart found FPP playing it.
+func (h *handlers) nightRestingStarted(ctx context.Context, now time.Time, rec store.NightSessionRecord, payload config.NightSessionPayload) bool {
+	if anchor, has := decodeNightContentAnchor(rec.ContentAnchorJSON); has && !anchor.DispatchedAt.IsZero() {
+		return true
+	}
+	if rec.FinalShowRequested {
+		return h.nightFoundPlaying(ctx, now, rec, nightAnchorPurposeRestingRepeat, payload.Resting.FPPInstanceID, payload.Resting.EndOfNightPlaylist)
+	}
+	return h.nightFoundPlaying(ctx, now, rec, nightAnchorPurposeRestingOneShot, payload.Resting.FPPInstanceID, payload.Resting.Playlist)
+}
+
 func (h *handlers) nightAdvanceTransitionToResting(ctx context.Context, now time.Time, rec store.NightSessionRecord) {
 	payload, err := h.getPinnedNightSessionPayload(ctx, rec)
 	if err != nil {
@@ -1239,7 +1271,10 @@ func (h *handlers) nightAdvanceTransitionToResting(ctx context.Context, now time
 	// below: unlike enter-show, no atomic commit boundary or barrier gates
 	// entry into resting on their outcome (RESTING-MODE.md §7.2's ordering
 	// note: "show completion remains the authoritative anchor").
-	h.nightLightsFadeInDark(ctx, now, rec, payload)
+	// Once resting has started, dimming to dark would black out what is on.
+	if !h.nightRestingStarted(ctx, now, rec, payload) {
+		h.nightLightsFadeInDark(ctx, now, rec, payload)
+	}
 	phase, cues, holdMs := nightEnterRestingCues(rec, payload)
 	h.nightAdvanceCueList(ctx, now, rec, rec.StateEnteredAt, phase, cues, payload)
 
@@ -1312,6 +1347,7 @@ func (h *handlers) nightAdvanceTransitionToResting(ctx context.Context, now time
 // EXISTING evidence for it to complete, without dispatching again; or (c)
 // dispatches ONE startPlaylist call and folds in whatever evidence is
 // available once dispatchFPPCommand's own bounded confirmation returns.
+// After a restart, a playlist FPP is already playing is adopted instead of (c).
 //
 // changed reports whether the caller must persist a new anchor value;
 // ready reports whether that anchor now carries post-dispatch observed
@@ -1330,10 +1366,21 @@ func (h *handlers) nightEnsureAnchor(ctx context.Context, now time.Time, rec sto
 				return cur, true, true
 			}
 		}
-		if nightStartUnconfirmed(cur, now) {
+		sent := cur
+		sent.DispatchedAt = h.nightNotBeforeStart(cur.DispatchedAt)
+		if nightStartUnconfirmed(sent, now) {
 			h.nightDegradeSession(ctx, now, rec, nightDegradedReason(nightDegradedStartUnconfirmFact, instanceID, playlist))
 		}
 		return cur, false, false
+	}
+
+	// The previous process may have stopped after its start reached FPP and
+	// before it saved the anchor. The playlist is adopted, not started again.
+	if h.nightFoundPlaying(ctx, now, rec, purpose, instanceID, playlist) {
+		found := nightContentAnchor{Purpose: purpose, FPPInstanceID: instanceID, Playlist: playlist, DurationMS: durationMS, RepeatMode: repeat, DispatchedAt: h.nightLoopStartedAt}
+		obs := nightObservePlayback(ctx, h.deps.Observations, instanceID, found.DispatchedAt, now)
+		ready := nightFillAnchorFromObservation(ctx, h.deps.Observations, instanceID, obs, found.DispatchedAt, now, &found)
+		return found, ready, true
 	}
 
 	// A prior attempt was refused before reaching the wire. A terminal
@@ -1343,7 +1390,7 @@ func (h *handlers) nightEnsureAnchor(ctx context.Context, now time.Time, rec sto
 		switch {
 		case cur.RefusalTerminal:
 			return cur, false, false
-		case now.Sub(cur.FirstAttemptAt) >= nightDispatchRetryWindow:
+		case now.Sub(h.nightNotBeforeStart(cur.FirstAttemptAt)) >= nightDispatchRetryWindow:
 			h.nightDegradeSession(ctx, now, rec, nightDegradedReason(nightDegradedStartFailedFact, playlist, instanceID))
 			return cur, false, false
 		case now.Sub(cur.AttemptedAt) < nightDispatchRetryBackoff:
@@ -1365,7 +1412,7 @@ func (h *handlers) nightEnsureAnchor(ctx context.Context, now time.Time, rec sto
 	// retried internally, not against a second tick redispatching - a
 	// failed dispatch (err != nil, nothing persisted) legitimately mints
 	// a new key and retries on a later tick.
-	idemKey := fmt.Sprintf("night:%s:%d:%s:%d", rec.ID, rec.Cycle, purpose, now.UnixNano())
+	idemKey := nightStartKey(rec, purpose, now)
 	if !h.nightSessionUnchanged(ctx, rec) {
 		return nightContentAnchor{}, false, false
 	}

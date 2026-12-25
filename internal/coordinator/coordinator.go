@@ -1255,11 +1255,11 @@ func Run() int {
 	// own doc comment (resyncrequest_reconcile.go).
 	go api.RunResyncRequestReconciliationLoop(ctx, apiDeps, time.Now, logger)
 
-	// Track F seam F2 invariant 4: an ambiguous restart never launches a
-	// show by guess — see api.ReconcileNightSessionOnStartup's own doc
-	// comment. Same synchronous, non-fatal, before-ListenAndServe shape as
-	// the three sweeps immediately above and for the identical reason.
-	if rerr := api.ReconcileNightSessionOnStartup(ctx, apiDeps, time.Now, logger); rerr != nil {
+	// Must run before any FPP collector starts: it reads the last report the
+	// previous process stored. The night loop below decides, from new
+	// reports, whether the night carries on. Non-fatal like the sweeps above.
+	nightRestart, rerr := api.ReconcileNightSessionOnStartup(ctx, apiDeps, time.Now, logger)
+	if rerr != nil {
 		logger.Warn("failed to reconcile night session at startup", "error", rerr)
 	}
 	// fppHTTPClient and fppRunner were already constructed above (before
@@ -1448,6 +1448,7 @@ func Run() int {
 	// unconditionally like every other reconcile loop above — a session
 	// only ever exists once an operator configures and starts one.
 	nightLoop := api.NewNightLoop(apiDeps, apiOpts)
+	nightLoop.CheckRestart(nightRestart)
 	spawnBackground(func() {
 		nightLoop.Run(ctx)
 	})

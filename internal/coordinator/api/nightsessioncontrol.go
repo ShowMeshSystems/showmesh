@@ -2212,6 +2212,10 @@ func mapNightSessionState(ctx context.Context, deps Dependencies, rec store.Nigh
 	}
 
 	if current {
+		if nightRestartIsWaiting(deps, rec.ID) {
+			out.Transition = v1.NightPhaseEvidence{State: v1.NightEvidenceUnknown, Reason: nightRestartCheckingReason}
+			out.Boundary.Reason = nightRestartCheckingReason
+		}
 		out.FallbackHold = mapNightFallbackHold(ctx, deps, rec, now)
 	}
 	out.Authorization = mapNightAuthorization(rec)
@@ -2693,92 +2697,35 @@ func reconcileOpenNightCycleOutcomesOnStartup(ctx context.Context, deps Dependen
 }
 
 // ReconcileNightSessionOnStartup runs once, synchronously, before the
-// coordinator starts serving requests (see [ReconcileStrandedFPPCommands]
-// for the identical timing rationale). Pending cue outbox rows are
-// resolved first, then the session's own state is reconciled against fresh
-// FPP evidence. A state this build cannot confirm safe to resume is marked
-// degraded rather than resumed by guess; end-session remains the way out.
-func ReconcileNightSessionOnStartup(ctx context.Context, deps Dependencies, now func() time.Time, logger *slog.Logger) error {
+// coordinator starts serving requests or collecting from FPP (see
+// [ReconcileStrandedFPPCommands] for the identical timing rationale). It
+// closes open cycle outcomes and settles interrupted cues, and never judges
+// playback: only reports from before the restart exist yet. The returned
+// value lets [NightLoop.CheckRestart] do that; it is valid even on error.
+func ReconcileNightSessionOnStartup(ctx context.Context, deps Dependencies, now func() time.Time, logger *slog.Logger) (NightRestart, error) {
 	deps = deps.withDefaults()
 	at := now()
-	if err := reconcileOpenNightCycleOutcomesOnStartup(ctx, deps, at, logger); err != nil {
-		return fmt.Errorf("api: reconcile night session on startup: %w", err)
+	lastAliveAt, aliveErr := nightLastAliveAt(ctx, deps.Observations)
+	if aliveErr != nil && logger != nil {
+		logger.Warn("night session reconciliation: the last FPP report before the restart could not be read", "error", aliveErr)
 	}
+	restart := NightRestart{LastAliveAt: lastAliveAt}
 
+	if err := reconcileOpenNightCycleOutcomesOnStartup(ctx, deps, at, logger); err != nil {
+		return restart, fmt.Errorf("api: reconcile night session on startup: %w", err)
+	}
 	rec, ok, err := deps.NightSessions.GetCurrentNightSession(ctx)
 	if err != nil {
-		return fmt.Errorf("api: reconcile night session on startup: %w", err)
+		return restart, fmt.Errorf("api: reconcile night session on startup: %w", err)
 	}
 	if !ok || rec.Degraded {
-		return nil
+		return restart, nil
 	}
 	h := &handlers{deps: deps, clock: now, logger: logger}
-
 	if err := h.nightReconcileCueOutbox(ctx, at, rec); err != nil {
-		return fmt.Errorf("api: reconcile night session on startup: %w", err)
+		return restart, fmt.Errorf("api: reconcile night session on startup: %w", err)
 	}
-
-	reason := h.nightStartupDegradeReason(ctx, at, rec)
-	if reason == "" {
-		return nil
-	}
-	rec.Degraded = true
-	rec.DegradedReason = reason
-	if err := deps.NightSessions.UpdateNightSession(ctx, rec, at); err != nil {
-		return fmt.Errorf("api: reconcile night session on startup: mark degraded: %w", err)
-	}
-	if logger != nil {
-		logger.Warn("night session reconciliation: session marked degraded on startup", "sessionId", rec.ID, "state", rec.State, "reason", reason)
-	}
-	return nil
-}
-
-// nightStartupDegradeReason returns "" when rec may resume, or the reason
-// it may not. RESTING-MODE.md §11's three resumable cases are live
-// playback, the exact one-shot resting item, and end-of-night repeat; a
-// session caught mid-transition is not among them.
-func (h *handlers) nightStartupDegradeReason(ctx context.Context, now time.Time, rec store.NightSessionRecord) string {
-	switch rec.State {
-	case nightStateLive:
-		return h.nightStartupReconcilePlayback(ctx, now, rec, nightAnchorPurposeShow,
-			nightDegradedRestartShowFact)
-	case nightStateRestingIntershow:
-		return h.nightStartupReconcilePlayback(ctx, now, rec, nightAnchorPurposeRestingOneShot,
-			nightDegradedRestartRestingFact)
-	case nightStateEndOfNightResting:
-		return h.nightStartupReconcilePlayback(ctx, now, rec, nightAnchorPurposeRestingRepeat,
-			nightDegradedRestartEndNightFact)
-	case nightStateTransitionToShow, nightStateTransitionToResting:
-		return nightDegradedReason(nightDegradedRestartMidFact)
-	}
-	return ""
-}
-
-// nightStartupReconcilePlayback checks rec's persisted anchor against fresh
-// FPP evidence. Agreement resumes observation and launches nothing;
-// disagreement, or evidence this coordinator cannot read at all, degrades
-// with a stated reason.
-func (h *handlers) nightStartupReconcilePlayback(ctx context.Context, now time.Time, rec store.NightSessionRecord, purpose, subject string) string {
-	anchor, has := decodeNightContentAnchor(rec.ContentAnchorJSON)
-	if !has || anchor.Purpose != purpose {
-		return nightDegradedReason("%s", subject)
-	}
-	if anchor.ObservedAt.IsZero() {
-		// Dispatched but never confirmed before the restart: the loop's own
-		// pending-observation path re-derives it from fresh evidence.
-		return ""
-	}
-
-	obs := nightObservePlayback(ctx, h.deps.Observations, anchor.FPPInstanceID, time.Time{}, now)
-	if !obs.Current {
-		return nightDegradedReason("%s", subject)
-	}
-
-	if bad, reason := nightBoundaryContradicted(anchor, obs, now); bad {
-		h.logWarn("night session reconciliation: playback does not match the saved session", "sessionId", rec.ID, "reason", reason)
-		return nightDegradedReason(nightDegradedRestartMismatchFact)
-	}
-	return ""
+	return restart, nil
 }
 
 // nightCueActionIDs maps every configured cue's phase and name to the

@@ -1,0 +1,349 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"reflect"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/showmeshsystems/showmesh/internal/coordinator/config"
+	"github.com/showmeshsystems/showmesh/internal/coordinator/store"
+	"github.com/showmeshsystems/showmesh/pkg/observation"
+)
+
+const (
+	// nightRestartMaxOutage is the longest stop a night carries on from. It
+	// covers a restart, an update or a host reboot, and it is also the most
+	// a show can start late because of one.
+	nightRestartMaxOutage = 10 * time.Minute
+
+	// nightRestartEvidenceWindow bounds the wait for a first FPP report. It
+	// spans several polls and a player that is booting alongside the coordinator.
+	nightRestartEvidenceWindow = 2 * time.Minute
+
+	nightRestartCheckingReason = "Checking what FPP is playing after the coordinator restarted. The night carries on when FPP reports."
+
+	nightRestartShowUnknownReason = "The coordinator restarted as the show was starting, so it is not known if the show played."
+)
+
+// NightRestart is what the startup sweep learned about the previous process.
+type NightRestart struct {
+	// LastAliveAt is the newest FPP report stored before this process
+	// started collecting. Zero means there is none.
+	LastAliveAt time.Time
+}
+
+// nightRestartCheck is the one pending decision about a session the previous
+// process left mid-night. The night loop's own ticks are its only user.
+type nightRestartCheck struct {
+	lastAliveAt  time.Time
+	waitingSince time.Time
+}
+
+// CheckRestart makes the loop decide from new FPP reports whether the saved
+// night may carry on, before it advances it. Call it before Run.
+func (l *NightLoop) CheckRestart(r NightRestart) {
+	l.h.nightRestart = &nightRestartCheck{lastAliveAt: r.LastAliveAt}
+}
+
+// nightLastAliveAt is the newest stored FPP report. Zero means none.
+func nightLastAliveAt(ctx context.Context, lister ObservationLister) (time.Time, error) {
+	kind := observation.ResourceFPP
+	obs, err := lister.ListObservations(ctx, ObservationFilter{ResourceKind: &kind})
+	if err != nil {
+		return time.Time{}, err
+	}
+	var last time.Time
+	for _, o := range obs {
+		if o.Resource.Kind == kind && o.CollectedAt.After(last) {
+			last = o.CollectedAt
+		}
+	}
+	return last, nil
+}
+
+// nightRestartWaiting names, per night store, the session whose restart check
+// is waiting, so the API's own handlers can say so without a stored change.
+var nightRestartWaiting sync.Map
+
+func nightNoteRestartWaiting(deps Dependencies, sessionID string, waiting bool) {
+	k := deps.NightSessions
+	if k == nil || !reflect.TypeOf(k).Comparable() {
+		return
+	}
+	if waiting {
+		nightRestartWaiting.Store(k, sessionID)
+		return
+	}
+	nightRestartWaiting.Delete(k)
+}
+
+func nightRestartIsWaiting(deps Dependencies, sessionID string) bool {
+	k := deps.NightSessions
+	if k == nil || !reflect.TypeOf(k).Comparable() {
+		return false
+	}
+	v, ok := nightRestartWaiting.Load(k)
+	return ok && v == sessionID
+}
+
+// nightPredatesStart reports a session state entered before this process
+// started, whose in-memory record is therefore lost.
+func (h *handlers) nightPredatesStart(rec store.NightSessionRecord) bool {
+	return !h.nightLoopStartedAt.IsZero() && rec.StateEnteredAt.Before(h.nightLoopStartedAt)
+}
+
+// nightNotBeforeStart moves t up to this process's start, so time the
+// coordinator was down never counts against a deadline.
+func (h *handlers) nightNotBeforeStart(t time.Time) time.Time {
+	if t.Before(h.nightLoopStartedAt) {
+		return h.nightLoopStartedAt
+	}
+	return t
+}
+
+// nightFoundPlaying reports that a session from before the restart has FPP
+// already on the playlist it is about to start.
+func (h *handlers) nightFoundPlaying(ctx context.Context, now time.Time, rec store.NightSessionRecord, purpose, instanceID, playlist string) bool {
+	if !h.nightPredatesStart(rec) {
+		return false
+	}
+	obs := nightObservePlayback(ctx, h.deps.Observations, instanceID, h.nightLoopStartedAt, now)
+	if !obs.Current || obs.Status != fppStatusValuePlaying || !obs.PlaylistCurrent || obs.Playlist != playlist {
+		return false
+	}
+	return purpose != nightAnchorPurposeRestingOneShot || !obs.RepeatCurrent || !obs.RepeatMode
+}
+
+// nightRestartVerdict is what one pass of the check tells the tick to do.
+type nightRestartVerdict int
+
+const (
+	nightRestartProceed nightRestartVerdict = iota // nothing to decide; advance the session
+	nightRestartWait                               // no answer yet; do nothing this tick
+	nightRestartDecided                            // the session was changed; do nothing more this tick
+)
+
+// nightCheckRestart decides once, from reports collected after this process
+// started, whether a session the previous process left mid-night carries on.
+// The check stays pending until the session carries on or leaves the state.
+func (h *handlers) nightCheckRestart(ctx context.Context, now time.Time, rec store.NightSessionRecord) nightRestartVerdict {
+	if h.nightRestart == nil {
+		return nightRestartProceed
+	}
+	shutdownNow := rec.State == nightStateTransitionToResting && rec.ShutdownIntent != ""
+	if !h.nightPredatesStart(rec) || shutdownNow || !nightRestartChecked(rec.State) {
+		h.nightRestart = nil
+		return nightRestartProceed
+	}
+	verdict := h.nightDecideRestart(ctx, now, rec)
+	if verdict == nightRestartProceed {
+		h.logInfo("night loop: the night carries on after a restart", "sessionId", rec.ID, "state", rec.State)
+		h.nightRestart = nil
+	}
+	return verdict
+}
+
+func nightRestartChecked(state string) bool {
+	switch state {
+	case nightStateLive, nightStateRestingIntershow, nightStateEndOfNightResting, nightStateTransitionToShow, nightStateTransitionToResting:
+		return true
+	}
+	return false
+}
+
+func (h *handlers) nightDecideRestart(ctx context.Context, now time.Time, rec store.NightSessionRecord) nightRestartVerdict {
+	outage := h.nightLoopStartedAt.Sub(h.nightRestart.lastAliveAt)
+	switch {
+	case h.nightRestart.lastAliveAt.IsZero(), outage < -nightClockBackstepTolerance:
+		return h.nightRestartDegrade(ctx, now, rec, nightDegradedRestartUnknownFact)
+	case outage > nightRestartMaxOutage:
+		return h.nightRestartDegrade(ctx, now, rec, nightDegradedRestartOutageFact, int(nightRestartMaxOutage/time.Minute))
+	}
+
+	payload, err := h.getPinnedNightSessionPayload(ctx, rec)
+	if err != nil {
+		h.logWarn("night loop: failed to read pinned night.session payload", "sessionId", rec.ID, "error", err)
+		return nightRestartWait
+	}
+	anchor, has := decodeNightContentAnchor(rec.ContentAnchorJSON)
+	instanceID, expected := payload.Resting.FPPInstanceID, payload.Resting.Playlist
+	switch rec.State {
+	case nightStateLive:
+		if !has || anchor.Purpose != nightAnchorPurposeShow {
+			return h.nightRestartDegrade(ctx, now, rec, nightDegradedRestartShowFact)
+		}
+		instanceID, expected = anchor.FPPInstanceID, anchor.Playlist
+	case nightStateTransitionToShow:
+		instanceID, expected = payload.ShowPlaylist.FPPInstanceID, payload.ShowPlaylist.Playlist
+	case nightStateEndOfNightResting:
+		if !has || anchor.Purpose != nightAnchorPurposeRestingRepeat {
+			return h.nightRestartDegrade(ctx, now, rec, nightDegradedRestartEndNightFact)
+		}
+		expected = payload.Resting.EndOfNightPlaylist
+	case nightStateTransitionToResting:
+		if rec.FinalShowRequested {
+			expected = payload.Resting.EndOfNightPlaylist
+		}
+	}
+
+	obs := nightObservePlayback(ctx, h.deps.Observations, instanceID, h.nightLoopStartedAt, now)
+	idle := obs.Status == fppStatusValueIdle
+	// FPP names a playlist exactly when it is not idle. Anything else is a
+	// report caught between the two.
+	if !obs.Current || !obs.PlaylistCurrent || obs.Status == fppStatusValueUnknown || idle != (obs.Playlist == "") {
+		if h.nightRestart.waitingSince.IsZero() {
+			h.nightRestart.waitingSince = now
+		}
+		if now.Sub(h.nightRestart.waitingSince) >= nightRestartEvidenceWindow {
+			return h.nightRestartDegrade(ctx, now, rec, nightDegradedRestartNoReportFact, instanceID)
+		}
+		h.deps.Nudger.NudgePoll(instanceID)
+		return nightRestartWait
+	}
+	if obs.Status == fppStatusValuePaused {
+		return h.nightRestartDegrade(ctx, now, rec, nightDegradedRestartPausedFact, instanceID)
+	}
+
+	if rec.State == nightStateTransitionToShow {
+		return h.nightRestartToShow(ctx, now, rec, payload, anchor, has, obs)
+	}
+	if !idle && obs.Playlist != expected {
+		return h.nightRestartDegrade(ctx, now, rec, nightDegradedRestartOtherFact, instanceID, obs.Playlist, expected)
+	}
+	switch rec.State {
+	case nightStateRestingIntershow:
+		if !idle && has && anchor.Purpose == nightAnchorPurposeRestingOneShot && !anchor.ObservedAt.IsZero() {
+			if bad, reason := nightBoundaryContradicted(anchor, obs, now); bad {
+				h.logWarn("night loop: playback does not match the saved session after a restart", "sessionId", rec.ID, "reason", reason)
+				return h.nightRestartDegrade(ctx, now, rec, nightDegradedRestartMismatchFact)
+			}
+		}
+	case nightStateEndOfNightResting:
+		if idle && payload.Resting.EndOfNightRepeat {
+			return h.nightRestartDegrade(ctx, now, rec, nightDegradedRestartMismatchFact)
+		}
+	case nightStateTransitionToResting:
+		if idle && has && !anchor.DispatchedAt.IsZero() {
+			// Resting is safe to start again: FPP is idle and the start
+			// refuses a busy player.
+			h.nightCommit(ctx, now, rec.ID, rec.State, func(cur store.NightSessionRecord) store.NightSessionRecord {
+				cur.ContentAnchorJSON = ""
+				cur.BoundaryJSON = ""
+				return cur
+			})
+			h.nightRestart = nil
+			h.nightWakeLoop()
+			return nightRestartDecided
+		}
+	}
+	return nightRestartProceed
+}
+
+// nightRestartToShow decides a session that was on its way into a show. A
+// show FPP is playing is adopted, a start that may have reached FPP is never
+// sent again, and a show that was never started carries on to its start.
+func (h *handlers) nightRestartToShow(ctx context.Context, now time.Time, rec store.NightSessionRecord, payload config.NightSessionPayload, anchor nightContentAnchor, has bool, obs nightPlaybackObservation) nightRestartVerdict {
+	show, resting := payload.ShowPlaylist, payload.Resting
+	idle := obs.Status == fppStatusValueIdle
+	sharedPlayer := show.FPPInstanceID == resting.FPPInstanceID
+	if !idle && sharedPlayer && show.Playlist == resting.Playlist {
+		return h.nightRestartDegrade(ctx, now, rec, nightDegradedRestartMidFact)
+	}
+	sentAt, sent, err := h.nightShowStartSent(ctx, rec, anchor, has, show.FPPInstanceID)
+	if err != nil {
+		h.logWarn("night loop: failed to read whether the show was already started; not starting it", "sessionId", rec.ID, "error", err)
+		return nightRestartWait
+	}
+
+	switch {
+	case !idle && obs.Playlist == show.Playlist:
+		if !h.nightSessionUnchanged(ctx, rec) {
+			return nightRestartDecided
+		}
+		if !sent {
+			sentAt = h.nightLoopStartedAt
+		}
+		next := nightContentAnchor{Purpose: nightAnchorPurposeShow, FPPInstanceID: show.FPPInstanceID, Playlist: show.Playlist, DispatchedAt: sentAt}
+		if !nightFillAnchorFromObservation(ctx, h.deps.Observations, show.FPPInstanceID, obs, h.nightLoopStartedAt, now, &next) {
+			next.ObservedAt = obs.CollectedAt
+		}
+		h.nightRestoreShowGain(ctx, now, rec, payload, true)
+		h.nightCommitLive(ctx, now, rec, next)
+		return nightRestartDecided
+
+	case !idle && (!sharedPlayer || obs.Playlist != resting.Playlist):
+		return h.nightRestartDegrade(ctx, now, rec, nightDegradedRestartOtherFact, show.FPPInstanceID, obs.Playlist, show.Playlist)
+
+	case !sent:
+		return nightRestartProceed
+
+	case now.Sub(h.nightNotBeforeStart(sentAt)) < nightStartConfirmWindow:
+		h.deps.Nudger.NudgePoll(show.FPPInstanceID)
+		return nightRestartWait
+
+	case !idle:
+		return h.nightRestartDegrade(ctx, now, rec, nightDegradedStartUnconfirmFact, show.FPPInstanceID, show.Playlist)
+	}
+
+	if !h.nightSessionUnchanged(ctx, rec) {
+		return nightRestartDecided
+	}
+	h.logWarn("night loop: a show start from before the restart was never seen playing; going to resting", "sessionId", rec.ID, "cycle", rec.Cycle)
+	if err := h.deps.NightSessions.OpenNightCycleOutcome(ctx, rec.ID, rec.Cycle, sentAt); err != nil {
+		h.logWarn("night loop: failed to open night cycle outcome record", "sessionId", rec.ID, "cycle", rec.Cycle, "error", err)
+	}
+	if err := h.deps.NightSessions.CloseNightCycleOutcome(ctx, rec.ID, rec.Cycle, now, store.NightCycleOutcomeUnknown, nightRestartShowUnknownReason); err != nil && !errors.Is(err, store.ErrNightCycleOutcomeNotFound) {
+		h.logWarn("night loop: failed to close night cycle outcome record", "sessionId", rec.ID, "cycle", rec.Cycle, "error", err)
+	}
+	h.nightCommit(ctx, now, rec.ID, rec.State, func(cur store.NightSessionRecord) store.NightSessionRecord {
+		cur.State = nightStateTransitionToResting
+		cur.StateEnteredAt = now
+		cur.ContentAnchorJSON = ""
+		cur.BoundaryJSON = ""
+		return cur
+	})
+	h.nightWakeLoop()
+	return nightRestartDecided
+}
+
+// nightShowStartSent reports whether this cycle's show start may have reached
+// FPP. The command history covers a crash before the anchor was saved; an
+// attempt the anchor already records as failed does not count.
+func (h *handlers) nightShowStartSent(ctx context.Context, rec store.NightSessionRecord, anchor nightContentAnchor, has bool, instanceID string) (time.Time, bool, error) {
+	attempted := has && anchor.Purpose == nightAnchorPurposeShow
+	if attempted && !anchor.DispatchedAt.IsZero() {
+		return anchor.DispatchedAt, true, nil
+	}
+	cmd, err := h.deps.Commands.GetLatestCommandByTargetAction(ctx, "fpp", instanceID, primitiveStartPlaylist.AuditAction)
+	if errors.Is(err, store.ErrCommandNotFound) {
+		return time.Time{}, false, nil
+	}
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	if !strings.HasPrefix(cmd.IdempotencyKey, nightStartKeyPrefix(rec, nightAnchorPurposeShow)) ||
+		(attempted && cmd.IdempotencyKey == nightStartKey(rec, nightAnchorPurposeShow, anchor.AttemptedAt)) {
+		return time.Time{}, false, nil
+	}
+	if cmd.DispatchedAt != nil {
+		return *cmd.DispatchedAt, true, nil
+	}
+	return cmd.CreatedAt, true, nil
+}
+
+func nightStartKeyPrefix(rec store.NightSessionRecord, purpose string) string {
+	return fmt.Sprintf("night:%s:%d:%s:", rec.ID, rec.Cycle, purpose)
+}
+
+func nightStartKey(rec store.NightSessionRecord, purpose string, at time.Time) string {
+	return fmt.Sprintf("%s%d", nightStartKeyPrefix(rec, purpose), at.UnixNano())
+}
+
+func (h *handlers) nightRestartDegrade(ctx context.Context, now time.Time, rec store.NightSessionRecord, fact string, args ...any) nightRestartVerdict {
+	h.nightDegradeSession(ctx, now, rec, nightDegradedReason(fact, args...))
+	return nightRestartDecided
+}

@@ -98,6 +98,10 @@ type handlers struct {
 	// outside the night loop.
 	nightLoopStartedAt time.Time
 
+	// nightRestart is the pending restart check; nil once it is decided and
+	// outside the night loop.
+	nightRestart *nightRestartCheck
+
 	// notifyStream pokes the stream hub to render and broadcast now,
 	// rather than at the end of its ordinary recompute interval. Set by
 	// [New]; call it through [handlers.notifyStreamNow], which tolerates a
