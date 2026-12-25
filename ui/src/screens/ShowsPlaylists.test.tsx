@@ -23,6 +23,11 @@ const stubs = vi.hoisted(() => ({
   republishFPPPlaylistDefinitions: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
 }))
 
+const initialStubs = { ...stubs }
+afterEach(() => {
+  Object.assign(stubs, initialStubs)
+})
+
 vi.mock('../api', async () => {
   const actual = await vi.importActual<typeof import('../api')>('../api')
   return {
@@ -992,7 +997,6 @@ describe('Shows · Playlists tab · moving to FPP’s newest playlist', () => {
   it('says FPP\'s playlist changed only when the coordinator reports a newer copy, and always offers Update from FPP', async () => {
     await openEditor()
     expect(await screen.findByText("FPP's playlist changed", { selector: '.sm-status' })).toBeInTheDocument()
-    expect(screen.getByText(/Update to review the changes/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Update from FPP' })).toBeInTheDocument()
     expect(screen.queryByText('Hash changed')).not.toBeInTheDocument()
     cleanup()

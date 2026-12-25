@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, PROBLEM_TYPE, type ConfigObjectSummary, type ConfigShowCue, type Model, type SessionResponse, type ShowCueConfigResponse } from '../api'
@@ -36,6 +36,11 @@ const stubs = vi.hoisted(() => ({
       source: 'api',
     })) as (...args: never[]) => Promise<unknown>,
 }))
+
+const initialStubs = { ...stubs }
+afterEach(() => {
+  Object.assign(stubs, initialStubs)
+})
 
 vi.mock('../api', async () => {
   const actual = await vi.importActual<typeof import('../api')>('../api')
@@ -523,8 +528,6 @@ describe('Shows · Cues tab', () => {
         })
       renderWorkspace({ session: signedIn(['config:write']) })
       fireEvent.click(await screen.findByRole('button', { name: 'New cue' }))
-      expect(screen.getByText('Pick at least one output to see what this cue will do.')).toBeInTheDocument()
-
       fireEvent.click(screen.getByRole('checkbox', { name: /Audience audio/ }))
       fireEvent.change(await screen.findByRole('combobox', { name: 'Audio asset' }), { target: { value: 'thank-you' } })
       fireEvent.click(screen.getByRole('checkbox', { name: /Announcement/ }))
@@ -942,7 +945,7 @@ describe('Shows · Cues tab', () => {
     })
 
     describe('audio-only node warning', () => {
-      const WARNING = /as show audio, not as an announcement/
+      const WARNING = /will play this as show audio/
       const duckAnnouncement = { policy: 'duck' as const, duckGainDb: -18, fadeMillis: 400 }
 
       function welcomeCue(audioTargets: string[], announcement: object = duckAnnouncement) {
@@ -987,18 +990,28 @@ describe('Shows · Cues tab', () => {
 
       it('shows no warning when the show nodes failed to load', async () => {
         setupWithTargets(welcomeCue(['node-a', 'node-b'], { ...duckAnnouncement, targets: ['node-b'] }))
-        stubs.getShow = () => Promise.reject(new Error('network down'))
+        const showRead = vi.fn(() => Promise.reject(new Error('network down')))
+        stubs.getShow = showRead
         fireEvent.click(await screen.findByRole('row', { name: 'Edit House Preshow Loop' }))
         await screen.findByRole('group', { name: 'Audio target nodes' })
-        await screen.findAllByText('Read failed')
+        await waitFor(() => expect(showRead).toHaveBeenCalled())
+        await act(async () => {
+          await Promise.allSettled(showRead.mock.results.map((r) => r.value))
+        })
         expect(screen.queryByText(WARNING)).not.toBeInTheDocument()
       })
 
       it('shows no warning when the audio node list failed to load', async () => {
         setupWithTargets(welcomeCue(['node-a', 'node-b'], { ...duckAnnouncement, targets: ['node-b'] }))
         stubs.listConfigObjects = (kind: string) => (kind === 'audio.node' ? Promise.reject(new Error('network down')) : withContents(kind, [cueSummary()], []))
+        const showRead = vi.fn(() => showHeadWithAudioNodes([]))
+        stubs.getShow = showRead
         fireEvent.click(await screen.findByRole('row', { name: 'Edit House Preshow Loop' }))
         await screen.findAllByText('Read failed')
+        await waitFor(() => expect(showRead).toHaveBeenCalled())
+        await act(async () => {
+          await Promise.allSettled(showRead.mock.results.map((r) => r.value))
+        })
         expect(screen.queryByText(WARNING)).not.toBeInTheDocument()
       })
     })

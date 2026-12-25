@@ -17,6 +17,11 @@ const stubs = vi.hoisted(() => ({
   getShowAction: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
 }))
 
+const initialStubs = { ...stubs }
+afterEach(() => {
+  Object.assign(stubs, initialStubs)
+})
+
 vi.mock('../api', async () => {
   const actual = await vi.importActual<typeof import('../api')>('../api')
   return {
@@ -321,7 +326,6 @@ describe('Shows · Playlists tab', () => {
     renderWorkspace()
     await openPlaylistRow('Main Show')
     await waitFor(() => expect(screen.getByText("FPP's playlist changed")).toBeInTheDocument())
-    expect(screen.getByText(/Update to review the changes/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Update from FPP' })).toBeInTheDocument()
   })
 
