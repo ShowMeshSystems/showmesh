@@ -122,11 +122,12 @@ func (b *blockingOp) callCount() int {
 // builds.
 func newTestHandler(ops map[string]OperationFunc, clock *fakeClock) *CommandHandler {
 	return &CommandHandler{
-		nodeID: testNodeID,
-		ops:    ops,
-		cache:  newIdempotencyCache(agentIdempotencyCacheCapacity),
-		now:    clock.now,
-		logger: discardLogger(),
+		nodeID:           testNodeID,
+		ops:              ops,
+		cache:            newIdempotencyCache(agentIdempotencyCacheCapacity),
+		fppConnectPushes: newIdempotencyCache(agentIdempotencyCacheCapacity),
+		now:              clock.now,
+		logger:           discardLogger(),
 	}
 }
 
