@@ -64,8 +64,7 @@ func (h *handlers) currentFPPMQTTConfig(ctx context.Context) (config.FPPMQTTConf
 // revision, its decoded non-secret payload, and the password's LIVE
 // presence (read through [Dependencies.FPPMQTTSecret], never from the
 // revision's own stored marker, so this always answers the credentials
-// table's current state even in the rare window where the two could
-// disagree — see handlePutFPPMQTTConfig's own note on write ordering).
+// table's current state).
 // 404 when no revision has ever been activated, mirroring
 // handleGetFPPEndpointsConfig's "not configured yet" vs. "migration
 // deferred" distinction.

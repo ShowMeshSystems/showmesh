@@ -43,7 +43,7 @@ func storedFPPMQTTPassword(t *testing.T, st *store.Store) string {
 }
 
 // fppMQTTConfigTestDeps mirrors configTestDeps, additionally wiring
-// FPPMQTTSecret (an in-memory fake) and an FPP lister that already knows
+// FPPMQTTSecret (read from the test store) and an FPP lister that already knows
 // about "player-01" — every test body in this file names that id as an
 // fpp.mqtt host, and [config.ValidateFPPMQTTConfigKind] refuses a host id
 // that is not a configured fpp.endpoints id.
