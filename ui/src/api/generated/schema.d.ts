@@ -778,7 +778,7 @@ export interface paths {
         };
         /**
          * The audio files a node holds, and whether a test may play now
-         * @description Behind `audio:command`. Lists the audio files the node's own last file report says it holds, and whether POST /nodes/{nodeId}/audio/test/play would be allowed now. The test itself is the playback session named by `sessionId`, so its state is in the node's `audio_session.*` observations.
+         * @description Behind `audio:command`. Lists the audio files the node's own last file report says it holds, and whether POST /nodes/{nodeId}/audio/test/play would be allowed now. The test itself is the playback session named by `sessionId`, so its state is in the node's `audio_session.*` observations. When a stop was sent and the node has not shown since that the test is over, the `stopUnconfirmed` fields say so.
          */
         get: operations["getNodeAudioTest"];
         put?: never;
@@ -860,7 +860,7 @@ export interface paths {
         put?: never;
         /**
          * Stop the node's audio test
-         * @description Behind `audio:command`. Takes no body. Never refused for the show mode or an open night. The coordinator also stops a running test itself when a night opens or show mode turns on. If a node does not confirm that stop, a warning event with category `audio.test.stop_unconfirmed` is recorded, and the stop is sent again when the node reconnects. Read `command.outcome` for what the node answered.
+         * @description Behind `audio:command`. Takes no body. Never refused for the show mode or an open night. The coordinator also stops a running test itself when a night opens or show mode turns on. If a node does not confirm a stop or a silence, whoever asked for it, GET /nodes/{nodeId}/audio/test reports `stopUnconfirmed` and a warning event with category `audio.test.stop_unconfirmed` is recorded. Both end, with an `audio.test.stopped` event, when the node confirms a later stop or silence, or reports that the test is over. While a night is open or show mode is on, the stop is sent again when the node reconnects. Read `command.outcome` for what the node answered.
          */
         post: operations["stopNodeAudioTest"];
         delete?: never;
@@ -5468,6 +5468,20 @@ export interface components {
             /** @description Why `files` may be missing or out of date. Empty when the node's report was complete. */
             filesReason: string;
             files: components["schemas"]["NodeAudioTestFile"][];
+            /** @description True when a stop or a silence was sent and the node has not shown since that the test is over, so the test may still be playing. Absent otherwise, with the three fields below. It is kept when the coordinator restarts, and asking for a new test does not end it by itself. */
+            stopUnconfirmed?: boolean;
+            /**
+             * Format: date-time
+             * @description When the first stop or silence that the node did not confirm was sent.
+             */
+            stopUnconfirmedSince?: string;
+            /**
+             * @description Who sent it: `operator` when someone asked for it, `automatic` when the coordinator sent it itself, such as when a night opened or show mode turned on.
+             * @enum {string}
+             */
+            stopUnconfirmedBy?: "operator" | "automatic";
+            /** @description The same fact as text to show, with what to do about it. */
+            stopUnconfirmedReason?: string;
         };
         /** @description The body of POST /nodes/{nodeId}/audio/test/play. */
         NodeAudioTestPlayRequest: {

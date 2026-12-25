@@ -1915,6 +1915,12 @@ func (a *API) NodeHello(ctx context.Context, nodeID string) {
 	a.h.stopNodeAudioTestOnHello(ctx, nodeID)
 }
 
+// NodeAudioReport checks whether the report nodeID just sent shows its audio
+// test over. It returns at once.
+func (a *API) NodeAudioReport(ctx context.Context, nodeID string) {
+	a.h.checkNodeAudioTestReport(ctx, nodeID)
+}
+
 // New builds an [API] from deps and opts. It does not start anything: no
 // goroutine runs until the caller starts [API.Hub].Run, and no HTTP
 // request is served until the caller mounts [API.Handler] on a listening

@@ -22,6 +22,14 @@ type NodeAudioTestResponse struct {
 	FilesReportedAt *string             `json:"filesReportedAt"`
 	FilesReason     string              `json:"filesReason"`
 	Files           []NodeAudioTestFile `json:"files"`
+
+	// The four StopUnconfirmed fields are absent unless a stop was sent and
+	// the node has not shown since that the test is over. By is "operator" or
+	// "automatic", and Reason is the text to show.
+	StopUnconfirmed       bool    `json:"stopUnconfirmed,omitempty"`
+	StopUnconfirmedSince  *string `json:"stopUnconfirmedSince,omitempty"`
+	StopUnconfirmedBy     string  `json:"stopUnconfirmedBy,omitempty"`
+	StopUnconfirmedReason string  `json:"stopUnconfirmedReason,omitempty"`
 }
 
 // NodeAudioTestPlayRequest is the body of POST /nodes/{nodeId}/audio/test/play.

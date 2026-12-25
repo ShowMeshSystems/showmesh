@@ -56,6 +56,29 @@ func TestCmdAudioTestList(t *testing.T) {
 	}
 }
 
+func TestCmdAudioTestListShowsAnUnconfirmedStop(t *testing.T) {
+	const reason = "Node node-a did not confirm that its audio test stopped."
+	if _, stdout, _, _ := runAudioTest(t, "", "", "list", "node-a"); strings.Contains(stdout, "stop") {
+		t.Errorf("the normal list mentions a stop:\n%s", stdout)
+	}
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("ShowMesh-API-Version", "1")
+		_, _ = fmt.Fprint(w, strings.Replace(audioTestListBody, `"allowed":false`,
+			`"allowed":false,"stopUnconfirmed":true,"stopUnconfirmedSince":"2026-08-18T21:59:00Z","stopUnconfirmedBy":"operator","stopUnconfirmedReason":"`+reason+`"`, 1))
+	}))
+	defer ts.Close()
+	var out, errOut bytes.Buffer
+	if code := cmdAudio([]string{"test", "list", "--server", ts.URL, "node-a"}, &out, &errOut, time.Now); code != exitOK {
+		t.Fatalf("exit = %d; stderr=%s", code, errOut.String())
+	}
+	for _, want := range []string{reason, "The stop was sent at 2026-08-18T21:59:00Z."} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("stdout lacks %q:\n%s", want, out.String())
+		}
+	}
+}
+
 func TestCmdAudioTestPlayResolvesNameOrHash(t *testing.T) {
 	for file, hash := range map[string]string{"Song.mp3": "sha256:one", "Song.flac": "sha256:one", "sha256:two": "sha256:two", "sha256:gone": "sha256:gone"} {
 		code, _, stderr, requests := runAudioTest(t, "started", "", "play", "node-a", file)
