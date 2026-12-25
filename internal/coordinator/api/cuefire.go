@@ -220,6 +220,13 @@ func (h *handlers) handleActivateCue(w http.ResponseWriter, r *http.Request) {
 			scheduledAtNs = nil
 		}
 	}
+	// A held node never started, so no shared start can be reported.
+	for _, outcome := range outcomes {
+		if outcome.HeldReason != "" {
+			aligned, unalignedReason, scheduledAtNs = false, outcome.HeldReason, nil
+			break
+		}
+	}
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusAccepted)

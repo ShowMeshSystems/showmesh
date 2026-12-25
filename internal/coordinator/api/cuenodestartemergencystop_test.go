@@ -14,6 +14,7 @@ import (
 	"github.com/showmeshsystems/showmesh/internal/coordinator/identity"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/store"
 	"github.com/showmeshsystems/showmesh/internal/copycheck"
+	"github.com/showmeshsystems/showmesh/pkg/mqttproto"
 	"github.com/showmeshsystems/showmesh/pkg/observation"
 )
 
@@ -298,6 +299,85 @@ func TestDirectCueFireStoppedDuringItsActionsStartsNoNode(t *testing.T) {
 	resp = r.fire("cue-player-a")
 	if len(resp.Nodes) != 1 || !resp.Nodes[0].Confirmed {
 		t.Fatalf("nodes = %+v, want a cue fired after the stop to start", resp.Nodes)
+	}
+}
+
+// reviseCue replaces the outputs of player's cue.
+func (r *cueNodeStopRig) reviseCue(player string, outputs config.ShowCueOutputs) {
+	r.t.Helper()
+	ctx, cue := context.Background(), "cue-"+player
+	payload, err := config.EncodeShowCuePayload(config.ShowCuePayload{Show: cueStopShow, Name: cue, Outputs: outputs})
+	if err != nil {
+		r.t.Fatalf("encode show.cue: %v", err)
+	}
+	if _, err := r.setup.st.CreateConfigRevision(ctx, store.ConfigRevisionRecord{Kind: config.ShowCueConfigKind, ObjectID: cue, Revision: 2, PayloadJSON: payload, Source: "api"}); err != nil {
+		r.t.Fatalf("create show.cue revision 2: %v", err)
+	}
+	if _, err := r.setup.st.ActivateConfigRevision(ctx, config.ShowCueConfigKind, cue, 2); err != nil {
+		r.t.Fatalf("activate show.cue revision 2: %v", err)
+	}
+}
+
+// newTwoNodeFireRig is a rig whose cue plays audio on two nodes, both with a
+// usable clock reading for the shared start probes.
+func newTwoNodeFireRig(t *testing.T) *cueNodeStopRig {
+	t.Helper()
+	const second = "audio-02"
+	r := newCueNodeStopRig(t, nil, "player-a")
+	putAudioNodeNoLTCForTest(t, r.setup.st, second)
+	declareNodeForTest(t, r.setup.st, second)
+	putAuthorizedAudioAssetForTest(t, r.setup.st, cueStopShow, "cue-player-a", second, testNow)
+	r.reviseCue("player-a", config.ShowCueOutputs{Audio: &config.ShowCueAudioOutput{Asset: "asset-cue-player-a", Targets: []string{cueStopNode, second}}})
+	const reading = int64(1_700_000_000_000_000_000)
+	r.setup.audioPub.resultsByNode = map[string]mqttproto.ResultPayload{
+		cueStopNode + ":audio.session.prepare": scheduleProbeEvidenceResult(true, reading, ""),
+		second + ":audio.session.prepare":      scheduleProbeEvidenceResult(true, reading, ""),
+	}
+	return r
+}
+
+func TestDirectCueFireStoppedDuringItsProbesIsNotReportedAligned(t *testing.T) {
+	if resp := newTwoNodeFireRig(t).fire("cue-player-a"); len(resp.Nodes) != 2 || !resp.Aligned || resp.ScheduledAtNs == nil {
+		t.Fatalf("response without a stop = %+v, want two nodes aligned at a shared start", resp)
+	}
+
+	r := newTwoNodeFireRig(t)
+	r.setup.audioPub.onAwaitResponseForNode = map[string]func(){cueStopNode + ":audio.session.prepare": r.stopNow}
+	resp := r.fire("cue-player-a")
+	if !r.stopped.Load() {
+		t.Fatal("the stop was never pressed")
+	}
+	if started, _ := r.sentToNode(); len(started) != 0 {
+		t.Fatalf("cues started on the nodes = %v, want none after the stop", started)
+	}
+	if len(resp.Nodes) != 2 {
+		t.Fatalf("nodes = %+v, want two", resp.Nodes)
+	}
+	for _, n := range resp.Nodes {
+		if n.Outcome != outcomeWordRefused || n.OutcomeReason != wantCueNodeStartStopped {
+			t.Fatalf("node = %+v, want refused because the show was stopped", n)
+		}
+	}
+	if resp.Aligned || resp.ScheduledAtNs != nil || resp.UnalignedReason != wantCueNodeStartStopped {
+		t.Fatalf("aligned = %v, scheduled = %v, unalignedReason = %q, want no shared start and the stop as the reason", resp.Aligned, resp.ScheduledAtNs != nil, resp.UnalignedReason)
+	}
+}
+
+func TestLoopVideoOnlyCueStoppedDuringItsActionsStartsNoNode(t *testing.T) {
+	r := newCueNodeStopRig(t, []string{"song-one-column"}, "player-a")
+	renderPutSurface(t, r.setup.st, "surface-1", cueStopShow, cueStopNode)
+	putAuthorizedRenderAndAudioAssetsForTest(t, r.setup.st, cueStopShow, "cue-player-a", cueStopNode, testNow)
+	r.reviseCue("player-a", config.ShowCueOutputs{Render: &config.ShowCueRenderOutput{Sequence: "seq-cue-player-a"}, Actions: []string{"song-one-column"}})
+	r.resolume.onDispatch = r.stopNow
+	r.tick()
+	r.assertNoNodeStart()
+	if n := r.heldNodeStarts(); n != 1 {
+		t.Fatalf("held node starts audited = %d, want 1", n)
+	}
+	r.playEntry("player-a", 2)
+	r.tick()
+	if cues, _ := r.sentToNode(); len(cues) != 1 {
+		t.Fatalf("cues started on the node = %v, want the video cue that began after the stop", cues)
 	}
 }
 
