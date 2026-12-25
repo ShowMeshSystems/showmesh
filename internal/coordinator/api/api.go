@@ -1427,6 +1427,10 @@ func (noCommandStore) GetLatestCommandByTargetAction(context.Context, string, st
 	return store.CommandRecord{}, store.ErrCommandNotFound
 }
 
+func (noCommandStore) GetLatestCommandByIdempotencyKeyPrefix(context.Context, string) (store.CommandRecord, error) {
+	return store.CommandRecord{}, store.ErrCommandNotFound
+}
+
 // noDeclarationStore is [Dependencies.Discovery]'s nil-safe default. Reads
 // answer empty and successful (matching every other no-op lister in this
 // file); a write refuses with errDeclarationStoreNotConfigured rather than

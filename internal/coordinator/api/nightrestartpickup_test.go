@@ -2,7 +2,9 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -562,5 +564,281 @@ func TestNightEnsureAnchor_ConfirmWindowCountsFromTheRestart(t *testing.T) {
 	ensure(now.Add(nightStartConfirmWindow))
 	if got := mustGetCurrentSession(t, st); !got.Degraded {
 		t.Fatal("not degraded after the window")
+	}
+}
+
+// The host lost power and came back with its clock behind. The outage cannot be
+// measured, so the night stops there: no fade and no second start.
+func TestNightRestart_ClockBehindAfterTheRestartDegrades(t *testing.T) {
+	reports := map[string]func(n *lightsNight){
+		"FPP idle":        func(n *lightsNight) { n.host.setIdle() },
+		"FPP on the show": func(n *lightsNight) { n.host.setPlaying("halloween-show", 21000) },
+	}
+	states := map[string]func(n *lightsNight){
+		"to show": func(n *lightsNight) { n.crashAfterShowStart() },
+		"live":    func(n *lightsNight) { n.openToFirstShow() },
+	}
+	for state, reach := range states {
+		for playing, report := range reports {
+			for _, reportsStoppedEarlier := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/%s/reports stopped earlier=%v", state, playing, reportsStoppedEarlier), func(t *testing.T) {
+					n := newLightsNight(t, pickupFades)
+					reach(n)
+					if reportsStoppedEarlier {
+						at := n.now.Add(-4 * time.Minute)
+						n.host.obs.setObs([]observation.Observation{
+							statusObservation("player-01", fppStatusValuePlaying, at),
+							playlistNameObservation("player-01", "halloween-resting", at),
+						})
+					}
+					n.restart(-3 * time.Minute)
+					landed := len(n.landings())
+					n.runFor(4*time.Minute, func() { report(n) })
+					n.mustDegraded("cannot tell how long it was stopped")
+					n.mustStarts("halloween-show", 1)
+					if after := joined(n.landings()[landed:]); after != "100" {
+						t.Fatalf("gains after the restart = %q, want only the lights restored to 100", after)
+					}
+				})
+			}
+		}
+	}
+}
+
+// Without the saved session at startup nothing tells the states apart, so the
+// first session seen is treated as left by the previous process.
+func TestNightRestart_SessionUnreadAtStartupIsStillChecked(t *testing.T) {
+	n := newLightsNight(t, "")
+	n.crashAfterShowStart()
+	n.restart(20 * time.Second)
+	n.h.nightLeftBefore = NightRestart{SessionUnread: true}
+	n.runFor(nightStartConfirmWindow-5*time.Second, n.host.setIdle)
+	n.mustState("inside the window", nightStateTransitionToShow)
+	n.tickUntil(nightStateRestingIntershow, n.host.setIdle)
+	n.mustStarts("halloween-show", 1)
+}
+
+func TestReconcileOnStartup_NamesTheSessionEvenWhenItCannotBeRead(t *testing.T) {
+	n := newLightsNight(t, "")
+	n.toShowTransition()
+	rec := n.session()
+	got, err := ReconcileNightSessionOnStartup(context.Background(), n.h.deps, n.h.clock, testLogger())
+	if err != nil || got.SessionUnread || got.SessionID != rec.ID || !got.StateEnteredAt.Equal(rec.StateEnteredAt) {
+		t.Fatalf("restart = %+v (err %v), want session %s entered at %s", got, err, rec.ID, rec.StateEnteredAt)
+	}
+	deps := n.h.deps
+	deps.NightSessions = unreadableNightStore{deps.NightSessions}
+	if got, err := ReconcileNightSessionOnStartup(context.Background(), deps, n.h.clock, testLogger()); err == nil || !got.SessionUnread {
+		t.Fatalf("restart = %+v (err %v), want an error and an unread session", got, err)
+	}
+}
+
+type unreadableNightStore struct{ NightSessionStore }
+
+func (unreadableNightStore) GetCurrentNightSession(context.Context) (store.NightSessionRecord, bool, error) {
+	return store.NightSessionRecord{}, false, errors.New("the disk did not answer")
+}
+
+// An operator's own start during the confirm wait does not hide the night's.
+func TestNightRestart_AnOperatorStartDoesNotHideTheShowStart(t *testing.T) {
+	n := newLightsNight(t, "")
+	n.crashAfterShowStart()
+	n.restart(10 * time.Second)
+	n.runFor(5*time.Second, n.host.setIdle)
+	if _, err := n.st.InsertCommand(context.Background(), store.CommandRecord{
+		ID: "operator-1", IdempotencyKey: "operator-1", Action: primitiveStartPlaylist.AuditAction,
+		TargetKind: "fpp", TargetID: "player-01", State: "resolved", CreatedAt: n.now, DispatchedAt: &n.now, ResolvedAt: &n.now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	n.runFor(nightStartConfirmWindow-10*time.Second, n.host.setIdle)
+	n.mustState("inside the window", nightStateTransitionToShow)
+	n.tickUntil(nightStateRestingIntershow, n.host.setIdle)
+	n.mustStarts("halloween-show", 1)
+}
+
+func (n *lightsNight) onlyOutcome() store.NightCycleOutcomeRecord {
+	n.t.Helper()
+	rows, err := n.st.ListNightCycleOutcomes(context.Background(), n.session().ID)
+	if err != nil || len(rows) != 1 {
+		n.t.Fatalf("outcomes = %+v (err %v), want one", rows, err)
+	}
+	return rows[0]
+}
+
+func TestNightRestart_AShowThatCarriesOnIsRecordedByItsOwnEnding(t *testing.T) {
+	t.Run("still playing", func(t *testing.T) {
+		n := newLightsNight(t, "")
+		n.openToFirstShow()
+		started := n.onlyOutcome().ShowStartedAt
+		n.restart(time.Minute)
+		if got := n.onlyOutcome(); got.EndedAt == nil || got.Reason != nightCycleRestartedReason {
+			t.Fatalf("outcome before FPP reported = %+v, want the startup outcome", got)
+		}
+		n.host.setPlaying("halloween-show", 61000)
+		n.tick()
+		if got := n.onlyOutcome(); got.EndedAt != nil || got.Outcome != "" || !got.ShowStartedAt.Equal(started) {
+			t.Fatalf("outcome of the show still playing = %+v, want it open since %s", got, started)
+		}
+		n.endShowIntoResting()
+		if got := n.onlyOutcome(); got.EndedAt == nil || got.Outcome != store.NightCycleOutcomeUnknown || got.Reason != nightCycleUnknownOutcomeReason {
+			t.Fatalf("outcome after the show ended = %+v, want what its ending showed", got)
+		}
+	})
+	t.Run("not carried on", func(t *testing.T) {
+		n := newLightsNight(t, "")
+		n.openToFirstShow()
+		n.restart(time.Minute)
+		n.setPlayback(fppStatusValuePlaying, "something-else")
+		n.tick()
+		n.mustDegraded("playing something-else")
+		if got := n.onlyOutcome(); got.Outcome != store.NightCycleOutcomeInterrupted || got.Reason != nightCycleRestartedReason {
+			t.Fatalf("outcome = %+v, want it left interrupted", got)
+		}
+	})
+	t.Run("stopped by an operator", func(t *testing.T) {
+		n := newLightsNight(t, "")
+		n.openToFirstShow()
+		n.restart(time.Minute)
+		rec := n.session()
+		n.emergencyStop("stop")
+		n.h.nightReopenShowOutcome(context.Background(), rec)
+		if got := n.onlyOutcome(); got.EndedAt == nil {
+			t.Fatalf("outcome = %+v, want a stopped show to stay closed", got)
+		}
+	})
+}
+
+// Position reports lost while the coordinator was down never make a finished
+// show look like one that stopped early.
+func TestNightResolveCycleOutcome_AReportFromBeforeTheRestartIsNotAnEarlyStop(t *testing.T) {
+	started := time.Date(2026, 10, 31, 20, 0, 0, 0, time.UTC)
+	fpp := &fakeFPPLister{views: []FPPInstanceView{fppViewWithUUID("player-01", "instance-uuid-1")}}
+	h, st := nightLoopTestHandlersWithEntryEvidence(t, fixedClock(started), &fakeObservationLister{}, fpp)
+	playlist := twoEntryShowPlaylist("player-01")
+	putPlaylistForTest(t, st, "halloween-show", playlist)
+	putPlaylistEntryObservationForTest(t, st, "instance-uuid-1", playlist.FPP.PlaylistName, "mainPlaylist", 0, 1, started.Add(5*time.Second))
+	rec := store.NightSessionRecord{ID: "sess-1", StateEnteredAt: started}
+	anchor := liveSessionAnchor("player-01", "halloween-show", "halloween-show.fseq", started)
+	h.nightLeftBefore = NightRestart{SessionID: "sess-1", StateEnteredAt: started}
+	for at, want := range map[time.Time]string{
+		started.Add(time.Minute): store.NightCycleOutcomeUnknown,
+		started:                  store.NightCycleOutcomeInterrupted,
+	} {
+		h.nightLoopStartedAt = at
+		if got, _ := h.nightResolveCycleOutcome(context.Background(), rec, anchor); got != want {
+			t.Errorf("restarted at %s: outcome = %q, want %q", at, got, want)
+		}
+	}
+}
+
+func (n *lightsNight) emergencyStop(level string) {
+	n.t.Helper()
+	post := func(path, body string) []byte {
+		resp, out := doRawRequest(n.t, n.api.Handler, newJSONRequest(n.t, http.MethodPost, "/api/v1/emergency-stop/"+path, body, map[string]string{"Authorization": "Bearer " + n.token}))
+		if resp.StatusCode != http.StatusOK {
+			n.t.Fatalf("%s: %d %s", path, resp.StatusCode, out)
+		}
+		return out
+	}
+	if level != "hard-stop" {
+		post(level, `{"idempotencyKey":"stop-1"}`)
+		return
+	}
+	token, _ := decodeMap(n.t, post("hard-stop/arm", `{"idempotencyKey":"arm-1"}`))["armToken"].(string)
+	post("hard-stop/fire", fmt.Sprintf(`{"idempotencyKey":"stop-1","armToken":%q}`, token))
+}
+
+func TestNightRestart_AStopDuringTheWaitWins(t *testing.T) {
+	states := map[string]func(n *lightsNight){
+		nightStateLive:             func(n *lightsNight) { n.openToFirstShow() },
+		nightStateTransitionToShow: func(n *lightsNight) { n.toShowTransition() },
+	}
+	stops := map[string]struct {
+		send  func(n *lightsNight)
+		state string // "" keeps the state the stop found
+	}{
+		"stop":            {func(n *lightsNight) { n.emergencyStop("stop") }, ""},
+		"stop-power-down": {func(n *lightsNight) { n.emergencyStop("stop-power-down") }, nightStateStopped},
+		"hard-stop":       {func(n *lightsNight) { n.emergencyStop("hard-stop") }, nightStateStopped},
+		"End session":     {func(n *lightsNight) { mustNightCommand(n.t, n.api, n.token, "end-session") }, nightStateStopped},
+	}
+	for state, reach := range states {
+		for name, stop := range stops {
+			t.Run(state+"/"+name, func(t *testing.T) {
+				n := newLightsNight(t, "")
+				reach(n)
+				n.restart(time.Minute)
+				n.tick()
+				if got := mustGetNightSession(t, n.api); got.Session.Transition.Reason != nightRestartCheckingReason {
+					t.Fatalf("the restart check is not waiting: %q", got.Session.Transition.Reason)
+				}
+				starts := n.count("start:halloween-show") + n.count("start:halloween-resting")
+
+				stop.send(n)
+				if name != "End session" && n.count("stop") == 0 {
+					t.Fatalf("no stop reached FPP (events: %s)", joined(n.events()))
+				}
+				n.runFor(nightRestartEvidenceWindow+30*time.Second, n.host.setIdle)
+
+				n.mustNotDegraded()
+				want := stop.state
+				if want == "" {
+					want = state
+					if n.session().StopHold == nil {
+						t.Fatal("the stop did not hold the night")
+					}
+				}
+				n.mustState("after the stop", want)
+				if got := n.count("start:halloween-show") + n.count("start:halloween-resting"); got != starts {
+					t.Fatalf("a playlist was started after the stop (events: %s)", joined(n.events()))
+				}
+			})
+		}
+	}
+}
+
+// Activity gets one entry for a night that carries on, and one for a night the
+// restart degraded, never both.
+func TestNightRestart_ActivityHasOneEntryForTheDecision(t *testing.T) {
+	cases := map[string]struct {
+		reach            func(n *lightsNight)
+		report           func(n *lightsNight)
+		pickedUp, reason []string
+	}{
+		"carries on": {
+			func(n *lightsNight) { n.openToFirstShow() },
+			func(n *lightsNight) { n.host.setPlaying("halloween-show", 61000) },
+			[]string{nightPickedUpSummary}, nil,
+		},
+		"show adopted": {
+			func(n *lightsNight) { n.crashAfterShowStart() },
+			func(n *lightsNight) { n.host.setPlaying("halloween-show", 61000) },
+			[]string{nightPickedUpShowSummary}, nil,
+		},
+		"show start never seen": {
+			func(n *lightsNight) { n.crashAfterShowStart() },
+			func(n *lightsNight) {
+				if n.session().State == nightStateTransitionToShow {
+					n.host.setIdle()
+				}
+			},
+			[]string{nightPickedUpUnseenStartSummary}, nil,
+		},
+		"degraded": {
+			func(n *lightsNight) { n.openToFirstShow() },
+			func(n *lightsNight) { n.setPlayback(fppStatusValuePaused, "halloween-show") },
+			nil, []string{"The night is degraded: " + nightDegradedReason(nightDegradedRestartPausedFact, "player-01")},
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			n := newLightsNight(t, "")
+			tc.reach(n)
+			n.restart(time.Minute)
+			n.runFor(nightStartConfirmWindow+5*time.Second, func() { tc.report(n) })
+			assertNightSummaries(t, n.st, eventCategoryNightResumed, tc.pickedUp)
+			assertNightSummaries(t, n.st, eventCategoryNightDegraded, tc.reason)
+		})
 	}
 }

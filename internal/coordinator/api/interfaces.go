@@ -488,6 +488,11 @@ type CommandStore interface {
 	// doc comment for why a stop revision derived only from the
 	// coordinator's "now" is unsound.
 	GetLatestCommandByTargetAction(ctx context.Context, targetKind, targetID, action string) (store.CommandRecord, error)
+
+	// GetLatestCommandByIdempotencyKeyPrefix returns the most recently created
+	// command whose idempotency key starts with prefix, or wraps
+	// [store.ErrCommandNotFound].
+	GetLatestCommandByIdempotencyKeyPrefix(ctx context.Context, prefix string) (store.CommandRecord, error)
 }
 
 // NightSessionStore is Track F seam F2's own store dependency: the

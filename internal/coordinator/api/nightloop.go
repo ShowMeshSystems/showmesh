@@ -1181,6 +1181,10 @@ func (h *handlers) nightResolveCycleOutcome(ctx context.Context, rec store.Night
 	if entryObs.Section == last.Section && entryObs.Position == int64(last.Position) {
 		return store.NightCycleOutcomeCompleted, ""
 	}
+	// A report from before a restart cannot show that the show stopped early.
+	if h.nightPredatesStart(rec) && entryObs.ObservedAt.Before(h.nightLoopStartedAt) {
+		return store.NightCycleOutcomeUnknown, nightCycleUnknownOutcomeReason
+	}
 	return store.NightCycleOutcomeInterrupted, nightCycleInterruptedOutcomeReason
 }
 

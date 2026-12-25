@@ -12,6 +12,7 @@ const (
 	eventCategoryNightStateChanged = "night.state.changed"
 	eventCategoryNightDegraded     = "night.degraded"
 	eventCategoryNightRecovered    = "night.recovered"
+	eventCategoryNightResumed      = "night.resumed"
 )
 
 // nightEventWriteLimit bounds the event writes inside a night session transaction.
@@ -79,7 +80,7 @@ func (h *handlers) recordNightEvents(ctx context.Context, events []store.EventRe
 		return h.appendNightEventsTx(ctx, tx, events)
 	})
 	if err != nil {
-		h.logWarn("night events: a stop's night change was not recorded", "error", err)
+		h.logWarn("night events: a night change was not recorded", "error", err)
 	}
 }
 

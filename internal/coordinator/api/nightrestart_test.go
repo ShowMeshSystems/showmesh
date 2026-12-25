@@ -52,11 +52,13 @@ func mustReconcile(t *testing.T, deps Dependencies, now time.Time) {
 	t.Helper()
 	ctx := context.Background()
 	clock := func() time.Time { return now.Add(-time.Second) }
-	if _, err := ReconcileNightSessionOnStartup(ctx, deps, clock, testLogger()); err != nil {
+	restart, err := ReconcileNightSessionOnStartup(ctx, deps, clock, testLogger())
+	if err != nil {
 		t.Fatalf("reconcile: %v", err)
 	}
+	restart.LastAliveAt = now.Add(-2 * time.Second)
 	loop := NewNightLoop(deps, Options{Clock: clock, Logger: testLogger(), NightLoopInterval: time.Hour})
-	loop.CheckRestart(NightRestart{LastAliveAt: now.Add(-2 * time.Second)})
+	loop.CheckRestart(restart)
 	for _, at := range []time.Time{now, now.Add(nightRestartEvidenceWindow)} {
 		rec, ok, err := deps.NightSessions.GetCurrentNightSession(ctx)
 		if err != nil || !ok {

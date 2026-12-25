@@ -2666,7 +2666,7 @@ func reconcileOpenNightCycleOutcomesOnStartup(ctx context.Context, deps Dependen
 		return fmt.Errorf("list open night cycle outcomes: %w", err)
 	}
 	for _, rec := range open {
-		outcome, reason, endedAt := store.NightCycleOutcomeInterrupted, "The coordinator restarted while the show was in progress.", at
+		outcome, reason, endedAt := store.NightCycleOutcomeInterrupted, nightCycleRestartedReason, at
 		if sess, err := deps.NightSessions.GetNightSession(ctx, rec.SessionID); err == nil {
 			playing := sess.State == nightStateLive && sess.Cycle == rec.Cycle
 			held := playing && nightStopHoldStands(sess)
@@ -2699,12 +2699,9 @@ func reconcileOpenNightCycleOutcomesOnStartup(ctx context.Context, deps Dependen
 	return nil
 }
 
-// ReconcileNightSessionOnStartup runs once, synchronously, before the
-// coordinator starts serving requests or collecting from FPP (see
-// [ReconcileStrandedFPPCommands] for the identical timing rationale). It
-// closes open cycle outcomes and settles interrupted cues, and never judges
-// playback: only reports from before the restart exist yet. The returned
-// value lets [NightLoop.CheckRestart] do that; it is valid even on error.
+// ReconcileNightSessionOnStartup must run before any FPP collector starts. It
+// closes open show outcomes and settles interrupted cues, but judges no
+// playback: its result, valid even on error, goes to [NightLoop.CheckRestart].
 func ReconcileNightSessionOnStartup(ctx context.Context, deps Dependencies, now func() time.Time, logger *slog.Logger) (NightRestart, error) {
 	deps = deps.withDefaults()
 	at := now()
@@ -2713,13 +2710,19 @@ func ReconcileNightSessionOnStartup(ctx context.Context, deps Dependencies, now 
 		logger.Warn("night session reconciliation: the last FPP report before the restart could not be read", "error", aliveErr)
 	}
 	restart := NightRestart{LastAliveAt: lastAliveAt}
+	rec, ok, readErr := deps.NightSessions.GetCurrentNightSession(ctx)
+	switch {
+	case readErr != nil:
+		restart.SessionUnread = true
+	case ok:
+		restart.SessionID, restart.StateEnteredAt = rec.ID, rec.StateEnteredAt
+	}
 
 	if err := reconcileOpenNightCycleOutcomesOnStartup(ctx, deps, at, logger); err != nil {
 		return restart, fmt.Errorf("api: reconcile night session on startup: %w", err)
 	}
-	rec, ok, err := deps.NightSessions.GetCurrentNightSession(ctx)
-	if err != nil {
-		return restart, fmt.Errorf("api: reconcile night session on startup: %w", err)
+	if readErr != nil {
+		return restart, fmt.Errorf("api: reconcile night session on startup: %w", readErr)
 	}
 	if !ok || rec.Degraded {
 		return restart, nil

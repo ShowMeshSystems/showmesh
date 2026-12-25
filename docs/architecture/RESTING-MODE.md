@@ -355,7 +355,9 @@ On coordinator restart, a session that was live, resting between shows, in end-o
 - if a cue the show waits for was interrupted by the restart, mark the session degraded and name the cue;
 - if FPP plays another playlist, is paused, or does not report, or if the coordinator was down for more than ten minutes or for an unknown time, hold the current presentation, restore the lights, mark the session degraded with that reason, and require operator recovery rather than guessing or launching a playlist.
 
-Weather delay, stop, and fallback holds come before this check. A shutdown that was waiting for the show goes from the resting transition to fading out without waiting for it, and operator stop commands stay accepted throughout. The time limit is measured from the last FPP report stored before the restart, so a show starts at most about that much late because of an outage.
+Weather delay, stop, and fallback holds come before this check. A shutdown that was waiting for the show goes from the resting transition to fading out without waiting for it, and operator stop commands stay accepted throughout. A session counts as left by the previous process while its id and state-entered time are the ones read at startup; the clock is never used for that, because it can be behind after a power loss. A clock that is behind the last stored report or the saved state means the outage is unknown. The time limit is measured from the last FPP report stored before the restart, so a show starts at most about that much late because of an outage.
+
+Activity gets one entry when the night carries on and one when it is degraded. A show found still playing has the interrupted outcome from startup taken back, so its own ending is recorded.
 
 The memory of light fades does not survive a restart. Until the resting playlist has stopped or the show has started, the controller assumes a fade-out ran and does not light the resting look again.
 

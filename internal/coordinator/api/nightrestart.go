@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"strings"
 	"sync"
 	"time"
 
@@ -26,6 +25,10 @@ const (
 
 	nightRestartCheckingReason = "Checking what FPP is playing after the coordinator restarted. The night carries on when FPP reports."
 
+	nightPickedUpSummary            = "The coordinator restarted during the night. The night carries on and needs no action."
+	nightPickedUpShowSummary        = "The coordinator restarted and found the show playing. The night carries on and needs no action."
+	nightPickedUpUnseenStartSummary = "The coordinator restarted as the show was starting and FPP is not playing it. The night goes on to resting."
+
 	nightRestartShowUnknownReason = "The coordinator restarted as the show was starting, so it is not known if the show played."
 )
 
@@ -34,6 +37,13 @@ type NightRestart struct {
 	// LastAliveAt is the newest FPP report stored before this process
 	// started collecting. Zero means there is none.
 	LastAliveAt time.Time
+	// SessionID and StateEnteredAt name the session state the previous
+	// process left, exactly as stored. An empty id means there was none.
+	SessionID      string
+	StateEnteredAt time.Time
+	// SessionUnread reports that the session could not be read, so the first
+	// one the check sees counts as left by the previous process.
+	SessionUnread bool
 }
 
 // nightRestartCheck is the one pending decision about a session the previous
@@ -41,12 +51,27 @@ type NightRestart struct {
 type nightRestartCheck struct {
 	lastAliveAt  time.Time
 	waitingSince time.Time
+	recorded     bool
+}
+
+// nightRecordPickedUp adds the one Activity entry for a night that carries on.
+// A decision made again because it could not be saved adds no second one.
+func (h *handlers) nightRecordPickedUp(ctx context.Context, now time.Time, rec store.NightSessionRecord, summary string) {
+	if h.nightRestart.recorded {
+		return
+	}
+	h.nightRestart.recorded = true
+	h.logInfo("night loop: the night carries on after a restart", "sessionId", rec.ID, "state", rec.State)
+	h.recordNightEvents(ctx, []store.EventRecord{nightEventRecord(now, eventCategoryNightResumed, "informational", summary, map[string]any{
+		"sessionId": rec.ID, "state": rec.State,
+	})})
 }
 
 // CheckRestart makes the loop decide from new FPP reports whether the saved
 // night may carry on, before it advances it. Call it before Run.
 func (l *NightLoop) CheckRestart(r NightRestart) {
 	l.h.nightRestart = &nightRestartCheck{lastAliveAt: r.LastAliveAt}
+	l.h.nightLeftBefore = r
 }
 
 // nightLastAliveAt is the newest stored FPP report. Zero means none.
@@ -90,10 +115,12 @@ func nightRestartIsWaiting(deps Dependencies, sessionID string) bool {
 	return ok && v == sessionID
 }
 
-// nightPredatesStart reports a session state entered before this process
-// started, whose in-memory record is therefore lost.
+// nightPredatesStart reports a session still in the state the previous process
+// left it in, whose in-memory record is therefore lost. It never compares
+// clocks, because the clock can be behind after a restart.
 func (h *handlers) nightPredatesStart(rec store.NightSessionRecord) bool {
-	return !h.nightLoopStartedAt.IsZero() && rec.StateEnteredAt.Before(h.nightLoopStartedAt)
+	left := h.nightLeftBefore
+	return left.SessionID != "" && rec.ID == left.SessionID && rec.StateEnteredAt.Equal(left.StateEnteredAt)
 }
 
 // nightNotBeforeStart moves t up to this process's start, so time the
@@ -134,6 +161,9 @@ func (h *handlers) nightCheckRestart(ctx context.Context, now time.Time, rec sto
 	if h.nightRestart == nil {
 		return nightRestartProceed
 	}
+	if h.nightLeftBefore.SessionUnread {
+		h.nightLeftBefore = NightRestart{SessionID: rec.ID, StateEnteredAt: rec.StateEnteredAt}
+	}
 	shutdownNow := rec.State == nightStateTransitionToResting && rec.ShutdownIntent != ""
 	if !h.nightPredatesStart(rec) || shutdownNow || !nightRestartChecked(rec.State) {
 		h.nightRestart = nil
@@ -141,7 +171,7 @@ func (h *handlers) nightCheckRestart(ctx context.Context, now time.Time, rec sto
 	}
 	verdict := h.nightDecideRestart(ctx, now, rec)
 	if verdict == nightRestartProceed {
-		h.logInfo("night loop: the night carries on after a restart", "sessionId", rec.ID, "state", rec.State)
+		h.nightRecordPickedUp(ctx, now, rec, nightPickedUpSummary)
 		h.nightRestart = nil
 	}
 	return verdict
@@ -158,7 +188,8 @@ func nightRestartChecked(state string) bool {
 func (h *handlers) nightDecideRestart(ctx context.Context, now time.Time, rec store.NightSessionRecord) nightRestartVerdict {
 	outage := h.nightLoopStartedAt.Sub(h.nightRestart.lastAliveAt)
 	switch {
-	case h.nightRestart.lastAliveAt.IsZero(), outage < -nightClockBackstepTolerance:
+	case h.nightRestart.lastAliveAt.IsZero(), outage < -nightClockBackstepTolerance,
+		rec.StateEnteredAt.Sub(h.nightLoopStartedAt) > nightClockBackstepTolerance:
 		return h.nightRestartDegrade(ctx, now, rec, nightDegradedRestartUnknownFact)
 	case outage > nightRestartMaxOutage:
 		return h.nightRestartDegrade(ctx, now, rec, nightDegradedRestartOutageFact, int(nightRestartMaxOutage/time.Minute))
@@ -215,6 +246,10 @@ func (h *handlers) nightDecideRestart(ctx context.Context, now time.Time, rec st
 		return h.nightRestartDegrade(ctx, now, rec, nightDegradedRestartOtherFact, instanceID, obs.Playlist, expected)
 	}
 	switch rec.State {
+	case nightStateLive:
+		if !idle {
+			h.nightReopenShowOutcome(ctx, rec)
+		}
 	case nightStateRestingIntershow:
 		if !idle && has && anchor.Purpose == nightAnchorPurposeRestingOneShot && !anchor.ObservedAt.IsZero() {
 			if bad, reason := nightBoundaryContradicted(anchor, obs, now); bad {
@@ -235,6 +270,7 @@ func (h *handlers) nightDecideRestart(ctx context.Context, now time.Time, rec st
 				cur.BoundaryJSON = ""
 				return cur
 			})
+			h.nightRecordPickedUp(ctx, now, rec, nightPickedUpSummary)
 			h.nightRestart = nil
 			h.nightWakeLoop()
 			return nightRestartDecided
@@ -253,7 +289,7 @@ func (h *handlers) nightRestartToShow(ctx context.Context, now time.Time, rec st
 	if !idle && sharedPlayer && show.Playlist == resting.Playlist {
 		return h.nightRestartDegrade(ctx, now, rec, nightDegradedRestartMidFact)
 	}
-	sentAt, sent, err := h.nightShowStartSent(ctx, rec, anchor, has, show.FPPInstanceID)
+	sentAt, sent, err := h.nightShowStartSent(ctx, rec, anchor, has)
 	if err != nil {
 		h.logWarn("night loop: failed to read whether the show was already started; not starting it", "sessionId", rec.ID, "error", err)
 		return nightRestartWait
@@ -273,6 +309,7 @@ func (h *handlers) nightRestartToShow(ctx context.Context, now time.Time, rec st
 		}
 		h.nightRestoreShowGain(ctx, now, rec, payload, true)
 		h.nightCommitLive(ctx, now, rec, next)
+		h.nightRecordPickedUp(ctx, now, rec, nightPickedUpShowSummary)
 		return nightRestartDecided
 
 	case !idle && (!sharedPlayer || obs.Playlist != resting.Playlist):
@@ -306,27 +343,43 @@ func (h *handlers) nightRestartToShow(ctx context.Context, now time.Time, rec st
 		cur.BoundaryJSON = ""
 		return cur
 	})
+	h.nightRecordPickedUp(ctx, now, rec, nightPickedUpUnseenStartSummary)
 	h.nightWakeLoop()
 	return nightRestartDecided
+}
+
+// nightReopenShowOutcome takes back the interrupted outcome the startup sweep
+// gave a show that is still playing, so its real ending is recorded. A session
+// that a command ended, moved or held meanwhile keeps the sweep's outcome.
+func (h *handlers) nightReopenShowOutcome(ctx context.Context, rec store.NightSessionRecord) {
+	err := h.deps.NightSessions.InTx(ctx, func(ctx context.Context, tx *store.Tx) error {
+		cur, ok, err := tx.GetCurrentNightSession(ctx)
+		if err != nil || !ok || cur.ID != rec.ID || cur.State != rec.State || cur.Cycle != rec.Cycle || nightStopHoldStands(cur) {
+			return err
+		}
+		return tx.ReopenNightCycleOutcome(ctx, rec.ID, rec.Cycle, store.NightCycleOutcomeInterrupted, nightCycleRestartedReason)
+	})
+	if err != nil {
+		h.logWarn("night loop: failed to reopen the outcome of a show that is still playing", "sessionId", rec.ID, "cycle", rec.Cycle, "error", err)
+	}
 }
 
 // nightShowStartSent reports whether this cycle's show start may have reached
 // FPP. The command history covers a crash before the anchor was saved; an
 // attempt the anchor already records as failed does not count.
-func (h *handlers) nightShowStartSent(ctx context.Context, rec store.NightSessionRecord, anchor nightContentAnchor, has bool, instanceID string) (time.Time, bool, error) {
+func (h *handlers) nightShowStartSent(ctx context.Context, rec store.NightSessionRecord, anchor nightContentAnchor, has bool) (time.Time, bool, error) {
 	attempted := has && anchor.Purpose == nightAnchorPurposeShow
 	if attempted && !anchor.DispatchedAt.IsZero() {
 		return anchor.DispatchedAt, true, nil
 	}
-	cmd, err := h.deps.Commands.GetLatestCommandByTargetAction(ctx, "fpp", instanceID, primitiveStartPlaylist.AuditAction)
+	cmd, err := h.deps.Commands.GetLatestCommandByIdempotencyKeyPrefix(ctx, nightStartKeyPrefix(rec, nightAnchorPurposeShow))
 	if errors.Is(err, store.ErrCommandNotFound) {
 		return time.Time{}, false, nil
 	}
 	if err != nil {
 		return time.Time{}, false, err
 	}
-	if !strings.HasPrefix(cmd.IdempotencyKey, nightStartKeyPrefix(rec, nightAnchorPurposeShow)) ||
-		(attempted && cmd.IdempotencyKey == nightStartKey(rec, nightAnchorPurposeShow, anchor.AttemptedAt)) {
+	if attempted && cmd.IdempotencyKey == nightStartKey(rec, nightAnchorPurposeShow, anchor.AttemptedAt) {
 		return time.Time{}, false, nil
 	}
 	if cmd.DispatchedAt != nil {
