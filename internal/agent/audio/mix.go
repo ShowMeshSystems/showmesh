@@ -28,8 +28,9 @@ func (s *Session) configuredGainLocked() pkgaudio.Gain {
 }
 
 // effectiveGainLocked derives s's current output gain from the
-// configured gain and every active reason to reduce it: mute silences
-// unconditionally, otherwise an active duck lowers to the operator's
+// configured gain and every active reason to reduce it: a mute, by an
+// operator or a starting weather delay, silences unconditionally,
+// otherwise an active duck lowers to the operator's
 // configured duck depth, otherwise the configured gain applies. A duck
 // never raises a session: a bed already quieter than the duck depth
 // keeps its own configured gain. The ceiling is reapplied on
@@ -41,7 +42,7 @@ func (s *Session) configuredGainLocked() pkgaudio.Gain {
 func (s *Session) effectiveGainLocked() pkgaudio.Gain {
 	g := s.configuredGainLocked()
 	switch {
-	case s.muted:
+	case s.muted, s.delayMuted.Load():
 		g = mutedGain
 	case len(s.duckedByAll) > 0:
 		if duck := s.mgr.SettingsSnapshot().DuckTargetGain; duck < g {
@@ -64,6 +65,7 @@ func (s *Session) effectiveGainLocked() pkgaudio.Gain {
 // from one derivation, never from a value hand-copied into a second
 // field. Caller holds s.mu.
 func (s *Session) applyEffectiveGainLocked(ctx context.Context) pkgaudio.OutcomeResult {
+	s.noteDelayMutedHandleLocked()
 	effective := s.effectiveGainLocked()
 	if !s.handleLoaded {
 		return pkgaudio.OutcomeResult{Outcome: pkgaudio.OutcomeGain}

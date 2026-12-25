@@ -638,7 +638,8 @@ func (m *Manager) start(ctx context.Context, id pkgaudio.SessionID, invocation p
 		// playlist revision landed via Apply between Prepare and Start) is
 		// as stale as no handle at all: starting it would play the OLD
 		// content while every other surface reports the new one.
-		if !s.handleLoaded || s.loadedIdentity != itemIdentity(item) {
+		s.endDelayMuteLocked(ctx)
+		if !s.handleLoaded || s.loadedIdentity != itemIdentity(item) || s.handleDelayMutedLocked() {
 			timing.loaded = true
 			s.releaseEngineLocked(ctx)
 			_, err := s.prepareLocked(ctx, item)
@@ -911,6 +912,10 @@ func (m *Manager) promote(ctx context.Context, fromID, toID pkgaudio.SessionID, 
 	case from.loadedIdentity != wantIdentity:
 		from.mu.Unlock()
 		return pkgaudio.OutcomeResult{Outcome: pkgaudio.OutcomeRefused, Reason: "Prepared audio does not match the requested file or playlist. Prepare it again."}
+	case from.handleDelayMutedLocked():
+		// This handle can never be heard, so toID loads its own.
+		from.mu.Unlock()
+		return m.start(ctx, toID, invocation, revision, scheduledAtNs, explicitPosition, nil)
 	}
 	handle := from.handle
 	capturedIdentity := from.loadedIdentity
@@ -954,6 +959,7 @@ func (m *Manager) promote(ctx context.Context, fromID, toID pkgaudio.SessionID, 
 		if to.handleLoaded {
 			to.releaseEngineLocked(ctx)
 		}
+		to.endDelayMuteLocked(ctx)
 		to.handle = handle
 		to.handleLoaded = true
 		to.loadedIdentity = capturedIdentity
@@ -1175,7 +1181,8 @@ func (m *Manager) Resume(ctx context.Context, id pkgaudio.SessionID, invocation 
 		// loaded handle's own identity already matches: it can still name
 		// a position different from wherever that handle is actually
 		// paused, and a bare Engine.Resume below has no way to honor that.
-		if point != nil || !s.handleLoaded || s.loadedIdentity != itemIdentity(item) {
+		s.endDelayMuteLocked(ctx)
+		if point != nil || !s.handleLoaded || s.loadedIdentity != itemIdentity(item) || s.handleDelayMutedLocked() {
 			s.releaseEngineLocked(ctx)
 			if _, err := s.prepareLocked(ctx, item); err != nil {
 				if errors.Is(err, ErrNoEngineBinding) {
@@ -1275,6 +1282,7 @@ func (m *Manager) ResumeAt(ctx context.Context, id pkgaudio.SessionID, invocatio
 		}
 		// Release and prepare before waiting for the instant, as [Manager.start]
 		// does, so preparation time never delays presentation.
+		s.endDelayMuteLocked(ctx)
 		s.releaseEngineLocked(ctx)
 		if _, err := s.prepareLocked(ctx, item); err != nil {
 			if errors.Is(err, ErrNoEngineBinding) {

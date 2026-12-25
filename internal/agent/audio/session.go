@@ -246,6 +246,12 @@ type Session struct {
 
 	muted bool
 
+	// delayMuted holds this session at zero gain while a weather delay starts.
+	// delayMutedHandle is the last handle it silenced, guarded by mu. Neither
+	// is persisted: a restart ends the mute.
+	delayMuted       atomic.Bool
+	delayMutedHandle EngineHandle
+
 	duckedByAll map[pkgaudio.SessionID]struct{}
 
 	// interruptedByAll is every session whose interrupt mix policy is
