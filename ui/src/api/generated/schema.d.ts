@@ -480,7 +480,7 @@ export interface paths {
         put?: never;
         /**
          * Dispatch audio.session.apply to a node's playback session
-         * @description Behind `audio:command`. Merges the request body onto the session's desired state, creating the session if it does not already exist - `revision` and `idempotencyKey` go through the node's own revision/idempotency ledger for this session, so a stale or replayed revision is refused rather than applied out of order. A `200` response is never itself success: `command.outcome` is the only place that is decided, and `"unconfirmable"` remains a real, expected outcome whenever the node's own evidence does not corroborate the dispatched command - it carries a reason, and is not a transport failure. See AudioSessionCommandResult.outcome.
+         * @description Behind `audio:command`. Merges the request body onto the session's desired state, creating the session if it does not already exist (`node-test` is reserved for audio tests: apply, prepare, start, resume, seek and advance refuse it with a `400`) - `revision` and `idempotencyKey` go through the node's own revision/idempotency ledger for this session, so a stale or replayed revision is refused rather than applied out of order. A `200` response is never itself success: `command.outcome` is the only place that is decided, and `"unconfirmable"` remains a real, expected outcome whenever the node's own evidence does not corroborate the dispatched command - it carries a reason, and is not a transport failure. See AudioSessionCommandResult.outcome.
          */
         post: operations["dispatchAudioSessionApply"];
         delete?: never;
@@ -763,6 +763,106 @@ export interface paths {
          * @description Behind `audio:command`. Stops every playback session the node's agent currently holds, regardless of what this coordinator itself knew about any of them - no `sessionId`, no `revision`. Idempotent: silencing an already-silent node is a success reporting zero or more already-stopped sessions, never an error. A `200` response is never itself success: `command.outcome` is the only place that is decided, and a node whose agent predates this operation reports `"refused"` with that agent's own refusal reason, never a generic failure. See AudioNodeSilenceResult.outcome.
          */
         post: operations["dispatchAudioNodeSilence"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/nodes/{nodeId}/audio/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The audio files a node holds, and whether a test may play now
+         * @description Behind `audio:command`. Lists the audio files the node's own last file report says it holds, and whether POST /nodes/{nodeId}/audio/test/play would be allowed now. The test itself is the playback session named by `sessionId`, so its state is in the node's `audio_session.*` observations.
+         */
+        get: operations["getNodeAudioTest"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/nodes/{nodeId}/audio/test/play": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Play one audio file the node holds, as a test
+         * @description Behind `audio:command`. Plays one file once from its beginning, replacing any test already on the node. It mixes with other audio rather than lowering it, never sends timecode, and does not start again after the node's agent restarts. A `200` response is not itself success: `command` is the last command the node was sent, and the test is playing only when its `outcome` is `started`.
+         */
+        post: operations["playNodeAudioTest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/nodes/{nodeId}/audio/test/pause": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Pause the node's audio test
+         * @description Behind `audio:command`. Takes no body. Never refused for the show mode or an open night. Read `command.outcome` for what the node answered.
+         */
+        post: operations["pauseNodeAudioTest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/nodes/{nodeId}/audio/test/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resume the node's paused audio test
+         * @description Behind `audio:command`. Takes no body. Refused for the same reasons as POST /nodes/{nodeId}/audio/test/play. Read `command.outcome` for what the node answered.
+         */
+        post: operations["resumeNodeAudioTest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/nodes/{nodeId}/audio/test/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Stop the node's audio test
+         * @description Behind `audio:command`. Takes no body. Never refused for the show mode or an open night. The coordinator also stops a running test itself when a night opens or show mode turns on. If a node does not confirm that stop, a warning event with category `audio.test.stop_unconfirmed` is recorded, and the stop is sent again when the node reconnects. Read `command.outcome` for what the node answered.
+         */
+        post: operations["stopNodeAudioTest"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1294,7 +1394,8 @@ export interface paths {
          * @description Requires `config:write` (admin only). The request body's `endpoints` field is required and must not be `null` - a JSON `null` is not an absent key, and neither means "no change"; the only way to deliberately configure zero endpoints is an explicit empty array (`"endpoints": []`). No other top-level field is accepted; an unrecognized one (e.g. a typo'd `endpoint`) is rejected rather than silently ignored, unlike a response body, where an unknown field must be ignored (this is a request a client is asking this coordinator to ACT on, not a response whose shape this coordinator already promised - see `ConfigFPPEndpointsPayload`'s own description).
          *     Validates the body (instance id syntax, URL scheme/host, no userinfo, no duplicate ids - the identical rule `SHOWMESH_FPP_ENDPOINTS` itself is checked against at coordinator startup) BEFORE activation (ADR-009): a rejected write appends no revision. Also refused before activation: an endpoint list that would drop an instance id `SHOWMESH_FPP_MQTT_HOSTS` still references, which this coordinator's own startup already enforces fatally - refusing it here means the mistake is refused at write time, not discovered as a refusal to boot on the next restart.
          *     Refused with `409` outright, before the body is even read, while `SHOWMESH_FPP_ENDPOINTS` is still set in this coordinator's own process environment: a write accepted in that state cannot survive this coordinator's own env/store disagreement rule on its very next restart, so the refusal happens now, while this coordinator is up and the reason is readable, rather than after a restart that never completes. That `409` carries one of two REMEDIES and they are not interchangeable, so `detail` is the part to read rather than the status: normally, remove the variable and restart once. But if this coordinator's startup migration of that variable was deferred because it could not be persisted, the store holds no endpoint list at all and removing the variable would resolve this coordinator to zero endpoints; `detail` then says so explicitly and the fix is to repair the data volume and restart.
-         *     This operation's `409` has a SECOND, unrelated cause: the optional `If-Match`/`If-None-Match` revision precondition every config PUT supports (opt-in; see those parameters), refused when the precondition names a revision that is no longer current. The two causes never compete for which fires first - the `SHOWMESH_FPP_ENDPOINTS` refusal above is checked unconditionally, before the precondition and before the body are read, exactly as it always has been; the revision precondition is only evaluated once that check has already let the request through. `detail` always names which of the two caused a given `409`.
+         *     This operation's `409` has a SECOND, unrelated cause: the optional `If-Match`/`If-None-Match` revision precondition every config PUT supports (opt-in; see those parameters), refused when the precondition names a revision that is no longer current. The two causes never compete for which fires first - the `SHOWMESH_FPP_ENDPOINTS` refusal above is checked unconditionally, before the precondition and before the body are read, exactly as it always has been; the revision precondition is only evaluated once that check has already let the request through.
+         *     The third cause is a list that drops or renames an FPP id still in use, or does so while a weather delay is active, as for `DELETE /config/fpp.endpoints/{id}`. `detail` always names which of the three caused a given `409`.
          *     On success, appends a new immutable revision and activates it in the SAME transaction as its audit log entry (ADR-024 decision 11's same-transaction rule for `config:write`) - with the audit store failing, the write is refused and no revision is created. A cookie-authenticated request additionally requires `Sec-Fetch-Site: same-origin` (ADR-024 decision 6); a bearer-token-authenticated request is exempt.
          */
         put: operations["putFPPEndpointsConfig"];
@@ -1322,12 +1423,37 @@ export interface paths {
          * @description Requires `config:write` (admin only). The request body's `instances` field is required and must not be `null` - a JSON `null` is not an absent key, and neither means "no change"; the only way to deliberately configure zero instances is an explicit empty array (`"instances": []`). No other top-level field is accepted.
          *     At most one instance is accepted today; a second is refused with `400` naming the limit - the schema itself stays a list (this surface may grow past one instance later without a breaking change), the limit is enforced by validation. Each instance's id and URL are validated (node-id syntax, http/https scheme, non-empty host, no userinfo) and cross-checked against every currently configured `fpp.endpoints` id, read live at write time - a collision is refused with `400` naming both ids, because both collectors are registered on one shared runner keyed by id.
          *     Refused with `409` outright, before the body is even read, while `SHOWMESH_RESOLUME_URL` is still set in this coordinator's own process environment - mirroring `PUT /config/fpp.endpoints`'s identical still-set refusal, including the same migration-deferred remedy correction: the standard remedy (remove the variable, restart once) is unsafe if the startup migration could not be persisted, and `detail` says so explicitly in that case.
-         *     This operation's `409` has a SECOND, unrelated cause, mirroring `PUT /config/fpp.endpoints`'s identical two causes: the optional `If-Match`/`If-None-Match` revision precondition every config PUT supports (opt-in; see those parameters). The `SHOWMESH_RESOLUME_URL` refusal above is checked unconditionally, before the precondition and before the body are read; the revision precondition is only evaluated once that check has already let the request through. `detail` always names which of the two caused a given `409`.
+         *     This operation's `409` has a SECOND, unrelated cause, mirroring `PUT /config/fpp.endpoints`: the optional `If-Match`/`If-None-Match` revision precondition every config PUT supports (opt-in; see those parameters). The `SHOWMESH_RESOLUME_URL` refusal above is checked unconditionally, before the precondition and before the body are read; the revision precondition is only evaluated once that check has already let the request through.
+         *     The third cause is a list that drops or renames an instance id still in use, as for `DELETE /config/resolume.instances/{id}`. A Resolume action counts only when the new list is empty. `detail` always names which of the three caused a given `409`.
          *     On success, appends a new immutable revision and activates it in the SAME transaction as its audit log entry (ADR-024 decision 11). A cookie-authenticated request additionally requires `Sec-Fetch-Site: same-origin` (ADR-024 decision 6); a bearer-token-authenticated request is exempt.
          */
         put: operations["putResolumeInstancesConfig"];
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/config/resolume.instances/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The id of the saved Resolume instance. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete one Resolume connection
+         * @description Requires `config:write` and an explicit `{"confirm":true}` body. Writes a new `resolume.instances` revision without this entry. It takes effect without a restart, as the PUT does. `404` when no saved Resolume instance has this id.
+         *     Refused with `409` while a show, a Resolume action or a weather delay power group uses this instance, or when a stored object that may use it cannot be read. `detail` groups the uses by kind, names up to three of each and counts the rest. A Resolume action names no instance and counts as a use of the only one. Only current revisions count. Also refused with `409` when `If-Match` is stale, and while `SHOWMESH_RESOLUME_URL` is still set. Stored observations are kept.
+         */
+        delete: operations["deleteResolumeInstance"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1946,6 +2072,30 @@ export interface paths {
         put?: never;
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/config/fpp.endpoints/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The id of the saved FPP connection. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete one FPP connection
+         * @description Requires `config:write` and an explicit `{"confirm":true}` body. Writes a new `fpp.endpoints` revision without this entry and leaves every other entry unchanged. It takes effect without a restart, as the PUT does. `404` when no saved FPP has this id.
+         *     Refused with `409` while a show, an action, a night session, a weather delay power group or an `fpp.mqtt` host names this FPP, or when a stored object that may name it cannot be read. `detail` groups the uses by kind, names up to three of each and counts the rest. Only current revisions count, and the revision an open night was opened with. Also refused with `409` while a weather delay is active, when `If-Match` is stale, and while `SHOWMESH_FPP_ENDPOINTS` is still set. Stored observations and the FPP's pairing are kept.
+         */
+        delete: operations["deleteFPPEndpoint"];
         options?: never;
         head?: never;
         patch?: never;
@@ -5289,6 +5439,41 @@ export interface components {
             truncated: boolean;
             summary: components["schemas"]["AudioAlignmentRunSummary"];
         };
+        /** @description One audio file a node holds. */
+        NodeAudioTestFile: {
+            /** @description The hash of the bytes the node holds. Send it to play the file. */
+            contentHash: string;
+            /** @description The uploaded file's own name, or `filename` when no upload is on record. */
+            name: string;
+            /** @description The file's name on the node, which differs from `name` for a converted file. */
+            filename: string;
+            sizeBytes: number;
+        };
+        /** @description The body of a successful (200) response from GET /nodes/{nodeId}/audio/test. */
+        NodeAudioTestResponse: {
+            /** Format: date-time */
+            serverTime: string;
+            nodeId: string;
+            /** @description The playback session every test on this node uses. */
+            sessionId: string;
+            /** @description Whether a test may play or resume now. */
+            allowed: boolean;
+            /** @description Why a test may not play now. Empty when `allowed` is true. */
+            notAllowedReason: string;
+            /**
+             * Format: date-time
+             * @description When the node last reported its files, or null when it never has.
+             */
+            filesReportedAt: string | null;
+            /** @description Why `files` may be missing or out of date. Empty when the node's report was complete. */
+            filesReason: string;
+            files: components["schemas"]["NodeAudioTestFile"][];
+        };
+        /** @description The body of POST /nodes/{nodeId}/audio/test/play. */
+        NodeAudioTestPlayRequest: {
+            /** @description A `contentHash` from GET /nodes/{nodeId}/audio/test. The hash of the uploaded file is accepted too when the node holds the file converted from it. */
+            contentHash: string;
+        };
         /** @description The body of POST /nodes/{nodeId}/audio/silence. audio.node.silence takes no params of its own, so idempotencyKey is the only field - unlike AudioSessionNoParamsRequest, there is no revision here. */
         AudioNodeSilenceRequest: {
             /** @description Optional; a fresh key is minted server-side when omitted. A replayed key (same node) dispatches nothing and returns the original command's own result, flagged `replay: true` - see the `409` response for what happens when the SAME key is reused against a DIFFERENT node. */
@@ -7521,7 +7706,7 @@ export interface components {
             audioNodeId?: string | string[];
             /** @description ADR-049 decision 10: nodes to remove from the show's own audioNodes list when audioNodeId is absent or empty. Valid only together with an absent or empty audioNodeId - declaring both is refused. Each id must name a node in the show's audioNodes list, and excluding every one of them is refused. */
             excludeNodes?: string[];
-            /** @description audio-only: the target pkg/audio session id. */
+            /** @description audio-only: the target pkg/audio session id. `node-test` is reserved for audio tests and refused. */
             audioSessionId?: string;
             /** @description audio-only: one of the reserved audio.session.*\/audio.gain.*\/ audio.output.* operation names (docs/build/IDENTIFIER-REGISTER.md's "Agent operation names" table) - never a new operation name. `params` is otherwise opaque here and validated by the node, with one exception: `audio.gain.set` requires `params.gainDb` and `audio.gain.fade` requires `params.targetGainDb`, both in DECIBELS on the same scale as the gain endpoints (0 dB unity, -60 dB silence, +12 dB the most accepted). The pre-decibel `params.gain`/`params.targetGain` are refused here at authoring time, naming the replacement, rather than discovered when the Cue fires mid-show. */
             audioAction?: string;
@@ -11455,6 +11640,220 @@ export interface operations {
             500: components["responses"]["InternalError"];
         };
     };
+    getNodeAudioTest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                nodeId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "ShowMesh-API-Version": components["headers"]["ShowMesh-API-Version"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeAudioTestResponse"];
+                };
+            };
+            400: components["responses"]["InvalidParameter"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            /** @description This coordinator does not know the node. */
+            404: {
+                headers: {
+                    "ShowMesh-API-Version": components["headers"]["ShowMesh-API-Version"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            405: components["responses"]["MethodNotAllowed"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    playNodeAudioTest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                nodeId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NodeAudioTestPlayRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "ShowMesh-API-Version": components["headers"]["ShowMesh-API-Version"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AudioSessionCommandResponse"];
+                };
+            };
+            400: components["responses"]["InvalidParameter"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            /** @description This coordinator does not know the node, or the node does not hold the file. */
+            404: {
+                headers: {
+                    "ShowMesh-API-Version": components["headers"]["ShowMesh-API-Version"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            405: components["responses"]["MethodNotAllowed"];
+            /** @description A test may not start now, and `detail` says why: show mode is on or could not be read, a night session is open or could not be read, a weather delay is active, the node is not online, or the node reports other active audio, has no current audio report, or lists as many audio sessions as one report can hold. Also returned when show mode or a night began while the test was starting; the test is then stopped. */
+            409: {
+                headers: {
+                    "ShowMesh-API-Version": components["headers"]["ShowMesh-API-Version"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            500: components["responses"]["InternalError"];
+        };
+    };
+    pauseNodeAudioTest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                nodeId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "ShowMesh-API-Version": components["headers"]["ShowMesh-API-Version"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AudioSessionCommandResponse"];
+                };
+            };
+            400: components["responses"]["InvalidParameter"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            /** @description The idempotency key was already used for a different command. */
+            409: {
+                headers: {
+                    "ShowMesh-API-Version": components["headers"]["ShowMesh-API-Version"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            500: components["responses"]["InternalError"];
+        };
+    };
+    resumeNodeAudioTest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                nodeId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "ShowMesh-API-Version": components["headers"]["ShowMesh-API-Version"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AudioSessionCommandResponse"];
+                };
+            };
+            400: components["responses"]["InvalidParameter"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            /** @description This coordinator does not know the node. */
+            404: {
+                headers: {
+                    "ShowMesh-API-Version": components["headers"]["ShowMesh-API-Version"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            405: components["responses"]["MethodNotAllowed"];
+            /** @description A test may not start now, and `detail` says why: show mode is on or could not be read, a night session is open or could not be read, a weather delay is active, the node is not online, or the node reports other active audio, has no current audio report, or lists as many audio sessions as one report can hold. Also returned when show mode or a night began while the test was starting; the test is then stopped. */
+            409: {
+                headers: {
+                    "ShowMesh-API-Version": components["headers"]["ShowMesh-API-Version"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            500: components["responses"]["InternalError"];
+        };
+    };
+    stopNodeAudioTest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                nodeId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "ShowMesh-API-Version": components["headers"]["ShowMesh-API-Version"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AudioSessionCommandResponse"];
+                };
+            };
+            400: components["responses"]["InvalidParameter"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            /** @description The idempotency key was already used for a different command. */
+            409: {
+                headers: {
+                    "ShowMesh-API-Version": components["headers"]["ShowMesh-API-Version"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            500: components["responses"]["InternalError"];
+        };
+    };
     getAudioRoutingChoices: {
         parameters: {
             query?: never;
@@ -12613,6 +13012,44 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    deleteResolumeInstance: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional revision precondition for a config PUT, shared by every route sharing this parameter across every config kind that supports it (no per-kind variation). When present, must be a quoted revision integer of 1 or greater, e.g. `"7"` - the value of this response shape's own `revision` field, quoted; revisions start at 1, so `"0"` is refused as `400` malformed rather than accepted as an undocumented second spelling of `If-None-Match: "*"`. Asserts that the revision the client last read is still the object's current one: if the object's current revision has moved since, the write is refused with `409` and nothing is written. A deleted object matches no revision: a PUT is refused with `409`, a DELETE answers `404`. Mutually exclusive with `If-None-Match` on the same request (`400` if both are sent). Absent means unconditional: this coordinator accepts the write regardless of the object's current revision, exactly as it always has before this precondition existed. That absence-accepted default is deliberate and ruled, not a gap: the guarantee this parameter provides is opt-in, never mandatory, so a client that never sends it is unprotected, and two clients that both omit it can still silently overwrite one another. */
+                "If-Match"?: components["parameters"]["ConfigRevisionIfMatch"];
+            };
+            path: {
+                /** @description The id of the saved Resolume instance. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConfigObjectDeleteRequest"];
+            };
+        };
+        responses: {
+            /** @description OK. The newly activated revision, without the deleted entry. */
+            200: {
+                headers: {
+                    "ShowMesh-API-Version": components["headers"]["ShowMesh-API-Version"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResolumeInstancesConfigResponse"];
+                };
+            };
+            400: components["responses"]["InvalidParameter"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["ResourceNotFound"];
             405: components["responses"]["MethodNotAllowed"];
             409: components["responses"]["Conflict"];
             500: components["responses"]["InternalError"];
@@ -13839,6 +14276,44 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["ResourceNotFound"];
             405: components["responses"]["MethodNotAllowed"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    deleteFPPEndpoint: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional revision precondition for a config PUT, shared by every route sharing this parameter across every config kind that supports it (no per-kind variation). When present, must be a quoted revision integer of 1 or greater, e.g. `"7"` - the value of this response shape's own `revision` field, quoted; revisions start at 1, so `"0"` is refused as `400` malformed rather than accepted as an undocumented second spelling of `If-None-Match: "*"`. Asserts that the revision the client last read is still the object's current one: if the object's current revision has moved since, the write is refused with `409` and nothing is written. A deleted object matches no revision: a PUT is refused with `409`, a DELETE answers `404`. Mutually exclusive with `If-None-Match` on the same request (`400` if both are sent). Absent means unconditional: this coordinator accepts the write regardless of the object's current revision, exactly as it always has before this precondition existed. That absence-accepted default is deliberate and ruled, not a gap: the guarantee this parameter provides is opt-in, never mandatory, so a client that never sends it is unprotected, and two clients that both omit it can still silently overwrite one another. */
+                "If-Match"?: components["parameters"]["ConfigRevisionIfMatch"];
+            };
+            path: {
+                /** @description The id of the saved FPP connection. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConfigObjectDeleteRequest"];
+            };
+        };
+        responses: {
+            /** @description OK. The newly activated revision, without the deleted entry. */
+            200: {
+                headers: {
+                    "ShowMesh-API-Version": components["headers"]["ShowMesh-API-Version"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FPPEndpointsConfigResponse"];
+                };
+            };
+            400: components["responses"]["InvalidParameter"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["ResourceNotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
             500: components["responses"]["InternalError"];
         };
     };

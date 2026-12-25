@@ -570,7 +570,7 @@ after shipping a breaking change to stored history.
 | `audio.output.mute` | reserved | Track C seam C4 |
 | `audio.output.unmute` | reserved | Track C seam C4 |
 | `audio.device.probe` | shipped | Track C seam C1a |
-| `audio.media.probe` | reserved | Track C seam C2 |
+| `audio.media.probe` | shipped | Track C seam C2 on the agent; the coordinator sends it from Run readiness to check that a node can play each background audio track and read its length |
 | `audio.node.configure` | shipped | Track C seam C5 |
 | `audio.settings.configure` | shipped | Track C seam C5 |
 | `audio.node.silence` | shipped | SM-494: the installation-wide emergency stop's node-scoped, unconditional per-node audio silence, no sessionId, no revision |
@@ -1684,6 +1684,8 @@ categories predate this section and are not yet listed.
 | `night.state.changed` | shipped | the night moved from one state to the next |
 | `night.degraded` | shipped | the night became degraded, with the reason |
 | `night.recovered` | shipped | the night left degraded |
+| `audio.test.stop_unconfirmed` | shipped | Node audio test: a node did not confirm that its test stopped, so it may still be playing |
+| `audio.test.stopped` | shipped | Node audio test: a node confirmed the stop after an earlier one went unconfirmed |
 
 ## Research record numbers
 

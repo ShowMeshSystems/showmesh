@@ -1901,6 +1901,20 @@ func (a *API) AutoDeployCueCatalog(ctx context.Context, now time.Time, nodeID st
 	a.h.AutoDeployCueCatalog(ctx, now, nodeID)
 }
 
+// StopNodeAudioTestsIfClosed stops audio tests left running by an earlier
+// process, when a night is open or show mode is on. It returns at once.
+func (a *API) StopNodeAudioTestsIfClosed(ctx context.Context) {
+	if a.h.nodeAudioTestClosedReason(ctx) != "" {
+		a.h.stopNodeAudioTests(ctx)
+	}
+}
+
+// NodeHello stops nodeID's audio test when the node reconnects while a night
+// is open or show mode is on. It returns at once.
+func (a *API) NodeHello(ctx context.Context, nodeID string) {
+	a.h.stopNodeAudioTestOnHello(ctx, nodeID)
+}
+
 // New builds an [API] from deps and opts. It does not start anything: no
 // goroutine runs until the caller starts [API.Hub].Run, and no HTTP
 // request is served until the caller mounts [API.Handler] on a listening
@@ -2046,6 +2060,13 @@ func New(deps Dependencies, opts Options) *API {
 	// per-node emergency stop, no sessionId. Same audio:command scope.
 	mux.HandleFunc("POST /api/v1/nodes/{nodeId}/audio/silence", h.writeGuard(&scopeAudioCommand, h.handleAudioNodeSilence))
 
+	// Play one held audio file on a node as a test (nodeaudiotest.go).
+	mux.HandleFunc("GET /api/v1/nodes/{nodeId}/audio/test", h.requireScope(scopeAudioCommand, h.handleGetNodeAudioTest))
+	mux.HandleFunc("POST /api/v1/nodes/{nodeId}/audio/test/play", h.writeGuard(&scopeAudioCommand, h.handlePlayNodeAudioTest))
+	mux.HandleFunc("POST /api/v1/nodes/{nodeId}/audio/test/pause", h.writeGuard(&scopeAudioCommand, h.handlePauseNodeAudioTest))
+	mux.HandleFunc("POST /api/v1/nodes/{nodeId}/audio/test/resume", h.writeGuard(&scopeAudioCommand, h.handleResumeNodeAudioTest))
+	mux.HandleFunc("POST /api/v1/nodes/{nodeId}/audio/test/stop", h.writeGuard(&scopeAudioCommand, h.handleStopNodeAudioTest))
+
 	// Long-run program-to-LTC drift recording, coordinator-side only.
 	// Start/stop are audio:command; reads are observation:read.
 	mux.HandleFunc("POST /api/v1/nodes/{nodeId}/audio/alignment-runs", h.writeGuard(&scopeAudioCommand, h.handleStartAlignmentRun))
@@ -2114,6 +2135,7 @@ func New(deps Dependencies, opts Options) *API {
 	// see handlePutFPPEndpointsConfig.
 	mux.HandleFunc("GET /api/v1/config/fpp.endpoints", h.requireScope(identity.ScopeConfigWrite, h.handleGetFPPEndpointsConfig))
 	mux.HandleFunc("PUT /api/v1/config/fpp.endpoints", h.writeGuard(&scopeConfigWrite, h.handlePutFPPEndpointsConfig))
+	mux.HandleFunc("DELETE /api/v1/config/fpp.endpoints/{id}", h.writeGuard(&scopeConfigWrite, h.handleDeleteFPPEndpoint))
 	mux.HandleFunc("GET /api/v1/config/fpp.endpoints/revisions", h.requireScope(identity.ScopeConfigWrite, h.handleGetFPPEndpointsConfigRevisions))
 
 	// Track G seam G-2 (ADR-039): resolume.instances, mirroring
@@ -2122,6 +2144,7 @@ func New(deps Dependencies, opts Options) *API {
 	// resolumeinstancesconfig.go's own file comment.
 	mux.HandleFunc("GET /api/v1/config/resolume.instances", h.requireScope(identity.ScopeConfigWrite, h.handleGetResolumeInstancesConfig))
 	mux.HandleFunc("PUT /api/v1/config/resolume.instances", h.writeGuard(&scopeConfigWrite, h.handlePutResolumeInstancesConfig))
+	mux.HandleFunc("DELETE /api/v1/config/resolume.instances/{id}", h.writeGuard(&scopeConfigWrite, h.handleDeleteResolumeInstance))
 	mux.HandleFunc("GET /api/v1/config/resolume.instances/revisions", h.requireScope(identity.ScopeConfigWrite, h.handleGetResolumeInstancesConfigRevisions))
 
 	// Track G seam G-3 (ADR-039): fpp.mqtt, mirroring fpp.endpoints in every

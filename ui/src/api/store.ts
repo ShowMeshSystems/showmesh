@@ -967,6 +967,27 @@ export class ApiStore {
     }
   }
 
+  /**
+   * `DELETE /api/v1/config/fpp.endpoints/{id}`: deletes one FPP connection and answers
+   * with the new list revision. Refused with 409 while something stored
+   * still uses it, or when the list is no longer at `ifMatchRevision`.
+   */
+  async deleteFPPEndpoint(id: string, ifMatchRevision: number): Promise<SchemaFPPEndpointsConfigResponse> {
+    const controller = this.beginSideCall()
+    try {
+      const body: SchemaConfigObjectDeleteRequest = { confirm: true }
+      const response = await this.client.deleteJson<SchemaFPPEndpointsConfigResponse>(
+        `/config/fpp.endpoints/${encodeURIComponent(id)}`,
+        body,
+        controller.signal,
+        ifMatchRevision,
+      )
+      return response as SchemaFPPEndpointsConfigResponse
+    } finally {
+      this.endSideCall(controller)
+    }
+  }
+
   /** `GET /api/v1/fpp/{instanceId}/pairing`. Behind `fpp:read`. */
   async getFPPPairing(instanceId: string): Promise<SchemaFPPPairingStateResponse> {
     const controller = this.beginSideCall()
@@ -1414,6 +1435,27 @@ export class ApiStore {
         controller.signal,
         precondition,
       )
+    } finally {
+      this.endSideCall(controller)
+    }
+  }
+
+  /**
+   * `DELETE /api/v1/config/resolume.instances/{id}`: deletes one Resolume connection and answers
+   * with the new list revision. Refused with 409 while something stored
+   * still uses it, or when the list is no longer at `ifMatchRevision`.
+   */
+  async deleteResolumeInstance(id: string, ifMatchRevision: number): Promise<SchemaResolumeInstancesConfigResponse> {
+    const controller = this.beginSideCall()
+    try {
+      const body: SchemaConfigObjectDeleteRequest = { confirm: true }
+      const response = await this.client.deleteJson<SchemaResolumeInstancesConfigResponse>(
+        `/config/resolume.instances/${encodeURIComponent(id)}`,
+        body,
+        controller.signal,
+        ifMatchRevision,
+      )
+      return response as SchemaResolumeInstancesConfigResponse
     } finally {
       this.endSideCall(controller)
     }

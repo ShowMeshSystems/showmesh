@@ -200,6 +200,14 @@ var dynamicWritePathCoverage = map[string]string{
 		"cmdAudioSessionLikeDispatch with pathSuffix=output/mute (showmeshctl audio output mute)",
 	"POST /nodes/{nodeId}/audio/sessions/{sessionId}/output/unmute": "cmd_audio_gain.go cmdAudioOutput calls " +
 		"cmdAudioSessionLikeDispatch with pathSuffix=output/unmute (showmeshctl audio output unmute)",
+	"POST /nodes/{nodeId}/audio/test/play": "cmd_audio_testplay.go cmdAudioTestCommand builds " +
+		"/api/v1/nodes/<nodeId>/audio/test/<op> with op=play (showmeshctl audio test play)",
+	"POST /nodes/{nodeId}/audio/test/pause": "cmd_audio_testplay.go cmdAudioTestCommand builds " +
+		"/api/v1/nodes/<nodeId>/audio/test/<op> with op=pause (showmeshctl audio test pause)",
+	"POST /nodes/{nodeId}/audio/test/resume": "cmd_audio_testplay.go cmdAudioTestCommand builds " +
+		"/api/v1/nodes/<nodeId>/audio/test/<op> with op=resume (showmeshctl audio test resume)",
+	"POST /nodes/{nodeId}/audio/test/stop": "cmd_audio_testplay.go cmdAudioTestCommand builds " +
+		"/api/v1/nodes/<nodeId>/audio/test/<op> with op=stop (showmeshctl audio test stop)",
 	"POST /emergency-stop/stop": "cmd_emergency_stop.go cmdEmergencyStopLevel builds its own apiPath " +
 		"parameter, called with \"/api/v1/emergency-stop/stop\" from cmdEmergencyStop's own \"stop\" case " +
 		"(showmeshctl emergency-stop stop)",
@@ -362,6 +370,7 @@ var writeCallArgIndex = map[string]int{
 	"putJSON":            1,
 	"postJSON":           1,
 	"deleteJSON":         1,
+	"deleteJSONIfMatch":  1,
 	"postAssetMultipart": 2,
 	"postComposition":    2,
 }
