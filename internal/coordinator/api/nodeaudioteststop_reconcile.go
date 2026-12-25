@@ -15,10 +15,9 @@ import (
 
 const nodeAudioTestStrandedReason = "The coordinator restarted before the node answered. Check whether audio is still playing."
 
-// ReconcileStrandedNodeAudioTestStops records each audio test stop or node
-// Silence whose answer a prior process was still waiting for as unconfirmed,
-// then resolves its command so that a later restart does not do so again. Call
-// it once at startup, before serving, like [ReconcileStrandedFPPCommands].
+// ReconcileStrandedNodeAudioTestStops records as unconfirmed, then resolves,
+// each audio test stop or node Silence whose answer a prior process was still
+// waiting for. Call it once at startup, before serving.
 func ReconcileStrandedNodeAudioTestStops(ctx context.Context, deps Dependencies, now func() time.Time, logger *slog.Logger) (resolved int, err error) {
 	h := &handlers{deps: deps.withDefaults(), clock: now, logger: logger}
 	unresolved, err := h.deps.Commands.ListUnresolvedCommands(ctx)

@@ -388,7 +388,9 @@ func (h *handlers) applyNodeAudioTestReport(ctx context.Context, nodeID string, 
 		return false
 	}
 	stored := err == nil && rec.DesiredJSON != nodeAudioTestStoppedDesired
-	over := stored && report.over && s.CommandRevision == rec.Revision && report.newerThan(s.CommandNodeTime, rec.UpdatedAt)
+	// A report from before the stored command says nothing about its test.
+	aboutCommand := s.CommandRevision == rec.Revision && report.newerThan(s.CommandNodeTime, rec.UpdatedAt)
+	over := stored && report.over && aboutCommand
 
 	changed := false
 	if stored && s.CommandRevision != rec.Revision {
@@ -398,9 +400,8 @@ func (h *handlers) applyNodeAudioTestReport(ctx context.Context, nodeID string, 
 	case s.Since == nil:
 	case s.NodeTime == nil:
 		s.NodeTime, changed = &report.reportAt, true
-	case report.over && report.newerThan(*s.NodeTime, s.LastSentAt) && report.newerThan(*s.NodeTime, rec.UpdatedAt):
+	case report.over && (aboutCommand || !stored) && report.newerThan(*s.NodeTime, s.LastSentAt) && report.newerThan(*s.NodeTime, rec.UpdatedAt):
 		s.Since, s.By, changed = nil, "", true
-		over = stored
 	}
 	if over {
 		if err := h.deps.AudioSessions.PutAudioSession(ctx, store.AudioSessionRecord{
