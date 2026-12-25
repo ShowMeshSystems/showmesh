@@ -191,12 +191,11 @@ func (h *handlers) handlePutShowCue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	activated, nextRevisionNo, writeErr := h.writeShowConfigRevision(r, now, ac, config.ShowCueConfigKind, id, payloadJSON, precondition,
-		map[string]any{"show": payload.Show, "name": payload.Name})
+	activated, nextRevisionNo, writeErr := h.writeShowConfigRevisionChecked(r, now, ac, config.ShowCueConfigKind, id, payloadJSON, precondition,
+		map[string]any{"show": payload.Show, "name": payload.Name}, refuseShowChangeInTx(config.ShowCueConfigKind, id, payload.Show))
 	if writeErr != nil {
-		var conflict *errConfigRevisionPreconditionFailed
-		if errors.As(writeErr, &conflict) {
-			writeProblem(w, h.logger, now, configRevisionConflictProblem(conflict))
+		if problem := showScopedSaveProblem(writeErr); problem != nil {
+			writeProblem(w, h.logger, now, *problem)
 			return
 		}
 		h.writeInternalError(w, now, "write show.cue config revision", writeErr)
