@@ -1681,6 +1681,9 @@ categories predate this section and are not yet listed.
 | `night.command.refused` | shipped | ADR-068: a night command was refused; the reason the operator saw |
 | `night.command.applied` | shipped | ADR-068: a night command was applied |
 | `night.readiness.completed` | shipped | ADR-068: Run readiness finished; outcome and failing checks |
+| `night.state.changed` | shipped | the night moved from one state to the next |
+| `night.degraded` | shipped | the night became degraded, with the reason |
+| `night.recovered` | shipped | the night left degraded |
 
 ## Research record numbers
 

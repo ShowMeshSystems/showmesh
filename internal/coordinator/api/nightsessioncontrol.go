@@ -97,7 +97,7 @@ const (
 // distinguishing that from a genuine store/internal error.
 var errNightCommandRefused = errors.New("api: night command refused")
 
-// errNightEventUnsaved rolls a gated command back so it can run again without its events.
+// errNightEventUnsaved rolls a night session write back so it can run again without its events.
 var errNightEventUnsaved = errors.New("api: night event not saved")
 
 // nightShutdownOrdinary and nightShutdownForced are
@@ -529,12 +529,12 @@ func (h *handlers) nightRunExempt(ctx context.Context, now time.Time, cmd string
 		switch out.persist {
 		case "create":
 			out.result.Issuer = nightIssuerFromAudit(issuer, cmd, now)
-			if err := tx.CreateNightSession(ctx, out.result, now); err != nil {
+			if err := h.nightCreateSessionTx(ctx, tx, out.result, now, applied != nightOmitEvents); err != nil {
 				return err
 			}
 		case "update":
 			out.result.Issuer = nightIssuerFromAudit(issuer, cmd, now)
-			if err := tx.UpdateNightSession(ctx, out.result, now); err != nil {
+			if err := h.nightUpdateSessionTx(ctx, tx, out.result, now, applied != nightOmitEvents); err != nil {
 				return err
 			}
 		}
@@ -548,8 +548,8 @@ func (h *handlers) nightRunExempt(ctx context.Context, now time.Time, cmd string
 		}
 		return nil
 	})
-	if applied == nightRecordApplied && errors.Is(txErr, store.ErrCommitFailed) {
-		// The event may be what broke the commit, and it must never fail the command. Run once more without it.
+	if applied != nightOmitEvents && (errors.Is(txErr, errNightEventUnsaved) || errors.Is(txErr, store.ErrCommitFailed)) {
+		// An event may be what broke the transaction, and it must never fail the command. Run once more without events.
 		out, problem, err := h.nightRunExempt(ctx, now, cmd, issuer, attributionDegraded, nightOmitEvents, decide)
 		out.eventUnsaved = err == nil && problem == nil
 		return out, problem, err
@@ -635,12 +635,12 @@ func (h *handlers) nightRunGated(ctx context.Context, now time.Time, cmd string,
 		switch out.persist {
 		case "create":
 			out.result.Issuer = nightIssuerFromAudit(issuer, cmd, now)
-			if err := tx.CreateNightSession(ctx, out.result, now); err != nil {
+			if err := h.nightCreateSessionTx(ctx, tx, out.result, now, applied != nightOmitEvents); err != nil {
 				return err
 			}
 		case "update":
 			out.result.Issuer = nightIssuerFromAudit(issuer, cmd, now)
-			if err := tx.UpdateNightSession(ctx, out.result, now); err != nil {
+			if err := h.nightUpdateSessionTx(ctx, tx, out.result, now, applied != nightOmitEvents); err != nil {
 				return err
 			}
 		}
@@ -2652,9 +2652,15 @@ func ReconcileNightSessionOnStartup(ctx context.Context, deps Dependencies, now 
 	if reason == "" {
 		return nil
 	}
-	rec.Degraded = true
-	rec.DegradedReason = reason
-	if err := deps.NightSessions.UpdateNightSession(ctx, rec, at); err != nil {
+	if err := h.nightSessionInTx(ctx, func(ctx context.Context, tx *store.Tx, withEvents bool) error {
+		cur, ok, err := tx.GetCurrentNightSession(ctx)
+		if err != nil || !ok || cur.ID != rec.ID {
+			return err
+		}
+		cur.Degraded = true
+		cur.DegradedReason = reason
+		return h.nightUpdateSessionTx(ctx, tx, cur, at, withEvents)
+	}); err != nil {
 		return fmt.Errorf("api: reconcile night session on startup: mark degraded: %w", err)
 	}
 	if logger != nil {

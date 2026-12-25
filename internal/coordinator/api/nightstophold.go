@@ -60,7 +60,7 @@ func (h *handlers) nightEmergencyStopHold(ctx context.Context, now time.Time, is
 		out       v1.EmergencyStopNightSessionOutcome
 		closeNext *nightStopHoldCycleClose
 	)
-	err := h.deps.NightSessions.InTx(ctx, func(ctx context.Context, tx *store.Tx) error {
+	err := h.nightSessionInTx(ctx, func(ctx context.Context, tx *store.Tx, withEvents bool) error {
 		closeNext = nil
 		cur, ok, err := tx.GetCurrentNightSession(ctx)
 		if err != nil {
@@ -84,7 +84,7 @@ func (h *handlers) nightEmergencyStopHold(ctx context.Context, now time.Time, is
 			closeNext = &nightStopHoldCycleClose{sessionID: cur.ID, cycle: cur.Cycle}
 		}
 		out.Outcome = nightOutcomeApplied
-		return tx.UpdateNightSession(ctx, next, now)
+		return h.nightUpdateSessionTx(ctx, tx, next, now, withEvents)
 	})
 	if err != nil {
 		h.logWarn("emergency stop: could not hold the night session; the stop still proceeded", "error", err)

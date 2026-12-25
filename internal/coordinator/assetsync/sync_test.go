@@ -1093,6 +1093,9 @@ func TestHandleMessageRecordsFailedFetchReason(t *testing.T) {
 	for _, ev := range events {
 		if ev.Resource.ID == "render-01" && ev.Category == "asset_sync" {
 			found = true
+			if want := "The file Opening.fseq was not copied to node render-01: " + wantReason; ev.Summary != want {
+				t.Errorf("event Summary = %q, want %q", ev.Summary, want)
+			}
 			if !strings.Contains(string(ev.Details), wantReason) {
 				t.Errorf("event Details = %s, want it to contain %q", ev.Details, wantReason)
 			}

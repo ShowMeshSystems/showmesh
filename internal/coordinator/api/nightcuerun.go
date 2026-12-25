@@ -80,7 +80,7 @@ var errNightCueSessionMoved = errors.New("api: the night session moved out from 
 // nil error when a concurrent write already moved the session.
 func (h *handlers) nightCommitFirstCue(ctx context.Context, now time.Time, rec store.NightSessionRecord, phase, cueName string, actionRevision int64) (bool, error) {
 	committed := false
-	err := h.deps.NightSessions.InTx(ctx, func(ctx context.Context, tx *store.Tx) error {
+	err := h.nightSessionInTx(ctx, func(ctx context.Context, tx *store.Tx, withEvents bool) error {
 		cur, ok, gerr := tx.GetCurrentNightSession(ctx)
 		if gerr != nil {
 			return gerr
@@ -89,7 +89,7 @@ func (h *handlers) nightCommitFirstCue(ctx context.Context, now time.Time, rec s
 			return nil
 		}
 		cur.ShowCommitted = true
-		if uerr := tx.UpdateNightSession(ctx, cur, now); uerr != nil {
+		if uerr := h.nightUpdateSessionTx(ctx, tx, cur, now, withEvents); uerr != nil {
 			return uerr
 		}
 		if ierr := tx.InsertNightCueOutboxRow(ctx, store.NightCueOutboxRecord{

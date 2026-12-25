@@ -404,7 +404,7 @@ func nightPinnedNightSessionPayload(ctx context.Context, deps Dependencies, rec 
 // session an HTTP command has since moved out from under this tick is
 // left alone.
 func (h *handlers) nightCommit(ctx context.Context, now time.Time, sessionID, expectState string, mutate func(store.NightSessionRecord) store.NightSessionRecord) {
-	err := h.deps.NightSessions.InTx(ctx, func(ctx context.Context, tx *store.Tx) error {
+	err := h.nightSessionInTx(ctx, func(ctx context.Context, tx *store.Tx, withEvents bool) error {
 		cur, ok, err := tx.GetCurrentNightSession(ctx)
 		if err != nil {
 			return err
@@ -412,7 +412,7 @@ func (h *handlers) nightCommit(ctx context.Context, now time.Time, sessionID, ex
 		if !ok || cur.ID != sessionID || cur.State != expectState {
 			return nil
 		}
-		return tx.UpdateNightSession(ctx, mutate(cur), now)
+		return h.nightUpdateSessionTx(ctx, tx, mutate(cur), now, withEvents)
 	})
 	if err != nil {
 		h.logWarn("night loop: failed to persist night session state", "sessionId", sessionID, "error", err)
@@ -458,7 +458,7 @@ func (h *handlers) nightCommitBoundary(ctx context.Context, now time.Time, rec s
 // appended in the same transaction, so a durable event and the state it
 // describes always land together or not at all.
 func (h *handlers) nightCommitWithEvent(ctx context.Context, now time.Time, sessionID, expectState string, mutate func(store.NightSessionRecord) store.NightSessionRecord, ev store.EventRecord) {
-	err := h.deps.NightSessions.InTx(ctx, func(ctx context.Context, tx *store.Tx) error {
+	err := h.nightSessionInTx(ctx, func(ctx context.Context, tx *store.Tx, withEvents bool) error {
 		cur, ok, err := tx.GetCurrentNightSession(ctx)
 		if err != nil {
 			return err
@@ -466,7 +466,7 @@ func (h *handlers) nightCommitWithEvent(ctx context.Context, now time.Time, sess
 		if !ok || cur.ID != sessionID || cur.State != expectState {
 			return nil
 		}
-		if err := tx.UpdateNightSession(ctx, mutate(cur), now); err != nil {
+		if err := h.nightUpdateSessionTx(ctx, tx, mutate(cur), now, withEvents); err != nil {
 			return err
 		}
 		_, err = tx.AppendEvent(ctx, ev)

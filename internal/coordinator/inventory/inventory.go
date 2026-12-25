@@ -448,13 +448,20 @@ func (m *Manager) observeLiveness(ctx context.Context, nodeID string, liveness L
 		Resource: observation.ResourceRef{Kind: observation.ResourceNode, ID: nodeID},
 		Category: "control_plane",
 		Severity: severity,
-		Summary:  fmt.Sprintf("The node is now %s.", liveness),
+		Summary:  livenessSummary(nodeID, liveness),
 		Details:  json.RawMessage(details),
 	}); err != nil {
 		m.logger.Error("failed to append control-plane liveness-transition event", "node_id", nodeID, "error", err)
 		return
 	}
 	m.notify()
+}
+
+func livenessSummary(nodeID string, liveness Liveness) string {
+	if liveness == LivenessUnknown {
+		return fmt.Sprintf("It is not known whether node %s is online.", nodeID)
+	}
+	return fmt.Sprintf("Node %s is now %s.", nodeID, liveness)
 }
 
 // Subscriptions returns the broker.Subscription set inventory needs to
