@@ -152,6 +152,27 @@ expect "CI run cancelled" 1 "CI run 9 is cancelled, not success"
 reset; edit pr.json '.statusCheckRollup[1].workflowName = "Other"'
 expect "job name reported only by another workflow" 1 "has not reported these CI jobs: go"
 
+reset; expect "names the commit" 0 "commit: aaa111"
+reset; edit runs.json '.workflow_runs |= reverse'
+expect "newest run listed last" 0 "github-checks: 3 passed"
+reset; edit pr.json '.mergeStateStatus = "BLOCKED" | .statusCheckRollup[1].conclusion = "FAILURE"'
+expect "blocked names the failed check" 1 "checks that have not passed: go=FAILURE"
+reset; edit pr.json '.mergeStateStatus = "UNSTABLE" | .statusCheckRollup[1] |= (.status = "IN_PROGRESS" | .conclusion = "")'
+expect "unstable names the pending check" 1 "checks that have not passed: go=PENDING"
+
+job_url() { echo "https://example.invalid/actions/runs/$1/job/$2"; }
+two_runs() { # older conclusion, newer status, newer conclusion, newer start time
+  edit pr.json ".statusCheckRollup[1] |= (.detailsUrl = \"$(job_url 9 90)\" | .status = \"$2\" | .conclusion = \"$3\" | .startedAt = \"$4\")
+    | .statusCheckRollup += [{name: \"go\", workflowName: \"CI\", status: \"COMPLETED\", conclusion: \"$1\",
+        detailsUrl: \"$(job_url 8 80)\", startedAt: \"2026-01-01T00:00:00Z\"}]"
+}
+reset; two_runs CANCELLED COMPLETED SUCCESS 2026-01-02T00:00:00Z
+expect "cancelled job from an older run" 0 "github-checks: 3 passed"
+reset; two_runs SUCCESS COMPLETED FAILURE 2026-01-02T00:00:00Z
+expect "newer run failed" 1 "checks that have not passed: go=FAILURE"
+reset; two_runs SUCCESS QUEUED "" 0001-01-01T00:00:00Z
+expect "newer run queued" 1 "checks that have not passed: go=PENDING"
+
 help_out="$(bash "$script" --help)" && [[ "$help_out" == *"vuln job is not required"* ]] ||
   { echo "FAIL: --help"; failures=$((failures + 1)); }
 

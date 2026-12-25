@@ -60,6 +60,18 @@ upstream_oid="$(git rev-parse '@{upstream}')"
 pr_json="$(gh pr view --json number,url,state,headRefOid,isDraft,mergeStateStatus,statusCheckRollup)" || \
   fail "could not read a pull request for branch $branch"
 
+# A commit can carry several runs of one job. Keep the newest per workflow and
+# job; run and job ids are used because a queued check has no start time.
+pr_json="$(jq -c '
+  .statusCheckRollup |= (
+    group_by([.workflowName, .name // .context])
+    | map(max_by([
+        ((.detailsUrl // "") | capture("/runs/(?<run>[0-9]+)/job/(?<job>[0-9]+)") | [(.run | tonumber), (.job | tonumber)]) // [0, 0],
+        .startedAt
+      ]))
+  )
+' <<<"$pr_json")"
+
 pr_number="$(jq -r '.number' <<<"$pr_json")"
 pr_url="$(jq -r '.url' <<<"$pr_json")"
 pr_state="$(jq -r '.state' <<<"$pr_json")"
@@ -72,14 +84,9 @@ merge_state="$(jq -r '.mergeStateStatus' <<<"$pr_json")"
 [ "$pr_head" = "$head_oid" ] || \
   fail "PR #$pr_number head $pr_head does not match local HEAD $head_oid"
 [ "$is_draft" = "false" ] || fail "PR #$pr_number is still a draft"
-[ "$merge_state" != "UNKNOWN" ] || \
-  fail "PR #$pr_number merge state is UNKNOWN: GitHub is still computing it; run the command again"
 vuln_failed="$(jq '
   any(.statusCheckRollup[]; .workflowName == "CI" and .name == "vuln" and .conclusion == "FAILURE")
 ' <<<"$pr_json")"
-[ "$merge_state" = "CLEAN" ] || { [ "$merge_state" = "UNSTABLE" ] && [ "$vuln_failed" = "true" ]; } || \
-  fail "PR #$pr_number merge state is $merge_state, not CLEAN"
-
 check_count="$(jq '.statusCheckRollup | length' <<<"$pr_json")"
 [ "$check_count" -gt 0 ] || fail "PR #$pr_number has no reported GitHub checks"
 
@@ -94,6 +101,11 @@ bad_checks="$(jq -r '
   | join(", ")
 ' <<<"$pr_json")"
 [ -z "$bad_checks" ] || fail "PR #$pr_number has checks that have not passed: $bad_checks"
+
+[ "$merge_state" != "UNKNOWN" ] || \
+  fail "PR #$pr_number merge state is UNKNOWN: GitHub is still computing it; run the command again"
+[ "$merge_state" = "CLEAN" ] || { [ "$merge_state" = "UNSTABLE" ] && [ "$vuln_failed" = "true" ]; } || \
+  fail "PR #$pr_number merge state is $merge_state, not CLEAN"
 
 # The rollup lists only what has been reported, so the full set of jobs comes
 # from the CI run for this commit. A job added to ci.yml needs no change here.
