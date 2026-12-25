@@ -2,7 +2,7 @@ import type { FPPInstance, Model, Node, NightSessionState, ResolumeInstance } fr
 import type { Tone } from '../kit'
 import { countSignals, signalGroups, type SignalCounts } from '../domain/evidence'
 import { ageMs, formatClock, formatDuration } from '../domain/time'
-import { nodesWithUnconfirmedTestStop, TEST_STOP_WARNING_DETAIL, type TestStopWarning } from './nodeAudioTestModel'
+import { nodesSilentDuringTest, SILENT_TEST_DETAIL } from './nodeAudioTestModel'
 import { DEGRADED_WITHOUT_REASON, READINESS_NOT_RUN } from './showNightModel'
 
 /**
@@ -21,9 +21,8 @@ export type AttentionItem = {
   to: string
   detail: string
   participation: ParticipationState
-  /** Set when this row is a test stop the node did not confirm, so a screen can offer its controls. */
+  /** Set when this row is a test that may still be playing, so a screen can offer its controls. */
   audioTestNodeId?: string
-  audioTestCause?: TestStopWarning['cause']
   /** Only an FPP or Resolume attention row can be hidden by the unselected-instance filter. */
   hideable: boolean
 }
@@ -152,18 +151,17 @@ function participationRank(participation: ParticipationState): number {
 }
 
 function audioTestAttention(model: Model, nowIso: string | null): AttentionItem[] {
-  return nodesWithUnconfirmedTestStop(model, nowIso).map(({ node, cause }) => ({
+  return nodesSilentDuringTest(model, nowIso).map((node) => ({
     key: `audio-test:${node.nodeId}`,
     tone: 'warn',
     state: 'Check audio',
     subject: `Node ${node.label ?? node.nodeId}`,
     fact: 'may still be playing an audio test',
     to: `/monitor/fleet/node/${node.nodeId}`,
-    detail: TEST_STOP_WARNING_DETAIL[cause],
+    detail: SILENT_TEST_DETAIL,
     participation: participationOf(node.showParticipation),
     hideable: false,
     audioTestNodeId: node.nodeId,
-    audioTestCause: cause,
   }))
 }
 

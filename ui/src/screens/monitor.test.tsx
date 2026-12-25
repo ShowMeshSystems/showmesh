@@ -126,15 +126,22 @@ describe('Monitor · Fleet', () => {
     ])
   })
 
-  it('lists a node whose audio test stop was not confirmed, with Stop and Silence', () => {
-    const event = {
-      seq: BigInt(1),
-      occurredAt: '2026-08-28T21:00:00Z',
-      recordedAt: '2026-08-28T21:00:00Z',
-      category: 'audio.test.stop_unconfirmed',
-      resource: { kind: 'node', id: 'media-garage' },
-    } as unknown as Event
-    renderScreen({ nodes: [node('media-garage', 'online')], events: [event] })
+  it('lists a node that went quiet during an audio test, with Stop and Silence', () => {
+    const quiet = {
+      ...node('media-garage', 'online'),
+      audio: [
+        {
+          resource: { kind: 'audio_session', id: 'node-test' },
+          signal: 'audio_session.state',
+          value: 'playing',
+          state: 'stale',
+          observedAt: '2026-08-28T21:00:00Z',
+          collectedAt: '2026-08-28T21:00:00Z',
+          validForSeconds: 45,
+        },
+      ] as unknown as Node['audio'],
+    }
+    renderScreen({ nodes: [quiet] })
     const section = screen.getByRole('region', { name: 'Needs an operator' })
 
     expect(within(section).getByText(/may still be playing an audio test/)).toHaveTextContent('Node media-garage may still be playing an audio test')

@@ -1,7 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
-  ApiError,
-  getNodeAudioTest,
   listAssets,
   pauseNodeAudioTest,
   playNodeAudioTest,
@@ -9,12 +7,10 @@ import {
   silenceAudioNode,
   stopNodeAudioTest,
   type Asset,
-  type Model,
   type Node,
-  type NodeAudioTestResponse,
 } from '../api'
-import { describeApiError, type ScopeGateResult } from '../domain/session'
-import { formatDuration } from '../domain/time'
+import type { ScopeGateResult } from '../domain/session'
+import { formatDateClock, formatDuration } from '../domain/time'
 import { Button, ButtonRow, ButtonRule, DefinitionStrip, Field, Freshness, RuledStrip, Select } from '../kit'
 import { lastAudioTestCommand, recordAudioTestCommand } from './audioTestCommandTime'
 import { errorNote, outcomeNote, type CommandNote } from './audioTestOutcome'
@@ -27,78 +23,13 @@ import {
   reportedAt,
   testReport,
   testSessionState,
+  unconfirmedStop,
 } from './nodeAudioTestModel'
 import { nodePlaybackStatus, type SessionPlaybackRow } from './nodePlaybackModel'
 import { TestSection } from './TestSection'
-
-/** The show mode and a node's file report have no live frame, so the list is also reread this often. */
-const REREAD_MS = 30_000
-
-type ReadState =
-  | { kind: 'loading' }
-  | { kind: 'loaded'; test: NodeAudioTestResponse; stale: string | null }
-  | { kind: 'unsupported' }
-  | { kind: 'failed'; reason: string }
+import type { AudioTestRead } from './useNodeAudioTest'
 
 type Verb = 'play' | 'pause' | 'resume' | 'stop' | 'silence'
-
-/** Changes whenever something the list or its allowed state depends on has moved. */
-function rereadKey(node: Node, model: Model): string {
-  const sessions = node.audio
-    .filter((e) => e.signal === 'audio_session.state' || e.signal === 'node.audio.engine.state')
-    .map((e) => `${e.resource.id}=${String(e.value)}:${e.state}`)
-    .join(',')
-  const latestEvent = model.events.find((e) => e.resource.kind === 'node' && e.resource.id === node.nodeId)
-  return [
-    model.nightSession?.id,
-    model.nightSession?.state,
-    model.weatherDelayFrames,
-    node.controlPlane.state,
-    sessions,
-    latestEvent === undefined ? '' : String(latestEvent.seq),
-  ].join('|')
-}
-
-function useNodeAudioTest(nodeId: string, enabled: boolean, key: string): { state: ReadState; reload: () => void } {
-  const [state, setState] = useState<ReadState>({ kind: 'loading' })
-  const [attempt, setAttempt] = useState(0)
-  const reload = useCallback(() => setAttempt((n) => n + 1), [])
-  const latest = useRef(0)
-
-  useEffect(() => {
-    if (!enabled) return
-    const reread = () => {
-      if (!document.hidden) reload()
-    }
-    const id = setInterval(reread, REREAD_MS)
-    document.addEventListener('visibilitychange', reread)
-    return () => {
-      clearInterval(id)
-      document.removeEventListener('visibilitychange', reread)
-    }
-  }, [enabled, reload])
-
-  useEffect(() => {
-    if (!enabled) return
-    const request = ++latest.current
-    getNodeAudioTest(nodeId)
-      .then((test) => {
-        if (request === latest.current) setState({ kind: 'loaded', test, stale: null })
-      })
-      .catch((err: unknown) => {
-        if (request !== latest.current) return
-        // A coordinator without the route says so; any other 404 is about this node.
-        if (err instanceof ApiError && err.status === 404 && err.message.startsWith('no route matches')) {
-          setState({ kind: 'unsupported' })
-          return
-        }
-        const reason = describeApiError(err)
-        setState((prev) => (prev.kind === 'loaded' ? { ...prev, stale: reason } : { kind: 'failed', reason }))
-      })
-  }, [nodeId, enabled, attempt, key])
-
-  return { state, reload }
-}
 
 /** Show and sequence names only help tell files apart. Read again only when the held files change. */
 function useAssetNames(held: string): Asset[] {
@@ -119,15 +50,21 @@ function useAssetNames(held: string): Asset[] {
   return assets
 }
 
+const NOT_REPORTED = 'The node has not reported since the last change. A test may be playing.'
+const STOP_NOT_READ = 'Whether an earlier stop was confirmed is not known. A test may be playing.'
+
 type Playback =
   | { kind: 'idle'; ageMs: number }
   | { kind: 'failed'; reason: string | null }
   | { kind: 'active'; state: 'playing' | 'paused' | 'other'; word: string; row: SessionPlaybackRow }
-  | { kind: 'unknown' }
+  | { kind: 'unknown'; fact: string }
   | { kind: 'stale'; word: string | null }
 
-/** `sinceMs` is when the last command from this tab settled, or null while one that can start sound is running. */
-function testPlayback(node: Node, nowMs: number, sinceMs: number | null): Playback {
+/**
+ * `sinceMs` is when the last command from this tab settled, or null while one that can start sound is running.
+ * `stopClear` is whether the coordinator has just said no stop is unconfirmed: without it nothing reads as over.
+ */
+function testPlayback(node: Node, nowMs: number, sinceMs: number | null, stopClear: boolean): Playback {
   const status = nodePlaybackStatus(node, nowMs)
   const row = [...status.sessions, ...status.unusedSessions].find((r) => r.sessionId === NODE_AUDIO_TEST_SESSION_ID)
   const entry = testSessionState(node)
@@ -137,12 +74,13 @@ function testPlayback(node: Node, nowMs: number, sinceMs: number | null): Playba
   const since = sinceMs ?? Number.POSITIVE_INFINITY
   if (entry !== undefined && word !== null && !isTestOver(word)) {
     // A reading no newer than the last command describes the test as it was before it.
-    if (row === undefined || reportedAt(entry) <= since) return { kind: 'unknown' }
+    if (row === undefined || reportedAt(entry) <= since) return { kind: 'unknown', fact: NOT_REPORTED }
     return { kind: 'active', state: word === 'playing' || word === 'paused' ? word : 'other', word, row }
   }
   const report = testReport(node, since, nowMs)
   if (report === 'old') return { kind: 'stale', word }
-  if (report !== 'over') return { kind: 'unknown' }
+  if (report !== 'over') return { kind: 'unknown', fact: NOT_REPORTED }
+  if (!stopClear) return { kind: 'unknown', fact: STOP_NOT_READ }
   if (word !== 'failed') {
     const seen = entry ?? engineReading(node)
     return { kind: 'idle', ageMs: seen === undefined ? 0 : Math.max(0, nowMs - reportedAt(seen)) }
@@ -160,7 +98,7 @@ function PlaybackReading({ playback }: { playback: Playback }) {
     return <RuledStrip absence="failed" label="Failed" fact={playback.reason ?? 'The last audio test failed. Play the file again.'} />
   }
   if (playback.kind === 'unknown') {
-    return <RuledStrip absence="unobserved" label="Not known yet" fact="The node has not reported since the last change. A test may be playing." />
+    return <RuledStrip absence="unobserved" label="Not known yet" fact={playback.fact} />
   }
   if (playback.kind === 'stale') {
     const last = playback.word === null ? 'The node’s audio report is old.' : `Last reported ${playback.word}.`
@@ -192,8 +130,19 @@ function PlaybackReading({ playback }: { playback: Playback }) {
 }
 
 /** Plays one file the node holds, as a test. Leaving the page does not stop it. */
-export function NodeAudioTest({ node, model, nowMs, gate }: { node: Node; model: Model; nowMs: number; gate: ScopeGateResult }) {
-  const { state, reload } = useNodeAudioTest(node.nodeId, gate.allowed, rereadKey(node, model))
+export function NodeAudioTest({
+  node,
+  nowMs,
+  gate,
+  read: state,
+  reload,
+}: {
+  node: Node
+  nowMs: number
+  gate: ScopeGateResult
+  read: AudioTestRead
+  reload: () => void
+}) {
   const [chosen, setChosen] = useState('')
   const [running, setRunning] = useState<ReadonlySet<Verb>>(new Set())
   const [note, setNote] = useState<CommandNote | null>(null)
@@ -213,7 +162,9 @@ export function NodeAudioTest({ node, model, nowMs, gate }: { node: Node; model:
   // Stored in browser time; converted to the coordinator's clock here.
   const commandAt = lastAudioTestCommand(node.nodeId)
   const sinceMs = commandAt === null ? 0 : nowMs - (Date.now() - commandAt)
-  const playback = testPlayback(node, nowMs, starting ? null : sinceMs)
+  const stop = unconfirmedStop(test)
+  const stopClear = state.kind === 'loaded' && state.stale === null && stop === null
+  const playback = testPlayback(node, nowMs, starting ? null : sinceMs, stopClear)
 
   const run = (verb: Verb, command: () => Promise<{ outcome: string; reason: string }>) => {
     setRunning((prev) => new Set(prev).add(verb))
@@ -268,7 +219,10 @@ export function NodeAudioTest({ node, model, nowMs, gate }: { node: Node; model:
         <>
           {gate.allowed && test !== null && !test.allowed && <RuledStrip absence="unavailable" label="Not allowed" fact={test.notAllowedReason} />}
           {note !== null && <RuledStrip absence="failed" label={note.label} fact={note.fact} />}
-          <PlaybackReading playback={playback} />
+          {stop !== null && (
+            <RuledStrip absence="unobserved" label="Stop not confirmed" fact={`${stop.reason}${stop.since === null ? '' : ` First sent ${formatDateClock(stop.since)}.`}`} />
+          )}
+          {!(stop !== null && playback.kind === 'unknown') && <PlaybackReading playback={playback} />}
           <ButtonRow>
             <Button
               variant="primary"

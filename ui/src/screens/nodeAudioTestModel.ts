@@ -1,4 +1,4 @@
-import type { Asset, Model, Node, NodeAudioTestFile, ObservationEntry } from '../api'
+import type { Asset, Model, Node, NodeAudioTestFile, NodeAudioTestResponse, ObservationEntry } from '../api'
 import { parseIsoMs } from '../domain/time'
 import { formatBytes, hashLabel } from './showsModel'
 
@@ -7,7 +7,6 @@ export const NODE_AUDIO_TEST_SESSION_ID = 'node-test'
 
 const UNCONFIRMED = 'audio.test.stop_unconfirmed'
 const CONFIRMED = 'audio.test.stopped'
-const REPORT_MARGIN_MS = 10_000
 const REPORT_SESSION_LIMIT = 16
 const OVER_STATES = new Set(['stopped', 'completed', 'failed'])
 
@@ -60,38 +59,35 @@ export function testReport(node: Node, sinceMs: number, nowMs: number): TestRepo
   return OVER_STATES.has(word) ? 'over' : 'not_over'
 }
 
-/** Why a node is listed: the coordinator said its stop went unconfirmed, or its last report had the test on and has gone old. */
-export type TestStopWarning = { node: Node; cause: 'unconfirmed' | 'silent' }
+export type UnconfirmedStop = { reason: string; since: string | null }
 
-/** Nodes whose test may still be playing, as far as the events and reports this page holds can show. */
-export function nodesWithUnconfirmedTestStop(model: Model, nowIso: string | null): TestStopWarning[] {
+/** The stop the coordinator says this node has not confirmed, or null when it reports none. */
+export function unconfirmedStop(test: NodeAudioTestResponse | null): UnconfirmedStop | null {
+  if (test?.stopUnconfirmed !== true) return null
+  return {
+    reason: test.stopUnconfirmedReason ?? 'A stop was not confirmed, so the test may still be playing. Stop it again, or silence the node.',
+    since: test.stopUnconfirmedSince ?? null,
+  }
+}
+
+/** Nodes whose last report had the test on and has gone old, so nothing has shown it over. */
+export function nodesSilentDuringTest(model: Model, nowIso: string | null): Node[] {
   const nowMs = parseIsoMs(nowIso) ?? Date.now()
-  const warnings: TestStopWarning[] = []
-  for (const node of model.nodes) {
+  return model.nodes.filter((node) => {
+    const state = testSessionState(node)
+    if (state === undefined || state.value === null || OVER_STATES.has(String(state.value)) || !isOld(state, nowMs)) return false
     let latest: Model['events'][number] | null = null
     for (const event of model.events) {
       if (event.resource.kind !== 'node' || event.resource.id !== node.nodeId) continue
       if (event.category !== UNCONFIRMED && event.category !== CONFIRMED) continue
       if (latest === null || BigInt(event.seq) > BigInt(latest.seq)) latest = event
     }
-    const eventMs = latest === null ? 0 : (parseIsoMs(latest.occurredAt ?? latest.recordedAt) ?? 0)
-    if (latest?.category === UNCONFIRMED && testReport(node, eventMs + REPORT_MARGIN_MS, nowMs) !== 'over') {
-      warnings.push({ node, cause: 'unconfirmed' })
-      continue
-    }
-    const state = testSessionState(node)
-    if (state === undefined || state.value === null || OVER_STATES.has(String(state.value)) || !isOld(state, nowMs)) continue
     // A stop the coordinator confirmed after that last reading settles it.
-    if (latest?.category === CONFIRMED && eventMs > reportedAt(state)) continue
-    warnings.push({ node, cause: 'silent' })
-  }
-  return warnings
+    return !(latest?.category === CONFIRMED && (parseIsoMs(latest.occurredAt ?? latest.recordedAt) ?? 0) > reportedAt(state))
+  })
 }
 
-export const TEST_STOP_WARNING_DETAIL: Record<TestStopWarning['cause'], string> = {
-  unconfirmed: 'It did not confirm that the test stopped.',
-  silent: 'Its last report had the test on, and no newer report has arrived.',
-}
+export const SILENT_TEST_DETAIL = 'Its last report had the test on, and no newer report has arrived.'
 
 /** One option per held file: its name, then whatever tells it apart from the others. */
 export function audioTestFileLabel(file: NodeAudioTestFile, files: readonly NodeAudioTestFile[], assets: readonly Asset[]): string {

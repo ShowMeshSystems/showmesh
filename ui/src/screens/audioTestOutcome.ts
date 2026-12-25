@@ -17,6 +17,8 @@ export function outcomeNote(result: { outcome: string; reason: string }): Comman
 /** A 4xx is the coordinator refusing; a timeout, a lost connection or a server error leaves the command unanswered. */
 export function errorNote(err: unknown): CommandNote {
   const status = err instanceof ApiError ? err.status : undefined
-  if (status !== undefined && status >= 400 && status < 500) return { label: 'Not done', fact: describeApiError(err) }
+  // This 409 is a stop the coordinator sent and the node did not answer, so sound may still be on.
+  const unanswered = status === 409 && describeApiError(err).includes('did not confirm that it stopped')
+  if (!unanswered && status !== undefined && status >= 400 && status < 500) return { label: 'Not done', fact: describeApiError(err) }
   return { label: 'Not confirmed', fact: `${describeApiError(err)} ${MAY_BE_PLAYING}` }
 }

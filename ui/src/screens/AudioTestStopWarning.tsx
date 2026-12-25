@@ -2,13 +2,26 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { silenceAudioNode, stopNodeAudioTest, type Node } from '../api'
 import type { ScopeGateResult } from '../domain/session'
+import { formatDateClock } from '../domain/time'
 import { AttentionRow, Button, ButtonRow, ButtonRule } from '../kit'
 import { recordAudioTestCommand } from './audioTestCommandTime'
 import { errorNote, outcomeNote, type CommandNote } from './audioTestOutcome'
-import { TEST_STOP_WARNING_DETAIL, type TestStopWarning } from './nodeAudioTestModel'
+import { SILENT_TEST_DETAIL, type UnconfirmedStop } from './nodeAudioTestModel'
 
 /** The standing row for a node whose audio test may still be playing, with the two ways to quiet it. */
-export function AudioTestStopWarning({ node, cause, gate, link }: { node: Node; cause: TestStopWarning['cause']; gate: ScopeGateResult; link: boolean }) {
+export function AudioTestStopWarning({
+  node,
+  stop = null,
+  gate,
+  link,
+  onSettled,
+}: {
+  node: Node
+  stop?: UnconfirmedStop | null
+  gate: ScopeGateResult
+  link: boolean
+  onSettled?: () => void
+}) {
   const [busy, setBusy] = useState<{ stop: boolean; silence: boolean }>({ stop: false, silence: false })
   const [message, setMessage] = useState<CommandNote | string | null>(null)
   const name = `Node ${node.label ?? node.nodeId}`
@@ -23,6 +36,7 @@ export function AudioTestStopWarning({ node, cause, gate, link }: { node: Node; 
       .finally(() => {
         recordAudioTestCommand(node.nodeId)
         setBusy((prev) => ({ ...prev, [which]: false }))
+        onSettled?.()
       })
   }
 
@@ -35,7 +49,11 @@ export function AudioTestStopWarning({ node, cause, gate, link }: { node: Node; 
           {link ? <Link to={`/monitor/fleet/node/${node.nodeId}`}>{name}</Link> : name} may still be playing an audio test
         </>
       }
-      detail={`${TEST_STOP_WARNING_DETAIL[cause]} Stop the test, or silence the node to stop all of its audio.`}
+      detail={
+        stop === null
+          ? `${SILENT_TEST_DETAIL} Stop the test, or silence the node to stop all of its audio.`
+          : `${stop.reason}${stop.since === null ? '' : ` First sent ${formatDateClock(stop.since)}.`}`
+      }
       actions={
         <>
           <ButtonRow>
