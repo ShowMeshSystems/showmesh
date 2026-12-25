@@ -58,9 +58,8 @@ func RestingSequence(ctx context.Context, st *store.Store, showID string) (seque
 	return ref.Sequence, true, nil
 }
 
-// restingRenderEntry builds the resting sequence's catalog entry for a node
-// that holds a surface and an FSEQ for that sequence (ADR-061 decisions 1,
-// 2 and 6). A show Cue that already renders the sequence wins, and is named.
+// restingRenderEntry builds the resting entry for a node with a surface and an
+// FSEQ for the sequence (ADR-061), or names the show Cue that renders it instead.
 // showEntries leaves out test-only Cues, which never run while a night is open.
 func restingRenderEntry(ctx context.Context, st *store.Store, showID string, nodeHasSurface bool, showEntries []cuecatalog.Entry, assetsBySequence map[string][]ExpectedAsset) (*cuecatalog.Entry, string, error) {
 	if !nodeHasSurface {

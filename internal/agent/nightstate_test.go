@@ -73,6 +73,76 @@ func TestMultiSyncTestTriggersFollowTheNightFlag(t *testing.T) {
 	}
 }
 
+func TestMultiSyncTestOnlyCueNeverTakesAShowCuesFile(t *testing.T) {
+	entry := func(id string, triggers, testTriggers []string) cuecatalog.Entry {
+		return cuecatalog.Entry{CueID: id, Outputs: cuecatalog.Outputs{Audio: &cuecatalog.AudioOutput{Asset: id}}, Triggers: triggers, TestTriggers: testTriggers}
+	}
+	show := entry("opener", []string{"Opener.fseq"}, nil)
+	for _, tc := range []struct {
+		name    string
+		entries []cuecatalog.Entry
+		// want maps a filename to the Cue it starts, "" for none.
+		wantOpen, wantClosed map[string]string
+	}{
+		{
+			name: "current catalog",
+			entries: []cuecatalog.Entry{
+				show, entry("z-test-opener", []string{}, []string{"New.fseq"}), entry("z-test-resting", []string{}, []string{"RestingLoop.fseq"}),
+			},
+			wantOpen:   map[string]string{"Opener.fseq": "opener", "New.fseq": "", "RestingLoop.fseq": ""},
+			wantClosed: map[string]string{"Opener.fseq": "opener", "New.fseq": "z-test-opener", "RestingLoop.fseq": "z-test-resting"},
+		},
+		{
+			name:       "older catalog, test cue mapped to another file, sorted after",
+			entries:    []cuecatalog.Entry{show, entry("z-test-opener", []string{"Opener.fseq"}, []string{"New.fseq"})},
+			wantOpen:   map[string]string{"Opener.fseq": "opener", "New.fseq": ""},
+			wantClosed: map[string]string{"Opener.fseq": "opener", "New.fseq": "z-test-opener"},
+		},
+		{
+			name:       "older catalog, test cue mapped to the same file, sorted after",
+			entries:    []cuecatalog.Entry{show, entry("z-test-opener", []string{"Opener.fseq"}, []string{"Opener.fseq"})},
+			wantOpen:   map[string]string{"Opener.fseq": "opener"},
+			wantClosed: map[string]string{"Opener.fseq": "opener"},
+		},
+		{
+			name:       "older catalog, test cue mapped to the same file, sorted before",
+			entries:    []cuecatalog.Entry{entry("a-test-opener", []string{"Opener.fseq"}, []string{"Opener.fseq"}), show},
+			wantOpen:   map[string]string{"Opener.fseq": "opener"},
+			wantClosed: map[string]string{"Opener.fseq": "opener"},
+		},
+		{
+			name:       "show cue also mapped for testing keeps its file",
+			entries:    []cuecatalog.Entry{entry("opener", []string{"Opener.fseq"}, []string{"Opener.fseq", "New.fseq"})},
+			wantOpen:   map[string]string{"Opener.fseq": "opener", "New.fseq": ""},
+			wantClosed: map[string]string{"Opener.fseq": "opener", "New.fseq": "opener"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			catalogStore := heldcatalog.NewFileStore(dir)
+			if err := catalogStore.Save(heldcatalog.HeldCatalog{
+				Show: "s", Generation: 1, Node: "n", Revision: "r1", ReceivedAt: time.Now(), Entries: tc.entries,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			trigger := newMultiSyncCueAudioTrigger(discardLogger(), time.Now, nil)
+			night := NewNightStateHolder(dir, discardLogger())
+			trigger.SetNightState(night)
+			for _, state := range []struct {
+				open bool
+				want map[string]string
+			}{{true, tc.wantOpen}, {false, tc.wantClosed}} {
+				setNightOpen(t, night, state.open)
+				for filename, want := range state.want {
+					if got, _ := trigger.lookup(filename, catalogStore); got.CueID != want {
+						t.Errorf("night open=%v: %s starts %q, want %q", state.open, filename, got.CueID, want)
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestNightStateUnchangedLeavesTheFileUntouched(t *testing.T) {
 	dir := t.TempDir()
 	setNightOpen(t, NewNightStateHolder(dir, discardLogger()), false)

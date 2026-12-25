@@ -25972,8 +25972,9 @@ components:
         of the FPP playlist it is bound to, plus this Cue's own resolved
         render output filename when it has one. A node that plays only a
         Cue's audio therefore gets the same filenames as the node that
-        renders it. Always present, an empty
-        array when there is no trigger yet. A render node that holds the
+        renders it. Always present, an empty array when there is no trigger
+        yet or when only the show's sequence test list references the Cue
+        (ADR-067). A render node that holds the
         active night session's resting sequence also has one entry whose
         cueId is "resting:" followed by the sequence id (ADR-061). It is
         not a Cue: it has only a render output, cueRevision 1, and no
