@@ -254,8 +254,7 @@ func TestFPPConnectStateSaveDoesNotAppearInAssetInventory(t *testing.T) {
 }
 
 // TestFPPConnectStateConcurrentSaveNeverCorrupts proves N concurrent Save
-// calls (the real shape "fppconnect.configure" runs under: HandleMessage
-// dispatches each inbound command to its own goroutine) never leave a
+// calls (pushes save one at a time, but Save itself promises this) never leave a
 // truncated or mixed-content file behind: every Save must either succeed
 // with a file Load can decode, or fail outright, never commit a corrupt
 // intermediate state.

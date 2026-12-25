@@ -38,6 +38,9 @@ var exemptWritePaths = map[string]string{
 	"/session": "POST mints and DELETE destroys a browser session cookie; this CLI is bearer-only and " +
 		"never holds one. GET /session (whoami against whatever --token resolves to) IS covered — see " +
 		"cmd_session.go — only the cookie-minting/destroying half is exempt.",
+	"/companion-status": "POST is a ShowMesh Companion's own report about its computer, sent every few " +
+		"seconds under the companion role's token. A hand-typed one would be a false claim about that " +
+		"computer. The READ half, GET on this path, IS covered by showmeshctl companion list|show.",
 	"/companion-reports": "POST is evidence ingestion from a ShowMesh Companion: a file the companion " +
 		"read from its own machine, hashed, and uploaded under the companion role's token. A hand-typed " +
 		"crash report is not an operator capability. The READ half, GET on this path and on " +

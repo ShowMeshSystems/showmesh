@@ -57,6 +57,7 @@ var (
 	ErrCodeUsed          = errors.New("enrollment: code already used")
 	ErrCodeCancelled     = errors.New("enrollment: code cancelled")
 	ErrPrincipalConflict = errors.New("enrollment: principal name taken")
+	ErrLastAdministrator = errors.New("enrollment: redeem would leave no administrator")
 	ErrRedeemFailed      = errors.New("enrollment: redeem failed")
 )
 
@@ -301,6 +302,9 @@ type RedeemRequest struct {
 	ClientAddr    string
 	RequestHost   string
 	RequestScheme string
+	// LastAdministrator reports whether no account other than principalID can
+	// still manage accounts. The caller keeps that answer true until Redeem returns.
+	LastAdministrator func(ctx context.Context, principalID string) (bool, error)
 }
 
 // Redeemed is everything a node receives, once.
@@ -366,6 +370,15 @@ func (s *Service) Redeem(ctx context.Context, req RedeemRequest, now time.Time) 
 	switch {
 	case err == nil && hasPrevious && existing.ID == previous.PrincipalID:
 		reuseID = existing.ID
+		if req.LastAdministrator != nil && !existing.Disabled && identity.Role(existing.Role).Has(identity.ScopePrincipalWrite) {
+			last, err := req.LastAdministrator(ctx, existing.ID)
+			if err != nil {
+				return Redeemed{}, redeemFailed("check for another administrator", err)
+			}
+			if last {
+				return Redeemed{}, opErr(ErrLastAdministrator, "The code was not redeemed because this node's account is the last administrator. Make another account an administrator, then try again.")
+			}
+		}
 	case err == nil:
 		return Redeemed{}, opErr(ErrPrincipalConflict, "Account %q already exists outside node enrollment. Rename the account, then redeem the code again.", PrincipalName(nodeID))
 	case !errors.Is(err, store.ErrPrincipalNotFound):

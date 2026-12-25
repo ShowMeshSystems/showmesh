@@ -12,6 +12,7 @@ func TestPluginWarning(t *testing.T) {
 		{MinPluginVersion, ""},
 		{"v0.6.0", ""},
 		{"0.9.4", ""},
+		{"0.10.0", ""},
 		{"1.0.0", "Player p1 runs FPP plugin 1.0.0 from another season. Install 0.6.0 or a newer 0.x plugin on it."},
 		{"dev", ""},
 		{"not-a-version", ""},
@@ -31,5 +32,13 @@ func TestPluginWarningsStatesEachVersionOnce(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("PluginWarnings = %q, want %q", got, want)
+	}
+}
+
+func TestPluginVersionCheckedOnlyForReleaseNumbers(t *testing.T) {
+	for version, want := range map[string]bool{"0.6.0": true, "0.10.0": true, "dev": false, "garbage": false, "0.6": false} {
+		if got := PluginVersionChecked(version); got != want {
+			t.Errorf("PluginVersionChecked(%q) = %v, want %v", version, got, want)
+		}
 	}
 }

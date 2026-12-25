@@ -1,6 +1,7 @@
 package fppconnectpush
 
 import (
+	"context"
 	"fmt"
 	"sync"
 	"time"
@@ -74,14 +75,43 @@ type channelRangeStatus struct {
 // durably stored" posture every other field [resolveForNode] resolves
 // already has. The zero value is not usable; construct with
 // [NewStatusStore].
+//
+// It also holds each node's push turn: every caller in one coordinator
+// shares one StatusStore, so [ToNode] sends one node one push at a time.
 type StatusStore struct {
 	mu     sync.RWMutex
 	byNode map[string]channelRangeStatus
+
+	turnsMu sync.Mutex
+	turns   map[string]chan struct{}
 }
 
 // NewStatusStore builds an empty StatusStore.
 func NewStatusStore() *StatusStore {
-	return &StatusStore{byNode: make(map[string]channelRangeStatus)}
+	return &StatusStore{byNode: make(map[string]channelRangeStatus), turns: make(map[string]chan struct{})}
+}
+
+// takeTurn waits until no other push to nodeID is running, or ctx ends, and
+// returns the func that ends this one's turn. A nil *StatusStore orders
+// nothing.
+func (s *StatusStore) takeTurn(ctx context.Context, nodeID string) (func(), error) {
+	if s == nil {
+		return func() {}, nil
+	}
+	s.turnsMu.Lock()
+	turn, ok := s.turns[nodeID]
+	if !ok {
+		turn = make(chan struct{}, 1)
+		s.turns[nodeID] = turn
+	}
+	s.turnsMu.Unlock()
+
+	select {
+	case turn <- struct{}{}:
+		return func() { <-turn }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 // record stores nodeID's channel-range resolution outcome. Called from

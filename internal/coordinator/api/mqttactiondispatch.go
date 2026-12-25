@@ -50,6 +50,7 @@ const (
 	mqttActionStateUnconfirmableByKind = "unconfirmable_declared"
 	mqttActionStateUnknownBroker       = "unknown_broker"
 	mqttActionStateTransportError      = "transport_error"
+	mqttActionStateTopicNotAllowed     = "topic_not_allowed"
 )
 
 // MQTTActionResult is [DispatchMQTTAction]'s own outcome: Outcome is one
@@ -63,6 +64,39 @@ type MQTTActionResult struct {
 	OutcomeReason    string
 	PublishAttempted bool
 	ResolvedAt       time.Time
+}
+
+// MQTTTopicRefusal returns the failed result for a target whose topics the
+// built-in broker does not allow, such as an action saved for another broker
+// that once used its id. Nothing is published.
+func MQTTTopicRefusal(brokers IntegrationBrokerSource, target config.ShowActionTarget, now func() time.Time) (MQTTActionResult, bool) {
+	if brokers == nil || target.Integration != config.ShowActionIntegrationMQTT {
+		return MQTTActionResult{}, false
+	}
+	b, ok := brokers.BuiltIn()
+	if !ok || b.ID != target.Broker {
+		return MQTTActionResult{}, false
+	}
+	msg := config.IntegrationTargetProblem(b, target)
+	return MQTTActionResult{Outcome: outcomeWordFailed, OutcomeState: mqttActionStateTopicNotAllowed, OutcomeReason: msg, ResolvedAt: now()}, msg != ""
+}
+
+// dispatchCheckedMQTT is [DispatchMQTTAction] behind [MQTTTopicRefusal].
+func (h *handlers) dispatchCheckedMQTT(ctx context.Context, target config.ShowActionTarget, now func() time.Time) MQTTActionResult {
+	if res, refused := MQTTTopicRefusal(h.deps.IntegrationBrokers, target, now); refused {
+		return res
+	}
+	return DispatchMQTTAction(ctx, h.deps.MQTTBrokers, target, now)
+}
+
+// dispatchCheckedActionTarget is dispatchActionTargetRecorded behind
+// [MQTTTopicRefusal]. Emergency stop and site power call dispatchActionTarget
+// directly, so this check can never hold back their actions.
+func (h *handlers) dispatchCheckedActionTarget(ctx context.Context, payload config.ShowActionPayload, cmdID, callerIntent string, revision int64, ac authContext, clientAddr string, auditExempt bool) (outcome, outcomeState, outcomeReason string, dispatchedAt *time.Time, resolvedAt time.Time, waitRecorded func()) {
+	if res, refused := MQTTTopicRefusal(h.deps.IntegrationBrokers, payload.Target, h.now); refused {
+		return res.Outcome, res.OutcomeState, res.OutcomeReason, nil, res.ResolvedAt, func() {}
+	}
+	return h.dispatchActionTargetRecorded(ctx, payload, cmdID, callerIntent, revision, ac, clientAddr, auditExempt)
 }
 
 // DispatchMQTTAction publishes target's declared message and, for every

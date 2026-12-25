@@ -35,6 +35,7 @@ var nightCheckLabelPrefixes = []struct{ prefix, label string }{
 	{"resting:background-audio-item-transition:", "Background audio track changes on "},
 	{"resting:background-audio-output-capabilities:", "Background audio output on "},
 	{nightBackgroundAudioNodeSetupPrefix, "Background audio settings on "},
+	{nightTrackLengthCheckPrefix, "Background audio track length on "},
 	{nightShowCueAudioTargetsPrefix, "Cue audio nodes in playlist "},
 	{nightShowCueStartTriggersPrefix, "Cue audio start in playlist "},
 	{"audio:alignment:", "Audio alignment on "},

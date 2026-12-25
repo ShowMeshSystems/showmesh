@@ -43,6 +43,13 @@ func PluginWarning(playerID, pluginVersion string) string {
 	return ""
 }
 
+// PluginVersionChecked reports whether pluginVersion is a release number
+// that [PluginWarning] can judge.
+func PluginVersionChecked(pluginVersion string) bool {
+	_, ok := parse(pluginVersion)
+	return ok
+}
+
 // PluginWarnings is [PluginWarning] for many players: one line per version
 // that is not accepted, naming every player on it.
 func PluginWarnings(players []PluginVersion) []string {

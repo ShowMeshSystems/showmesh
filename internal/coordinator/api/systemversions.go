@@ -22,6 +22,7 @@ type ReleaseChecker interface {
 const (
 	nodeVersionNotReportedReason = "This node has not reported a version yet."
 	pluginVersionUnreadReason    = "This player's plugin version has not been read yet. Check that the player is on."
+	pluginVersionUncheckedReason = "This version is not a release number, so it was not checked."
 )
 
 // handleSystemVersions serves GET /api/v1/system/versions.
@@ -84,6 +85,9 @@ func pluginComponentVersion(fv FPPInstanceView, now time.Time) v1.SystemComponen
 	resolved := ResolveObservations(fv.Observations)
 	if v, ok := versions.CurrentPluginVersion(resolved, now); ok {
 		c.Version, c.Reason = strPtr(v), nil
+		if !versions.PluginVersionChecked(v) {
+			c.Reason = strPtr(pluginVersionUncheckedReason)
+		}
 		if warning := versions.PluginWarning(fv.InstanceID, v); warning != "" {
 			c.Mismatch, c.Warning = true, strPtr(warning)
 		}

@@ -116,3 +116,15 @@ func TestPrintSystemVersionsShowsAReportedPluginVersionAsSupported(t *testing.T)
 		t.Fatalf("output = %q", out.String())
 	}
 }
+
+func TestPrintSystemVersionsSaysAnUncomparableVersionWasNotChecked(t *testing.T) {
+	for _, version := range []string{"dev", "garbage", "0.6"} {
+		reason := "This version is not a release number, so it was not checked."
+		var out bytes.Buffer
+		printSystemVersions(&out, systemVersionsResponse{Plugins: []systemComponentVersion{{ID: "player-2", Version: &version, Reason: &reason}}})
+		got := strings.Join(strings.Fields(out.String()), " ")
+		if !strings.Contains(got, "fpp plugin player-2 "+version+" not checked") || strings.Contains(got, "supported") {
+			t.Errorf("%s: output = %q", version, out.String())
+		}
+	}
+}

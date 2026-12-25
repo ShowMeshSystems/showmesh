@@ -37,6 +37,8 @@ function ComponentRow({ kind, accepted, component }: { kind: string; accepted: s
           <StatusPair tone="warn" label="Mismatch" />
         ) : component.version === null ? (
           <span className="sm-small sm-muted">{component.reason}</span>
+        ) : component.reason !== null ? (
+          <span className="sm-small sm-muted">Not checked</span>
         ) : (
           <StatusPair tone="good" label={accepted} />
         )}

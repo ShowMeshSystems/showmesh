@@ -221,8 +221,12 @@ func TestAnAllZeroDocumentWithNoTimestampIsAbsentNotAZeroCeiling(t *testing.T) {
 		if o.Absence != observation.StateCollectionFailed || o.Value != nil {
 			t.Errorf("%s = %+v, want collection_failed with no value", o.Signal, o)
 		}
-		if o.Reason != absentOnUnreadReason {
-			t.Errorf("%s reason = %q, want %q", o.Signal, o.Reason, absentOnUnreadReason)
+		want := absentOnUnreadReason
+		if o.Signal == SignalPluginVersion {
+			want = versionUnreadReason
+		}
+		if o.Reason != want {
+			t.Errorf("%s reason = %q, want %q", o.Signal, o.Reason, want)
 		}
 	}
 }

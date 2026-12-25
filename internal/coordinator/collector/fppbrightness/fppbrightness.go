@@ -83,6 +83,7 @@ const (
 	versionUnreportedReason = "This player's plugin does not report its version. Update the ShowMesh plugin."
 	versionMalformedReason  = "This player's plugin sent a version that cannot be read. Update the ShowMesh plugin."
 	versionUndecodedReason  = "This player's plugin sent an answer that cannot be read. Update the ShowMesh plugin."
+	versionUnreadReason     = "This player's plugin version could not be read. Check the plugin on that player."
 )
 
 // maxPluginVersionLen bounds the version text a plugin can put on screen.
@@ -297,7 +298,7 @@ func (c *Collector) Poll(ctx context.Context) ([]observation.Observation, bool) 
 	if doc.UpdatedAtMillis != nil && *doc.UpdatedAtMillis == 0 {
 		reading.Err = errors.New("the plugin could not read its brightness")
 		c.report(reading)
-		return c.absentAll(observation.StateCollectionFailed, absentOnUnreadReason, absentOnUnreadReason, now), true
+		return c.absentAll(observation.StateCollectionFailed, absentOnUnreadReason, versionUnreadReason, now), true
 	}
 	reading.Ceiling, reading.FadeActive, reading.UpdatedAtMillis = doc.Ceiling, doc.FadeActive, doc.UpdatedAtMillis
 	reading.CeilingTarget, reading.CeilingFadeEndMillis, reading.CeilingChangedAtMillis = doc.CeilingTarget, doc.CeilingFadeEndMillis, doc.CeilingChangedAtMillis

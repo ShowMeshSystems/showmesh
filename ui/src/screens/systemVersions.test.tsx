@@ -126,6 +126,18 @@ describe('Monitor Versions block', () => {
     expect(screen.getByRole('row', { name: /player-2/ }).textContent).toMatch(/^FPP plugin player-20\.6\.0.*Supported$/)
   })
 
+  it.each(['dev', 'garbage', '0.6'])('shows %s as not checked, never as supported', (version) => {
+    const response = versions(NO_ANSWER)
+    response.plugins = [
+      { id: 'player-2', version, reason: 'This version is not a release number, so it was not checked.', mismatch: false, warning: null },
+    ]
+    renderWith(<MonitorVersions />, { systemVersions: response })
+
+    const row = screen.getByRole('row', { name: /player-2/ })
+    expect(row.textContent).toContain('Not checked')
+    expect(row.textContent).not.toContain('Supported')
+  })
+
   it('follows the store: a new answer in the model replaces what is shown, with no reload', () => {
     const view = renderWith(<MonitorVersions />, { systemVersions: versions(NO_ANSWER) })
     expect(screen.queryByText(/is available/)).toBeNull()

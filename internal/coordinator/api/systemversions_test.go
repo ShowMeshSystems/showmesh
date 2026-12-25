@@ -154,6 +154,10 @@ func TestSystemVersionsShowsEachPluginsReadState(t *testing.T) {
 		warning         string
 	}{
 		{name: "reported", obs: polled(body(`{"pluginVersion":"0.6.1"}`)), version: "0.6.1"},
+		{name: "development build", obs: polled(body(`{"pluginVersion":"dev"}`)), version: "dev",
+			reason: "This version is not a release number, so it was not checked."},
+		{name: "snapshot not rendered", obs: polled(body(`{"updatedAtMillis":0,"pluginVersion":"0.6.0"}`)),
+			reason: "This player's plugin version could not be read. Check the plugin on that player."},
 		{name: "too old", obs: polled(body(`{"pluginVersion":"0.5.0"}`)), version: "0.5.0",
 			warning: "Player p runs FPP plugin 0.5.0. Install 0.6.0 or newer on it."},
 		{name: "not reported", obs: polled(body(`{}`)),

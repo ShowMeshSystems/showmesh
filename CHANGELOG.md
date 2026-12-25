@@ -17,6 +17,13 @@ not the public API version (`/api/v1` moves independently).
   warns when a plugin is older than 0.6.0 or from another season. Plugin
   releases up to 0.6.0 do not report a version and are listed that way.
 
+### Companion
+
+- The coordinator records what each ShowMesh Companion reports about its
+  computer: whether it is reporting, its arming, the Resolume process and the
+  timecode there, compared with the show's rate. Read it with
+  `showmeshctl companion list` and `show`. No released companion sends it yet.
+
 ### Fixes
 
 - Built with Go 1.26.12 and golang.org/x/net 0.64.0, clearing GO-2026-7037,
