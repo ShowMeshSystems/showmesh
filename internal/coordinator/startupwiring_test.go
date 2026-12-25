@@ -116,7 +116,7 @@ func TestRunStartsEveryLoopThroughSpawnBackground(t *testing.T) {
 			return false
 		case *ast.CallExpr:
 			if id, ok := n.Fun.(*ast.Ident); ok && id.Name == "spawnBackground" {
-				for name, count := range called(n.Args[0]) {
+				for name, count := range called(n.Args[1]) {
 					joined[name] += count
 				}
 				return false

@@ -1918,7 +1918,8 @@ func (a *API) StopNodeAudioTestsIfClosed(ctx context.Context) {
 }
 
 // NodeHello stops nodeID's audio test when the node reconnects while a night
-// is open or show mode is on. It returns at once.
+// is open or show mode is on. It returns only when that work is over,
+// so call it on its own goroutine.
 func (a *API) NodeHello(ctx context.Context, nodeID string) {
 	a.h.stopNodeAudioTestOnHello(ctx, nodeID)
 }
