@@ -242,12 +242,8 @@ func TestDiscoverHasHardwareCardsErrorIsUnknownNotAbsent(t *testing.T) {
 	}
 }
 
-// TestDiscoverLTCChannelsComesFromASeparateConstrainedProbe proves finding
-// 3: a route's LTCChannels reflects a SEPARATE probe that explicitly
-// requested at least MinLTCChannels, never the unconstrained probe's own
-// achieved Channels — channelAwareRunner reports different achieved
-// channel counts for the two, so the two fields can only both be correct
-// if two distinct probe calls actually happened.
+// LTCChannels comes from a separate probe requesting at least MinLTCChannels, never from the
+// unconstrained probe's achieved Channels.
 func TestDiscoverLTCChannelsComesFromASeparateConstrainedProbe(t *testing.T) {
 	fakeGstLaunch(t)
 	withProbeRunner(t, channelAwareRunner())
@@ -277,10 +273,8 @@ func (f fakePipeWireEnumerator) Nodes(ctx context.Context) ([]PipeWireNode, bool
 	return f.nodes, f.present, f.nodesErr
 }
 
-// TestDiscoverPipeWireAdvertisesTheGraphsRealChannelCount proves finding
-// 1: a 4-channel PipeWire sink is reported as a route with 4 channels and
-// its real sample rate, FromGraph true, and LTC-capable because 4 meets
-// [MinLTCChannels].
+// A 4-channel PipeWire sink is reported with its real channel count and sample rate, FromGraph true,
+// and LTC-capable because 4 meets [MinLTCChannels].
 func TestDiscoverPipeWireAdvertisesTheGraphsRealChannelCount(t *testing.T) {
 	enum := fakePipeWireEnumerator{present: true, nodes: []PipeWireNode{
 		{Name: "alsa_output.usb-MOTU_M4-00.analog-surround-4", Channels: 4, Rate: 48000},
@@ -305,11 +299,8 @@ func TestDiscoverPipeWireAdvertisesTheGraphsRealChannelCount(t *testing.T) {
 	}
 }
 
-// TestDiscoverPipeWireNoPipeWireLeavesTheAlsaAdvertisementUnchanged proves
-// finding 2: a host with no PipeWire at all (present=false, no error) gets
-// a clean PipeWireDiscovery with no routes and no failure reason, so
-// merging it via WithPipeWireRoutes changes nothing about an ALSA-only
-// node's existing advertisement.
+// A host with no PipeWire gets no routes and no failure reason, leaving an ALSA-only node's
+// advertisement unchanged.
 func TestDiscoverPipeWireNoPipeWireLeavesTheAlsaAdvertisementUnchanged(t *testing.T) {
 	enum := fakePipeWireEnumerator{present: false}
 	pw := DiscoverPipeWire(context.Background(), enum)
@@ -333,10 +324,7 @@ func TestDiscoverPipeWireNoPipeWireLeavesTheAlsaAdvertisementUnchanged(t *testin
 	}
 }
 
-// TestDiscoverPipeWireGarbageIsReportedAsAFailure proves finding 3: a
-// pw-dump that ran but returned unparseable output is a genuine
-// enumeration failure with its reason carried through, never a silent
-// zero-routes result indistinguishable from "no PipeWire".
+// Unparseable pw-dump output is an enumeration failure with its reason, never "no PipeWire".
 func TestDiscoverPipeWireGarbageIsReportedAsAFailure(t *testing.T) {
 	enum := fakePipeWireEnumerator{present: true, nodesErr: errBoom}
 	pw := DiscoverPipeWire(context.Background(), enum)

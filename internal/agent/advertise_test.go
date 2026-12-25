@@ -58,11 +58,8 @@ func TestPublishHelloTopicRetainQoSAndPayload(t *testing.T) {
 	}
 	startedAt := time.Date(2026, 8, 10, 11, 0, 0, 0, time.UTC)
 
-	// caps passed explicitly and empty: since review finding 14, publishHello
-	// performs no detection of its own — it publishes exactly what its
-	// caller resolved. Advertising a capability the agent does not have is
-	// exactly what this must never do, regardless of where that guarantee
-	// now lives.
+	// publishHello publishes exactly the caps passed and never detects, so it cannot advertise a
+	// capability the agent lacks.
 	if _, err := publishHello(context.Background(), pub, cfg, "boot-1", startedAt, capability.Set{}, ""); err != nil {
 		t.Fatalf("publishHello() error = %v", err)
 	}
@@ -227,12 +224,7 @@ func waitForCapabilityGateIdle(t *testing.T, timeout time.Duration) {
 	}
 }
 
-// TestCapabilitiesForImmediateHelloPrefersOverride proves the override
-// half of the precedence publishHello itself used to own: a non-empty
-// Config.Capabilities (the SHOWMESH_NODE_CAPABILITIES override) wins
-// outright over anything sitting in the detection cache, even a populated
-// one — an operator override must never be shadowed by a stale detection
-// result.
+// A Config.Capabilities override wins over a populated detection cache.
 func TestCapabilitiesForImmediateHelloPrefersOverride(t *testing.T) {
 	resetCapabilityCacheForTest(t)
 	detectedCapabilityCache.store(capability.Set{{ID: "should-not-be-used", Version: 1}})
@@ -457,16 +449,8 @@ func TestPublishAdvertisementACLRejectionLogsDistinctlyAndStillAttemptsOnline(t 
 	}
 }
 
-// TestPublishAdvertisementReturnsPromptlyWhenCapabilityDetectionHangs is
-// review finding 14's regression test. Before the fix, publishHello ran
-// capabilityDetector synchronously inside publishAdvertisement's
-// advertiseTimeout-bounded pubCtx, so a wedged probe (a real failure mode:
-// a hung GPU/driver wedges gst-launch-1.0) could consume the whole budget
-// and leave nothing to publish the hello with — the node then vanishes
-// from inventory on every broker reconnect. This proves the fix: detection
-// runs in its own background goroutine on its own capabilityDetectionTimeout,
-// so a detector that never returns on its own must never be able to delay
-// publishAdvertisement's hello/online pair at all.
+// A capability probe that never returns (a hung driver can wedge gst-launch-1.0) must not delay the
+// hello and online publishes.
 func TestPublishAdvertisementReturnsPromptlyWhenCapabilityDetectionHangs(t *testing.T) {
 	resetCapabilityCacheForTest(t)
 	resetCapabilityGateForTest(t)

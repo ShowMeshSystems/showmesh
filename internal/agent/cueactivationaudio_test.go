@@ -453,13 +453,8 @@ func TestActivateAudioClearsStaleStagedSessionWhenContentDoesNotMatch(t *testing
 	}
 }
 
-// TestActivateAudioScheduledBranchAlsoClearsAStaleStagedSession proves
-// finding 7's own fix: the scheduled branch never Promotes from
-// PrepareStagingSessionID (it bypasses Promote entirely, see
-// activateAudio's own doc comment on that branch), so without its own
-// explicit clear a stage a prepare-ahead cycle loaded in advance for this
-// same Cue would be left loaded, unreleased, until some unrelated future
-// Cue's own prepare-ahead cycle happened to overwrite it.
+// The scheduled branch bypasses Promote, so it must itself clear the session staged ahead for the
+// same Cue, or that session stays loaded.
 func TestActivateAudioScheduledBranchAlsoClearsAStaleStagedSession(t *testing.T) {
 	dir := t.TempDir()
 	clock := &fakeClock{t: time.Date(2026, 8, 23, 20, 0, 0, 0, time.UTC)}
@@ -520,20 +515,8 @@ func TestActivateAudioScheduledBranchAlsoClearsAStaleStagedSession(t *testing.T)
 	}
 }
 
-// TestBlackAndSilenceStopRevisionIsNotRefusedAsStale is defect 2's own
-// regression test: H0.2's blackAndSilence policy must actually be able to
-// silence a Cue's audio session. It activates audio exactly as
-// internal/agent/cueactivationaudio.go's activateAudio does (Apply,
-// Prepare, Start, Seek, each through [activationRevision]), then derives a
-// stop revision the SAME way internal/coordinator/api/cueactivationloop.go's
-// dispatchBlackAndSilenceAudioStop does — through the one shared
-// [cueactivation.AudioSessionRevision] rule, at a later wall-clock time —
-// and proves [audio.Manager.Stop] accepts it rather than refusing it as
-// stale. Before the fix, the node derived its own revisions as
-// EvidenceAt.UnixNano()*4+step while the coordinator dispatched a bare
-// now.UnixNano() with no multiplier: the node's own session was already
-// past the coordinator's derived revision the instant Seek ran, so this
-// exact Stop call would have come back Refused/ReasonStaleRevision.
+// blackAndSilence must be able to stop a Cue's audio: the coordinator's stop revision and the node's
+// activation revisions share [cueactivation.AudioSessionRevision], or the stop is refused as stale.
 func TestBlackAndSilenceStopRevisionIsNotRefusedAsStale(t *testing.T) {
 	dir := t.TempDir()
 	clock := &fakeClock{t: time.Date(2026, 8, 23, 20, 0, 0, 0, time.UTC)}
@@ -593,17 +576,8 @@ func (fixedFailedClockSource) Last() (agentclock.Status, time.Time, bool) {
 	return agentclock.Status{}, time.Time{}, false
 }
 
-// TestCueActivationScheduledStartUnusableClockConfirmsUnalignedNamingTheClock
-// proves the other half of the missed-instant fallback above: a Cue
-// activation carrying a coordinator-chosen ScheduledAtNs, on a node whose
-// OWN clock provider is not usable at all, still confirms (the node
-// starts on arrival, exactly as [audio.Manager.StartAt] already does) and
-// reports a non-empty unaligned reason naming the clock, rather than
-// silently dropping [audio.Manager.StartAtPosition]'s own schedule note
-// the way activateAudio used to when the scheduled start itself
-// succeeded. Before this fix, this scenario reported Confirmed with an
-// EMPTY unaligned reason: a Fire response indistinguishable from a truly
-// aligned start.
+// A scheduled activation on a node with no usable clock still confirms, starting on arrival, and
+// reports an unaligned reason naming the clock.
 func TestCueActivationScheduledStartUnusableClockConfirmsUnalignedNamingTheClock(t *testing.T) {
 	dir := t.TempDir()
 	clock := &fakeClock{t: time.Date(2026, 8, 23, 20, 0, 0, 0, time.UTC)}
@@ -684,14 +658,8 @@ func (f fixedLockedClockSource) Last() (agentclock.Status, time.Time, bool) {
 	return agentclock.Status{}, time.Time{}, false
 }
 
-// TestCueActivationMissedScheduledStartFallsBackToArrivalAndReportsUnaligned
-// proves a StartAtPosition refused as scheduled_start_in_past starts on
-// arrival at the same position instead of going silent, and (the Opus
-// review's own defect fix) reports the node as CONFIRMED with the
-// unaligned reason carried in the outcome value, never apply-failed: the
-// node is actually playing, just not at the scheduled instant, and a
-// coordinator reading Confirmed:false here would record a failure that
-// never happened.
+// A start refused as scheduled_start_in_past starts on arrival at the same position and is Confirmed
+// with an unaligned reason: the node is playing, so it must not report apply-failed.
 func TestCueActivationMissedScheduledStartFallsBackToArrivalAndReportsUnaligned(t *testing.T) {
 	dir := t.TempDir()
 	clock := &fakeClock{t: time.Date(2026, 8, 23, 20, 0, 0, 0, time.UTC)}

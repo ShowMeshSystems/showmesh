@@ -191,9 +191,7 @@ func Run() int {
 	// itself (it has no file to read one from).
 	timeline := multisync.NewTimeline(time.Now, multisync.Config{})
 
-	// multiSyncStatus carries a bind failure (or a mid-session socket
-	// failure) into the render report as stated evidence rather than only a
-	// log line — finding 7's second half; see multisyncstatus.go.
+	// multiSyncStatus carries a MultiSync socket failure into the render report, not only the log.
 	multiSyncStatus := newMultiSyncStatus()
 
 	// fppConnectState is this node's held FPP Connect configuration
@@ -265,12 +263,8 @@ func Run() int {
 		}
 	}, time.Now, logger)
 	fppConnectHeld.SetOnHeld(fppConnectRegistrar.OnHeld)
-	// Every applied "fppconnect.configure" push both wakes the registrar's
-	// retry loops (the operator may have just fixed the coordinator base
-	// URL) and re-resolves any record still held pending only because
-	// this node had never been pushed a shows id/name list yet (review
-	// round 2 finding D): a harmless no-op walk when shows has not
-	// actually changed.
+	// Each "fppconnect.configure" push wakes the registrar's retries and re-resolves records held for
+	// want of a shows list.
 	fppConnect.SetOnPush(func() {
 		fppConnectHeld.RebindPendingShowIDs(fppConnect.ShowID)
 		fppConnectRegistrar.Wake()
@@ -595,24 +589,8 @@ func Run() int {
 	<-multiSyncDone
 	<-fppConnectHTTPDone
 
-	// fppConnectRegistrar.Wait is called inline here, not joined through
-	// its own done channel started earlier (review round 2 finding A: a
-	// goroutine spawned right after BootWalk calls Wait while the
-	// WaitGroup's counter is still whatever BootWalk happened to leave it
-	// at, often zero, so Wait returns immediately and closes its done
-	// channel during startup; every registration that starts afterward,
-	// which is effectively all of them, is never joined at all). Calling
-	// it here, after fppConnectHTTPDone, closes most of that gap: the HTTP
-	// listener that can still call OnHeld (an in-flight upload finishing,
-	// or a buffered playlist POST) has already stopped by this point. The
-	// "fppconnect.configure" push path (fppConnect.SetOnPush, wired above:
-	// RebindPendingShowIDs then Wake) is NOT gated by fppConnectHTTPDone,
-	// so it remains a possible late caller into OnHeld/startLoop even
-	// after sigCtx is canceled; startLoop's own r.ctx.Err() check (review
-	// round 3 finding 4) is what actually closes that race, not this
-	// ordering. This still blocks until every registerLoop already
-	// running (started at boot or at any point up to just now) has
-	// actually returned.
+	// Wait runs here, after the HTTP listener stops, because a Wait started at boot can return before any
+	// registration begins. A late configure push can still call OnHeld; startLoop's ctx check stops it.
 	fppConnectRegistrar.Wait()
 
 	<-showModeWatchDone

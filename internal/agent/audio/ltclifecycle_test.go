@@ -658,14 +658,8 @@ func TestLTCClaimStateReturnsToNoneAfterRelease(t *testing.T) {
 	}
 }
 
-// TestLTCRefusedClaimClearsOnStop proves the other half of a refusal's
-// lifecycle: a session turned away never held the run, so its own stop
-// must still reset LTCClaimState to [LTCClaimNone] rather than leave
-// "refused" standing forever with a reason naming a holder that may
-// itself have long since released the run. Before this fix,
-// stopLTCLocked returned early on its own release-failed guard — the
-// exact guard a refused session always fails — and never reached the
-// reset below it.
+// A refused session never held the LTC run, so its release fails, yet its stop must still reset
+// LTCClaimState to [LTCClaimNone].
 func TestLTCRefusedClaimClearsOnStop(t *testing.T) {
 	c := newClock(time.Now())
 	dir := t.TempDir()
@@ -703,13 +697,7 @@ func TestLTCRefusedClaimClearsOnStop(t *testing.T) {
 	}
 }
 
-// TestLTCRefusedClaimClearsOnRoleDemotion proves the other trigger
-// stopLTCLocked's own doc comment names: a session that stops being a
-// show-role session — demoted via Apply, never explicitly stopped —
-// must not keep reporting a stale LTC claim either. Before this fix,
-// nothing at all cleared it in this path: Apply never touched LTC
-// state, so a refused (or even held) claim survived a role change
-// indefinitely.
+// A session demoted from the show role via Apply, never stopped, must not keep a stale LTC claim.
 func TestLTCRefusedClaimClearsOnRoleDemotion(t *testing.T) {
 	c := newClock(time.Now())
 	dir := t.TempDir()

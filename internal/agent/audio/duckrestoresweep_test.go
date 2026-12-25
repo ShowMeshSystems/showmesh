@@ -8,17 +8,8 @@ import (
 	pkgaudio "github.com/showmeshsystems/showmesh/pkg/audio"
 )
 
-// TestWatchTickReleasesADuckWhenItsSessionResolvesViaAVanishedHandle
-// proves watchTick releases a session's own duck/interrupt membership
-// when checkStopCompletionLocked resolves it to Stopped on its own, not
-// only when a session reaches StateCompleted naturally: every path that
-// dispatches a Stop (or SilenceAll) already restores a duck itself once
-// it attempts to stop the ducking session, but a session whose handle
-// the engine has already forgotten by some OTHER means (an emergency
-// stop's own sweep, here dispatched directly against the engine so no
-// Stop is ever attempted against ann at all) resolves through watchTick
-// alone, and before this fix that never restored anything it was
-// ducking.
+// A session that watchTick resolves to Stopped because its handle vanished, with no Stop attempted on
+// it, must still release its duck and interrupt membership.
 func TestWatchTickReleasesADuckWhenItsSessionResolvesViaAVanishedHandle(t *testing.T) {
 	c := newClock(time.Now())
 	dir := t.TempDir()

@@ -21,23 +21,9 @@ import (
 	pkgaudio "github.com/showmeshsystems/showmesh/pkg/audio"
 )
 
-// This suite proves the LTC queue-lag fix directly against real decoded
-// audio rather than fakesink or ShowMesh's own reported evidence: an
-// appsink captures the actual interleaved output samples, channel 1
-// (program) is scanned for the real onset of an audible tone, and channel
-// 2 (LTC) is decoded by libltc through ltcdecodetest -- the same decoder
-// used to prove ltcgen's own round trip. Comparing the two locates the
-// lag entirely in the sample domain, so it holds regardless of how fast
-// or slow this process actually runs the pipeline.
-//
-// TestLTCAudioAlignedToProgramOnset covers a fresh start,
-// TestLTCSeekRealignsAudioToNewPosition covers a seek, and
-// TestLTCResumeRealignsAudioToNewPosition covers a pause/resume: the
-// three realignment paths StartLTC's own doc comment names. All three
-// share [measureLTCAlignmentAtEdge], because all three reduce to the
-// same question once a realignment lands -- does the audible LTC value
-// at a known file position match that position -- regardless of which
-// gstengine call produced it.
+// This suite checks LTC-to-program alignment in captured output samples (libltc decode against the tone
+// onset), so it holds at any pipeline speed. It covers the three realignment paths StartLTC names: fresh
+// start, seek, and pause/resume.
 
 const ltcLagSampleRate = 44100
 
@@ -375,23 +361,9 @@ func measureLTCAlignmentAtEdge(t *testing.T, capture *ltcLagCapture, rate pkgaud
 	return lagFrames, lagSeconds
 }
 
-// TestLTCAudioAlignedToProgramOnset is the LTC queue-lag fix's core
-// reproduction and regression guard, covering a fresh start: it measures,
-// from real decoded audio, how far LTC's own on-wire value is from what
-// it should read at the sample where the program's audible content
-// actually reaches a known position.
-//
-// The fixture is silence followed by a tone rather than a bare tone: a
-// branch loaded well ahead of Start keeps decoding into the shared,
-// always-PLAYING mixer the whole time (Start's own doc comment: "a
-// branch loaded ahead of Start may have kept decoding while frozen"), so
-// a bare tone gives no usable edge -- it is already audible before Start
-// is ever called. Start's own seek is what actually re-anchors the
-// branch to position 0, so the fixture's silence prefix is what turns
-// "silenceDuration after this test's Start call" into a real, physically
-// located edge in the captured stream. Before the fix this measured lag
-// is approximately ltcAppSrcLeadSeconds (the LTC feeder's queue depth,
-// ~5-6 frames at typical rates); after it, close to zero.
+// On a fresh start, LTC's on-wire value matches the sample where program audio reaches that position.
+// The fixture is silence then a tone: a loaded branch already feeds the mixer, so only Start's seek
+// to 0 makes "silenceDuration after Start" a real edge in the capture.
 func TestLTCAudioAlignedToProgramOnset(t *testing.T) {
 	e, capture := newLTCLagEngine(t)
 	ctx, cancel := context.WithTimeout(context.Background(), ltcOpTimeout)
@@ -544,13 +516,8 @@ func TestLTCResumeRealignsAudioToNewPosition(t *testing.T) {
 	}
 }
 
-// TestLTCObservedTimecodeMatchesAudibleFrame is the LTC queue-lag fix's
-// reporting-side reproduction and regression guard: it compares
-// ObserveLTC's reported Timecode, at the instant it is called, against
-// what libltc actually decodes as audible at that same sample-domain
-// position. Before the fix, the reported value is the frame just
-// pushed -- ahead of the audible frame by the queue depth; after it, the
-// two agree.
+// ObserveLTC's reported Timecode matches the frame audible at that instant, not the frame just pushed,
+// which runs ahead by the feeder's queue depth.
 func TestLTCObservedTimecodeMatchesAudibleFrame(t *testing.T) {
 	e, capture := newLTCLagEngine(t)
 	ctx, cancel := context.WithTimeout(context.Background(), ltcOpTimeout)

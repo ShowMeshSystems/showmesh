@@ -13,14 +13,8 @@ import (
 	pkgaudio "github.com/showmeshsystems/showmesh/pkg/audio"
 )
 
-// TestRestorePausedRestartPolicyIgnoresBookmark verifies that a paused
-// playlist session whose ResumePolicy is "restart" comes back from a
-// restart at position 0, not at its bookmarked position — restoreOne's
-// Paused branch must gate resolveBookmarkPositionLocked on
-// Resume == ResumePolicyResume exactly as its Playing/Preparing sibling
-// branch already does. Before the fix, the Paused branch called
-// resolveBookmarkPositionLocked unconditionally, so a restart session
-// resumed from its old position instead of restarting from 0.
+// A paused session with ResumePolicyRestart comes back at position 0, not its bookmark, as a
+// playing or preparing one does.
 func TestRestorePausedRestartPolicyIgnoresBookmark(t *testing.T) {
 	dir := t.TempDir()
 	c := newClock(time.Now())
@@ -710,29 +704,8 @@ func TestRestoreAllWithNoEngineBoundDefersAPausedSession(t *testing.T) {
 	}
 }
 
-// TestRebindEngineConcurrentBindingsNeverPersistAnUnexplainedFailure
-// reproduces the concurrency defect an adversarial review found in the
-// first version of this fix: RebindEngine's invalidate/Set/retry was
-// not one atomic operation, so two audio.node.configure commands
-// delivered back to back (genuinely concurrent — MQTT dispatches each
-// inbound command on its own goroutine) could interleave. One call's
-// invalidateActiveSessions could run against a pre-swap snapshot while
-// a second call's retry started a deferred session against the WRONG
-// engine, and that session's own Start then failed against an engine
-// that never saw its handle — persisting Failed with NO fault recorded
-// (fault=none, reason=""), which is worse evidence than the original
-// defect: an operator sees a dead session with no explanation at all.
-//
-// A LEGITIMATE two-binding sequence can still end a session Failed
-// (recorded, not fixed, as a pre-existing rebind contract — see
-// TestRebindEngineRetriesDeferredRestoreExactlyOnce and this package's
-// PR description), but that path always goes through
-// invalidateActiveSessions, which always calls setFaultLocked with
-// [pkgaudio.FaultRouteChanged] and a real reason. So Failed with
-// Fault == FaultNone is never legitimate — it is exactly the race
-// signature. This test asserts that signature never appears across many
-// concurrent-binding iterations, run under go test -race to also catch
-// the underlying data race directly.
+// Concurrent RebindEngine calls must never persist Failed with FaultNone: every legitimate failure
+// records a fault and reason. Run under -race to also catch the underlying data race.
 func TestRebindEngineConcurrentBindingsNeverPersistAnUnexplainedFailure(t *testing.T) {
 	const iterations = 300
 	const concurrentBindings = 12
@@ -867,18 +840,8 @@ func TestRebindEngineHoldsRebindMuAcrossItsWholeBody(t *testing.T) {
 	<-done
 }
 
-// TestStartDuringBootWindowRefusesRatherThanFails proves Manager.Start
-// treats "no engine bound yet" as a refusal, not a permanent failure,
-// for a session that never went through restoreOne at all — a fresh
-// session Applied and Started while this node has not yet received its
-// audio.node binding, the same boot window restoreOne's own deferral
-// exists for. Before this fix, Start's own prepareLocked/engine.Start
-// failure paths were untouched by the rest of this change: they set
-// StateFailed and dispatch always persists after exec(), so the
-// persisted record was overwritten with Failed even though
-// pendingEngineRestore still held the session — the retry that
-// eventually ran found Failed on disk, fell through restoreOne's
-// switch, and did nothing.
+// Start with no engine bound yet is a refusal, not a failure: persisting Failed would strand the
+// session's pending restore.
 func TestStartDuringBootWindowRefusesRatherThanFails(t *testing.T) {
 	dir := t.TempDir()
 	c := newClock(time.Now())
@@ -1033,13 +996,8 @@ func TestRebindEngineRetryStartFailureRequeuesInsteadOfFailing(t *testing.T) {
 	}
 }
 
-// TestRestoreAllPlayingStartFailureRecordsAFault proves the Playing/
-// Preparing branch's own engine.Start failure sets a fault, matching
-// the Paused branch's own long-standing practice — the asymmetry an
-// adversarial review found: before this fix, a Playing session whose
-// Start failed during restore persisted Failed with Fault == FaultNone,
-// which is worse evidence than no fix at all, since an operator sees a
-// dead session with no explanation.
+// A Playing or Preparing session whose engine.Start fails during restore persists Failed with a fault,
+// never FaultNone, so the operator sees why it is dead.
 func TestRestoreAllPlayingStartFailureRecordsAFault(t *testing.T) {
 	dir := t.TempDir()
 	c := newClock(time.Now())
@@ -1123,16 +1081,8 @@ func TestDeferredRestoreSetsADeliberateFault(t *testing.T) {
 	}
 }
 
-// TestDeferredRestoreSurvivesAnEngineThatRefusesToBuild reproduces a
-// node-reboot defect: the retained audio.node binding can be
-// redelivered before discovery has published probe evidence for that
-// route, so the newly bound engine correctly refuses to build (a real
-// error, never [ErrNoEngineBinding]). Before the fix, restoreOne's
-// prepareLocked-failure branch went straight to Failed regardless of
-// retry, so that refusal permanently consumed the pending restore, and
-// a later binding, one discovery had actually run against, could never
-// resume the session. The restore must be triggered by an engine
-// actually becoming available, not merely by a binding arriving.
+// A newly bound engine can refuse to build before discovery has probed its route. That refusal must
+// not consume the pending restore: a later engine that builds still resumes the session.
 func TestDeferredRestoreSurvivesAnEngineThatRefusesToBuild(t *testing.T) {
 	dir := t.TempDir()
 	c := newClock(time.Now())
@@ -1333,25 +1283,8 @@ func TestDeferredRestoreOfAPausedSessionSurvivesAnEngineThatRefusesToBuild(t *te
 	}
 }
 
-// TestQueuedRestoreCommandDuringPendingWindowMustNotCorruptPersistedState
-// reproduces a defect a review found in this package's own restore-
-// pending reporting: an earlier version of queueForRetryLocked set
-// s.state itself to StateRestorePending while a restore was queued, and
-// [Session.dispatch] persists after every accepted command (including a
-// refusal) via [Session.persistedLocked], which writes s.state verbatim.
-// Any command reaching a pending session -- an ordinary Apply, say --
-// therefore burned "restore_pending" onto the on-disk record
-// permanently: [Manager.restoreOne]'s own switch has no case for that
-// value, so a LATER reboot with a real engine available neither resumes
-// the session nor fails it -- it is silently abandoned. This is the same
-// class of failure (a reboot destroying persisted session state) this
-// whole cluster of audio work exists to have fixed.
-//
-// Before the fix, this test's final assertions see
-// state=StateRestorePending, handleLoaded=false at "boot 3" where they
-// must see Playing, true: the corrupted record reaches restoreOne's
-// switch, matches no case, and the session is neither restored nor
-// re-queued.
+// A command reaching a session with a queued restore must not persist StateRestorePending: restoreOne
+// has no case for it, so a later reboot would silently abandon the session.
 func TestQueuedRestoreCommandDuringPendingWindowMustNotCorruptPersistedState(t *testing.T) {
 	dir := t.TempDir()
 	c := newClock(time.Now())
@@ -1423,16 +1356,8 @@ func TestQueuedRestoreCommandDuringPendingWindowMustNotCorruptPersistedState(t *
 	}
 }
 
-// TestDuckReleaseDuringPendingWindowMustNotCorruptPersistedState
-// reproduces the second vector a review flagged for the same class of
-// defect TestQueuedRestoreCommandDuringPendingWindowMustNotCorruptPersistedState
-// covers: [Manager.removeDuckerLocked] calls persistBestEffortLocked
-// unconditionally whenever a ducking session's set changes, reached from
-// [Manager.restoreDucked] with NO operator command at all -- the
-// natural-completion watcher (RunWatcher/watchTick) calls it the moment
-// a DIFFERENT session (the one that was ducking this one) completes. A
-// session with a restore still queued must survive that release exactly
-// as it survives an operator command reaching it directly.
+// A duck release ([Manager.restoreDucked], run by the watcher with no operator command) persists the
+// session, and must not corrupt one whose restore is still queued.
 func TestDuckReleaseDuringPendingWindowMustNotCorruptPersistedState(t *testing.T) {
 	dir := t.TempDir()
 	c := newClock(time.Now())
@@ -1645,14 +1570,8 @@ func TestRestorePlayingFallsBackToDecoderEndWhenMediaClockIsInvalid(t *testing.T
 	}
 }
 
-// TestRestoredSingleMediaSessionPastItsBoundaryDoesNotPanic is the
-// restore case of the single-media boundary regression: a persisted
-// single-media (non-playlist) session that was scheduled and playing,
-// restored after its item's boundary has already passed on the media
-// clock, must not panic when the watcher tick reaches
-// [Manager.scheduledAdvanceLocked] -- restoreItemScheduleLocked rebuilds
-// an item schedule for this session exactly as it does for a playlist,
-// and that schedule has no successor.
+// A restored single-media session already past its item boundary must not panic on the watcher tick:
+// its rebuilt item schedule has no successor.
 func TestRestoredSingleMediaSessionPastItsBoundaryDoesNotPanic(t *testing.T) {
 	dir := t.TempDir()
 	c := newClock(time.Unix(1_700_000_000, 0))
@@ -1711,8 +1630,7 @@ func TestRestoredSingleMediaSessionPastItsBoundaryDoesNotPanic(t *testing.T) {
 		t.Fatal("precondition: restored single-media session has no known-boundary schedule")
 	}
 
-	// The regression: driving the watcher tick against an already-passed
-	// boundary must not panic.
+	// A watcher tick against an already-passed boundary must not panic.
 	m2.watchTick(ctx)
 
 	s2.mu.Lock()

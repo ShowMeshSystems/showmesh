@@ -175,11 +175,8 @@ func TestDetectAudioCapabilitiesLTCRequiresThreeChannels(t *testing.T) {
 	}
 }
 
-// TestDetectAudioCapabilitiesLTCNotAdvertisedFromUnconstrainedChannelsAlone
-// proves finding 3's core rule: a route that achieved 4 channels on its
-// UNCONSTRAINED probe, but whose separate LTC-constrained probe never ran
-// (LTCChannels left at zero), does not advertise audio.output.ltc — the
-// unconstrained achieved count is never itself evidence of LTC capability.
+// A route's unconstrained channel count is never evidence of LTC: audio.output.ltc needs the
+// separate LTC-constrained probe (LTCChannels).
 func TestDetectAudioCapabilitiesLTCNotAdvertisedFromUnconstrainedChannelsAlone(t *testing.T) {
 	withAudioEngineAvailable(t, true, "")
 	withAudioDiscoverer(t, audio.Discovery{
@@ -412,12 +409,7 @@ func TestWithHeldRouteTrusted(t *testing.T) {
 		}
 	})
 
-	// Round 7 finding 1: a PROGRAM-ONLY held fixture (LTCRoute/LTCChannel
-	// both unset, the shape every earlier case here omitted) used to make
-	// trusted() special-case LTCChannels to 0 unconditionally, silently
-	// stripping audio.output.ltc from a device this node already proved
-	// LTC-capable the moment an operator bound it program-only, with no
-	// way back short of deleting and recreating the audio.node object.
+	// A held program-only route keeps the LTC capability an earlier good probe proved.
 	t.Run("held program-only route still reports LTC from a prior good probe", func(t *testing.T) {
 		lastKnownGoodRoutes.reset()
 		t.Cleanup(lastKnownGoodRoutes.reset)
@@ -436,12 +428,8 @@ func TestWithHeldRouteTrusted(t *testing.T) {
 	})
 }
 
-// TestRouteEvidenceCacheEvictsOnlyOnACompleteEnumeration proves round 7's
-// busy-vs-absent distinction: a device missing from a complete pass
-// (successful, untruncated enumeration) is evicted, since gone hardware
-// must not keep asserting a capability, but a device merely missing from
-// an incomplete (truncated or failed) pass is left alone, since that
-// pass never had a chance to see it either way.
+// A device missing from a complete enumeration is evicted. One missing from a truncated or failed
+// pass is kept, since that pass could not have seen it.
 func TestRouteEvidenceCacheEvictsOnlyOnACompleteEnumeration(t *testing.T) {
 	lastKnownGoodRoutes.reset()
 	t.Cleanup(lastKnownGoodRoutes.reset)
@@ -478,11 +466,8 @@ func TestRouteEvidenceCacheEvictsOnlyOnACompleteEnumeration(t *testing.T) {
 	}
 }
 
-// TestDetectAudioCapabilitiesKeepsCacheOnTransientPipeWireFailure proves
-// re-review finding 7 (PR #454): a pw-dump failure with a clean ALSA pass
-// must not evict a PipeWire-only device's cached route evidence, since
-// d.Routes is the merged list and "complete" must require BOTH halves to
-// have enumerated cleanly, not just the one that happened to succeed.
+// A pw-dump failure with a clean ALSA pass must not evict a PipeWire-only route's cached evidence:
+// "complete" needs both halves of the merged list.
 func TestDetectAudioCapabilitiesKeepsCacheOnTransientPipeWireFailure(t *testing.T) {
 	lastKnownGoodRoutes.reset()
 	t.Cleanup(lastKnownGoodRoutes.reset)
@@ -507,10 +492,8 @@ func TestDetectAudioCapabilitiesKeepsCacheOnTransientPipeWireFailure(t *testing.
 	}
 }
 
-// TestDetectAudioCapabilitiesTrustsAHeldRouteOverABusyProbe proves the
-// fix end to end through detectAudioCapabilities itself: a route this
-// run's own probe reports busy still ships as audio.output.local when it
-// matches the node an actively-available engine was built from.
+// A route the active engine was built from stays audio.output.local even when this run's probe
+// reports it busy.
 func TestDetectAudioCapabilitiesTrustsAHeldRouteOverABusyProbe(t *testing.T) {
 	held := audioNodeConfig{ProgramRoute: "hw:0,0", ProgramChannels: []int{1, 2}}
 	withAudioEngineAvailable(t, true, "")

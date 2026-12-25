@@ -443,13 +443,8 @@ func TestRebuildRejectsAnInvalidBindingWithoutTouchingTheOutgoingEngine(t *testi
 	}
 }
 
-// TestAudioEngineRebuilderBindReleasesTheEngineItReplaces proves
-// [audioEngineRebuilder.bind] honors [audio.SwitchableEngine.Set]'s own
-// contract: the caller must close whatever engine Set's return value
-// names, since a gstengine keeps holding its output device until
-// something closes it. This is the regression a direct
-// r.switchable.Set(engine) (discarding the return) introduced: the
-// engine a bind replaces would never be released.
+// bind closes the engine that [audio.SwitchableEngine.Set] returns: an unclosed gstengine keeps
+// holding its output device.
 func TestAudioEngineRebuilderBindReleasesTheEngineItReplaces(t *testing.T) {
 	dir := t.TempDir()
 	switchable := audio.NewSwitchableEngine()
@@ -630,19 +625,8 @@ func (e *orderedCloseEngine) isClosed() bool {
 	return e.closed
 }
 
-// TestRebuildSerializesConcurrentRebuilds reproduces the regression a
-// reviewer confirmed by running: two audio.node.configure deliveries
-// reach audioBinding.onNode from different goroutines (onNode runs with
-// its own lock released), so two rebuild calls can be genuinely
-// concurrent. Without serialization, a slower rebuild whose probe or
-// build takes longer can Set its engine AFTER a faster, later rebuild
-// already Set its own, orphaning the faster rebuild's engine: it is
-// never closed, and it keeps holding the ALSA device forever. This test
-// engineers exactly that interleaving (first rebuild's build blocks,
-// second rebuild's build is fast) and asserts both that the second
-// rebuild cannot even reach its build step until the first one finishes
-// (serialization), and that exactly one of the two built engines ends up
-// closed (no orphan, no double-close).
+// Rebuilds are serialized: audio.node.configure deliveries are concurrent, and a slower rebuild that
+// Sets last would orphan the other's engine, which then holds the ALSA device.
 func TestRebuildSerializesConcurrentRebuilds(t *testing.T) {
 	origNewEngine := newGstEngine
 	t.Cleanup(func() { newGstEngine = origNewEngine })
@@ -841,27 +825,8 @@ func TestRebuildDropsAnOlderRevisionThatLostTheLockRace(t *testing.T) {
 	}
 }
 
-// TestInstallAudioCapabilityRepublishRepublishesOnRebuild proves
-// installAudioCapabilityRepublish's own callback behavior in isolation:
-// installed against a real audioEngineRebuilder, a genuine rebuild that
-// binds an available engine actually leads to a republished hello
-// carrying the resulting capabilities. It calls
-// installAudioCapabilityRepublish DIRECTLY, so it does NOT exercise
-// Run's own call site to that function (or to
-// connectAndInstallCapabilityRepublish, which is what Run actually
-// calls); see
-// TestConnectAndInstallCapabilityRepublishWiresTheRealCallSite below for
-// the test that does, and that function's own doc comment for why a
-// review round found this distinction matters: an earlier version of
-// this PR reported deleting installAudioCapabilityRepublish's internal
-// call as satisfying "delete Run's own callback-install statement and
-// watch a test fail," which is not the same mutation and did not catch
-// Run's real call site being removed.
-//
-// This drives installAudioCapabilityRepublish's own logic end to end
-// with real objects, only substituting the Publisher (a fakePublisher)
-// and the underlying engine build (newGstEngine stubbed to an
-// availableFakeEngine, so no real GStreamer device is touched).
+// installAudioCapabilityRepublish republishes hello when a rebuild binds an available engine. It does not
+// cover Run's call site; TestConnectAndInstallCapabilityRepublishWiresTheRealCallSite does.
 func TestInstallAudioCapabilityRepublishRepublishesOnRebuild(t *testing.T) {
 	resetCapabilityCacheForTest(t)
 	resetCapabilityGateForTest(t)
@@ -1125,10 +1090,8 @@ func TestRebuildInstallsNoClockForAlsasink(t *testing.T) {
 	if gotCfg.Clock != nil {
 		t.Error("Config.Clock is non-nil for an alsasink node; alsasink must build with no pipeline clock installed")
 	}
-	// Re-review finding E, PR #454: an empty ClockUnavailableReason on an
-	// alsasink node is indistinguishable from a node nothing was ever
-	// configured for. This is a deliberate decision (ADR-046), not an
-	// absence of configuration, and must say so.
+	// An alsasink node must state why it has no clock (ADR-046, deliberate), or it reads as never
+	// configured.
 	if gotCfg.ClockUnavailableReason == "" {
 		t.Error("Config.ClockUnavailableReason is empty for an alsasink node; it must name the deliberate no-PHC-clock decision so node.audio.engine.clock_source's default reading is distinguishable from nothing configured")
 	}

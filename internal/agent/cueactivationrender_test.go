@@ -333,16 +333,8 @@ func TestActivateRenderSurfaceApplyValidateBeforeStopDirectly(t *testing.T) {
 	assertSurfaceStillOnOldFSEQ(t, dir, "old.fseq", oldHash)
 }
 
-// TestActivateRenderRepairsADarkSurfaceEvenWhenTheStoreAlreadyMatches is
-// defect 4's own regression test: store.Upsert (activateSurfaceRender)
-// persists the new assignment BEFORE the old writer stops and the new one
-// starts, so a startFrameWriter failure leaves a surface that is dark
-// while its persisted assignment already names the new file/hash under
-// the correct authorization tuple. Before the fix, surfaceAlreadyActivated
-// read the store alone, so a LATER activation of the identical Cue on that
-// surface would see "already correct" and skip the repair forever — the
-// node would keep reporting Confirmed:true, outcome "authorized", for a
-// surface that is actually dark.
+// The new assignment is persisted before the writer starts, so a failed start leaves a dark surface whose
+// store record matches. A repeat activation of the same Cue must repair it, not report it done.
 func TestActivateRenderRepairsADarkSurfaceEvenWhenTheStoreAlreadyMatches(t *testing.T) {
 	dir := t.TempDir()
 	clock := &fakeClock{t: time.Date(2026, 8, 23, 12, 0, 0, 0, time.UTC)}
@@ -393,9 +385,7 @@ func TestActivateRenderRepairsADarkSurfaceEvenWhenTheStoreAlreadyMatches(t *test
 		t.Fatalf("test setup error: surface-1 must be dark (no running writer) before the repair is exercised")
 	}
 
-	// Activating the IDENTICAL Cue/authorization tuple again: the store
-	// already matches out's filename/hash exactly, but the surface is
-	// dark. The fix must repair it rather than report "already activated".
+	// The store already matches but the surface is dark, so this activation must repair it.
 	if err := renderOps.activateRender(act, out, clock.now); err != nil {
 		t.Fatalf("activateRender did not repair the dark surface: %v", err)
 	}
@@ -561,17 +551,8 @@ func establishRenderUnderAuth(t *testing.T, renderOps *renderOperations, act cue
 	}
 }
 
-// TestActivateRenderCatalogDeployWithUnchangedContentSkipsRestart is
-// this seam's own regression test: an operator deploying a new catalog to
-// a node mid-show mints a new CatalogRevision even when the deploy left
-// the running Cue's resolved sequence and content hash untouched. Before
-// the fix, surfaceAlreadyActivated's CatalogRevision comparison alone
-// forced a stop-then-start swap here — the wall-visible gap
-// cueactivationrender.go's own doc comment names — for a deploy that
-// changed nothing this surface is drawing. The persisted assignment's
-// CatalogRevision must still catch up to the new one, with no restart, so
-// a later reboot's boot-clearing rule does not wrongly discard a
-// currently-correct assignment (see refreshAssignmentAuth's own comment).
+// A catalog deploy that leaves the Cue's content hash unchanged must not restart the writer, but the
+// persisted CatalogRevision still advances so boot-clearing keeps the assignment.
 func TestActivateRenderCatalogDeployWithUnchangedContentSkipsRestart(t *testing.T) {
 	dir := t.TempDir()
 	clock := &fakeClock{t: time.Date(2026, 8, 23, 12, 0, 0, 0, time.UTC)}
@@ -625,11 +606,7 @@ func TestActivateRenderCatalogDeployWithUnchangedContentSkipsRestart(t *testing.
 	}
 }
 
-// TestActivateRenderCatalogDeployWithChangedContentStillSwaps is the
-// acceptance line's other half: a mid-show deploy that DOES change the
-// running Cue's resolved content must still restart the frame writer.
-// Proves the fix did not loosen the comparison further than
-// CatalogRevision alone.
+// A catalog deploy that changes the running Cue's content must still restart the frame writer.
 func TestActivateRenderCatalogDeployWithChangedContentStillSwaps(t *testing.T) {
 	dir := t.TempDir()
 	clock := &fakeClock{t: time.Date(2026, 8, 23, 12, 0, 0, 0, time.UTC)}
@@ -678,11 +655,8 @@ func TestActivateRenderCatalogDeployWithChangedContentStillSwaps(t *testing.T) {
 	}
 }
 
-// TestActivateRenderDifferentShowStillSwapsDespiteIdenticalContent proves
-// Show stays strict even though CatalogRevision no longer gates: a
-// genuinely different Show authorizing the identical resolved content is
-// not "the same authorization, just redeployed" and must still restart the
-// writer, never be folded into the mid-show-deploy skip.
+// A different Show authorizing identical content must still restart the writer: unlike
+// CatalogRevision, Show is compared strictly.
 func TestActivateRenderDifferentShowStillSwapsDespiteIdenticalContent(t *testing.T) {
 	dir := t.TempDir()
 	clock := &fakeClock{t: time.Date(2026, 8, 23, 12, 0, 0, 0, time.UTC)}
@@ -753,29 +727,8 @@ func TestActivateRenderDifferentGenerationStillSwapsDespiteIdenticalContent(t *t
 	}
 }
 
-// TestActivateRenderBothHashesEmptyRefusesRatherThanVacuouslyMatches is
-// the empty-hash hazard's first case: BOTH sides carry no hash — the
-// persisted assignment (a legacy record with no fseqContentHash) and the
-// CATALOG (out.AssetHashes resolves none, so firstAssetHash returns "").
-// Comparing "" == "" would read as "identical content" with nothing
-// behind it — exactly the trap that made dropping CatalogRevision unsafe
-// on its own.
-//
-// This deliberately establishes a REAL authorization tuple first (Show
-// and Generation both matching what the second activation carries), not
-// merely a nil Auth: surfaceAlreadyActivated already returns false for a
-// nil Auth or a Show/Generation mismatch, on an EARLIER line than the
-// hash comparison, so a test that never gets past those checks would
-// "pass" whether or not the hash guard does anything at all — the same
-// vacuous-coverage trap the hash hazard itself is an instance of. Only a
-// same-Show, same-Generation, both-hashes-empty pair actually exercises
-// the guard this test is named for.
-//
-// The fix must refuse this activation rather than silently skip the
-// restart: buildAssignedSpec's own content-hash requirement
-// (requireString) already rejects an empty fseqContentHash, so a
-// surfaceAlreadyActivated that correctly returns false here surfaces as a
-// STATED refusal, never a silent "nothing to do."
+// Two empty hashes must not count as identical content: the activation is refused with a reason.
+// Show and Generation must match here, or surfaceAlreadyActivated returns false before the hash check.
 func TestActivateRenderBothHashesEmptyRefusesRatherThanVacuouslyMatches(t *testing.T) {
 	dir := t.TempDir()
 	clock := &fakeClock{t: time.Date(2026, 8, 23, 12, 0, 0, 0, time.UTC)}
@@ -908,19 +861,8 @@ func TestActivateRenderPersistedHashMissingStillSwaps(t *testing.T) {
 	}
 }
 
-// TestActivateRenderRefreshedAssignmentSurvivesBootResumeWhereStaleWouldNot
-// is the reboot-path regression test refreshAssignmentAuth exists for.
-// Asserting the assignment was merely re-persisted with the new tuple
-// proves the mechanism RAN, not that it WORKS — the actual failure it
-// prevents only shows up by feeding the persisted state into
-// decideBootResume (TRACK-H-H3-SPEC.md section 7's boot-clearing rule)
-// against the node's now-current held catalog and comparing the two
-// possible persisted states side by side: what refreshAssignmentAuth
-// actually wrote for this surface, and what the store would still hold
-// had refreshAssignmentAuth NOT run (the stale CatalogRevision from
-// before the deploy). Same held catalog, same surface, two different
-// on-disk states, two different boot-resume outcomes: that contrast is
-// what proves the fix, not either half alone.
+// The refreshed assignment must survive decideBootResume (TRACK-H-H3-SPEC.md section 7) where the stale
+// CatalogRevision would not: same held catalog and surface, two persisted states, two outcomes.
 func TestActivateRenderRefreshedAssignmentSurvivesBootResumeWhereStaleWouldNot(t *testing.T) {
 	dir := t.TempDir()
 	clock := &fakeClock{t: time.Date(2026, 8, 23, 12, 0, 0, 0, time.UTC)}
