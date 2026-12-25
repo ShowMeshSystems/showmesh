@@ -141,10 +141,30 @@ export interface paths {
          */
         post: operations["declareNode"];
         /**
-         * Remove a node's declaration (RES-008 D6, BUILD-PLAN Step 7 seam B)
-         * @description A coordinator-local state change behind `config:write`, audited the same atomic way as `POST` above. Requires an explicit `{"confirm":true}` body, so a mis-issued call cannot quietly remove inventory - a UI client's own confirmation dialog is in addition to this, never instead of it. This is the ONLY path that removes a declaration: a discovery run never deletes one (RES-008 D6) - see `POST /discovery/runs`.
+         * Delete a node and take it out of everything that names it
+         * @description A coordinator-local state change behind `config:write`, audited the same atomic way as `POST` above. In one transaction it deletes the node's declaration, audio settings, clock settings and surfaces, and writes a new revision of every current show, cue, action, media playlist, night session and weather delay setting that names the node; either all of it happens or none. `GET /nodes/{nodeId}/declaration/delete-preview` lists exactly what will change. Uploaded files, earlier revisions and deleted objects are left alone, and the node itself is sent nothing. A reference never refuses the delete. Unless only the declaration would go, it is refused with `409` while a night is open, because an open night runs on the definition it started with, while a weather delay is active, and while current evidence shows FPP playing, an audio session or audio test active on the node (preparing, playing, paused, stopping or waiting to be restored), or one of its surfaces showing content, because an emergency stop would no longer reach it. Stale or missing evidence never refuses it. It is also refused with `409` when `previewFingerprint` is sent and no longer matches. Requires an explicit `{"confirm":true}` body, so a mis-issued call cannot quietly remove inventory - a UI client's own confirmation dialog is in addition to this, never instead of it. This is the ONLY path that removes a declaration: a discovery run never deletes one (RES-008 D6) - see `POST /discovery/runs`.
          */
         delete: operations["deleteNodeDeclaration"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/nodes/{nodeId}/declaration/delete-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List what deleting a node would change
+         * @description Read-only; requires `config:write`, as the delete does. Computed by the same code as `DELETE /nodes/{nodeId}/declaration`. 404 when the node is not declared.
+         */
+        get: operations["getNodeDeletePreview"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -1878,9 +1898,29 @@ export interface paths {
         post?: never;
         /**
          * Delete an audio.node object (tombstone)
-         * @description Requires `config:write` (admin only), the same scope PUT requires. Requires an explicit `{"confirm":true}` body, mirroring DELETE /nodes/{nodeId}/declaration, so a mis-issued call cannot quietly remove it. This is a TOMBSTONE, not a hard delete: config_revisions is immutable and never pruned (ADR-009), so every revision this object ever held still reads back through GET /config/audio.node/{id}/revisions after the delete. The object is immediately excluded from GET/list and from every resolution path built on it, including the ADR-029 action-binding check for a show.action whose target names this node. Re-creating this id with a later PUT clears the tombstone and continues revision numbering from this object's true history; it never resets to 1 and never collides with a revision already used. Optionally carries `If-Match` (the same revision guard PUT offers); `If-None-Match` has no meaning on a DELETE and is refused with `400`.
+         * @description Requires `config:write` (admin only), the same scope PUT requires. Requires an explicit `{"confirm":true}` body, mirroring DELETE /nodes/{nodeId}/declaration, so a mis-issued call cannot quietly remove it. This is a TOMBSTONE, not a hard delete: config_revisions is immutable and never pruned (ADR-009), so every revision this object ever held still reads back through GET /config/audio.node/{id}/revisions after the delete. The object is immediately excluded from GET/list and from every resolution path built on it. In the same transaction the node is taken out of every current show, cue, action, media playlist, night session and weather alert that plays audio on it; its surfaces, clock settings and declaration stay. `GET /config/audio.node/{id}/delete-preview` lists exactly what will change. Refused with `409` while a night is open, a weather delay is active, or current evidence shows FPP playing, audio active on the node, or one of its surfaces showing content, and when `previewFingerprint` is sent and no longer matches. Re-creating this id with a later PUT clears the tombstone and continues revision numbering from this object's true history; it never resets to 1 and never collides with a revision already used. Optionally carries `If-Match` (the same revision guard PUT offers); `If-None-Match` has no meaning on a DELETE and is refused with `400`.
          */
         delete: operations["deleteAudioNode"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/config/audio.node/{id}/delete-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List what deleting a node's audio settings would change
+         * @description Read-only; requires `config:write`, as the delete does. Computed by the same code as `DELETE /config/audio.node/{id}`. 404 when the node has no audio settings.
+         */
+        get: operations["getAudioNodeDeletePreview"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -4630,8 +4670,49 @@ export interface components {
         /** @description Required body of DELETE /nodes/{nodeId}/declaration. `confirm` must be `true`, so a mis-issued call cannot quietly remove inventory - in addition to, never instead of, any confirmation dialog a UI client shows. */
         DeleteNodeDeclarationRequest: {
             confirm: boolean;
+            /** @description Optional. The `fingerprint` of the preview the caller read. The delete is refused with `409` and changes nothing unless it would still do exactly what that preview listed. */
+            previewFingerprint?: string;
         };
-        /** @description Required body of DELETE on a per-object configuration kind's path (audio.node, show, show.surface, show.action, show.macro, show.cue, show.playlist, night.session, media.playlist). `confirm` must be `true`, mirroring DeleteNodeDeclarationRequest immediately above, so a mis-issued call cannot quietly tombstone a configuration object. */
+        /** @description Required body of DELETE /config/audio.node/{id}. `confirm` must be `true`. */
+        AudioNodeDeleteRequest: {
+            confirm: boolean;
+            /** @description Optional. The `fingerprint` of the preview the caller read. The delete is refused with `409` and changes nothing unless it would still do exactly what that preview listed. */
+            previewFingerprint?: string;
+        };
+        /** @description One object a node delete touches. `loses` and `after` are sentences for an operator: what the object loses, and what it does afterward, including where its audio plays next. */
+        NodeDeleteObject: {
+            /** @description The configuration kind, `node` for the node's declaration, or `node-enrollment` for an unused enrollment code. */
+            kind: string;
+            id: string;
+            name: string;
+            /** @description The id of the show it belongs to; empty for none. */
+            show: string;
+            /**
+             * @description `kept` is not written: a night session that still uses a file uploaded for the node because no other node has a copy, a cue that names no node and whose timecode played on this one, or an enrollment code for the node that still works.
+             * @enum {string}
+             */
+            outcome: "deleted" | "changed" | "kept";
+            loses: string[];
+            after: string[];
+        };
+        /** @description A show the delete leaves with no audio node set, or with no node to play on. */
+        NodeDeleteShow: {
+            id: string;
+            name: string;
+            summary: string;
+        };
+        /** @description Exactly what the matching delete would do. `blockedReason` is empty when the delete would be accepted now. Send `fingerprint` back as `previewFingerprint` to delete only what this lists. */
+        NodeDeletePreviewResponse: {
+            /** Format: date-time */
+            serverTime: string;
+            nodeId: string;
+            fingerprint: string;
+            summary: string;
+            blockedReason: string;
+            objects: components["schemas"]["NodeDeleteObject"][];
+            showsWithoutAudioNode: components["schemas"]["NodeDeleteShow"][];
+        };
+        /** @description Required body of DELETE on a per-object configuration kind's path (show, show.surface, show.action, show.macro, show.cue, show.playlist, night.session, media.playlist). `confirm` must be `true`, mirroring DeleteNodeDeclarationRequest immediately above, so a mis-issued call cannot quietly tombstone a configuration object. */
         ConfigObjectDeleteRequest: {
             confirm: boolean;
         };
@@ -8239,7 +8320,7 @@ export interface components {
             /** Format: date-time */
             serverTime: string;
         };
-        /** @description The body of GET /integrations/fpp/playlists/{playlistId}/readiness (TRACK-H-H2-SPEC.md §6, whose vocabulary has since been opened -- see docs/build/TRACK-H-cues-and-playlists.md section H6 for the full account of what was added and why): whether one FPP-backed Playlist is ready, and which condition fails first when it is not. `warnings` lists every condition that did not fail readiness but is still worth showing, one complete message per item, each written to be read on its own line. It is always present and is empty when there is nothing to show. Items are never joined into one string. An observation that WAS received but could not establish identity is the `evidence-unavailable` failing condition, not a warning: readiness never returns `ready: true` for a check it could not evaluate. `definition-superseded` detects an edited-but-never- played FPP playlist directly from the definition store, so it does not require FPP to have played anything since the edit. `node-render-unassigned`, `node-catalog-stale` and `exclusive-claim-conflict` are evaluated against every node participating in this Playlist's own Show's resolved Cue catalog, reusing the same resolution `GET /nodes/{nodeId}/cue-catalog` and the cue-catalog deploy path already use -- never a second one. `audio-ltc-emitter-ambiguous`, `audio-target-unbound` and `audio-target-unresolved` check ADR-045's audio routing against the store rather than against authoring, which cannot see an audio.node deleted after a Cue named it: more than one audio.node holding role "program+ltc"; a Cue output naming a target node that holds no audio.node object; and a Cue output naming no target where more than one audio.node exists and none holds role "program+ltc", so there is no node for it to resolve to. An installation with no audio.node at all is unchanged by these three: a Show declaring audio on a fleet with no audio node is reported exactly as it was before. `assets-missing` is a different question from those three: it asks whether the node a Cue's render, audio or LTC output already resolves to actually holds the asset that output needs, per the same per-node asset manifest `GET /nodes/{nodeId}/assets` reports; a target that resolves to nobody is `audio-target-unbound`/ `-unresolved` instead. */
+        /** @description The body of GET /integrations/fpp/playlists/{playlistId}/readiness (TRACK-H-H2-SPEC.md §6, whose vocabulary has since been opened -- see docs/build/TRACK-H-cues-and-playlists.md section H6 for the full account of what was added and why): whether one FPP-backed Playlist is ready, and which condition fails first when it is not. `warnings` lists every condition that did not fail readiness but is still worth showing, one complete message per item, each written to be read on its own line. It is always present and is empty when there is nothing to show. Items are never joined into one string. An observation that WAS received but could not establish identity is the `evidence-unavailable` failing condition, not a warning: readiness never returns `ready: true` for a check it could not evaluate. `definition-superseded` detects an edited-but-never- played FPP playlist directly from the definition store, so it does not require FPP to have played anything since the edit. `node-render-unassigned`, `node-catalog-stale` and `exclusive-claim-conflict` are evaluated against every node participating in this Playlist's own Show's resolved Cue catalog, reusing the same resolution `GET /nodes/{nodeId}/cue-catalog` and the cue-catalog deploy path already use -- never a second one. `audio-ltc-emitter-ambiguous`, `audio-target-unbound` and `audio-target-unresolved` check ADR-045's audio routing against the store rather than against authoring, which cannot see an audio.node deleted after a Cue named it: more than one audio.node holding role "program+ltc"; a Cue output naming a target node that holds no audio.node object; and a Cue output naming no target where more than one audio.node exists and none holds role "program+ltc", so there is no node for it to resolve to. A Cue LTC output that resolves to a node with no LTC route, or to one that does not play that Cue's audio, is `audio-target-unresolved` too, unless another node playing that audio has an LTC route: that node sends the timecode from the default start offset, which is a warning. An installation with no audio.node at all is unchanged by these three: a Show declaring audio on a fleet with no audio node is reported exactly as it was before. `assets-missing` is a different question from those three: it asks whether the node a Cue's render, audio or LTC output already resolves to actually holds the asset that output needs, per the same per-node asset manifest `GET /nodes/{nodeId}/assets` reports; a target that resolves to nobody is `audio-target-unbound`/ `-unresolved` instead. */
         FPPPlaylistReadinessResponse: {
             playlistId: string;
             ready: boolean;
@@ -10419,6 +10500,37 @@ export interface operations {
             };
             404: components["responses"]["ResourceNotFound"];
             405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    getNodeDeletePreview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                nodeId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "ShowMesh-API-Version": components["headers"]["ShowMesh-API-Version"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeDeletePreviewResponse"];
+                };
+            };
+            400: components["responses"]["InvalidParameter"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["ResourceNotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
             500: components["responses"]["InternalError"];
         };
     };
@@ -13958,7 +14070,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["ConfigObjectDeleteRequest"];
+                "application/json": components["schemas"]["AudioNodeDeleteRequest"];
             };
         };
         responses: {
@@ -13969,6 +14081,36 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            400: components["responses"]["InvalidParameter"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["ResourceNotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    getAudioNodeDeletePreview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "ShowMesh-API-Version": components["headers"]["ShowMesh-API-Version"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeDeletePreviewResponse"];
+                };
             };
             400: components["responses"]["InvalidParameter"];
             401: components["responses"]["Unauthorized"];

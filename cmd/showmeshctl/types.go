@@ -252,11 +252,19 @@ type nodeDeclarationResponse struct {
 // deleteNodeDeclarationRequest is the required body of
 // DELETE /api/v1/nodes/{nodeId}/declaration.
 type deleteNodeDeclarationRequest struct {
-	Confirm bool `json:"confirm"`
+	Confirm            bool   `json:"confirm"`
+	PreviewFingerprint string `json:"previewFingerprint,omitempty"`
+}
+
+// audioNodeDeleteRequest is the required body of
+// DELETE /api/v1/config/audio.node/{id}.
+type audioNodeDeleteRequest struct {
+	Confirm            bool   `json:"confirm"`
+	PreviewFingerprint string `json:"previewFingerprint,omitempty"`
 }
 
 // configObjectDeleteRequest is the required body of DELETE on a per-object
-// configuration kind's path (audio.node, show, show.surface, show.action,
+// configuration kind's path (show, show.surface, show.action,
 // show.macro, show.cue, show.playlist, night.session). Same shape as
 // deleteNodeDeclarationRequest immediately above, kept as its own type
 // since it backs a distinct wire operation.

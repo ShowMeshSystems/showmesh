@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"time"
 
@@ -45,7 +46,7 @@ import (
 // matching this function's own failure-reporting determinism; it never
 // overrides an actual failure found later in the same scan.
 func audioTargetReadiness(ctx context.Context, st *store.Store, logger *slog.Logger, p config.ShowPlaylistPayload) (ReadinessCondition, string, []string, error) {
-	declared, ltcEmitters, err := audioNodeRoles(ctx, st)
+	declared, ltcEmitters, ltcRouted, err := audioNodeRoles(ctx, st)
 	if err != nil {
 		return "", "", nil, err
 	}
@@ -64,7 +65,7 @@ func audioTargetReadiness(ctx context.Context, st *store.Store, logger *slog.Log
 		return "", "", nil, fmt.Errorf("fppreconcile: audio target readiness: %w", err)
 	}
 
-	warning := ""
+	warning, timecodeWarning := "", ""
 	audioNodesDefaultedWarning := ""
 	for _, entry := range p.Entries {
 		payload, ok, err := decodeCueForAudioTargets(ctx, st, logger, entry.Cue)
@@ -127,6 +128,15 @@ func audioTargetReadiness(ctx context.Context, st *store.Store, logger *slog.Log
 						entry.Cue, out.name, target), nil, nil
 				}
 			}
+			if out.name == "LTC" {
+				reason, warn := timecodeSource(entry.Cue, out.targets[0], audioResolved, ltcRouted)
+				if reason != "" {
+					return ReadinessAudioTargetUnresolved, reason, nil, nil
+				}
+				if timecodeWarning == "" {
+					timecodeWarning = warn
+				}
+			}
 			// ADR-049 decision 10: a nudge, not a failure, when the show
 			// has not named its own audio nodes and this output only
 			// plays where it does because of the installation-wide
@@ -157,12 +167,33 @@ func audioTargetReadiness(ctx context.Context, st *store.Store, logger *slog.Log
 		}
 	}
 	var warnings []string
-	for _, w := range []string{warning, audioNodesDefaultedWarning} {
+	for _, w := range []string{warning, timecodeWarning, audioNodesDefaultedWarning} {
 		if w != "" {
 			warnings = append(warnings, w)
 		}
 	}
 	return "", "", warnings, nil
+}
+
+// timecodeSource says what is wrong when target, the node cue's LTC goes to,
+// cannot send it. Timecode runs inside the cue's audio, so a node sends it
+// only when it plays that audio and has an LTC route.
+func timecodeSource(cue, target string, audio []string, ltcRouted map[string]bool) (failure, warning string) {
+	plays := containsID(audio, target)
+	if plays && ltcRouted[target] {
+		return "", ""
+	}
+	why, fix := "has no LTC output", "Give a node an LTC output, or remove the LTC from the cue."
+	if ltcRouted[target] {
+		why, fix = "does not play the cue's audio", fmt.Sprintf("Add %s to the cue's audio, or remove the LTC from the cue.", target)
+	}
+	i := slices.IndexFunc(audio, func(id string) bool { return ltcRouted[id] })
+	if i < 0 {
+		return fmt.Sprintf("Cue %s sends its LTC to node %s, which %s. %s", cue, target, why, fix), ""
+	}
+	return "", fmt.Sprintf(
+		"Cue %s's timecode comes from node %s at the default start offset, not the cue's own, because node %s %s. Set the cue's LTC to %s.",
+		cue, audio[i], target, why, audio[i])
 }
 
 // AudioTargetReadiness is condition 10 on its own, for the night readiness
@@ -276,12 +307,13 @@ func containsID(ids []string, id string) bool {
 }
 
 // audioNodeRoles returns every declared audio.node object id and the subset
-// of them holding role program+ltc, both sorted, so a reported pair is a
-// stable fact about the installation rather than store iteration order.
-func audioNodeRoles(ctx context.Context, st *store.Store) (declared, ltcEmitters []string, err error) {
+// of them holding role program+ltc, both sorted so a report is stable.
+// ltcRouted holds every node with an LTC route, whatever its role.
+func audioNodeRoles(ctx context.Context, st *store.Store) (declared, ltcEmitters []string, ltcRouted map[string]bool, err error) {
+	ltcRouted = make(map[string]bool)
 	objs, err := st.ListConfigObjects(ctx, config.AudioNodeConfigKind)
 	if err != nil {
-		return nil, nil, fmt.Errorf("fppreconcile: list audio.node objects: %w", err)
+		return nil, nil, nil, fmt.Errorf("fppreconcile: list audio.node objects: %w", err)
 	}
 	for _, obj := range objs {
 		if obj.CurrentRevision == 0 {
@@ -292,20 +324,21 @@ func audioNodeRoles(ctx context.Context, st *store.Store) (declared, ltcEmitters
 			continue
 		}
 		if err != nil {
-			return nil, nil, fmt.Errorf("fppreconcile: read audio.node %q revision %d: %w", obj.ID, obj.CurrentRevision, err)
+			return nil, nil, nil, fmt.Errorf("fppreconcile: read audio.node %q revision %d: %w", obj.ID, obj.CurrentRevision, err)
 		}
 		payload, verr := config.DecodeAudioNodePayload(rev.PayloadJSON)
 		if verr != nil {
-			return nil, nil, fmt.Errorf("fppreconcile: decode audio.node %q: %s", obj.ID, verr.Detail)
+			return nil, nil, nil, fmt.Errorf("fppreconcile: decode audio.node %q: %s", obj.ID, verr.Detail)
 		}
 		declared = append(declared, obj.ID)
+		ltcRouted[obj.ID] = payload.LTCRoute != ""
 		if payload.Role == config.AudioNodeRoleProgramLTC {
 			ltcEmitters = append(ltcEmitters, obj.ID)
 		}
 	}
 	sort.Strings(declared)
 	sort.Strings(ltcEmitters)
-	return declared, ltcEmitters, nil
+	return declared, ltcEmitters, ltcRouted, nil
 }
 
 // decodeCueForAudioTargets reads one Cue's current revision. ok is false
@@ -405,7 +438,7 @@ func audioTargetClockReadiness(ctx context.Context, st *store.Store, logger *slo
 	if err != nil {
 		return nil, err
 	}
-	declared, ltcEmitters, err := audioNodeRoles(ctx, st)
+	declared, ltcEmitters, _, err := audioNodeRoles(ctx, st)
 	if err != nil {
 		return nil, err
 	}
