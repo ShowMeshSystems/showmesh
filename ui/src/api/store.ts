@@ -952,6 +952,7 @@ export class ApiStore {
    */
   async putFPPEndpointsConfig(
     payload: SchemaConfigFPPEndpointsPayload,
+    precondition?: number | 'none',
   ): Promise<SchemaFPPEndpointsConfigResponse> {
     const controller = this.beginSideCall()
     try {
@@ -959,6 +960,7 @@ export class ApiStore {
         '/config/fpp.endpoints',
         payload,
         controller.signal,
+        precondition,
       )
     } finally {
       this.endSideCall(controller)
@@ -1402,6 +1404,7 @@ export class ApiStore {
    */
   async putResolumeInstancesConfig(
     payload: SchemaConfigResolumeInstancesPayload,
+    precondition?: number | 'none',
   ): Promise<SchemaResolumeInstancesConfigResponse> {
     const controller = this.beginSideCall()
     try {
@@ -1409,6 +1412,7 @@ export class ApiStore {
         '/config/resolume.instances',
         payload,
         controller.signal,
+        precondition,
       )
     } finally {
       this.endSideCall(controller)
@@ -1452,10 +1456,10 @@ export class ApiStore {
    * Validated before activation (ADR-009) — a rejected payload throws and
    * appends no revision.
    */
-  async putFPPMQTTConfig(request: SchemaConfigFPPMQTTPutRequest): Promise<SchemaFPPMQTTConfigResponse> {
+  async putFPPMQTTConfig(request: SchemaConfigFPPMQTTPutRequest, precondition?: number | 'none'): Promise<SchemaFPPMQTTConfigResponse> {
     const controller = this.beginSideCall()
     try {
-      return await this.client.putJson<SchemaFPPMQTTConfigResponse>('/config/fpp.mqtt', request, controller.signal)
+      return await this.client.putJson<SchemaFPPMQTTConfigResponse>('/config/fpp.mqtt', request, controller.signal, precondition)
     } finally {
       this.endSideCall(controller)
     }

@@ -235,8 +235,9 @@ export function getFPPEndpointsConfig(): Promise<FPPEndpointsConfigResponse> {
 
 export function putFPPEndpointsConfig(
   payload: ConfigFPPEndpointsPayload,
+  precondition?: number | 'none',
 ): Promise<FPPEndpointsConfigResponse> {
-  return store.putFPPEndpointsConfig(payload)
+  return store.putFPPEndpointsConfig(payload, precondition)
 }
 
 // Pairing an FPP plugin by code, and writing its brightness ceiling.
@@ -365,8 +366,9 @@ export function getResolumeInstancesConfig(): Promise<ResolumeInstancesConfigRes
 
 export function putResolumeInstancesConfig(
   payload: ConfigResolumeInstancesPayload,
+  precondition?: number | 'none',
 ): Promise<ResolumeInstancesConfigResponse> {
-  return store.putResolumeInstancesConfig(payload)
+  return store.putResolumeInstancesConfig(payload, precondition)
 }
 
 export function getResolumeInstancesConfigRevisions(): Promise<ConfigRevisionsResponse> {
@@ -384,8 +386,9 @@ export function getFPPMQTTConfig(): Promise<FPPMQTTConfigResponse> {
 
 export function putFPPMQTTConfig(
   request: ConfigFPPMQTTPutRequest,
+  precondition?: number | 'none',
 ): Promise<FPPMQTTConfigResponse> {
-  return store.putFPPMQTTConfig(request)
+  return store.putFPPMQTTConfig(request, precondition)
 }
 
 export function getFPPMQTTConfigRevisions(): Promise<ConfigRevisionsResponse> {
