@@ -201,8 +201,8 @@ type Dependencies struct {
 	//
 	// It exists because the two states are otherwise indistinguishable
 	// from the store alone, and answering the wrong one is a falsehood in
-	// both directions. handleGetFPPEndpointsConfig would report "no
-	// fpp.endpoints configuration has been created yet" while three hosts
+	// both directions. handleGetFPPEndpointsConfig would report "No
+	// FPP players are set up yet" while three hosts
 	// are being polled from the list that failed to persist, and
 	// handlePutFPPEndpointsConfig's 409 would tell the operator to remove
 	// SHOWMESH_FPP_ENDPOINTS and restart — correct advice once a migration

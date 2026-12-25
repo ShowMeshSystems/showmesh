@@ -2823,7 +2823,7 @@ describe('ApiStore: Step 7 seam A configuration (RES-008 D1)', () => {
     const s = await server((_req, res) => {
       respondProblem(res, 404, makeProblem({
         type: 'https://showmesh.dev/problems/resource-not-found', status: 404,
-        detail: 'no fpp.endpoints configuration has been created yet',
+        detail: 'No FPP players are set up yet. Add one in Settings, Connections.',
       }))
     })
     const store = makeStore(s.baseUrl)

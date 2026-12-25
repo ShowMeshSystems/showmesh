@@ -266,14 +266,6 @@ capital	problem resource-not-found in handleGetAssetRenditionContent
 full-stop	problem resource-not-found in handleGetAssetRenditionContent
 hex	problem resource-not-found in handleGetAssetRenditionContent
 quoted-name	problem resource-not-found in handleGetAssetRenditionContent
-capital	problem resource-not-found in handleGetFPPEndpointsConfig
-full-stop	problem resource-not-found in handleGetFPPEndpointsConfig
-joined	problem resource-not-found in handleGetFPPEndpointsConfig
-kind-name	problem resource-not-found in handleGetFPPEndpointsConfig
-capital	problem resource-not-found in handleGetFPPMQTTConfig
-full-stop	problem resource-not-found in handleGetFPPMQTTConfig
-joined	problem resource-not-found in handleGetFPPMQTTConfig
-kind-name	problem resource-not-found in handleGetFPPMQTTConfig
 capital	problem resource-not-found in handleGetFPPPlaylistDefinition
 full-stop	problem resource-not-found in handleGetFPPPlaylistDefinition
 hex	problem resource-not-found in handleGetFPPPlaylistDefinition
@@ -283,10 +275,6 @@ quoted-name	problem resource-not-found in handleGetMacroRun
 capital	problem resource-not-found in handleGetNodeCueCatalog
 full-stop	problem resource-not-found in handleGetNodeCueCatalog
 quoted-name	problem resource-not-found in handleGetNodeCueCatalog
-capital	problem resource-not-found in handleGetResolumeInstancesConfig
-full-stop	problem resource-not-found in handleGetResolumeInstancesConfig
-joined	problem resource-not-found in handleGetResolumeInstancesConfig
-kind-name	problem resource-not-found in handleGetResolumeInstancesConfig
 capital	problem resource-not-found in handleNode
 full-stop	problem resource-not-found in handleNode
 quoted-name	problem resource-not-found in handleNode

@@ -77,7 +77,7 @@ var errFPPEndpointsDisagree = errors.New("coordinator: SHOWMESH_FPP_ENDPOINTS di
 // and write handlers can state it rather than reporting a coordinator that
 // nothing has ever configured. A review of the first version of this fix
 // caught that omission: GET /api/v1/config/fpp.endpoints answered 404 with
-// "no fpp.endpoints configuration has been created yet" and the Operator UI
+// "No FPP players are set up yet" and the Operator UI
 // rendered an empty table reading "No fpp.endpoints configuration exists
 // yet", both false while three hosts were being polled from the very list
 // that failed to persist. A missing field renders as blank and blank reads
