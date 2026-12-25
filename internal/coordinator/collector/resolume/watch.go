@@ -38,11 +38,8 @@ type Watcher struct {
 	mu    sync.Mutex
 	stats WatcherStats
 
-	// dialFailing and lastDialFailureLogAt are logging-only bookkeeping
-	// for noteDialFailure's rate limit (review finding D, 2026-08-14) —
-	// deliberately NOT part of WatcherStats, which stays diagnostics-only
-	// per its own doc comment and is read via Stats(), not via logging
-	// internals. Guarded by the same mu as stats.
+	// dialFailing and lastDialFailureLogAt are logging-only state for noteDialFailure's rate
+	// limit, not part of WatcherStats. Guarded by the same mu as stats.
 	dialFailing          bool
 	lastDialFailureLogAt time.Time
 }
@@ -127,17 +124,9 @@ type WatcherStats struct {
 	// established. Zero if never connected.
 	ConnectedSince time.Time
 
-	// Connects and Disconnects count lifecycle transitions since the
-	// Watcher was created. Connects increments only on a SUCCESSFUL dial
-	// (an established connection). Disconnects increments every time an
-	// established connection ENDS — whether from a real error or a clean
-	// ctx-cancelled shutdown — so the two counters describe connection
-	// churn symmetrically. A dial that never succeeded is counted in
-	// DialFailures instead, never here: a connection that was never
-	// established cannot "disconnect" (review finding D, 2026-08-14 —
-	// before this fix, a dial failure incorrectly incremented Disconnects,
-	// and a clean ctx-cancelled teardown of an established connection
-	// incorrectly did NOT, so this counter was wrong in both directions).
+	// Connects counts successful dials. Disconnects counts every established connection
+	// that ends, by error or clean shutdown. A dial that never succeeded counts only in
+	// DialFailures.
 	Connects    int64
 	Disconnects int64
 
@@ -171,19 +160,9 @@ type WatcherStats struct {
 	LastErrorAt time.Time
 }
 
-// statsLogAttrs renders a WatcherStats snapshot as slog key/value pairs.
-// Review finding D (2026-08-14): WatcherStats was read by no production
-// code at all — grep for ".Stats()" outside this package's own tests found
-// only an unrelated probe binary — so a dead wake-up channel could sit
-// beside a healthy-looking resolume.reachable observation with no log
-// line, no observation, and no reader for the only counter that knew. This
-// function is what makes every counter this type documents actually
-// surface: it is appended to the connect and disconnect log lines below,
-// which is this file's own chosen answer to "make WatcherStats actually
-// read." In particular, the AmbiguousMessages field's own doc comment
-// claims that counting it separately from the others "is what makes a
-// wrong bound findable in the field" — that claim is only true if
-// something prints it, which this function is what does.
+// statsLogAttrs renders WatcherStats as slog key/value pairs for the connect and
+// disconnect log lines, so a dead wake-up channel is visible beside a healthy
+// resolume.reachable.
 func statsLogAttrs(s WatcherStats) []any {
 	return []any{
 		"connects", s.Connects,
@@ -212,47 +191,18 @@ const (
 	defaultReadLimitBytes = 64 << 20
 )
 
-// knownChangeMessageTypes are the WebSocket message "type" values (bench
-// capture §5.2) Watcher has POSITIVELY identified as meaning the
-// composition may have changed. parameter_update, parameter_set and
-// parameter_get can all carry a change to composition-affecting state (a
-// clip's connected state, a layer's master, etc.) so each wakes a
-// re-read.
-//
-// This list no longer decides whether an unrecognized type wakes a
-// caller — see excludedMessageTypes and runConnection's own comment for
-// why review finding E (2026-08-14) inverted that decision. It exists
-// only so WatcherStats.UnrecognizedTypedMessages can tell "a type this
-// package has positively identified" from "a type it has never seen",
-// which is a diagnostics distinction, not a wake/no-wake one.
+// knownChangeMessageTypes are the "type" values (bench capture §5.2) known to mean the composition
+// may have changed. excludedMessageTypes, not this list, decides what wakes a caller; this one
+// only lets UnrecognizedTypedMessages count types never seen.
 var knownChangeMessageTypes = map[string]bool{
 	"parameter_update": true,
 	"parameter_set":    true,
 	"parameter_get":    true,
 }
 
-// excludedMessageTypes are the ONLY WebSocket "type" values (bench capture
-// §5.1-§5.2) Watcher treats as NOT meaning "the composition may have
-// changed": sources_update and effects_update describe the sources/effects
-// browser panel, thumbnail_update describes a clip's preview image, and
-// parameter_subscribed only acknowledges a subscribe request Watcher never
-// sends — none of the four describes composition structure or a
-// parameter's value.
-//
-// Review finding E (2026-08-14): this used to be phrased as an ALLOW list
-// (changeMessageTypes) rather than this DENY list, which meant a future
-// Arena release renaming parameter_update, or adding an entirely new
-// structural-change type, would silently stop waking anything — the
-// opposite of the ambiguous-message branch two cases below, which already
-// fires OnChange specifically because "a missed wake-up is a silent stale
-// reading, which is the exact shape ADR-020 refuses to trust in
-// ShowMesh's own change stream." An unrecognized type now gets the
-// identical treatment: it wakes, and is counted separately
-// (UnrecognizedTypedMessages) so the boundary is still visible and
-// adjustable, per this map's own predecessor's reasoning, without ever
-// being able to go silently stale. Keep this list to exactly the four
-// types the capture enumerated as SAFE to ignore; everything not on it
-// wakes.
+// excludedMessageTypes are the only WebSocket "type" values (bench capture §5.1-§5.2) that
+// never mean the composition changed. Everything else, including unknown types, wakes a
+// re-read, because a missed wake-up is a silent stale reading (ADR-020).
 var excludedMessageTypes = map[string]bool{
 	"sources_update":       true,
 	"effects_update":       true,
@@ -413,15 +363,8 @@ func (w *Watcher) runConnection(ctx context.Context, conn *websocket.Conn) {
 			case knownChangeMessageTypes[result.typeValue]:
 				w.fireOnChange(ctx)
 			default:
-				// Review finding E (2026-08-14): an UNRECOGNIZED type —
-				// neither positively known as change-worthy nor on the
-				// enumerated exclusion list — wakes, on the identical
-				// reasoning the ambiguous branch below already applies: a
-				// missed wake-up is a silent stale reading, and a future
-				// Arena release renaming or adding a type must not go
-				// silently unnoticed. Counted separately
-				// (UnrecognizedTypedMessages) so the boundary stays
-				// visible instead of hiding inside TypedMessages.
+				// An unrecognized type wakes, because a missed wake-up is a silent stale
+				// reading. It is counted separately so the boundary stays visible.
 				w.incUnrecognizedTyped()
 				w.fireOnChange(ctx)
 			}
@@ -440,14 +383,8 @@ func (w *Watcher) runConnection(ctx context.Context, conn *websocket.Conn) {
 		}
 	}
 
-	// Review finding D (2026-08-14): Disconnects increments here
-	// UNCONDITIONALLY — whether this connection ended in a real error or a
-	// clean ctx-cancelled shutdown — because a connection was established
-	// (runConnection is only ever called with one) and now is not; see
-	// WatcherStats.Connects/Disconnects' own doc comment for why that must
-	// not be conflated with a dial that never succeeded (DialFailures,
-	// counted in Run's own dial branch, never here). LastError/LastErrorAt
-	// stay error-only, unchanged from before this fix.
+	// Disconnects counts a clean ctx-cancelled shutdown too, because an established
+	// connection ended. LastError/LastErrorAt stay error-only.
 	if lastErr != nil && ctx.Err() == nil {
 		w.recordError(lastErr)
 		w.incDisconnects()
@@ -508,13 +445,8 @@ func (w *Watcher) markDisconnected() {
 	w.stats.Connected = false
 }
 
-// recordError records the most recent connection-level error for
-// diagnostics (LastError/LastErrorAt). It does NOT touch any lifecycle
-// counter — Connects/Disconnects/DialFailures are each owned by their own
-// dedicated method (incDisconnects, noteDialFailure) precisely so this
-// function cannot accidentally conflate "an error happened" with "a
-// connection ended" or "a dial failed", which is what review finding D
-// found wrong about this method's previous, combined form.
+// recordError sets LastError/LastErrorAt and touches no lifecycle counter, so an error
+// is never conflated with a connection ending or a dial failing.
 func (w *Watcher) recordError(err error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -522,19 +454,9 @@ func (w *Watcher) recordError(err error) {
 	w.stats.LastErrorAt = w.opts.Now()
 }
 
-// noteDialFailure records a failed dial attempt (no connection was ever
-// established — see WatcherStats.DialFailures' own doc comment for why
-// this must not increment Disconnects) and logs it at WARN, rate-limited
-// per review finding D (2026-08-14): "log a dial failure... first failure
-// after a connected period at WARN... then rate-limited so a long outage
-// does not become a log storm — one line per backoff cap is enough."
-//
-// A WARN is emitted when this is the FIRST dial failure since the last
-// successful connect (markConnected resets the streak), or when at least
-// opts.MaxBackoff has elapsed since the last logged dial failure —
-// approximating "one line per backoff cap" without coupling this method
-// to Run's own live backoff value, which would need a lock ordering this
-// method has no reason to take on.
+// noteDialFailure counts a failed dial, never as a Disconnect, and logs it at WARN on the
+// first failure since a successful connect, then at most once per opts.MaxBackoff so a
+// long outage does not become a log storm.
 func (w *Watcher) noteDialFailure(err error) {
 	w.mu.Lock()
 	w.stats.LastError = err.Error()

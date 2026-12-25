@@ -68,9 +68,8 @@ type recoveryFixture struct {
 	reports     []RestoreReport
 
 	// intercept, when non-nil, is checked before every request reaches
-	// arena.ServeHTTP — a test's own escape hatch for a response shape
-	// fakeArena/layerJSON cannot produce (e.g. finding 8's absent
-	// active_clip key). Returns true when it fully handled the request.
+	// arena.ServeHTTP, for a response shape fakeArena/layerJSON cannot produce
+	// (e.g. an absent active_clip key). Returns true when it handled the request.
 	intercept func(w http.ResponseWriter, r *http.Request) bool
 }
 
@@ -163,13 +162,8 @@ func newRecoveryFixture(t *testing.T, settle time.Duration) *recoveryFixture {
 // call, never around it.
 func (f *recoveryFixture) simulateCrash(t *testing.T) {
 	t.Helper()
-	// A down-transition is only detected relative to a PRIOR known-
-	// reachable state (finding 6) — establish that first if this is the
-	// first Poll call this fixture has ever made. Advancing the clock
-	// before EACH Poll call (not only between them) is what keeps a
-	// second simulateCrash call due under Poll's own PollInterval
-	// throttle, since [Collector.lastLivenessPollAt] persists across
-	// calls on the same fixture.
+	// A down-transition needs a prior known-reachable state, so establish it on the first call.
+	// The clock advances before each Poll so PollInterval throttling never skips one.
 	*f.now = f.now.Add(f.collector.Footprint().PollInterval())
 	if _, complete := f.collector.Poll(context.Background()); !complete {
 		t.Fatalf("simulateCrash: warm-up Poll() complete = false")
@@ -326,27 +320,9 @@ func TestGateRefusesWhenSurveyPredatesReturn(t *testing.T) {
 	}
 }
 
-// TestGateRefusesOnIdentityNotTrue is criterion 3's second half, over the
-// three non-IdentityTrue outcomes named individually per build contract
-// §2.4 ("write a test per outcome; three separate assertions, because
-// 'the wrong composition is loaded' and 'we could not tell' are different
-// facts"). describeIdentityGateRefusal is exercised directly (pure
-// function) for IdentityFalse/IdentityDeckMismatch, whose HTTP-driven
-// setup this fixture does not build; IdentityUnknown is driven end to end
-// through the gate itself.
-//
-// Mutation-tested honestly: removing recovery.go's own `if snap.Identity
-// != IdentityTrue` branch does NOT turn unknown_end_to_end red, because
-// ActionDispatcher.Dispatch carries its OWN identity gate (§3.6,
-// action.go's identityGate) checked against the SAME just-completed
-// survey, so the write is still refused one layer down. That redundancy
-// is real defense-in-depth, not a wasted check: recovery.go's own gate is
-// what TestGateRefusesWhenSurveyPredatesReturn actually isolates — a
-// stale-but-still-fresh-enough cached IdentityTrue reading from BEFORE the
-// crash would satisfy Dispatch's own MaxIdentityEvidenceAge check while
-// still being wrong for THIS return, which only the "survey postdates the
-// return" term catches. Recorded here rather than silently claiming this
-// subtest proves something it does not.
+// Covers the three non-IdentityTrue outcomes separately, since each is a different fact.
+// Dispatch has its own identity gate, so unknown_end_to_end alone cannot isolate
+// recovery.go's check.
 func TestGateRefusesOnIdentityNotTrue(t *testing.T) {
 	t.Run("false", func(t *testing.T) {
 		got := describeIdentityGateRefusal(SurveySnapshot{Identity: IdentityFalse})
@@ -597,25 +573,11 @@ func TestRestoreReportsPartialWithReasonEveryTimeSomethingIsSkipped(t *testing.T
 	}
 }
 
-// --- Review finding B2: the manual restore's own target must survive an
-// identity-unconfirmed survey ------------------------------------------
+// --- The manual restore target survives an identity-unconfirmed survey -------
 
-// TestManualRestoreRetainsUsableTargetAfterUnconfirmedIdentitySurvey is
-// review finding B2's own regression test: an ordinary survey taken while
-// composition identity is NOT confirmed true (§2's "reachable is not
-// ready" post-restart load window, or any other survey that cannot
-// resolve identity) must never demote an action-sourced recovery entry —
-// an unconfirmed-identity survey is not evidence about our composition.
-// Before the fix, [Collector.survey] called recoveryUpdateFromSurvey
-// unconditionally, so this exact survey read layer one's cleared
-// active_clip as genuinely dark and overwrote the pre-crash action-sourced
-// entry, leaving [Collector.RecoveryRecord] reporting "unknown" for a
-// layer the manual restore (§7.1's own "second pass") should still have
-// been able to act on. Breaking: the `if identity.Outcome == IdentityTrue`
-// guard around the recoveryUpdateFromSurvey call in collector.go's own
-// survey() reverted to an unconditional call — confirmed this test goes
-// red (both the record assertion, State became unknown instead of clip,
-// and the restore assertion, ClipKnown became false), then restored.
+// A survey without confirmed composition identity is not evidence about our composition,
+// so it must never demote an action-sourced recovery entry; the manual restore still
+// needs that target after a crash.
 func TestManualRestoreRetainsUsableTargetAfterUnconfirmedIdentitySurvey(t *testing.T) {
 	f := newRecoveryFixture(t, 0)
 	f.dispatchAndConfirm(ActionLaunchClip, ActionParams{ClipID: testClipA})
@@ -641,14 +603,8 @@ func TestManualRestoreRetainsUsableTargetAfterUnconfirmedIdentitySurvey(t *testi
 		t.Fatalf("layer one record = %+v, want the pre-crash action-sourced clip entry to survive a survey taken while identity is not confirmed true", layerOne)
 	}
 
-	// RunManualRestore's own first line reads exactly this record — proof
-	// that "the record still has a usable target" and "the manual restore
-	// path still has a usable target" are the same fact. ClipKnown is set
-	// only when restoreLayer's target.State falls through the Dark/Unknown
-	// switch, i.e. only when the record entry above was actually usable;
-	// whether the ensuing dispatch itself is then approved (a separate,
-	// unrelated identity-freshness concern for THIS survey's own stale
-	// reading) is not what this finding is about.
+	// RunManualRestore reads this same record. ClipKnown is set only when the entry is usable;
+	// whether the dispatch is then approved is a separate identity-freshness concern.
 	report := f.recovery.RunManualRestore(context.Background())
 	layerOneRestore := findRestoreLayer(t, report, "Whole House 1")
 	if !layerOneRestore.ClipKnown {
@@ -886,7 +842,7 @@ func identifiedSnapshotFor(now time.Time, deck ObjectID) SurveySnapshot {
 	}
 }
 
-// --- Review 2026-08-16 findings ------------------------------------------
+// --- Crash recovery sequences -------------------------------------------
 
 // TestCrashRecoverySequenceEndToEnd is the realistic sequence: dispatch and
 // confirm, a survey between the confirmed action and the crash, a real
@@ -940,13 +896,8 @@ func TestCrashRecoverySequenceEndToEnd(t *testing.T) {
 	}
 }
 
-// TestSurveyAgreeingWithActionEntryKeepsActionProvenance is finding 1(b): a
-// survey that reads the same value an action already established keeps
-// that entry action-sourced, so RecoveryRecord's own "survey evidence is
-// never a restore target" rule (criterion 14) does not discard it.
-// Breaking: recoverySurveyAgreesWithAction changed to always return false —
-// confirmed this test goes red (State became unknown instead of clip), then
-// restored.
+// A survey reading the same value an action established keeps the entry action-sourced,
+// because survey-sourced evidence is never a restore target.
 func TestSurveyAgreeingWithActionEntryKeepsActionProvenance(t *testing.T) {
 	f := newRecoveryFixture(t, 0)
 	f.dispatchAndConfirm(ActionLaunchClip, ActionParams{ClipID: testClipA})
@@ -967,12 +918,8 @@ func TestSurveyAgreeingWithActionEntryKeepsActionProvenance(t *testing.T) {
 	}
 }
 
-// TestSurveyDisagreeingWithActionEntryOverwritesIt is finding 1(b)'s other
-// half: a survey that finds something DIFFERENT than what an action
-// established replaces the entry, becoming survey-sourced — something else
-// changed it. Breaking: recoverySurveyAgreesWithAction changed to always
-// return true (never overwrite) — confirmed this test goes red (the entry
-// stayed action-sourced despite disagreeing), then restored.
+// A survey that finds something different from what an action established replaces
+// the entry as survey-sourced, because something else changed it.
 func TestSurveyDisagreeingWithActionEntryOverwritesIt(t *testing.T) {
 	f := newRecoveryFixture(t, 0)
 	f.dispatchAndConfirm(ActionLaunchClip, ActionParams{ClipID: testClipA})
@@ -994,13 +941,8 @@ func TestSurveyDisagreeingWithActionEntryOverwritesIt(t *testing.T) {
 	}
 }
 
-// TestRestoreAllUsableLayersRefusedIsNeverNothingToDo is finding 2: when
-// every usable-target layer is refused rather than genuinely absent, the
-// outcome must never read as nothing_to_do — a refusal means a layer HAD a
-// usable entry (build contract §1.4). Breaking: restore()'s outcome switch
-// changed its usableCount==0 case to the pre-fix attemptedCount==0 —
-// confirmed this test goes red (Outcome became nothing_to_do), then
-// restored.
+// When every usable-target layer is refused, the outcome is never nothing_to_do,
+// because a refused layer still had a usable entry.
 func TestRestoreAllUsableLayersRefusedIsNeverNothingToDo(t *testing.T) {
 	f := newRecoveryFixture(t, 0)
 	f.dispatchAndConfirm(ActionLaunchClip, ActionParams{ClipID: testClipA})
@@ -1024,12 +966,8 @@ func TestRestoreAllUsableLayersRefusedIsNeverNothingToDo(t *testing.T) {
 	}
 }
 
-// TestFirstEverPollNeverFiresTheGate is finding 6: a coordinator started
-// while Resolume is already reachable must not report a phantom automatic
-// restore for a crash that never happened. Breaking:
-// noteLivenessAndCheckTransition's gateTransition condition weakened back
-// to isTransition's own test (!wasKnown || !wasReachable) — confirmed this
-// test goes red (the gate fired on the very first poll), then restored.
+// A coordinator started while Resolume is already reachable must not report an
+// automatic restore for a crash that never happened.
 func TestFirstEverPollNeverFiresTheGate(t *testing.T) {
 	var gateFired bool
 	now := time.Now()
@@ -1062,14 +1000,8 @@ func TestFirstEverPollNeverFiresTheGate(t *testing.T) {
 	}
 }
 
-// TestRestoreAbandonsRemainingLayersOnceSuperseded is finding 7:
-// supersession is checked BETWEEN layers, not only at the gate's own
-// checkpoints before restore() is called — a restore can run for minutes,
-// so without a per-layer check a second gate could start a second restore
-// while this one is still mid-flight. Breaking: removed the `if superseded
-// != nil && superseded()` check inside restore()'s per-layer loop —
-// confirmed this test goes red (both layers were processed instead of only
-// the first), then restored.
+// Supersession is checked between layers: a restore can run for minutes, and a
+// second restore must not overlap one still in flight.
 func TestRestoreAbandonsRemainingLayersOnceSuperseded(t *testing.T) {
 	f := newRecoveryFixture(t, 0)
 	f.dispatchAndConfirm(ActionLaunchClip, ActionParams{ClipID: testClipA})
@@ -1100,13 +1032,8 @@ func TestRestoreAbandonsRemainingLayersOnceSuperseded(t *testing.T) {
 	}
 }
 
-// TestRestoreDistinguishesUnreadableFromDifferentClip is finding 8: a
-// layer whose active_clip key is ABSENT from Resolume's response is
-// reported as unreadable, never as "playing a different clip" — opposite
-// facts an operator would act on oppositely. Breaking: restoreLayer's
-// switch on live.ActiveClip.Presence collapsed back to the single
-// `!layerActiveClipAbsent(live)` branch — confirmed this test goes red (the
-// unreadable case claimed a different clip was playing), then restored.
+// An absent active_clip key is reported as unreadable, never as a different clip
+// playing, because an operator would act on those oppositely.
 func TestRestoreDistinguishesUnreadableFromDifferentClip(t *testing.T) {
 	f := newRecoveryFixture(t, 0)
 	f.dispatchAndConfirm(ActionLaunchClip, ActionParams{ClipID: testClipA})
@@ -1136,12 +1063,8 @@ func TestRestoreDistinguishesUnreadableFromDifferentClip(t *testing.T) {
 	}
 }
 
-// TestRecoveryRecordStatesCompositionStoreErrorWithReason is finding 9: a
-// composition-store error (nothing ever uploaded) renders as a stated row
-// with a reason, never a bare empty list indistinguishable from "uploaded
-// with zero layers." Breaking: RecoveryRecord's composition-error branch
-// changed to `return nil` — confirmed this test goes red (the record was
-// empty with no reason), then restored.
+// A composition-store error renders as a row with a reason, never an empty list that
+// looks like an uploaded composition with zero layers.
 func TestRecoveryRecordStatesCompositionStoreErrorWithReason(t *testing.T) {
 	arena := newFakeArena(new(time.Time))
 	srv := httptest.NewServer(arena)
@@ -1164,14 +1087,8 @@ func TestRecoveryRecordStatesCompositionStoreErrorWithReason(t *testing.T) {
 	}
 }
 
-// TestRecoveryRecordSurveySourcedReasonDoesNotTickWithClock is finding 4:
-// the survey-sourced "never observed" reason must not embed a precomputed
-// age, or this resource would re-broadcast on the change stream on every
-// render tick for as long as any layer carries one — EstablishedAt is
-// already on the wire; a client computes its own age. Breaking:
-// buildRecoveryLayerRecord's survey-sourced Reason changed back to embed
-// now.Sub(entry.establishedAt) — confirmed this test goes red (the two
-// reads produced different Reason strings), then restored.
+// The survey-sourced reason embeds no age, or the resource would re-broadcast on
+// every render tick. Clients compute age from EstablishedAt.
 func TestRecoveryRecordSurveySourcedReasonDoesNotTickWithClock(t *testing.T) {
 	f := newRecoveryFixture(t, 0)
 	f.collector.SurveyNow(context.Background(), true)
@@ -1185,14 +1102,7 @@ func TestRecoveryRecordSurveySourcedReasonDoesNotTickWithClock(t *testing.T) {
 	}
 }
 
-// TestRestoreSkipReasonsCoverAllFiveSectionSixRules is contract §1.4: every
-// one of §6's five skip rules has its own distinguishable sentence, tested
-// together so a future edit that collapses two of them back into one
-// generic reason is caught. Breaking (rule 5 specifically): restoreLayer's
-// ActionRefused branch reverted to `row.Reason = outcome.Reason` alone
-// (dropping the restore's own prefix) — confirmed the deck_not_selected
-// subtest goes red (Reason no longer named the restore's own deck rule),
-// then restored.
+// Each of the five restore skip rules has its own distinguishable sentence.
 func TestRestoreSkipReasonsCoverAllFiveSectionSixRules(t *testing.T) {
 	t.Run("dark", func(t *testing.T) {
 		f := newRecoveryFixture(t, 0)
@@ -1260,19 +1170,8 @@ func TestRestoreSkipReasonsCoverAllFiveSectionSixRules(t *testing.T) {
 	})
 }
 
-// TestGateRefusesOnIdentityUnknownReportsTheGateOwnSentence strengthens
-// TestGateRefusesOnIdentityNotTrue's unknown_end_to_end subtest per finding
-// 11: recovery.go's own identity check was previously proven only by
-// connect-request-count and Outcome, both of which ActionDispatcher's own
-// redundant identity gate (one layer down) satisfies identically — so a
-// mutation to recovery.go's OWN check alone did not turn that subtest red.
-// This asserts the report's own layer rows carry
-// describeIdentityGateRefusal's SPECIFIC sentence, which Dispatch's own
-// (differently worded) refusal cannot produce. Breaking: recovery.go's `if
-// snap.Identity != IdentityTrue` branch removed — confirmed this test goes
-// red (the report's reason no longer matched
-// describeIdentityGateRefusal(IdentityUnknown)'s text, having fallen through
-// to Dispatch's own generic identity-gate wording instead), then restored.
+// Dispatch has a redundant identity gate, so only the report's layer reasons, carrying
+// describeIdentityGateRefusal's sentence, prove recovery.go's own check ran.
 func TestGateRefusesOnIdentityUnknownReportsTheGateOwnSentence(t *testing.T) {
 	f := newRecoveryFixture(t, 0)
 	f.dispatchAndConfirm(ActionLaunchClip, ActionParams{ClipID: testClipA})
@@ -1296,13 +1195,8 @@ func TestGateRefusesOnIdentityUnknownReportsTheGateOwnSentence(t *testing.T) {
 	}
 }
 
-// TestRestoreOmitsLayersBeyondMaxRestoreLayers is finding 3: a composition
-// larger than MaxRestoreLayers restores only its first MaxRestoreLayers,
-// stating the excess via OmittedLayerCount rather than silently attempting
-// (and overrunning the caller's own write deadline for) every layer.
-// Breaking: restore()'s truncation (`if len(target) > MaxRestoreLayers`)
-// removed — confirmed this test goes red (every target layer was
-// attempted and OmittedLayerCount stayed 0), then restored.
+// A composition over MaxRestoreLayers restores only that many, so the write deadline
+// holds, and states the excess in OmittedLayerCount.
 func TestRestoreOmitsLayersBeyondMaxRestoreLayers(t *testing.T) {
 	target := make([]RecoveryLayerRecord, MaxRestoreLayers+3)
 	for i := range target {

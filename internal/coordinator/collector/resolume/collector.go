@@ -70,31 +70,9 @@ const (
 	// takes. SHOWMESH GUESS, NOT MEASURED.
 	DefaultSurveyValidFor = 15 * time.Minute
 
-	// DefaultTransitionSurveyMinInterval is this task's own "defect 3" fix's
-	// rate limit: the minimum spacing between two survey runs that were
-	// EACH triggered only by a liveness transition (§3.1's "no survey ever
-	// runs in Show Mode" gap — see [Collector.Poll]'s own doc comment on
-	// why a transition needs a trigger of its own now that the WebSocket
-	// reconnect signal can be switched off per ADR-033). Deliberately does
-	// NOT rate-limit an explicit [Collector.RequestSurvey] call or a
-	// composition-revision change — an operator asking for a refresh, or
-	// uploading a new show, must never be silently dropped by a limiter
-	// that exists to protect Resolume from THIS package's own automatic
-	// behavior, not from the operator.
-	//
-	// A survey is roughly 24-36 requests (§3.1's own budget row). Without
-	// this bound, an Arena that is flapping — up, down, up, down — would
-	// queue one full survey on every single return to "up", turning
-	// "Resolume is unstable" into "ShowMesh adds sustained load to an
-	// application that is already crashing," which is the exact failure
-	// mode Track D's own crash investigation exists to avoid causing more
-	// of. SHOWMESH GUESS, NOT MEASURED: chosen to be comfortably longer
-	// than one ordinary liveness poll interval (so a single flap cannot
-	// slip past the window before it is even checked) and comfortably
-	// shorter than DefaultSurveyValidFor (so an operator who deliberately
-	// restarts Arena during setup is not left looking at composition
-	// signals that read as current for a quarter of an hour while actually
-	// built from before the restart).
+	// DefaultTransitionSurveyMinInterval spaces transition-triggered surveys so a flapping Arena
+	// is not loaded with repeated ones; explicit requests and revision changes are never limited.
+	// SHOWMESH GUESS, NOT MEASURED: above one poll interval, well below DefaultSurveyValidFor.
 	DefaultTransitionSurveyMinInterval = 1 * time.Minute
 
 	// DefaultRunnerCheckInterval is the interval resolumewiring.go registers
@@ -335,23 +313,13 @@ type Collector struct {
 	snapshotMu   sync.Mutex
 	lastSnapshot SurveySnapshot
 
-	// transitionMu guards every field below — this task's own "defect 3"
-	// fix's transition/composition-change survey triggers, deliberately its
-	// own small lock in this file's established granular-locking style
-	// (pollMu/requestMu/surveyMu each guard one narrow slice of state; see
-	// each of their own doc comments).
+	// transitionMu guards the fields below, which drive the transition and
+	// composition-change survey triggers.
 	transitionMu sync.Mutex
 
-	// livenessKnown is false only before this Collector's very first
-	// liveness attempt (success OR failure) has completed.
-	// lastLivenessReachable is meaningful only once livenessKnown is true.
-	// Together these detect BOTH of TRACK-D-D2-SPEC.md's own defect-3
-	// triggers with one condition: "the previous liveness result was a
-	// failure" (down->up) and "this is the very first successful poll ever"
-	// (livenessKnown false) collapse into the identical test —
-	// !livenessKnown || !lastLivenessReachable — evaluated the instant a
-	// NEW /product success is observed, before either field is updated for
-	// this cycle. See [Collector.noteLivenessAndCheckTransition].
+	// livenessKnown is false only before the first liveness attempt completes;
+	// lastLivenessReachable is meaningful only once it is true.
+	// See [Collector.noteLivenessAndCheckTransition].
 	livenessKnown          bool
 	lastLivenessReachable  bool
 	lastTransitionSurveyAt time.Time // zero means "never yet" — the first transition-triggered survey this Collector ever runs is never rate-limited
@@ -611,77 +579,9 @@ func (c *Collector) SurveyNow(ctx context.Context, afterReconnect bool) SurveySn
 	return c.LastSurveySnapshot()
 }
 
-// Poll performs one collection cycle.
-//
-// Liveness (SignalReachable, SignalProduct, source [sourceName]):
-// self-throttled against [FootprintControls.PollInterval], re-read on
-// every call rather than a fixed interval captured once — ADR-033 and
-// TRACK-D-D2-SPEC.md §3.3, added mid-build: ShowMesh's own
-// internal/coordinator/collector.Runner requires one fixed interval per
-// [collector.Runner.Add] call, which cannot itself be changed at runtime,
-// so resolumewiring.go registers this Collector at a short fixed
-// [DefaultRunnerCheckInterval] and Poll decides, EVERY time Runner calls
-// it, whether enough of the dynamic PollInterval has actually elapsed to
-// justify a real request. When it has not, Poll returns (nil, false) —
-// the documented [collector.Collector.Poll] skip shape, identical to how
-// internal/coordinator/collector/fpp.Collector skips a cycle under
-// backoff: an empty result that must never be read as "this source now
-// owns zero signals."
-//
-// A pending survey request (RequestSurvey) always makes this poll due,
-// bypassing the liveness throttle: a confirmed reconnect or an explicit
-// refresh is a real event, not routine cadence, and must not wait out
-// however much of the liveness interval happens to remain.
-//
-// On liveness success, SignalReachable is measured true
-// ([observation.QualityDerived]) and SignalProduct carries [Product.String]'s
-// canonical form ([observation.QualityDirect]). On failure, BOTH become
-// [observation.StateCollectionFailed] with [ClassifyError]'s reason — never a
-// fabricated false, never an omission — and any pending survey is requeued
-// rather than attempted or dropped (there is nothing to survey if Resolume
-// itself did not answer).
-//
-// A successful liveness result can ALSO queue and immediately run a survey
-// in this SAME call, with no [Collector.RequestSurvey] ever having been
-// called — this task's own "defect 3" fix, 2026-08-14. §3.1's original two
-// survey triggers (an explicit request, and a confirmed WebSocket
-// reconnect) both depend on something outside this method ever running:
-// once ADR-033 Show Mode is wired up to close the WebSocket, and until the
-// D-4 explicit-refresh API ships, NEITHER can fire at all, so every
-// composition-derived signal would stay empty forever. Two additional
-// triggers, both derived only from state this method already has:
-//
-//   - [Collector.noteLivenessAndCheckTransition]: this liveness success
-//     followed a failure, or is this Collector's first ever — an
-//     unreachable-to-reachable transition, covering a restarted Arena, a
-//     network coming back, or a coordinator starting while Arena is
-//     already up. Rate-limited ([DefaultTransitionSurveyMinInterval]) so a
-//     flapping Arena cannot turn into a survey storm; runs afterReconnect
-//     true, exactly like a WebSocket reconnect would, so TRACK-D-D2-SPEC.md
-//     §7's post-restart load window still applies (Resolume can answer
-//     /product before it has finished loading the real composition).
-//   - [Collector.compositionRevisionChanged]: the stored composition id map
-//     moved to a new revision since this method last checked — an upload
-//     landing with no other trigger available must not leave the dashboard
-//     describing the previous show. Never rate-limited: an upload is an
-//     explicit operator action, not something that can flap.
-//
-// Both triggers are evaluated only once this cycle's liveness result is
-// already known, so there is nothing to check, and nothing rate-limited,
-// on a throttled skip (due == false above) or on a liveness failure.
-// compositionRevisionChanged runs its survey in THIS poll cycle, not a
-// queued one for next time. The first trigger does too, UNLESS this
-// success is a GENUINE crash-return (gateTransition) and
-// [Options.TransitionSurveySettle] is configured — TRACK-D-D3A-CRASH-RECOVERY-SPEC.md
-// §5 term 2 / criterion 11: that survey is deferred until the settle
-// window elapses, picked up by [Collector.takeDueDeferredTransitionSurvey]
-// on a later call, with no external trigger required — see
-// [Collector.noteLivenessAndCheckTransition]'s own doc comment.
-//
-// complete is ALWAYS true when this poll actually ran (liveness, or
-// liveness plus survey): see [surveySourceName]'s own doc comment for why
-// that is safe for a batch that sometimes does, and sometimes does not,
-// include survey-sourced observations.
+// Poll returns (nil, false) on a throttled skip, which never means zero signals. A pending
+// survey bypasses the throttle and is requeued if liveness fails. A transition or a new
+// composition revision also surveys; complete is true whenever the poll ran.
 func (c *Collector) Poll(ctx context.Context) ([]observation.Observation, bool) {
 	now := c.now()
 
@@ -963,18 +863,9 @@ func (c *Collector) surveyUnsupported(sig observation.SignalID, reason string, n
 	return c.surveyAbsence(sig, observation.StateUnsupported, reason, now)
 }
 
-// --- Composition-level readiness terms and resolume.composition.name: permanently unavailable ---
-//
-// composition.bypassed, composition.master, and resolume.composition.name
-// were once pursued through a ladder that tried GET /composition/{term}
-// before reporting the term unreadable. Arena's own OpenAPI specification
-// settled the question: there is no such path on this API — see client.go's
-// own doc comment for the full reasoning — so the ladder is deleted rather
-// than left switched off, and the two composition-level readiness terms
-// plus the composition name are permanently unavailable by any path this
-// package may use. The functions below replace what the ladder used to
-// compute with a fixed, unconditional answer: never Known=true, never a
-// measured value, always the same stated reason.
+// --- Composition-level readiness terms and resolume.composition.name ---
+// Arena's API has no path for composition.bypassed, composition.master or the composition
+// name (see client.go), so they are never Known and never measured.
 
 // compositionLevelUnavailableReason is the fixed, operator-facing text for
 // every one of the three signals above — named once so all three state the
@@ -1128,25 +1019,9 @@ func deckClipMissing(sample IdentitySample, resolved map[ObjectID]bool) bool {
 	return false
 }
 
-// survey performs Track D seam D-2/C's own composition survey
-// (TRACK-D-D2-SPEC.md §3.1's "survey" read mode): every tracked layer,
-// layer group and deck by id, the composition-identity sample (§6), and
-// every clip either that sample names or a layer's active_clip names —
-// never GET /composition, and never on a timer (see [Collector.RequestSurvey]).
-// Called only from [Collector.Poll], holding surveyMu for its entire
-// duration.
-//
-// Every by-id read this method performs is treated as having been
-// observed at surveyedAt, the single timestamp this call was entered
-// with, rather than a separately tracked time per request: a survey
-// completes in low single-digit seconds, and pkg/observation's own
-// ValidFor/staleness machinery is what governs freshness afterward, so
-// threading a distinct clock reading through roughly thirty individual
-// by-id calls would add real complexity for no evidence anyone could act
-// on differently. composition.bypassed and composition.master carry no
-// such exception any longer — they are permanently unavailable (defect 2,
-// 2026-08-15) and never contribute an observedAt of their own at all; see
-// [compositionLevelReadinessTerm].
+// survey reads tracked layers, groups, decks and identity clips by id (TRACK-D-D2-SPEC.md §3.1),
+// never GET /composition and never on a timer. Only [Collector.Poll] calls it, holding surveyMu;
+// every read is stamped surveyedAt.
 func (c *Collector) survey(ctx context.Context, afterReconnect bool, surveyedAt time.Time) []observation.Observation {
 	c.surveyMu.Lock()
 	defer c.surveyMu.Unlock()
@@ -1209,14 +1084,9 @@ func (c *Collector) survey(ctx context.Context, afterReconnect bool, surveyedAt 
 	}
 	loadWindow := !c.identityConfirmed
 
-	// Track D seam D-3a §4 rule 2/§2.3, gated on THIS survey confirming
-	// our composition is actually loaded (review finding B2): an
-	// unconfirmed-identity survey — mid-load-window, or reading the wrong
-	// composition — is not evidence about our composition and must never
-	// demote an action-sourced recovery entry, because that demotion is
-	// exactly what left the manual restore with nothing usable after a
-	// crash. Fed from the reads this survey already performed, never a
-	// separate poll of its own (criterion 8).
+	// Only an identity-confirmed survey updates recovery entries (criterion 8: no separate
+	// poll). Otherwise it is not evidence about our composition, and demoting an
+	// action-sourced entry would leave a manual restore with nothing to restore.
 	if identity.Outcome == IdentityTrue {
 		c.recoveryUpdateFromSurvey(layerResults, surveyedAt)
 	}
@@ -1493,26 +1363,14 @@ func (c *Collector) layerReadyObservation(l TrackedLayer, layer Layer, groupResu
 	return c.surveyMeasured(LayerReadySignal(l.ID), formatReadiness(readiness), readinessObservedAt(readiness, now))
 }
 
-// activeClipNoneValue is resolume.layer.<id>.active_clip's explicit,
-// non-empty MEASURED value when Resolume reports "active_clip": null
-// (capture section 4.4) — this task's own "defect 1" fix, 2026-08-14. A
-// null active_clip is a real, successfully-measured fact ("nothing is
-// playing on this layer right now"), not an absence of evidence, so it is
-// carried as a value, never collapsed to "" (CLAUDE.md: "a missing field
-// renders as blank and blank reads as fine") and never confused with
-// PresenceAbsent below, which genuinely IS an absence of evidence.
-// Deliberately shaped so it can never be mistaken for [formatRef]'s "id N"
-// / "name (id N)" rendering of an actual clip reference.
+// activeClipNoneValue is the measured value of active_clip when Resolume reports null
+// (capture §4.4): a fact, not missing evidence. It is non-empty, because blank reads as
+// fine, and cannot be mistaken for [formatRef]'s rendering of a clip.
 const activeClipNoneValue = "none: no clip is connected on this layer"
 
-// layerActiveClipObservation formats a layer's active_clip field as three
-// distinguishable outcomes, per [Presence] — fixed 2026-08-14 (this task's
-// own "defect 1"): the previous version collapsed PresenceNull (Resolume
-// explicitly reported nothing playing) and PresenceAbsent (the key was
-// missing from the response entirely — ShowMesh does not know) into the
-// SAME measured empty string, which is both the "missing field renders as
-// blank" defect CLAUDE.md names and a loss of a real distinction between
-// two different facts.
+// layerActiveClipObservation keeps three [Presence] outcomes distinct: a clip, an explicit
+// null (nothing playing) and an absent key (unknown). The last two must never collapse
+// into one empty value.
 func (c *Collector) layerActiveClipObservation(layerID ObjectID, layer Layer, now time.Time) observation.Observation {
 	switch layer.ActiveClip.Presence {
 	case PresencePresent:
@@ -1556,18 +1414,9 @@ func (c *Collector) clipObservations(order []ObjectID, results map[ObjectID]clip
 	return obs
 }
 
-// clipConnectedObservation formats one clip's `connected` field as three
-// distinguishable outcomes, per [Presence] — this task's own "defect 1"
-// fix, 2026-08-14: the previous version collapsed PresenceNull and
-// PresenceAbsent into the same measured empty string, exactly the pattern
-// fixed for [Collector.layerActiveClipObservation] above. Unlike
-// active_clip's null, this package has no capture evidence that
-// "connected": null carries any established meaning of its own (the
-// five-state Connected/Disconnected/Previewing/etc. vocabulary already has
-// its own way to say "nothing here" — "Empty" — so a null here is not
-// known to mean the same thing), so both PresenceNull and PresenceAbsent
-// are reported as StateCollectionFailed rather than a fabricated measured
-// value, with distinct reasons so which one occurred is still visible.
+// clipConnectedObservation reports null and absent `connected` as StateCollectionFailed
+// with distinct reasons: no capture shows what a null means here, and "Empty" already
+// says nothing is there.
 func (c *Collector) clipConnectedObservation(id ObjectID, clip Clip, now time.Time) observation.Observation {
 	if v, ok := clip.Connected.String(); ok {
 		return c.surveyMeasured(ClipConnectedSignal(id), v, now)

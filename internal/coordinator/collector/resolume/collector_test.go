@@ -57,15 +57,8 @@ func TestPollSuccessProducesBothSignals(t *testing.T) {
 	now := time.Now()
 	c := newTestCollector(t, srv.URL, Options{Now: fixedClock(&now)})
 
-	// Defect 3 (TRACK-D-D2-SPEC.md's Show Mode gap): the very first
-	// successful liveness poll a Collector ever performs is itself a
-	// reachability transition (never-observed -> reachable) and
-	// legitimately queues one survey — see
-	// TestTransitionToReachableTriggersSurveyInTheSamePoll and
-	// TestSteadyStateIsExactlyOneProductRequestPerInterval's own priming
-	// for this exact behavior tested directly and in isolation. Prime past
-	// it here so this test measures an ordinary steady-state poll, which is
-	// what "exactly 2 observations" is actually asserting.
+	// The first successful poll is itself a transition and queues one survey, so prime past it
+	// to measure a steady-state poll.
 	c.Poll(context.Background())
 	now = now.Add(c.Footprint().PollInterval())
 
@@ -112,13 +105,6 @@ func TestPollSuccessProducesBothSignals(t *testing.T) {
 // yield collection_failed — never a value, never healthy. Mirrors
 // internal/coordinator/collector/fpp's own
 // TestPollUnreachableProducesCollectionFailedNeverFabricatedFalse.
-//
-// Before trusting this test, Poll's error branch was temporarily changed
-// to still emit resolume.reachable as a measured `false` (the fabrication
-// CLAUDE.md's "absent evidence is stated, never omitted" rule forbids)
-// and this test's Absence assertion was confirmed to fail — a measured
-// false observation has Absence == "" by construction, so the check
-// failed loudly rather than silently. Reverted afterward.
 func TestPollConnectionRefusedProducesCollectionFailedOnBothSignals(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	url := srv.URL
@@ -246,9 +232,7 @@ func TestPollNeverEmitsAnySignalOtherThanTheTwoOnSteadyState(t *testing.T) {
 		}
 	}
 
-	// "success": a plain successful poll, once the one-time defect-3
-	// startup-transition survey (see TestPollSuccessProducesBothSignals's
-	// identical priming) is out of the way, must never emit anything beyond
+	// "success": after the startup survey is primed away, a successful poll emits only
 	// the two liveness signals.
 	t.Run("success", func(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -265,11 +249,8 @@ func TestPollNeverEmitsAnySignalOtherThanTheTwoOnSteadyState(t *testing.T) {
 		check(t, obs)
 	})
 
-	// "failure": a poll that never even reaches a successful liveness
-	// result is the FIRST poll this Collector ever performs, but there is
-	// no reachable transition to trigger anything — Product() itself
-	// errored, so Poll's failure branch runs, never the success branch the
-	// defect-3 triggers live in. No priming needed or possible.
+	// "failure": the first poll fails in Product(), so no transition triggers a survey
+	// and no priming is needed.
 	t.Run("failure", func(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusInternalServerError)
@@ -284,23 +265,9 @@ func TestPollNeverEmitsAnySignalOtherThanTheTwoOnSteadyState(t *testing.T) {
 
 // --- Track D seam D-2/C acceptance criterion 9: steady-state traffic ------
 
-// TestSteadyStateIsExactlyOneProductRequestPerInterval is
-// TRACK-D-D2-SPEC.md acceptance criterion 9's own named test: with no
-// [Collector.RequestSurvey] ever called, driving [Collector.Poll] across
-// several dynamic poll intervals (a fake clock advanced by exactly
-// [FootprintControls.PollInterval] between calls, the same shape Runner's
-// own loop drives Poll in production — see collector.go's own doc comment
-// on why Runner's fixed registration interval is NOT what governs this)
-// must produce EXACTLY one GET /product per interval and no other request
-// path at all. A survey appearing on the timer is exactly the regression
-// this criterion exists to catch, per its own text: "the natural way to
-// add a signal is to add it to the poll."
-//
-// Before trusting this test: [Collector.Poll]'s survey branch
-// (`if hasPendingSurvey { obs = append(obs, c.survey(...)...) }`) was
-// temporarily changed to run unconditionally on every call, and this test
-// failed immediately — see this task's own report for the exact output.
-// Reverted afterward.
+// TestSteadyStateIsExactlyOneProductRequestPerInterval: with no survey requested, Poll
+// issues exactly one GET /product per interval and no other path (TRACK-D-D2-SPEC.md
+// criterion 9); a survey must never run on the timer.
 func TestSteadyStateIsExactlyOneProductRequestPerInterval(t *testing.T) {
 	var requested []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -312,22 +279,8 @@ func TestSteadyStateIsExactlyOneProductRequestPerInterval(t *testing.T) {
 	now := time.Now()
 	c := newTestCollector(t, srv.URL, Options{Now: fixedClock(&now)})
 
-	// Defect 3 (TRACK-D-D2-SPEC.md's Show Mode gap): the very first
-	// successful liveness poll after construction is itself a reachability
-	// transition (never-observed -> reachable) and legitimately queues ONE
-	// survey, so the dashboard repopulates on a coordinator restart even
-	// with the WebSocket held closed (ADR-033 Show Mode) — see
-	// TestTransitionToReachableTriggersSurveyInTheSamePoll and
-	// TestSteadyStateAfterInitialTransitionNeverSurveysAgain for that exact
-	// behavior tested directly and in isolation. That is real, desired
-	// traffic and must not be mistaken for the timer-driven survey THIS
-	// criterion actually forbids — prime it here, before measuring "steady
-	// state", exactly as an operator's dashboard would see one extra burst
-	// right after the coordinator comes up and then nothing until something
-	// actually changes. It costs zero EXTRA requests either way (nothing is
-	// uploaded to this Collector's CompositionStore, so its one survey
-	// issues no by-id reads at all) — only the request-count assertion
-	// below is what this priming keeps honest.
+	// The first successful poll queues one survey (ADR-033 Show Mode), which is not the
+	// timer-driven survey forbidden here, so prime past it before measuring steady state.
 	if _, complete := c.Poll(context.Background()); !complete {
 		t.Fatalf("priming Poll() complete = false, want true")
 	}
@@ -564,12 +517,8 @@ var operatorFacingStringGuardFiles = []string{
 	"action_client.go",
 }
 
-// operatorFacingStringForbiddenPattern mirrors
-// internal/coordinator/api/fppcommand_copy_guard_test.go's own
-// forbiddenCopyPattern (CLAUDE.md's rule, restated in this task's own
-// brief): a repo path, a doc/spec filename, an ADR or research-record
-// number, or "section" followed by a digit are all internal citations that
-// must never reach an operator.
+// operatorFacingStringForbiddenPattern mirrors forbiddenCopyPattern in the api package: paths,
+// doc filenames, ADR or research numbers and section citations must never reach an operator.
 var operatorFacingStringForbiddenPattern = regexp.MustCompile(
 	`docs/|\.md\b|ADR-\d+|RES-\d{3}|(?i)\bsection\s+\d`,
 )
@@ -581,12 +530,6 @@ var operatorFacingStringForbiddenPattern = regexp.MustCompile(
 // comments are never visited, so a citation in a `//` comment (this
 // package's own convention for citing TRACK-D-D2-SPEC.md by section, as
 // this very file does throughout) never trips it.
-//
-// Before trusting this test: temporarily changed
-// boolTermHoldsWhenFalse's PresenceNull branch (readiness.go) to return
-// UnknownReason: fieldLabel + " was null (see TRACK-D-D2-SPEC.md section 4)"
-// and reran — failed immediately, naming the file, line, and offending
-// substring. Reverted afterward.
 // --- Track D seam D-2/C: Survey end to end -------------------------------
 
 // newTestCompositionStore builds a *CompositionStore already loaded with
@@ -667,13 +610,8 @@ func TestSurveyEndToEndAgainstFixtureComposition(t *testing.T) {
 	responses := map[string][]byte{
 		"/api/v1/product": loadTestdata(t, "product.json"),
 
-		// No /api/v1/composition/bypassed, /master, or /name entries: the
-		// composition-level parameter ladder was deleted (defect 2,
-		// 2026-08-15) because no such path exists in Arena's own OpenAPI
-		// specification — see client.go's own doc comment. If this
-		// package ever issues one of those requests again, the fake server
-		// below answers with a 404 (not in this map), which is exactly the
-		// signal a regression should produce.
+		// No /api/v1/composition/bypassed, /master, or /name entries: Arena's OpenAPI
+		// specification has no such paths, and a request for one gets a 404 here.
 
 		"/api/v1/composition/decks/by-id/2000000000001": []byte(`{"id":2000000000001,"name":{"valuetype":"ParamString","id":1,"value":"Deck One"},"selected":{"valuetype":"ParamBoolean","id":2,"value":true}}`),
 		"/api/v1/composition/decks/by-id/2000000000002": []byte(`{"id":2000000000002,"name":{"valuetype":"ParamString","id":3,"value":"Deck Two"},"selected":{"valuetype":"ParamBoolean","id":4,"value":false}}`),
@@ -732,9 +670,8 @@ func TestSurveyEndToEndAgainstFixtureComposition(t *testing.T) {
 		t.Errorf("%s = %v, want %q", SignalCompositionIdentified, identified.Value, "identified")
 	}
 
-	// resolume.composition.name is permanently unavailable (defect 2,
-	// 2026-08-15): there is no path this package may use to read it, and
-	// it must never be backfilled from the uploaded composition file.
+	// resolume.composition.name is permanently unavailable: no path can read it, and
+	// it is never backfilled from the uploaded composition file.
 	name := byID[SignalCompositionName]
 	if name.Absence != observation.StateUnsupported {
 		t.Errorf("%s Absence = %q, want %q", SignalCompositionName, name.Absence, observation.StateUnsupported)
@@ -752,11 +689,8 @@ func TestSurveyEndToEndAgainstFixtureComposition(t *testing.T) {
 		t.Errorf("%s = %v, want it to name Deck One", SignalCompositionSelectedDeck, selectedDeck.Value)
 	}
 
-	// Layer 3000000000001: every LAYER/GROUP term is known and true, but
-	// composition.bypassed/composition.master are permanently unavailable
-	// (defect 2, 2026-08-15) — this composition can never report "ready"
-	// through this seam, only "unknown" naming the two composition-level
-	// terms. That is the honest, unconditional rung-2 behaviour.
+	// Layer 3000000000001: composition.bypassed and composition.master are permanently
+	// unavailable, so readiness is at best "unknown" naming those two terms.
 	ready1 := byID[LayerReadySignal(3000000000001)]
 	if s, ok := ready1.Value.(string); !ok || !contains(s, "unknown") || !contains(s, "composition.bypassed") || !contains(s, "composition.master") {
 		t.Errorf("layer 3000000000001 ready = %v, want unknown naming composition.bypassed and composition.master", ready1.Value)
@@ -785,12 +719,8 @@ func TestSurveyEndToEndAgainstFixtureComposition(t *testing.T) {
 		t.Errorf("clip 6000000000001 connected = %v, want %q", connected1.Value, "Connected")
 	}
 
-	// Layer 3000000000002 has no active clip (JSON null) -> a genuinely
-	// measured, explicit, non-empty "none" value (defect 1's fix,
-	// 2026-08-14) — never an absence, and never the blank string a
-	// PresenceAbsent case would produce instead. See
-	// TestLayerActiveClipObservationThreeWayPresence for all three Presence
-	// outcomes tested directly.
+	// Layer 3000000000002 has a null active_clip, which is a measured, non-empty "none"
+	// value, never an absence or a blank string.
 	activeClip2, ok := byID[LayerActiveClipSignal(3000000000002)]
 	if !ok {
 		t.Fatalf("no active_clip observation for layer 3000000000002")
@@ -824,10 +754,8 @@ func TestSurveyEndToEndAgainstFixtureComposition(t *testing.T) {
 	if n := seen["/api/v1/composition"]; n != 0 {
 		t.Errorf("GET /composition was requested %d time(s), want 0 — forbidden on every path", n)
 	}
-	// The deleted composition-level parameter ladder must never be
-	// reconstructed: this package issues no request to any of these three
-	// paths, because none of them exists in Arena's own specification
-	// (defect 2, 2026-08-15).
+	// This package never requests any of these three paths, because none of them
+	// exists in Arena's own specification.
 	for _, p := range []string{"/api/v1/composition/bypassed", "/api/v1/composition/master", "/api/v1/composition/name"} {
 		if n := seen[p]; n != 0 {
 			t.Errorf("%s requested %d time(s), want 0 — this path does not exist on Arena's own API", p, n)
@@ -838,17 +766,11 @@ func TestSurveyEndToEndAgainstFixtureComposition(t *testing.T) {
 func itoa(n int) string     { return strconv.Itoa(n) }
 func itoa64(n int64) string { return strconv.FormatInt(n, 10) }
 
-// --- Defect 1 (2026-08-14): null-vs-absent on active_clip, connected, and
-// transporttype -------------------------------------------------------------
+// --- null vs absent on active_clip, connected, and transporttype ------------
 
 // TestLayerActiveClipObservationThreeWayPresence drives
 // [Collector.layerActiveClipObservation] directly against all three
-// [Presence] outcomes. Before trusting this test: reverted to the
-// pre-fix body (PresencePresent -> formatRef, everything else -> a
-// measured ""), and reran — the PresenceNull case failed immediately
-// (Value = "", want a non-empty explicit value) and the PresenceAbsent
-// case failed immediately too (Absence = "", want collection_failed).
-// Restored afterward.
+// [Presence] outcomes.
 func TestLayerActiveClipObservationThreeWayPresence(t *testing.T) {
 	now := time.Now()
 	c := newTestCollector(t, "http://127.0.0.1:9080", Options{Now: fixedClock(&now)})
@@ -888,14 +810,8 @@ func TestLayerActiveClipObservationThreeWayPresence(t *testing.T) {
 	}
 }
 
-// TestClipConnectedAndTransportTypeObservationThreeWayPresence is the
-// SAME defect-1 pattern, found and fixed in the two other places this task
-// found it: [Collector.clipConnectedObservation] and
-// [Collector.clipTransportTypeObservation]. Before trusting this test:
-// reverted both methods to the pre-fix body (PresencePresent -> the real
-// value, everything else -> a measured ""), and reran — every null/absent
-// case below failed immediately (Absence = "", want collection_failed).
-// Restored afterward.
+// TestClipConnectedAndTransportTypeObservationThreeWayPresence: null and absent are
+// never a measured empty string for either clip observation.
 func TestClipConnectedAndTransportTypeObservationThreeWayPresence(t *testing.T) {
 	now := time.Now()
 	c := newTestCollector(t, "http://127.0.0.1:9080", Options{Now: fixedClock(&now)})
@@ -951,16 +867,11 @@ func TestClipConnectedAndTransportTypeObservationThreeWayPresence(t *testing.T) 
 	}
 }
 
-// --- Defect 2 (2026-08-15): the composition-level ladder is deleted, not
-// disabled --------------------------------------------------------------
+// --- Composition-level terms are permanently unavailable --------------------
 
-// TestCompositionLevelTermsAndNameArePermanentlyUnavailable is defect 2's
-// own regression test: composition.bypassed and composition.master must
-// always be Known=false, and resolume.composition.name must always be
-// [observation.StateUnsupported], with NO HTTP request issued to get
-// there — never conditioned on a configuration flag, never attempted, and
-// never backfilled from anywhere, because no path exists on Arena's own
-// API to read any of the three (client.go's own doc comment).
+// composition.bypassed and composition.master are always Known=false and
+// resolume.composition.name is always unsupported, with no HTTP request and no backfill,
+// because Arena's API has no path to read them.
 func TestCompositionLevelTermsAndNameArePermanentlyUnavailable(t *testing.T) {
 	bypassedTerm := compositionLevelReadinessTerm(string(ReadinessTermCompositionBypassed))
 	if bypassedTerm.Known {
@@ -988,8 +899,7 @@ func TestCompositionLevelTermsAndNameArePermanentlyUnavailable(t *testing.T) {
 	}
 }
 
-// --- Defect 3 (2026-08-14): a survey trigger that does not depend on the
-// WebSocket ------------------------------------------------------------------
+// --- Survey triggers that do not depend on the WebSocket ---------------------
 
 // TestTransitionToReachableTriggersSurveyInTheSamePoll proves BOTH of
 // TRACK-D-D2-SPEC.md's new triggers with one collector: the very first
@@ -997,12 +907,6 @@ func TestCompositionLevelTermsAndNameArePermanentlyUnavailable(t *testing.T) {
 // later down -> up transition. Both must run their survey in the SAME
 // [Collector.Poll] call that observed the transition, with no
 // [Collector.RequestSurvey] ever called.
-//
-// Before trusting this test: temporarily made [Collector.noteLivenessAndCheckTransition]
-// always return false, and reran — failed immediately at the FIRST
-// assertion ("startup transition poll returned only 2 observation(s),
-// want more than 2"), a t.Fatalf that halts the test before the later
-// down->up assertion can even run. Restored afterward.
 func TestTransitionToReachableTriggersSurveyInTheSamePoll(t *testing.T) {
 	var mu sync.Mutex
 	up := true
@@ -1062,24 +966,9 @@ func TestTransitionToReachableTriggersSurveyInTheSamePoll(t *testing.T) {
 	}
 }
 
-// TestGenuineReturnDefersTransitionSurveyPastTheSettleWindow is review
-// finding B3's own regression test (TRACK-D-D3A-CRASH-RECOVERY-SPEC.md §5
-// term 2, acceptance criterion 11): with Options.TransitionSurveySettle
-// configured, a GENUINE crash-return (down -> up, never this Collector's
-// own first-ever/startup transition, which has no crash to settle from)
-// must not survey on the identical poll cycle that first observes the
-// return — the by-id traffic waits for a LATER poll, once the settle
-// window elapses, with no external trigger (no RequestSurvey, no
-// WebSocket reconnect) needed to make that later poll happen.
-// TestGateWaitsSettleDelayBeforeSurveying (recovery_test.go) proves the
-// identical property for Recovery's OWN confirming survey; this proves it
-// for the collector's UNCONDITIONAL transition-survey trigger, which runs
-// even with no Recovery ever wired in — the gap this finding named
-// (that stub-driven test cannot see this Collector's own survey call at
-// all). Breaking: the `if gateTransition && c.transitionSurveySettle > 0`
-// branch in noteLivenessAndCheckTransition (collector.go) deleted —
-// confirmed this test goes red (the return poll's own observation count
-// grew past 2 on the very cycle that observed the return), then restored.
+// A genuine crash-return (down then up) with TransitionSurveySettle set surveys on a
+// later poll, after the settle window, with no external trigger (crash recovery spec
+// criterion 11). The first-ever transition has no crash to settle from.
 func TestGenuineReturnDefersTransitionSurveyPastTheSettleWindow(t *testing.T) {
 	store := newTestCompositionStore(t, recoveryTestComposition())
 
@@ -1168,12 +1057,8 @@ func TestGenuineReturnDefersTransitionSurveyPastTheSettleWindow(t *testing.T) {
 	}
 }
 
-// TestSteadyStateAfterInitialTransitionNeverSurveysAgain is
-// TRACK-D-D2-SPEC.md's own required companion test: once the one
-// legitimate startup-transition survey has run, a steady succession of
-// ordinary successful polls must NEVER survey again — the requirement
-// this task's own brief names as priority 1 (acceptance criterion 9 must
-// still hold).
+// TestSteadyStateAfterInitialTransitionNeverSurveysAgain: after the startup survey,
+// successful polls never survey again (TRACK-D-D2-SPEC.md criterion 9).
 func TestSteadyStateAfterInitialTransitionNeverSurveysAgain(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(loadTestdata(t, "product.json"))
@@ -1201,23 +1086,8 @@ func TestSteadyStateAfterInitialTransitionNeverSurveysAgain(t *testing.T) {
 	}
 }
 
-// TestFlappingReachabilityRateLimitsTransitionSurveys is priority-2 of this
-// task's own brief: a flapping Arena (reachable, unreachable, reachable,
-// ...) must not turn every recovery into another ~24-36-request survey.
-// Drives the collector against a real fixture composition (so a survey
-// that DOES run produces real by-id traffic to count) and flaps
-// reachability four more times, all well within
-// [DefaultTransitionSurveyMinInterval] of the one legitimate startup
-// survey — an unrated implementation would issue a fresh burst of by-id
-// requests on every recovery; this asserts the count never moves past what
-// the startup survey alone produced.
-//
-// Before trusting this test: temporarily removed the rate-limit check from
-// [Collector.noteLivenessAndCheckTransition] (always allowing a transition
-// through) and reran — by-id requests after flapping = 27, want unchanged
-// at 9 (three transitions' worth of this fixture's own by-id traffic,
-// instead of the one the rate limit should have allowed). Restored
-// afterward.
+// A flapping Arena must not turn every recovery into another survey: transitions within
+// DefaultTransitionSurveyMinInterval of the last survey issue no new by-id requests.
 func TestFlappingReachabilityRateLimitsTransitionSurveys(t *testing.T) {
 	comp := parseTestComposition(t)
 	store := newTestCompositionStore(t, comp)
@@ -1280,47 +1150,9 @@ func TestFlappingReachabilityRateLimitsTransitionSurveys(t *testing.T) {
 	}
 }
 
-// TestTransitionTriggeredSurveyAppliesTheLoadWindow is priority-3 of this
-// task's own brief: TRACK-D-D2-SPEC.md §7's post-restart load window must
-// apply to a transition-triggered survey exactly as it already does to a
-// WebSocket-reconnect-triggered one.
-//
-// This deliberately does NOT just start a Collector fresh and run one
-// survey against 404ing clips — [Collector.identityConfirmed] starts at
-// its Go zero value (false) already, so a Collector that has NEVER
-// confirmed anything would report the load window correctly EVEN IF the
-// transition trigger forgot to pass afterReconnect=true, and the test
-// would prove nothing about that wiring. Instead: phase 1 runs a survey
-// against a fully resolving fixture, confirming identity for real
-// (identityConfirmed becomes true — layer 3000000000001 measurably reports
-// "ready"). Phase 2 then simulates Arena restarting — down, then back up
-// answering /product again, but with every clip now 404ing, matching
-// capture §10.1's measured ~1.2s post-restart shape (deck/layer/group
-// objects still resolve; the real composition has not finished loading).
-// Only a survey that correctly reopens the load window (afterReconnect
-// true) can turn phase 1's "ready" back into "unknown" for the identical
-// layer; a survey that does not would leave the stale confirmed identity
-// in place and let real-looking (but pre-restart) deck/layer/group
-// evidence compute a definite, wrong "ready" verdict.
-//
-// Before trusting this test: temporarily removed the
-// `surveyAfterReconnect = true` line from the transition-trigger branch in
-// [Collector.Poll] (collector.go) and reran — PASSED with the WEAKER
-// version of this test that used to exist here (which started a fresh
-// Collector straight into the load-window scenario, so identityConfirmed
-// was already false regardless of the bug, and the test proved nothing).
-// That false pass is exactly why this test was rewritten to phase 1 /
-// phase 2. Rerunning the identical mutation against the version below: the
-// layer readiness assertion failed exactly as expected (layer
-// 3000000000001 stayed "ready" instead of reopening to "unknown"). The
-// composition.identified assertion did NOT fail — CheckIdentity's own
-// "nothing resolved" branch (identity.go) independently returns
-// IdentityUnknown whenever every sampled clip id fails to resolve,
-// regardless of loadWindow, so that signal has its own defense-in-depth
-// against this exact bug. Layer readiness has no equivalent: loadWindow is
-// the ONLY thing standing between it and computing a full, wrong,
-// definite verdict off stale-but-still-200-OK deck/layer/group evidence —
-// which is exactly what this test caught. Restored afterward.
+// The post-restart load window applies to a transition-triggered survey (TRACK-D-D2-SPEC.md §7).
+// Identity is confirmed first, then clips 404 after a restart, so a stale confirmation
+// would compute a wrong layer "ready".
 func TestTransitionTriggeredSurveyAppliesTheLoadWindow(t *testing.T) {
 	comp := parseTestComposition(t)
 	store := newTestCompositionStore(t, comp)
@@ -1336,9 +1168,8 @@ func TestTransitionTriggeredSurveyAppliesTheLoadWindow(t *testing.T) {
 	}
 
 	deckLayerGroupResponses := map[string][]byte{
-		// No /api/v1/composition/bypassed, /master, or /name entries: the
-		// composition-level parameter ladder was deleted (defect 2,
-		// 2026-08-15) — see client.go's own doc comment.
+		// No /api/v1/composition/bypassed, /master, or /name entries: Arena has no such
+		// paths (see client.go).
 
 		"/api/v1/composition/decks/by-id/2000000000001": []byte(`{"id":2000000000001,"name":{"valuetype":"ParamString","id":1,"value":"Deck One"},"selected":{"valuetype":"ParamBoolean","id":2,"value":true}}`),
 		"/api/v1/composition/decks/by-id/2000000000002": []byte(`{"id":2000000000002,"name":{"valuetype":"ParamString","id":3,"value":"Deck Two"},"selected":{"valuetype":"ParamBoolean","id":4,"value":false}}`),
@@ -1395,13 +1226,9 @@ func TestTransitionTriggeredSurveyAppliesTheLoadWindow(t *testing.T) {
 	now := time.Now()
 	c := newTestCollector(t, srv.URL, Options{Now: fixedClock(&now), CompositionStore: store})
 
-	// Phase 1: everything resolves. The startup transition's own survey
-	// confirms identity for real (IdentityTrue), closing the load window.
-	// Layer readiness cannot reach "ready" here — composition.bypassed and
-	// composition.master are permanently unavailable (defect 2,
-	// 2026-08-15) — so phase 1's own baseline is "unknown" naming those two
-	// terms specifically, distinct from phase 2's load-window "unknown"
-	// below.
+	// Phase 1: everything resolves and the startup survey confirms identity. Readiness is still
+	// "unknown", naming composition.bypassed and composition.master, unlike phase 2's
+	// load-window "unknown".
 	obs, complete := c.Poll(context.Background())
 	if !complete {
 		t.Fatalf("phase 1 Poll() complete = false, want true")
@@ -1453,17 +1280,8 @@ func TestTransitionTriggeredSurveyAppliesTheLoadWindow(t *testing.T) {
 	}
 }
 
-// TestCompositionUploadTriggersSurveyWithoutWaitingForAnythingElse is the
-// third defect-3 trigger: a fresh upload landing in [CompositionStore]
-// must reach the dashboard on its own, with no reachability transition and
-// no explicit [Collector.RequestSurvey] — otherwise a survey against the
-// OLD id map after a NEW upload is a dashboard describing the previous
-// show (this task's own brief, quoting TRACK-D-D2-SPEC.md's own framing).
-//
-// Before trusting this test: temporarily made
-// [Collector.compositionRevisionChanged] always return false, and reran —
-// the post-upload assertion failed (len(obs) == 2, want more than 2).
-// Restored afterward.
+// A fresh upload to [CompositionStore] triggers a survey on its own, so the dashboard
+// never describes the previous show.
 func TestCompositionUploadTriggersSurveyWithoutWaitingForAnythingElse(t *testing.T) {
 	var store CompositionStore
 	reader := &fakeCompositionConfigReader{}
@@ -1512,14 +1330,8 @@ func TestCompositionUploadTriggersSurveyWithoutWaitingForAnythingElse(t *testing
 	}
 }
 
-// TestIdentityObservationEmitsForDeckMismatch is the owner review finding
-// 1 regression guard (2026-08-16): identityObservation used to return
-// ok=false for IdentityDeckMismatch, on the theory that omitting the
-// observation left resolume.composition.identified "untouched". It does
-// not: survey's other resolume-survey rows are delivered complete=true in
-// the same batch, so an omitted row is pruned, not preserved — deleting
-// the evidence instead of leaving it. This fails if the observation is
-// ever skipped again.
+// An IdentityDeckMismatch still emits resolume.composition.identified: the survey batch
+// is complete, so an omitted row would be pruned, deleting the evidence.
 func TestIdentityObservationEmitsForDeckMismatch(t *testing.T) {
 	c := newTestCollector(t, "http://127.0.0.1:1", Options{})
 	identity := IdentityResult{

@@ -23,13 +23,9 @@ var sampleObservedAt = time.Unix(2000, 0).UTC()
 // sampleObservedAt.
 var sampleFramesObservedAt = time.Unix(2200, 0).UTC()
 
-// sampleContentObservedAt is samplePayload's content-identity evidence
-// timestamp — deliberately distinct from both sampleObservedAt (pipeline
-// lifecycle) and sampleFramesObservedAt (frame counters), so a test that
-// mixes any of the three up fails loudly. This is the timestamp behind the
-// content-signal regression fixed below: a cue activation swaps the frame
-// writer without transitioning PipelineState, so sampleObservedAt alone
-// cannot prove the content signals are fresh.
+// sampleContentObservedAt differs from sampleObservedAt and sampleFramesObservedAt: a cue
+// activation swaps content without transitioning PipelineState, so content signals
+// age from their own evidence time.
 var sampleContentObservedAt = time.Unix(2400, 0).UTC()
 
 func samplePayload(state string) mqttproto.RenderPayload {
@@ -155,11 +151,8 @@ func TestPollPipelineChangedAtNotCollectedWhenNodeHasNoTransition(t *testing.T) 
 	}
 }
 
-// TestPollRetainedWithNodeObservedAtStillUsesIt proves the reversal Finding
-// 3 requires: a retained MQTT delivery is no longer, by itself, a reason to
-// discard the evidence timestamp — this agent (unlike FPP) puts one on the
-// wire, so retained-ness of the MQTT delivery is irrelevant once the
-// payload itself carries real evidence.
+// TestPollRetainedWithNodeObservedAtStillUsesIt: the payload carries the node's own
+// evidence time, so a retained MQTT delivery is no reason to discard it.
 func TestPollRetainedWithNodeObservedAtStillUsesIt(t *testing.T) {
 	st := NewStore()
 	receivedAt := time.Date(2026, 8, 17, 12, 0, 0, 0, time.UTC)
@@ -393,19 +386,8 @@ func TestPollRetainedStaleIsNeverHealthy(t *testing.T) {
 	}
 }
 
-// TestPollFramesSignalsAgeFromTheirOwnObservedAtNotPipelineState is this
-// issue's own regression test: FramesWritten/FramesLate/FramesDropped/
-// FramesRate must be judged for staleness against sf.FramesObservedAt, the
-// frame writer's own window-close evidence timestamp, never against
-// sf.ObservedAt, the pipeline-lifecycle timestamp that only moves on a
-// state transition (setState). Before the fix, every render signal shared
-// sf.ObservedAt: on a real node, PipelineState stayed "running" (no further
-// transitions) while frame counts kept climbing every 15s report, so
-// ObservedAt never advanced again and every signal read stale 45s after
-// the apply, on a pipeline sustaining 39.997fps. Here, samplePayload gives
-// the two timestamps deliberately different values (sampleObservedAt vs.
-// sampleFramesObservedAt), and the frame signals' own StateAt windows must
-// track sampleFramesObservedAt, not sampleObservedAt.
+// Frame signals age from sf.FramesObservedAt, never sf.ObservedAt: the latter moves only on
+// a state transition, so a steadily running pipeline would otherwise read stale.
 func TestPollFramesSignalsAgeFromTheirOwnObservedAtNotPipelineState(t *testing.T) {
 	st := NewStore()
 	payload := samplePayload(mqttproto.RenderPipelineStateRunning)
@@ -477,15 +459,8 @@ func TestPollFramesZeroObservedAtIsUnknownAge(t *testing.T) {
 	}
 }
 
-// TestPollNoSurfacesProducesNoSurfaceObservations proves a node with no
-// surface assignment (or GstLaunchAvailable=false and Surfaces empty)
-// reports no SURFACE observations, rather than fabricating a surface out
-// of thin air. Renamed from TestPollNoSurfacesProducesNoObservations: this
-// node still produces its two node.multisync.* observations (finding 7),
-// since a MultiSync bind status exists independently of whether any
-// surface is currently assigned — those are asserted separately as
-// StateNotCollected here (MultiSyncObservedAt is zero in this fixture,
-// meaning this node has never reported a real bind outcome).
+// A node with no surfaces reports no surface observations. It still reports both
+// node.multisync.* signals, not_collected here since it never reported a bind outcome.
 func TestPollNoSurfacesProducesNoSurfaceObservations(t *testing.T) {
 	st := NewStore()
 	st.Put("render-01", mqttproto.RenderPayload{GstLaunchAvailable: false, Surfaces: nil}, false, time.Now())
@@ -553,10 +528,8 @@ func TestNodeRenderObservationsMatchesPoll(t *testing.T) {
 	if state01.Value != mqttproto.RenderPipelineStateFailed {
 		t.Errorf("render-01 state = %v, want %q", state01.Value, mqttproto.RenderPipelineStateFailed)
 	}
-	// render-02's delivery is retained, but its payload still carries a
-	// node-reported ObservedAt, which now wins regardless of retained-ness
-	// (Finding 3): a retained MQTT replay is not, by itself, evidence the
-	// timestamp is unknown.
+	// render-02's delivery is retained, but its node-reported ObservedAt still wins: a retained
+	// replay does not make the timestamp unknown.
 	state02 := findObs(t, fromRead02, SignalSurfacePipelineState)
 	if state02.ObservedAt == nil || !state02.ObservedAt.Equal(sampleObservedAt) {
 		t.Errorf("render-02 (retained): ObservedAt = %v, want %s", state02.ObservedAt, sampleObservedAt)
@@ -683,11 +656,8 @@ func TestPollRetainedMultiSyncStillUsesNodeObservedAt(t *testing.T) {
 
 // --- Dropped-surface absence (replaces the deleted nodeRenderSink) ---
 
-// TestPollEmitsAbsenceForADroppedSurface proves the fix this file replaces
-// df483c8's delete-based one with: a surface a node reported LAST poll but
-// not THIS one gets an explicit StateNotCollected observation on
-// surface.pipeline.state, with a reason, rather than either a ghost row
-// (the pre-fix defect) or silent deletion (df483c8's rejected fix).
+// TestPollEmitsAbsenceForADroppedSurface: a surface reported last poll but not this one gets
+// an explicit not_collected surface.pipeline.state with a reason, not a ghost row or deletion.
 func TestPollEmitsAbsenceForADroppedSurface(t *testing.T) {
 	st := NewStore()
 	receivedAt := time.Date(2026, 8, 17, 12, 0, 0, 0, time.UTC)
@@ -824,15 +794,8 @@ func TestPollDoesNotAffectAnotherNodesSurfaceOfTheSameID(t *testing.T) {
 
 // --- Restart-seeding (WithKnownSurfaces) ---
 
-// TestWithKnownSurfacesEmitsAbsenceOnFirstPollAfterRestart proves the
-// restart-resilience half of the fix: a fresh Collector (as constructed
-// after a coordinator restart) with no seed would treat a node's FIRST
-// delivery as having nothing to diff against (see
-// TestPollDoesNotEmitAbsenceOnFirstSightingOfANode) — permanently losing
-// the ability to ever prune a surface the node had already dropped before
-// the restart. WithKnownSurfaces seeds that memory from the store's own
-// persisted rows, so the very first poll after a restart can still emit
-// the absence.
+// TestWithKnownSurfacesEmitsAbsenceOnFirstPollAfterRestart: seeding from persisted rows lets
+// the first poll after a restart still report a surface the node had already dropped.
 func TestWithKnownSurfacesEmitsAbsenceOnFirstPollAfterRestart(t *testing.T) {
 	st := NewStore()
 	// render-01's current delivery no longer names "garage" — as if the
@@ -902,11 +865,8 @@ func TestNodeFromSourceRejectsUnrelatedSource(t *testing.T) {
 	}
 }
 
-// TestPollFailureDrawingRendersFailureOutput proves the coverage-gap
-// failure reaches an operator's dashboard as a failure with the output it
-// actually drew, not as an idle cycle: a node whose assignment is broken
-// used to report drawing=idle with idleMode=black, which is exactly what a
-// healthy surface reports.
+// TestPollFailureDrawingRendersFailureOutput: a broken assignment reaches the dashboard as a
+// failure with the output actually drawn, never as idle, which is what healthy looks like.
 func TestPollFailureDrawingRendersFailureOutput(t *testing.T) {
 	st := NewStore()
 	payload := samplePayload(mqttproto.RenderPipelineStateRunning)
@@ -1012,14 +972,8 @@ func TestPollBlackedOutSurfaceWithNoFrameWriterRendersCurrentBlackoutOutputMode(
 	}
 }
 
-// TestPollDrawStateSignalsAgeFromTheirOwnObservedAtNotPipelineState is this
-// issue's regression test: TimelineState/Drawing (and the rest of the
-// draw-state group) must be judged for staleness against sf.FramesObservedAt,
-// never sf.ObservedAt. Before the fix, a cue activation swapped the timeline
-// between stopped and playing without transitioning PipelineState, so
-// sf.ObservedAt stopped advancing while the frame counters kept climbing
-// every report, and the draw-state group read stale a day later even though
-// the same report's frame counters read current.
+// Draw-state signals age from sf.FramesObservedAt, never sf.ObservedAt: a cue activation
+// changes the timeline without transitioning PipelineState.
 func TestPollDrawStateSignalsAgeFromTheirOwnObservedAtNotPipelineState(t *testing.T) {
 	st := NewStore()
 	payload := samplePayload(mqttproto.RenderPipelineStateRunning)
@@ -1091,12 +1045,8 @@ func TestPollDrawStateZeroFramesObservedAtIsUnknownAge(t *testing.T) {
 	}
 }
 
-// TestPollDrawStateStillGoesStaleWhenANodeStopsReporting proves the fix does
-// not break real staleness: a node that genuinely stopped reporting leaves
-// sf.FramesObservedAt frozen at its last real sample, same as it always did,
-// so the draw-state group still reads stale once that sample ages past
-// DefaultValidFor. The fix must not make draw-state signals immune to
-// staleness merely by moving which timestamp they age from.
+// A node that stopped reporting leaves sf.FramesObservedAt frozen, so draw-state signals
+// still go stale past DefaultValidFor.
 func TestPollDrawStateStillGoesStaleWhenANodeStopsReporting(t *testing.T) {
 	st := NewStore()
 	payload := samplePayload(mqttproto.RenderPipelineStateRunning)
@@ -1334,25 +1284,8 @@ func TestPollContentIdentityWithoutCueLeavesCueIDNotCollected(t *testing.T) {
 	}
 }
 
-// TestPollContentSignalsAgeFromTheirOwnObservedAtNotPipelineState is
-// this issue's own regression test. Before the fix, the four surface.content.*
-// signals were stamped with sf.ObservedAt — the pipeline-lifecycle
-// timestamp, which only moves when PipelineState transitions
-// (pipeline.runner.setState). A cue activation swaps the frame writer
-// WITHOUT transitioning pipeline state, so the content identity changes
-// while sf.ObservedAt sits frozen at whatever it was before the swap: on a
-// bench run this reported a content signal with an evidence time 1m41s
-// BEFORE the node's own appliedAt for that content, and every healthy
-// surface read stale because the 45s validity window was measured from
-// that unrelated timestamp.
-//
-// samplePayload gives sampleObservedAt and sampleContentObservedAt
-// deliberately different values, with sampleObservedAt the OLDER of the
-// two by more than DefaultValidFor (45s): a surface whose pipeline-state
-// evidence is stale but whose content was read fresh must still report its
-// four content signals as CURRENT. This must fail against unmodified code,
-// where the content signals are judged against sf.ObservedAt (already
-// stale by construction here) instead of sf.ContentObservedAt.
+// Content signals age from sf.ContentObservedAt, never sf.ObservedAt: a cue activation swaps
+// content without a state transition. sampleObservedAt is older here by over DefaultValidFor.
 func TestPollContentSignalsAgeFromTheirOwnObservedAtNotPipelineState(t *testing.T) {
 	st := NewStore()
 	payload := samplePayload(mqttproto.RenderPipelineStateRunning)
@@ -1406,13 +1339,8 @@ func TestPollContentSignalsAgeFromTheirOwnObservedAtNotPipelineState(t *testing.
 	}
 }
 
-// TestPollContentObservedAtPostDatesAContentChange proves the content
-// signal's ObservedAt tracks a genuine content change (a cue activation
-// applying a new FSEQ) rather than predating it: this issue's own defect
-// was a content signal reporting an evidence time BEFORE the node's
-// appliedAt for that content. Two consecutive polls simulate a cue
-// activation between them; the second poll's content signals must carry an
-// ObservedAt no earlier than the moment the new content was reported.
+// TestPollContentObservedAtPostDatesAContentChange: after a cue activation applies a new
+// FSEQ, content signals carry an ObservedAt no earlier than the new content's report.
 func TestPollContentObservedAtPostDatesAContentChange(t *testing.T) {
 	st := NewStore()
 
@@ -1429,10 +1357,8 @@ func TestPollContentObservedAtPostDatesAContentChange(t *testing.T) {
 		t.Fatalf("pre-activation: ObservedAt = %v, want %s", firstFilename.ObservedAt, time.Unix(1000, 0).UTC())
 	}
 
-	// The cue activation itself: PipelineState does NOT transition (still
-	// running), only the content identity changes — this is exactly the
-	// case that produced the defect, since sf.ObservedAt alone would never
-	// move here.
+	// The cue activation: PipelineState does not transition, only the content identity
+	// changes, so sf.ObservedAt does not move.
 	activatedAt := time.Unix(1200, 0).UTC()
 	after := samplePayload(mqttproto.RenderPipelineStateRunning)
 	after.Surfaces[0].FSEQFilename = "halloween-01.fseq"

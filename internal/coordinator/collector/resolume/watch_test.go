@@ -332,33 +332,9 @@ func TestWatcherAbruptCloseReconnects(t *testing.T) {
 }
 
 func TestWatcherRunLeavesNoGoroutineAfterCancel(t *testing.T) {
-	// Review finding F (2026-08-14): a fixed 3s server-side sleep let this
-	// test pass even with runConnection's force-close goroutine deleted
-	// entirely, because the SERVER'S OWN close (at 3s, well inside the
-	// test's 5s "did Run return" deadline) was what unblocked the client
-	// read — not ctx cancellation, which is the only thing this test
-	// claims to verify.
-	//
-	// The fix is not merely "sleep longer": a server goroutine blocked in
-	// time.Sleep keeps running regardless of what the client does, so a
-	// long fixed sleep would ALSO show up as a "leaked" goroutine in this
-	// test's own baseline comparison even when Watcher's code is entirely
-	// correct (confirmed while developing this fix — a naive 30s
-	// time.Sleep in the handler failed this test 100% of the time even
-	// with force-close intact, for exactly that reason). The handler
-	// instead blocks on ReadMessage with no deadline: nothing the SERVER
-	// does can end it early, so only the CLIENT force-closing the
-	// connection (correct behavior) or the test's own 5s timeout (broken
-	// behavior) can end this handler — which is the actual property this
-	// test needs, expressed as blocking-on-nothing-the-mutation-can-satisfy
-	// rather than as a duration to out-wait.
-	//
-	// Before trusting this test, runConnection's force-close goroutine
-	// (the "go func() { select { case <-connCtx.Done(): conn.Close()
-	// ...") was temporarily deleted and this test was re-run: it failed,
-	// blocking past its own 5s deadline waiting for Watcher.Run to
-	// return, because with nothing forcing the close, neither side of the
-	// connection had any reason to unblock. Restored afterward.
+	// The handler blocks on ReadMessage with no deadline, so only the client force-closing
+	// the connection can end it. A server-side sleep would mask a missing force-close or
+	// read as a leaked goroutine.
 	srv := newWSTestServer(t, func(conn *websocket.Conn) {
 		defer func() { _ = conn.Close() }()
 		_, _, _ = conn.ReadMessage() // blocks until the CLIENT closes; nothing here can end it first
@@ -468,16 +444,10 @@ func TestWatcherSilenceProducesNoCallback(t *testing.T) {
 	}
 }
 
-// --- Review finding D: dial failures are logged and stats are separated ---
+// --- Dial failures are logged and stats are separated ----------------------
 
-// TestWatcherDialFailureIsLoggedAndCounted proves the visibility half of
-// finding D: a persistently-refusing dial target must produce at least one
-// WARN log line naming the error, and DialFailures — NOT Disconnects, per
-// [WatcherStats.Connects]'s own corrected doc comment — must be nonzero.
-//
-// Before trusting this test, noteDialFailure's WARN call was temporarily
-// removed (replaced with only the counter increments) and this test's log
-// assertion was confirmed to fail. Restored afterward.
+// TestWatcherDialFailureIsLoggedAndCounted: a persistently refusing target produces
+// a WARN naming the error, and counts in DialFailures, not Disconnects.
 func TestWatcherDialFailureIsLoggedAndCounted(t *testing.T) {
 	// A closed listener on loopback: nothing is listening, so every dial
 	// attempt fails with ECONNREFUSED, reliably and immediately.
@@ -533,13 +503,8 @@ func TestWatcherDialFailureIsLoggedAndCounted(t *testing.T) {
 	}
 }
 
-// TestWatcherCleanShutdownOfEstablishedConnectionIncrementsDisconnects
-// proves the other half of finding D's "wrong in both directions" claim:
-// a connection that WAS established, then torn down by ordinary ctx
-// cancellation (no error), must still increment Disconnects — the
-// previous code path only incremented it on an ERROR-ending connection,
-// so a clean shutdown was invisible to the one counter meant to describe
-// connection churn.
+// TestWatcherCleanShutdownOfEstablishedConnectionIncrementsDisconnects: an established
+// connection ended by ctx cancellation, with no error, still counts in Disconnects.
 func TestWatcherCleanShutdownOfEstablishedConnectionIncrementsDisconnects(t *testing.T) {
 	srv := newWSTestServer(t, func(conn *websocket.Conn) {
 		defer func() { _ = conn.Close() }()
@@ -580,20 +545,10 @@ func TestWatcherCleanShutdownOfEstablishedConnectionIncrementsDisconnects(t *tes
 	}
 }
 
-// --- Review finding E: an unrecognized WS type wakes, not drops --------
+// --- An unrecognized WS type wakes, not drops ------------------------------
 
-// TestWatcherUnrecognizedTypedMessageFiresOnChange is the direct
-// reproduction of finding E: a "type" value that is neither a known
-// change-worthy type nor one of the four enumerated exclusions must still
-// fire OnChange, counted separately (UnrecognizedTypedMessages) — the
-// inversion of the old allow-list behavior, which silently dropped
-// anything it did not already know about.
-//
-// Before trusting this test, the switch in runConnection was temporarily
-// reverted to the old allow-list form (wake only if
-// knownChangeMessageTypes[result.typeValue], drop everything else
-// silently) and this test was re-run: it failed, with OnChange never
-// firing for the invented "structure_update" type. Reverted afterward.
+// TestWatcherUnrecognizedTypedMessageFiresOnChange: a "type" that is neither known
+// nor excluded still fires OnChange and counts in UnrecognizedTypedMessages.
 func TestWatcherUnrecognizedTypedMessageFiresOnChange(t *testing.T) {
 	const msg = `{"type":"structure_update","value":1}` // not a real Arena type — invented to prove the "unknown" path
 
@@ -641,13 +596,8 @@ func TestWatcherUnrecognizedTypedMessageFiresOnChange(t *testing.T) {
 	}
 }
 
-// TestWatcherExcludedTypesStillDoNotFireOnChange is the explicit
-// non-regression check paired with the above: the four capture-enumerated
-// exclusions must still NOT wake, so finding E's fix is "unknown wakes",
-// never "everything wakes."
-// (sources_update/effects_update/parameter_subscribed alongside
-// thumbnail_update, which TestWatcherTypedThumbnailUpdateDoesNotFireOnChange
-// already covers on its own.)
+// TestWatcherExcludedTypesStillDoNotFireOnChange: the excluded types never wake.
+// thumbnail_update is covered by its own test.
 func TestWatcherExcludedTypesStillDoNotFireOnChange(t *testing.T) {
 	for _, typ := range []string{"sources_update", "effects_update", "parameter_subscribed"} {
 		t.Run(typ, func(t *testing.T) {

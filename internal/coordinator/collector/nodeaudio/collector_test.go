@@ -118,17 +118,9 @@ func TestPollUsesNodeReportedObservedAt(t *testing.T) {
 	}
 }
 
-// TestPollDiscoveryAndLiveSignalsUseDistinctEvidenceTimes proves finding 1's
-// fix: device.state, a signal the agent's hardware probe truly never
-// re-checks after boot, must still stamp its ObservedAt from
-// AudioPayload.ObservedAt (this report tick's own evidence time), never
-// from AudioPayload.DiscoveredAt (the one-shot startup probe time). The
-// agent republishes its cached discovery on every tick as a current
-// assertion, so the tick itself is what tells the coordinator the node is
-// still alive and asserting that hardware; stamping with DiscoveredAt
-// instead pins the signal to the startup probe forever and a dark node
-// that stopped reporting a week ago would read current, exactly the
-// permanent-stale-turned-permanent-current defect this issue reported.
+// TestPollDiscoveryAndLiveSignalsUseDistinctEvidenceTimes: device.state is stamped with the
+// report tick's ObservedAt, never the one-shot DiscoveredAt, so evidence stays current only
+// while the node keeps reporting.
 func TestPollDiscoveryAndLiveSignalsUseDistinctEvidenceTimes(t *testing.T) {
 	st := NewStore()
 	discoveredAt := time.Unix(1000, 0).UTC() // the one-shot startup probe
@@ -182,16 +174,8 @@ func TestPollDiscoveryAndLiveSignalsUseDistinctEvidenceTimes(t *testing.T) {
 	}
 }
 
-// TestPollDiscoveryCachedSignalsAllUseObservedAtNotDiscoveredAt is the
-// certification-round follow-up to
-// TestPollDiscoveryAndLiveSignalsUseDistinctEvidenceTimes, which only
-// checked device.state: samplePayload sets DiscoveredAt and ObservedAt to
-// the same value, so every other signal this fix moved was blind to which
-// field it was actually stamped from, and reverting the move on any one
-// of them signal-by-signal passed every test in this package. This test
-// sets the two times apart and checks every signal the fix touched, one
-// table entry per signal, so a mutation on any of them is caught here by
-// name.
+// TestPollDiscoveryCachedSignalsAllUseObservedAtNotDiscoveredAt sets the two times apart and
+// checks every discovery-cached signal by name, since samplePayload makes them equal.
 func TestPollDiscoveryCachedSignalsAllUseObservedAtNotDiscoveredAt(t *testing.T) {
 	st := NewStore()
 	discoveredAt := time.Unix(1000, 0).UTC() // the one-shot startup probe
@@ -448,13 +432,8 @@ func TestPollLTCGeneratorDeadReportsStateAndReasonIndependentlyOfEngineState(t *
 	}
 }
 
-// TestPollDeviceStateGoesStaleWhenTheNodeGenuinelyStopsReporting proves the
-// guard on finding 1's fix: [Store] keeps only a node's most recent report
-// and nothing evicts it, so device.state must still age to stale once the
-// node stops reporting, exactly like engine.state
-// (TestPollEngineStateGoesStaleWhenTheNodeGenuinelyStopsReporting). A node
-// that has been off for a week must not read its cached hardware discovery
-// as usable, current, forever.
+// TestPollDeviceStateGoesStaleWhenTheNodeGenuinelyStopsReporting: [Store] never evicts a
+// node's last report, so device.state must still age to stale once the node goes quiet.
 func TestPollDeviceStateGoesStaleWhenTheNodeGenuinelyStopsReporting(t *testing.T) {
 	st := NewStore()
 	lastTick := time.Now().Add(-1 * time.Hour)
@@ -521,11 +500,8 @@ func TestPollSessionStateGoesStaleWhenTheNodeGenuinelyStopsReporting(t *testing.
 	}
 }
 
-// TestLTCStateMapping proves the full generator-state-to-ltc-state mapping
-// finding 2's fix relies on: running and stopped (both proof an LTC
-// channel is bound and drivable) read usable, unsupported and failed read
-// unavailable. Table-driven so a mutation to any one branch is caught at
-// the specific state/value pair that exposed it.
+// TestLTCStateMapping covers every generator state: running and stopped (an LTC channel is
+// bound) read usable, unsupported and failed read unavailable.
 func TestLTCStateMapping(t *testing.T) {
 	cases := []struct {
 		generatorState string
@@ -675,10 +651,8 @@ func TestPollLocalClockNeverActivatedIsNotCollected(t *testing.T) {
 	}
 }
 
-// TestPollHardwareEnumerationFailureIsNotCollected proves finding 4 at the
-// collector boundary: "we could not enumerate" reports not_collected for
-// device/program/ltc/outputs.count, carrying the node's own reason —
-// never the same "unavailable" a clean empty enumeration would report.
+// TestPollHardwareEnumerationFailureIsNotCollected: "we could not enumerate" reports
+// not_collected with the node's reason, never the "unavailable" of an empty enumeration.
 func TestPollHardwareEnumerationFailureIsNotCollected(t *testing.T) {
 	st := NewStore()
 	payload := samplePayload()
@@ -709,8 +683,8 @@ func TestPollHardwareEnumerationFailureIsNotCollected(t *testing.T) {
 	}
 }
 
-// TestPollOutputsEnumeratedAndTruncatedReported proves finding 7's two
-// signals actually reach the observation layer.
+// TestPollOutputsEnumeratedAndTruncatedReported proves both output signals reach the
+// observation layer.
 func TestPollOutputsEnumeratedAndTruncatedReported(t *testing.T) {
 	st := NewStore()
 	payload := samplePayload()
@@ -731,9 +705,8 @@ func TestPollOutputsEnumeratedAndTruncatedReported(t *testing.T) {
 	}
 }
 
-// TestPollOutputsPipeWireEnumeratedReported proves re-review finding 6 (PR
-// #454) reaches this layer: a PipeWire enumeration failure is reported
-// regardless of whether ALSA (HardwareEnumerated) succeeded separately.
+// TestPollOutputsPipeWireEnumeratedReported: a PipeWire enumeration failure is reported
+// whether or not ALSA (HardwareEnumerated) succeeded.
 func TestPollOutputsPipeWireEnumeratedReported(t *testing.T) {
 	st := NewStore()
 	payload := samplePayload()
@@ -942,13 +915,8 @@ func TestPollEngineRestoreIdleReportsStateNeverExhaustedOrEmpty(t *testing.T) {
 	}
 }
 
-// TestPollEngineBackendReportsPipewiresinkTargetAndClock proves an agent
-// that built a pipewiresink engine reaches all four
-// node.audio.engine.sink_backend/sink_target/clock_source/clock_reason
-// signals with the payload's own values -- the "did this node's pipeline
-// actually get the PHC, or did it silently fall back" question this
-// whole seam exists to answer for an operator, previously visible only
-// by subscribing to raw MQTT.
+// TestPollEngineBackendReportsPipewiresinkTargetAndClock: all four engine sink and clock
+// signals carry the payload's values, so an operator can see a silent clock fallback.
 func TestPollEngineBackendReportsPipewiresinkTargetAndClock(t *testing.T) {
 	st := NewStore()
 	payload := samplePayload()
@@ -1018,11 +986,8 @@ func TestPollEngineBackendUnbuiltReportsNotCollected(t *testing.T) {
 	}
 }
 
-// TestPollSettingsSubstitutedNamesFieldAndReason proves the property this
-// whole issue is about at the observation surface: a substituted revision
-// reports state "substituted", names the refused field, and states why --
-// the coordinator surface that was previously visible only in the node's
-// own log.
+// TestPollSettingsSubstitutedNamesFieldAndReason: a substituted revision reports
+// "substituted", names the refused field and states why.
 func TestPollSettingsSubstitutedNamesFieldAndReason(t *testing.T) {
 	st := NewStore()
 	payload := samplePayload()

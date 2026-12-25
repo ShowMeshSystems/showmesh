@@ -10,12 +10,9 @@ import (
 	"github.com/showmeshsystems/showmesh/pkg/resolumecomp"
 )
 
-// TestDispatchRefusesWhenCompositionRevisionMovedSinceResolve is review
-// finding 6: Arena preserves an object's own uniqueId across a rename, so
-// a name resolved against one composition revision must never dispatch
-// against a later revision holding a different object under that same id
-// — a resolved id does not fail safe on its own against a rename-and-
-// re-upload landing between resolve and dispatch.
+// Arena keeps an object's uniqueId across a rename, so a name resolved against one
+// composition revision must never dispatch against a later one, which may hold a
+// different object under that id.
 func TestDispatchRefusesWhenCompositionRevisionMovedSinceResolve(t *testing.T) {
 	var requests []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -76,12 +73,8 @@ func TestDispatchRefusesWhenCompositionRevisionMovedSinceResolve(t *testing.T) {
 	}
 }
 
-// TestDispatchAllowsUnchangedRevision proves the guard's negative case: a
-// ResolvedAtRevision that still matches the store's current revision never
-// produces the "replaced" refusal, so the fix does not make every
-// launchClip refuse. (This composition has no survey behind it, so the
-// dispatch still refuses for the identity gate's own, unrelated reason —
-// this test is only about the revision guard's own outcome.)
+// TestDispatchAllowsUnchangedRevision: a matching revision never produces the
+// "replaced" refusal. Dispatch still refuses here on the identity gate, since no survey ran.
 func TestDispatchAllowsUnchangedRevision(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
