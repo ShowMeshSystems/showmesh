@@ -191,46 +191,94 @@ func (h *handlers) getActiveShowConfigRevision(ctx context.Context, kind, id str
 	return rev, obj, nil, nil
 }
 
-// refuseShowChange refuses a PUT to kind/id that would change its stored
-// "show" (TRACK-H-H1-SPEC.md section 2: "a PUT whose show differs from
-// the stored revision's is refused, naming both"). id having no active
-// revision yet has no stored show to compare against, so a first-time PUT
-// is never refused here: (nil, nil) means "nothing stored, proceed", a
-// non-nil *v1.Problem means "refuse this write", and a non-nil error means
-// the store lookup itself failed. Shared by every show-scoped kind's PUT
-// handler rather than duplicated: each carries "show" at the same JSON
-// path and refuses the same way.
-func (h *handlers) refuseShowChange(ctx context.Context, kind, id, incomingShow string) (*v1.Problem, error) {
-	obj, err := h.deps.Config.GetConfigObject(ctx, kind, id)
+// configRevisionReader is the read half [ConfigStore] and [*store.Tx] share.
+type configRevisionReader interface {
+	GetConfigObject(ctx context.Context, kind, id string) (store.ConfigObjectRecord, error)
+	GetConfigRevision(ctx context.Context, kind, id string, revision int64) (store.ConfigRevisionRecord, error)
+	ListConfigObjects(ctx context.Context, kind string) ([]store.ConfigObjectRecord, error)
+}
+
+// showChangeError carries a refused show change out of the write
+// transaction so the handler can answer it as a validation refusal.
+type showChangeError struct{ verr *config.ValidationError }
+
+func (e *showChangeError) Error() string { return e.verr.Detail }
+
+// checkShowUnchanged returns a [*showChangeError] when kind/id is stored in a
+// show other than incomingShow. An id with nothing live stored always passes.
+func checkShowUnchanged(ctx context.Context, reader configRevisionReader, kind, id, incomingShow string) error {
+	obj, err := reader.GetConfigObject(ctx, kind, id)
 	if errors.Is(err, store.ErrConfigObjectNotFound) {
-		return nil, nil
+		return nil
 	}
 	if err != nil {
-		return nil, err
+		return fmt.Errorf("check stored %s show: %w", kind, err)
 	}
 	if obj.CurrentRevision == 0 {
-		return nil, nil
+		return nil
 	}
-	rev, err := h.deps.Config.GetConfigRevision(ctx, kind, id, obj.CurrentRevision)
+	rev, err := reader.GetConfigRevision(ctx, kind, id, obj.CurrentRevision)
 	if err != nil {
-		return nil, err
+		return fmt.Errorf("check stored %s show: %w", kind, err)
 	}
 	var head struct {
 		Show string `json:"show"`
 	}
 	if err := jsonUnmarshalStrict(rev.PayloadJSON, &head); err != nil {
-		return nil, err
+		return fmt.Errorf("check stored %s show: %w", kind, err)
 	}
 	if head.Show == incomingShow {
-		return nil, nil
+		return nil
 	}
-	p := mapValidationError(&config.ValidationError{
+	return &showChangeError{verr: &config.ValidationError{
 		Code: config.ValidationCodeCrossShowReference, Field: "show",
 		Detail: fmt.Sprintf(
 			"The %s %s belongs to show %s and cannot move to show %s. Create a new %s in show %s instead.",
 			configKindNoun(kind), id, head.Show, incomingShow, configKindNoun(kind), incomingShow),
-	})
-	return &p, nil
+	}}
+}
+
+// refuseShowChange runs the show check before the write, only so a show
+// change is refused ahead of later refusals. [refuseShowChangeInTx] is the
+// authority. A nil problem and nil error mean proceed.
+func (h *handlers) refuseShowChange(ctx context.Context, kind, id, incomingShow string) (*v1.Problem, error) {
+	err := checkShowUnchanged(ctx, h.deps.Config, kind, id, incomingShow)
+	if problem := showScopedSaveProblem(err); problem != nil {
+		return problem, nil
+	}
+	return nil, err
+}
+
+// refuseShowChangeInTx is the authoritative show check: it reads inside the
+// write transaction, so no save can land between the check and the write.
+func refuseShowChangeInTx(kind, id, incomingShow string) func(ctx context.Context, tx *store.Tx) error {
+	return func(ctx context.Context, tx *store.Tx) error {
+		return checkShowUnchanged(ctx, tx, kind, id, incomingShow)
+	}
+}
+
+// showScopedSaveProblem is the refusal a failed save of a show-scoped kind
+// answers with, or nil when err is not a refusal.
+func showScopedSaveProblem(err error) *v1.Problem {
+	var showChange *showChangeError
+	if errors.As(err, &showChange) {
+		p := mapValidationError(showChange.verr)
+		return &p
+	}
+	var brokerRemoved *errIntegrationBrokerRemoved
+	if errors.As(err, &brokerRemoved) {
+		return &brokerRemoved.problem
+	}
+	var claim *playlistClaimError
+	if errors.As(err, &claim) {
+		return &claim.problem
+	}
+	var conflict *errConfigRevisionPreconditionFailed
+	if errors.As(err, &conflict) {
+		p := configRevisionConflictProblem(conflict)
+		return &p
+	}
+	return nil
 }
 
 func (h *handlers) handleGetShowAction(w http.ResponseWriter, r *http.Request) {
@@ -368,8 +416,9 @@ func (h *handlers) handleDeleteShowMacro(w http.ResponseWriter, r *http.Request)
 // require the confirm body, tombstone, map the result. refuseIfActive is
 // threaded straight through to deleteConfigObjectRevision; nil for every
 // caller except handleDeleteShow/handleDeleteNightSession (showobjects.go,
-// nightsession.go), which pass their own live-selector check.
-func (h *handlers) handleDeleteShowConfigObject(w http.ResponseWriter, r *http.Request, kind string, refuseIfActive func(ctx context.Context, tx *store.Tx) error) {
+// nightsession.go), which pass their own live-selector check. It reports
+// whether the delete committed.
+func (h *handlers) handleDeleteShowConfigObject(w http.ResponseWriter, r *http.Request, kind string, refuseIfActive func(ctx context.Context, tx *store.Tx) error) bool {
 	now := h.now()
 	ac := authFromContext(r.Context())
 	id := r.PathValue("id")
@@ -377,18 +426,19 @@ func (h *handlers) handleDeleteShowConfigObject(w http.ResponseWriter, r *http.R
 	precondition, problem := parseDeleteRevisionPrecondition(r)
 	if problem != nil {
 		writeProblem(w, h.logger, now, *problem)
-		return
+		return false
 	}
 	if problem := decodeConfigDeleteConfirmBody(r); problem != nil {
 		writeProblem(w, h.logger, now, *problem)
-		return
+		return false
 	}
 
 	_, err := h.deleteConfigObjectRevision(r, now, ac, kind, id, precondition, refuseIfActive)
 	if h.writeConfigDeleteResponse(w, now, kind, id, err) {
-		return
+		return err == nil
 	}
 	h.writeInternalError(w, now, "delete "+kind+" config object", err)
+	return false
 }
 
 // --- write: PUT /config/{kind}/{id} ---
@@ -569,12 +619,26 @@ func (h *handlers) handlePutShowAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	activated, nextRevisionNo, writeErr := h.writeShowConfigRevision(r, now, ac, config.ShowActionConfigKind, id, payloadJSON, precondition,
-		map[string]any{"show": payload.Show, "safetyClass": payload.SafetyClass, "integration": payload.Target.Integration})
+	showUnchanged := refuseShowChangeInTx(config.ShowActionConfigKind, id, payload.Show)
+	check := func(ctx context.Context, tx *store.Tx) error {
+		if err := showUnchanged(ctx, tx); err != nil {
+			return err
+		}
+		if payload.Target.Integration != config.ShowActionIntegrationMQTT {
+			return nil
+		}
+		removed, err := h.integrationBrokerRemoved(ctx, tx, payload.Target.Broker)
+		if err != nil || !removed {
+			return err
+		}
+		return &errIntegrationBrokerRemoved{mapValidationError(config.UnknownActionBroker(payload.Target.Broker))}
+	}
+
+	activated, nextRevisionNo, writeErr := h.writeShowConfigRevisionChecked(r, now, ac, config.ShowActionConfigKind, id, payloadJSON, precondition,
+		map[string]any{"show": payload.Show, "safetyClass": payload.SafetyClass, "integration": payload.Target.Integration}, check)
 	if writeErr != nil {
-		var conflict *errConfigRevisionPreconditionFailed
-		if errors.As(writeErr, &conflict) {
-			writeProblem(w, h.logger, now, configRevisionConflictProblem(conflict))
+		if problem := showScopedSaveProblem(writeErr); problem != nil {
+			writeProblem(w, h.logger, now, *problem)
 			return
 		}
 		h.writeInternalError(w, now, "write show.action config revision", writeErr)
@@ -627,12 +691,11 @@ func (h *handlers) handlePutShowMacro(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	activated, nextRevisionNo, writeErr := h.writeShowConfigRevision(r, now, ac, config.ShowMacroConfigKind, id, payloadJSON, precondition,
-		map[string]any{"show": payload.Show, "stepCount": len(payload.Steps)})
+	activated, nextRevisionNo, writeErr := h.writeShowConfigRevisionChecked(r, now, ac, config.ShowMacroConfigKind, id, payloadJSON, precondition,
+		map[string]any{"show": payload.Show, "stepCount": len(payload.Steps)}, refuseShowChangeInTx(config.ShowMacroConfigKind, id, payload.Show))
 	if writeErr != nil {
-		var conflict *errConfigRevisionPreconditionFailed
-		if errors.As(writeErr, &conflict) {
-			writeProblem(w, h.logger, now, configRevisionConflictProblem(conflict))
+		if problem := showScopedSaveProblem(writeErr); problem != nil {
+			writeProblem(w, h.logger, now, *problem)
 			return
 		}
 		h.writeInternalError(w, now, "write show.macro config revision", writeErr)
@@ -659,8 +722,8 @@ const (
 	// the revision it expects to still be current.
 	revisionPreconditionIfMatch
 	// revisionPreconditionIfNoneMatchCreate is a create guard
-	// (If-None-Match: *): the request expects no revision has ever been
-	// activated for this id yet.
+	// (If-None-Match: *): the request expects nothing live under this id,
+	// so a deleted object satisfies it.
 	revisionPreconditionIfNoneMatchCreate
 )
 
@@ -743,13 +806,20 @@ func parseQuotedRevisionETag(v string) (int64, bool) {
 // (identity.Service.AuditedWrite's own doc comment), so every call site
 // tells it apart from a generic store failure with errors.As rather than
 // string-matching an error message.
+//
+// deleted reports that the object was deleted; actualRevision is then 0,
+// because no revision a client could name would match.
 type errConfigRevisionPreconditionFailed struct {
 	kind, id       string
 	precondition   revisionPrecondition
 	actualRevision int64
+	deleted        bool
 }
 
 func (e *errConfigRevisionPreconditionFailed) Error() string {
+	if e.deleted {
+		return fmt.Sprintf("config revision precondition failed for %s/%s: the object is deleted", e.kind, e.id)
+	}
 	return fmt.Sprintf("config revision precondition failed for %s/%s: current revision is %d", e.kind, e.id, e.actualRevision)
 }
 
@@ -765,6 +835,9 @@ const ProblemTypeConfigRevisionPreconditionFailed = ProblemBaseURI + "config-rev
 func configRevisionConflictProblem(e *errConfigRevisionPreconditionFailed) v1.Problem {
 	var detail string
 	noun := configKindNoun(e.kind)
+	if e.deleted {
+		return configDeletedConflictProblem(fmt.Sprintf("The %s %s has been deleted. Create it again if you still need it.", noun, e.id))
+	}
 	if e.precondition.Mode == revisionPreconditionIfNoneMatchCreate {
 		detail = fmt.Sprintf("A %s named %s already exists. Open it to change it.", noun, e.id)
 	} else {
@@ -773,6 +846,17 @@ func configRevisionConflictProblem(e *errConfigRevisionPreconditionFailed) v1.Pr
 	return v1.Problem{
 		Type:   ProblemTypeConfigRevisionPreconditionFailed,
 		Title:  "Config write refused: a newer version was saved first",
+		Status: http.StatusConflict,
+		Detail: detail,
+	}
+}
+
+// configDeletedConflictProblem is the 409 for an If-Match against a deleted
+// object. It never suggests a reload and retry, which could not succeed.
+func configDeletedConflictProblem(detail string) v1.Problem {
+	return v1.Problem{
+		Type:   ProblemTypeConfigRevisionPreconditionFailed,
+		Title:  "Config write refused: this has been deleted",
 		Status: http.StatusConflict,
 		Detail: detail,
 	}
@@ -791,15 +875,21 @@ func configRevisionConflictProblem(e *errConfigRevisionPreconditionFailed) v1.Pr
 // (as a plain error, so callers assign it straight into an `error`-typed
 // return without a typed-nil footgun) when it may not - always checked,
 // and always returned, BEFORE tx.CreateConfigRevision runs.
-func checkRevisionPrecondition(kind, id string, precondition revisionPrecondition, currentRevision int64) error {
+//
+// deleted makes the object count as absent whatever currentRevision says.
+// A caller whose read already hides deleted objects passes false.
+func checkRevisionPrecondition(kind, id string, precondition revisionPrecondition, currentRevision int64, deleted bool) error {
+	if deleted {
+		currentRevision = 0
+	}
 	switch precondition.Mode {
 	case revisionPreconditionIfMatch:
 		if currentRevision != precondition.Revision {
-			return &errConfigRevisionPreconditionFailed{kind: kind, id: id, precondition: precondition, actualRevision: currentRevision}
+			return &errConfigRevisionPreconditionFailed{kind: kind, id: id, precondition: precondition, actualRevision: currentRevision, deleted: deleted}
 		}
 	case revisionPreconditionIfNoneMatchCreate:
 		if currentRevision != 0 {
-			return &errConfigRevisionPreconditionFailed{kind: kind, id: id, precondition: precondition, actualRevision: currentRevision}
+			return &errConfigRevisionPreconditionFailed{kind: kind, id: id, precondition: precondition, actualRevision: currentRevision, deleted: deleted}
 		}
 	}
 	return nil
@@ -836,6 +926,7 @@ func (h *handlers) writeShowConfigRevisionChecked(r *http.Request, now time.Time
 	)
 	writeErr := h.deps.Identity.AuditedWrite(r.Context(), func(ctx context.Context, tx *store.Tx) (identity.AuditEntry, error) {
 		currentRevision := int64(0)
+		deleted := false
 		nextRevisionNo = 1
 		// GetConfigObjectIncludingDeleted, not the plain, tombstone-filtered
 		// GetConfigObject: a PUT that re-creates a tombstoned id must compute
@@ -848,12 +939,13 @@ func (h *handlers) writeShowConfigRevisionChecked(r *http.Request, now time.Time
 		// with no special case in this function beyond this accessor choice.
 		if obj, gerr := tx.GetConfigObjectIncludingDeleted(ctx, kind, id); gerr == nil {
 			currentRevision = obj.CurrentRevision
+			deleted = obj.DeletedAt != nil
 			nextRevisionNo = obj.CurrentRevision + 1
 		} else if !errors.Is(gerr, store.ErrConfigObjectNotFound) {
 			return identity.AuditEntry{}, gerr
 		}
 
-		if err := checkRevisionPrecondition(kind, id, precondition, currentRevision); err != nil {
+		if err := checkRevisionPrecondition(kind, id, precondition, currentRevision, deleted); err != nil {
 			return identity.AuditEntry{}, err
 		}
 		if check != nil {
@@ -921,7 +1013,7 @@ func decodeConfigDeleteConfirmBody(r *http.Request) *v1.Problem {
 
 // parseDeleteRevisionPrecondition is [parseRevisionPrecondition] with one
 // added rule: If-None-Match has no coherent meaning on a DELETE (it is a
-// PUT create-guard, "only if this id has never been activated"), so this
+// PUT create-guard, "only if nothing live has this id"), so this
 // rejects it with 400 rather than silently accepting a header that would
 // always refuse against a live object anyway. If-Match is unchanged: the
 // same "delete only if this is still the revision I expect" guard PUT
@@ -989,9 +1081,8 @@ func configObjectCurrentlyActiveProblem(e *errConfigObjectCurrentlyActive) v1.Pr
 // night.session, which have exactly one live "what is running now"
 // singleton apiece to protect (show.active, night.session.active).
 //
-// [store.Store.TombstoneConfigObject] itself is what actually decides
-// "not found" (covering both "never existed" and "already deleted"
-// uniformly): this function does not duplicate that check.
+// "Never existed" and "already deleted" are both "not found", decided
+// before the precondition so an absent object never answers with a conflict.
 func (h *handlers) deleteConfigObjectRevision(r *http.Request, now time.Time, ac authContext, kind, id string, precondition revisionPrecondition, refuseIfActive func(ctx context.Context, tx *store.Tx) error) (int64, error) {
 	var revisionAtDelete int64
 	writeErr := h.deps.Identity.AuditedWrite(r.Context(), func(ctx context.Context, tx *store.Tx) (identity.AuditEntry, error) {
@@ -999,7 +1090,11 @@ func (h *handlers) deleteConfigObjectRevision(r *http.Request, now time.Time, ac
 		if gerr != nil {
 			return identity.AuditEntry{}, gerr
 		}
-		if err := checkRevisionPrecondition(kind, id, precondition, obj.CurrentRevision); err != nil {
+		// Deleting what is already deleted is "not found", with or without If-Match.
+		if obj.DeletedAt != nil {
+			return identity.AuditEntry{}, store.ErrConfigObjectNotFound
+		}
+		if err := checkRevisionPrecondition(kind, id, precondition, obj.CurrentRevision, false); err != nil {
 			return identity.AuditEntry{}, err
 		}
 		if refuseIfActive != nil {

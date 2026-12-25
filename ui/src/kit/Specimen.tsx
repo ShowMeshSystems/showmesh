@@ -336,6 +336,14 @@ export function Specimen() {
             <span className="sm-data">.sm-inline-row--end</span>: labelled fields with buttons in one row. The buttons
             sit level with the inputs, not the labels.
           </p>
+          <div className="sm-inline-row sm-inline-row--end">
+            <Field label="Host id" help="Lowercase letters, numbers and hyphens.">{(props) => <Input {...props} defaultValue="barn-player" className="sm-input--id" />}</Field>
+            <Field label="Host name">{(props) => <Input {...props} defaultValue="Barn-Player" className="sm-input--id" />}</Field>
+            <Button variant="quiet">Remove</Button>
+          </div>
+          <p className="sm-small sm-muted">
+            The same row with help under one field: the inputs and buttons stay level.
+          </p>
           <RadioCardList
             label="Program channels"
             help="Channel pairs this output reports."
@@ -394,7 +402,7 @@ export function Specimen() {
               { term: 'Fade', value: <AbsenceLabel absence="unobserved" label="Unobserved" /> },
             ]}
           />
-          <RuledStrip absence="unavailable" label="Unavailable" fact="This player does not report brightness. Install or update the ShowMesh plugin to 0.2 or later." />
+          <RuledStrip absence="unavailable" label="Unavailable" fact="This player does not report brightness because the ShowMesh plugin on it is not loaded or is too old. Install or reinstall it in FPP's Plugin Manager." />
 
           <div className="sm-strips__title sm-spec-plate-title">
             <span className="sm-spec-mark">B</span>
@@ -825,6 +833,19 @@ export function Specimen() {
             onDelete={() => {}}
           >
             <p className="sm-small sm-muted">Deleting a cue removes only this object; nothing else in the reference graph names a cue id.</p>
+          </DeletePanel>
+          <DeletePanel
+            title="Delete this user"
+            confirmValue="old-laptop"
+            confirmNoun="the user's name"
+            actionLabel="Delete user"
+            deleting={false}
+            error={null}
+            allowed={true}
+            onDelete={() => {}}
+            onCancel={() => {}}
+          >
+            <p className="sm-small sm-muted">A panel opened from a button carries its own Cancel beside the delete button.</p>
           </DeletePanel>
         </SpecSection>
 

@@ -79,10 +79,20 @@ func (h *handlers) writeSequenceTestResponse(w http.ResponseWriter, ctx context.
 	for _, e := range payload.Entries {
 		entries = append(entries, v1.ConfigSequenceTestEntry{SequenceFilename: e.SequenceFilename, Cue: e.Cue})
 	}
+	warnings := []string{}
+	if h.deps.AssetManifests != nil {
+		found, err := assetsync.SequenceTestClaimWarnings(ctx, h.deps.AssetManifests, showID)
+		if err != nil {
+			// The list must still load, or the operator cannot fix it.
+			h.logger.Warn("api: check saved test sequences", "show", showID, "error", err)
+			found = []string{"The saved test sequences could not be checked. Reload the page to try again."}
+		}
+		warnings = append(warnings, found...)
+	}
 	resp := v1.SequenceTestConfigResponse{
 		ServerTime: formatTime(now), Kind: config.ShowSequenceTestConfigKind, ID: showID,
 		Payload: v1.ConfigSequenceTestPayload{Show: showID, Entries: entries},
-		Running: running, NotRunningReason: reason,
+		Running: running, NotRunningReason: reason, Warnings: warnings,
 		UpdatedAt: formatTime(now), Source: "default",
 	}
 	if configured {
@@ -109,6 +119,25 @@ func (h *handlers) handleGetSequenceTest(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	h.writeSequenceTestResponse(w, r.Context(), now, id, payload, obj, rev, configured)
+}
+
+// sequenceTestRenderRefusal names the first row whose file another Cue
+// renders, or returns "" when no row does.
+func sequenceTestRenderRefusal(ctx context.Context, st *store.Store, payload config.SequenceTestPayload) (string, error) {
+	mapped := make([]string, 0, len(payload.Entries))
+	for _, e := range payload.Entries {
+		mapped = append(mapped, e.Cue)
+	}
+	claims, err := assetsync.RenderSequenceFilenameClaims(ctx, st, payload.Show, mapped)
+	if err != nil {
+		return "", err
+	}
+	for _, e := range payload.Entries {
+		if other, claimed := config.SequenceTestOtherCue(claims, e.SequenceFilename, e.Cue); claimed {
+			return fmt.Sprintf("%s is the render file of cue %s. Pick a different sequence file for cue %s.", e.SequenceFilename, other, e.Cue), nil
+		}
+	}
+	return "", nil
 }
 
 // handlePutSequenceTest serves PUT /api/v1/config/show.sequencetest/{id},
@@ -154,6 +183,17 @@ func (h *handlers) handlePutSequenceTest(w http.ResponseWriter, r *http.Request)
 		writeProblem(w, h.logger, now, invalidParameterProblem(verr.Detail))
 		return
 	}
+	if h.deps.AssetManifests != nil {
+		detail, err := sequenceTestRenderRefusal(ctx, h.deps.AssetManifests, payload)
+		if err != nil {
+			h.writeInternalError(w, now, "resolve cue render filenames", err)
+			return
+		}
+		if detail != "" {
+			writeProblem(w, h.logger, now, invalidParameterProblem(detail))
+			return
+		}
+	}
 	payloadJSON, err := config.EncodeSequenceTestPayload(payload)
 	if err != nil {
 		h.writeInternalError(w, now, "encode show.sequencetest payload", err)
@@ -173,7 +213,7 @@ func (h *handlers) handlePutSequenceTest(w http.ResponseWriter, r *http.Request)
 		} else if !errors.Is(gerr, store.ErrConfigObjectNotFound) {
 			return identity.AuditEntry{}, gerr
 		}
-		if err := checkRevisionPrecondition(config.ShowSequenceTestConfigKind, id, precondition, currentRevision); err != nil {
+		if err := checkRevisionPrecondition(config.ShowSequenceTestConfigKind, id, precondition, currentRevision, false); err != nil {
 			return identity.AuditEntry{}, err
 		}
 		rec, cerr := tx.CreateConfigRevision(ctx, store.ConfigRevisionRecord{

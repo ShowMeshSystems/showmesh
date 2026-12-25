@@ -41,7 +41,10 @@ func openTestStore(t *testing.T, clock *fakeClock, opts ...Option) *Store {
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
-	t.Cleanup(func() { _ = st.Close() })
+	t.Cleanup(func() {
+		checkTimestampColumnNames(t, st)
+		_ = st.Close()
+	})
 	return st
 }
 

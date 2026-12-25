@@ -3,6 +3,7 @@ package remoteoutput
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -412,3 +413,169 @@ func TestDelayedDuplicateAndOutOfOrderCommandsCannotOverwriteNewerState(t *testi
 }
 
 func durPtr(d time.Duration) *time.Duration { return &d }
+
+// refusedStates are states the mock must refuse, each at a different gate.
+func refusedStates() []struct {
+	name    string
+	st      State
+	invalid bool
+} {
+	media := assetOne()
+	base := State{SourceRole: pkgaudio.SourceRoleShow, Media: &media, Transport: TransportPlaying, Loop: pkgaudio.RepeatNone, Gain: 1}
+	invalid, ducking, seeking := base, base, base
+	invalid.Loop = pkgaudio.RepeatMode("bogus")
+	ducking.Ducking = true
+	seeking.Seek = durPtr(time.Second)
+	return []struct {
+		name    string
+		st      State
+		invalid bool
+	}{{"invalid", invalid, true}, {"ducking", ducking, false}, {"seeking", seeking, false}}
+}
+
+// appliedFake returns a fake without ducking or seeking that has accepted
+// the returned state as "inv-1" at revision 5.
+func appliedFake(t *testing.T) (*FakeDestination, State) {
+	t.Helper()
+	caps := fullMixCapabilities()
+	caps.Ducking, caps.Seeking = SupportUnsupported, SupportUnknown
+	f := NewFakeDestination(fixedClock(time.Unix(0, 0)), caps)
+	media := assetOne()
+	st := State{SourceRole: pkgaudio.SourceRoleShow, Media: &media, CurrentItemID: "first", Transport: TransportPlaying, Loop: pkgaudio.RepeatNone, Gain: 1}
+	if d, _, err := f.Apply(context.Background(), "inv-1", 5, st); err != nil || !d.Accepted {
+		t.Fatalf("Apply(inv-1): decision=%+v err=%v, want accepted", d, err)
+	}
+	return f, st
+}
+
+func assertObserved(t *testing.T, f *FakeDestination, want State) {
+	t.Helper()
+	obs, err := f.Observe(context.Background())
+	if err != nil {
+		t.Fatalf("Observe: %v", err)
+	}
+	if !reflect.DeepEqual(obs.State, want) {
+		t.Errorf("observed state: got %+v, want %+v", obs.State, want)
+	}
+}
+
+func TestInvalidStateChangesNeitherRevisionNorObservedState(t *testing.T) {
+	f, applied := appliedFake(t)
+	d, _, err := f.Apply(context.Background(), "inv-2", 10, refusedStates()[0].st)
+	if err == nil {
+		t.Fatal("Apply(invalid state): got no error")
+	}
+	if d.Accepted || d.Revision != 5 || d.Result == nil {
+		t.Errorf("decision: got %+v, want not accepted at revision 5 with a result", d)
+	}
+	if got := f.revState.Current(); got != 5 {
+		t.Errorf("revision: got %d, want 5", got)
+	}
+	assertObserved(t, f, applied)
+}
+
+func TestCapabilityRefusalChangesNeitherRevisionNorObservedState(t *testing.T) {
+	for _, c := range refusedStates() {
+		if c.invalid {
+			continue
+		}
+		t.Run(c.name, func(t *testing.T) {
+			f, applied := appliedFake(t)
+			d, obs, err := f.Apply(context.Background(), "inv-2", 10, c.st)
+			if err != nil {
+				t.Fatalf("Apply: %v", err)
+			}
+			if d.Accepted || d.Revision != 5 || d.Result == nil || d.Result.Outcome != pkgaudio.OutcomeRefused || d.Result.Reason == "" {
+				t.Errorf("decision: got %+v, want a refusal at revision 5", d)
+			}
+			if d.Result != nil && obs.Result != *d.Result {
+				t.Errorf("observation result: got %+v, want %+v", obs.Result, *d.Result)
+			}
+			if !reflect.DeepEqual(obs.State, applied) {
+				t.Errorf("observation state: got %+v, want the last applied state", obs.State)
+			}
+			if got := f.revState.Current(); got != 5 {
+				t.Errorf("revision: got %d, want 5", got)
+			}
+			assertObserved(t, f, applied)
+		})
+	}
+}
+
+func TestCorrectedStateAtTheSameRevisionIsAcceptedAfterARefusal(t *testing.T) {
+	for _, c := range refusedStates() {
+		for _, retry := range []pkgaudio.InvocationID{"inv-2", "inv-3"} {
+			t.Run(c.name+"/"+string(retry), func(t *testing.T) {
+				f, corrected := appliedFake(t)
+				ctx := context.Background()
+				if d, _, _ := f.Apply(ctx, "inv-2", 10, c.st); d.Accepted {
+					t.Errorf("refused state: got %+v, want not accepted", d)
+				}
+				corrected.CurrentItemID = "corrected"
+				d, obs, err := f.Apply(ctx, retry, 10, corrected)
+				if err != nil || !d.Accepted || obs.Result.Outcome != pkgaudio.OutcomeStarted {
+					t.Fatalf("corrected retry: decision=%+v result=%+v err=%v, want accepted and started", d, obs.Result, err)
+				}
+				assertObserved(t, f, corrected)
+			})
+		}
+	}
+}
+
+func TestReplayReturnsItsFirstAnswerAndNeverChangesState(t *testing.T) {
+	for _, c := range refusedStates() {
+		t.Run(c.name, func(t *testing.T) {
+			f, older := appliedFake(t)
+			ctx := context.Background()
+			newer := older
+			newer.CurrentItemID = "newer"
+			if d, _, err := f.Apply(ctx, "inv-2", 10, newer); err != nil || !d.Accepted {
+				t.Fatalf("Apply(inv-2): decision=%+v err=%v, want accepted", d, err)
+			}
+			// Withdrawn capabilities must not rewrite an answer already given.
+			caps := f.Capabilities()
+			caps.Playlists, caps.Looping = SupportUnsupported, SupportUnsupported
+			f.SetCapabilities(caps)
+
+			for _, body := range []State{older, c.st} {
+				d, obs, err := f.Apply(ctx, "inv-1", 5, body)
+				if err != nil {
+					t.Fatalf("replay: %v", err)
+				}
+				want := pkgaudio.RevisionDecision{Requested: 5, Accepted: true, Revision: 5}
+				if d != want || obs.Result.Outcome != pkgaudio.OutcomeStarted {
+					t.Errorf("replay: decision=%+v result=%+v, want %+v and started", d, obs.Result, want)
+				}
+				assertObserved(t, f, newer)
+			}
+		})
+	}
+}
+
+func TestStaleAndMismatchedRevisionsAreRefusedAfterARefusal(t *testing.T) {
+	for _, c := range refusedStates() {
+		t.Run(c.name, func(t *testing.T) {
+			f, applied := appliedFake(t)
+			ctx := context.Background()
+			_, _, _ = f.Apply(ctx, "inv-2", 10, c.st)
+			for _, req := range []struct {
+				invocation pkgaudio.InvocationID
+				revision   pkgaudio.Revision
+				reason     string
+			}{
+				{"inv-3", 4, pkgaudio.ReasonStaleRevision},
+				{"inv-4", 5, pkgaudio.ReasonStaleRevision},
+				{"inv-1", 11, pkgaudio.ReasonInvocationRevisionMismatch},
+			} {
+				d, _, err := f.Apply(ctx, req.invocation, req.revision, c.st)
+				if err != nil {
+					t.Fatalf("Apply(%s, %d): %v", req.invocation, req.revision, err)
+				}
+				if d.Accepted || d.Revision != 5 || d.Result == nil || d.Result.Reason != req.reason {
+					t.Errorf("Apply(%s, %d): got %+v, want %s at revision 5", req.invocation, req.revision, d, req.reason)
+				}
+				assertObserved(t, f, applied)
+			}
+		})
+	}
+}

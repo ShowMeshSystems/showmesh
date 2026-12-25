@@ -68,14 +68,17 @@ import {
   ActionList,
 } from '../kit'
 import { useModelContext } from '../app/ModelContext'
+import { KnownValueField, type KnownValues } from './knownValueField'
 import { RESUME_CONFIRM_TITLE, useResumeShow } from '../app/stopHold'
 import { describeApiError, evaluateScope } from '../domain/session'
-import { guardedSave, type SaveOutcome } from '../domain/save'
+import { guardedCreate, guardedSave, type SaveOutcome } from '../domain/save'
 import { effectiveServerTimeIso, formatClock } from '../domain/time'
 import { formatPosition, nightLifecycleGroups } from './liveControlModel'
 import { AudioAssetPicker } from './audioAssetPicker'
-import { audioAssetOptions, audioItemResolves, excludeNodesError, explicitListExcludeConflictError, type AudioAssetOption } from './showsModel'
+import { audioAssetOptions, audioItemResolves, excludeNodesError, explicitListExcludeConflictError, slugify, type AudioAssetOption } from './showsModel'
 import { AudioNodesResolutionField, useShowAudioNodes } from './audioNodesField'
+import { ActiveShowDeploy } from './DeployCueCatalog'
+import { ShowNightOutputs } from './ShowNightOutputs'
 import { StaleWriteStrip } from './StaleWrite'
 import {
   CUES_STATE_LABEL,
@@ -153,8 +156,14 @@ function Rail({ title, steps }: { title: string; steps: readonly RailStep[] }) {
   )
 }
 
-/** Whichever lifecycle command a `night-not-ready` refusal named. */
-type Withheld = { command: NightCommandName }
+/**
+ * The override form for one command: the checks its last refusal named, the overrides
+ * already given for it, and the one being typed. The coordinator keeps no override, so
+ * every retry sends all of them.
+ */
+type OverrideForm = { command: NightCommandName | null; checks: readonly string[]; given: readonly NightInterlockOverride[]; rule: string; reason: string }
+
+const NO_OVERRIDES: OverrideForm = { command: null, checks: [], given: [], rule: '', reason: '' }
 
 /** How a refused command is labelled, beside the coordinator's own message. */
 const COMMAND_REFUSAL_WORDS: Record<string, string> = {
@@ -162,6 +171,23 @@ const COMMAND_REFUSAL_WORDS: Record<string, string> = {
   [PROBLEM_TYPE.nightStateRejected]: 'refused',
   [PROBLEM_TYPE.nightAmbiguous]: 'refused',
   [PROBLEM_TYPE.nightCommandRefusedAuditUnavailable]: 'not sent',
+}
+
+/** The blocking checks that still need an override. */
+function uncoveredChecks(form: OverrideForm): string[] {
+  return form.checks.filter((name) => !form.given.some((override) => override.rule === name))
+}
+
+/** A sent override the refusal no longer names is kept; one it still names did not work and is offered again. */
+function overridesAfterRefusal(current: OverrideForm, command: NightCommandName, sent: readonly NightInterlockOverride[], checks: readonly string[]): OverrideForm {
+  const form = current.command === command ? current : { ...NO_OVERRIDES, command }
+  if (checks.length === 0) return { ...form, checks }
+  const kept = form.given.filter((override) => !sent.some((other) => other.rule === override.rule))
+  const next = { ...form, checks, given: [...kept, ...sent.filter((override) => !checks.includes(override.rule))] }
+  const open = uncoveredChecks(next)
+  if (open.includes(form.rule)) return next
+  // A reason typed for one check is never carried over to another.
+  return { ...next, rule: open.length === 1 ? (open[0] ?? '') : '', reason: form.rule === '' ? form.reason : '' }
 }
 
 export function ShowNight() {
@@ -172,9 +198,8 @@ export function ShowNight() {
   const overrideGate = evaluateScope(model.session, model.sessionFetchFailed, 'night:override')
   const resumeShow = useResumeShow(model, session)
   const [outcome, setOutcome] = useState<NightCommandOutcome | null>(null)
-  const [withheld, setWithheld] = useState<Withheld | null>(null)
-  const [overrideRule, setOverrideRule] = useState('')
-  const [overrideReason, setOverrideReason] = useState('')
+  const [override, setOverride] = useState<OverrideForm>(NO_OVERRIDES)
+  const uncovered = uncoveredChecks(override)
   const [overrideInvalid, setOverrideInvalid] = useState(false)
   // prepare-site is the one command the coordinator honors idempotencyKey
   // for (ADR-038): reused across a double-press so the second press is a
@@ -192,6 +217,8 @@ export function ShowNight() {
     (command: NightCommandName, interlockOverrides?: readonly NightInterlockOverride[], stopOverride?: boolean, forceOverride?: boolean) => {
       const idempotencyKey = command === 'prepare-site' ? prepareSiteKey : undefined
       setOutcome(sentOutcome(command))
+      setOverride((current) => (current.command === command ? current : NO_OVERRIDES))
+      setOverrideInvalid(false)
       dispatchNightCommand(
         command,
         idempotencyKey,
@@ -201,10 +228,7 @@ export function ShowNight() {
         command === 'power-down-presentation' ? (forceOverride ?? powerDownForce) : undefined,
       )
         .then((response) => {
-          setWithheld(null)
-          setOverrideRule('')
-          setOverrideReason('')
-          setOverrideInvalid(false)
+          setOverride(NO_OVERRIDES)
           if (command === 'prepare-site') setPrepareSiteKey(randomUUIDv4())
           if (command === 'start-night') setSkipEnterShowLead(false)
           const applied = response.command.outcome === 'applied'
@@ -222,7 +246,7 @@ export function ShowNight() {
           if (command === 'prepare-site') setPrepareSiteKey(randomUUIDv4())
           const label = `${nightCommandLabel(command)} ${COMMAND_REFUSAL_WORDS[err instanceof ApiError ? (err.problemType ?? '') : ''] ?? 'refused'}`
           const blocked = err instanceof ApiError ? err.blockedChecks : []
-          setWithheld(err instanceof ApiError && err.problemType === PROBLEM_TYPE.nightNotReady ? { command } : null)
+          setOverride((current) => overridesAfterRefusal(current, command, interlockOverrides ?? [], blocked.map((check) => check.name)))
           const tone = err instanceof ApiError && err.problemType === PROBLEM_TYPE.nightCommandRefusedAuditUnavailable ? 'warn' : 'bad'
           setOutcome({ tone, label, lines: [describeApiError(err)], blocked })
         })
@@ -241,13 +265,17 @@ export function ShowNight() {
   })
 
   const submitOverride = useCallback(() => {
-    if (withheld === null) return
-    if (overrideRule.trim() === '' || overrideReason.trim() === '') {
+    if (override.command === null) return
+    if (uncovered.length === 0) {
+      send(override.command, override.given)
+      return
+    }
+    if (override.rule === '' || override.reason.trim() === '') {
       setOverrideInvalid(true)
       return
     }
-    send(withheld.command, [{ rule: overrideRule.trim(), reason: overrideReason.trim() }])
-  }, [withheld, overrideRule, overrideReason, send])
+    send(override.command, [...override.given, { rule: override.rule, reason: override.reason.trim() }])
+  }, [override, uncovered, send])
 
   const tonight = session === null ? [] : nightRail(session)
 
@@ -544,6 +572,7 @@ export function ShowNight() {
           onConfirm={resumeShow.onConfirm}
           onCancel={resumeShow.onCancel}
         />
+        <ActiveShowDeploy />
         <LifecycleCommands
           dense
           groups={[
@@ -597,27 +626,44 @@ export function ShowNight() {
                 ))}
               </ul>
             )}
-            {withheld !== null &&
+            {override.command !== null &&
+              override.checks.length > 0 &&
               (overrideGate.allowed ? (
                 <div className="sm-outcome__override">
-                  <FieldGrid>
-                    <Field
-                      label="Safety check"
-                      help="The safety check's name, as listed above."
-                      error={overrideInvalid && overrideRule.trim() === '' ? 'Name the safety check to override.' : undefined}
-                    >
-                      {(props) => <Input {...props} value={overrideRule} onChange={(e) => setOverrideRule(e.target.value)} />}
-                    </Field>
-                    <Field
-                      label="Reason"
-                      error={overrideInvalid && overrideReason.trim() === '' ? 'A reason is required to override a safety check.' : undefined}
-                    >
-                      {(props) => <Input {...props} value={overrideReason} onChange={(e) => setOverrideReason(e.target.value)} />}
-                    </Field>
-                  </FieldGrid>
+                  {override.given.length > 0 && (
+                    <ul className="sm-plain-list sm-small" aria-label="Safety checks you have overridden">
+                      {override.given.map(({ rule, reason }) => (
+                        <li key={rule}>
+                          <span className="sm-data">{rule}</span> · Overridden: {reason}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {uncovered.length > 0 && (
+                    <FieldGrid>
+                      <Field label="Safety check" error={overrideInvalid && override.rule === '' ? 'Choose the safety check to override.' : undefined}>
+                        {(props) => (
+                          <Select {...props} value={override.rule} onChange={(e) => setOverride({ ...override, rule: e.target.value })}>
+                            <option value="">Select a safety check…</option>
+                            {uncovered.map((name) => (
+                              <option key={name} value={name}>
+                                {name}
+                              </option>
+                            ))}
+                          </Select>
+                        )}
+                      </Field>
+                      <Field
+                        label="Reason"
+                        error={overrideInvalid && override.reason.trim() === '' ? 'A reason is required to override a safety check.' : undefined}
+                      >
+                        {(props) => <Input {...props} value={override.reason} onChange={(e) => setOverride({ ...override, reason: e.target.value })} />}
+                      </Field>
+                    </FieldGrid>
+                  )}
                   <ButtonRow>
                     <Button size="gloved" disabled={!gate.allowed} onClick={submitOverride}>
-                      Retry {nightCommandLabel(withheld.command)} with override
+                      Retry {nightCommandLabel(override.command)} with override
                     </Button>
                   </ButtonRow>
                 </div>
@@ -630,7 +676,12 @@ export function ShowNight() {
       <Workbench
         wide="side"
         sideLabel="Run of show and background audio"
-        main={statusSection}
+        main={
+          <>
+            {statusSection}
+            <ShowNightOutputs />
+          </>
+        }
         side={<>
 
       <Section
@@ -1071,6 +1122,9 @@ function mediaPlaylistOptions(reported: readonly ConfigObjectSummary[], retained
 }
 const blankSiteActions = (): SiteActionsDraft => ({ prepareSite: [], skipSequences: [], additionalSequences: [], endSession: [] })
 const blankInterlock = (): InterlockDraft => ({ name: '', phase: 'prepare-site', posture: 'observe', signal: '', freshnessSeconds: '', failureText: '', onUnavailable: 'block', overridePolicy: 'none' })
+/** A config object id holds at most 64 characters and this one must not end in a hyphen. */
+const derivedDefinitionId = (label: string) => slugify(label).slice(0, 64).replace(/-+$/, '')
+
 const blankDefinition = (show = ''): DefinitionDraft => ({
   id: '', show, label: '', showFpp: '', showPlaylist: '', restingFpp: '', restingPlaylist: '',
   timelineShow: show, timelineSequence: '', timelineTarget: '', endOfNightPlaylist: '', endOfNightRepeat: false,
@@ -1369,12 +1423,28 @@ function useAudioNodes(): AudioNodesState {
   return state
 }
 
+/** Why the coordinator would refuse this action as a signal, or null when it accepts it. */
+function signalProblem(action: ShowActionConfigResponse, show: string, posture: InterlockDraft['posture']): string | null {
+  const { integration, expect } = action.payload.target
+  if (action.payload.show !== show) return 'belongs to another show'
+  if (integration !== 'mqtt' || expect === undefined || expect.kind === 'none') return 'does not wait for an MQTT reply'
+  if (posture !== 'block') return null
+  const canFail = expect.kind === 'boolean' || expect.kind === 'match' || (expect.kind === 'number' && expect.value !== undefined)
+  return canFail ? null : 'its reply cannot fail'
+}
+
+const SIGNAL_HELP = 'An MQTT action that waits for a reply.'
+const BLOCKING_SIGNAL_HELP = 'Block needs an action whose reply can fail: one that expects true or false, a match, or a number with a value.'
+const NO_SIGNAL = 'No MQTT action in this show waits for a reply. Add one with an expected response.'
+const NO_BLOCKING_SIGNAL = 'No MQTT action in this show can report a failure. Add one that expects true or false, a match, or a number with a value.'
+
 export function NightSessionDefinitions({ showId }: { showId?: string }) {
   const model = useModelContext()
   const gate = evaluateScope(model.session, model.sessionFetchFailed, 'config:write')
   const [objects, setObjects] = useState<NightSessionConfigResponse[] | null>(null)
   const [activeId, setActiveId] = useState('')
   const [actions, setActions] = useState<ShowActionConfigResponse[]>([])
+  const [actionsRead, setActionsRead] = useState(false)
   const [siteSequences, setSiteSequences] = useState<ConfigShutdownSequence[]>([])
   const nightActionOptions = actions.map((action) => ({ id: action.id, label: action.payload.label }))
   useEffect(() => {
@@ -1394,6 +1464,10 @@ export function NightSessionDefinitions({ showId }: { showId?: string }) {
   const [selected, setSelected] = useState('')
   const [draft, setDraft] = useState<DefinitionDraft>(() => blankDefinition(showId))
   const [loaded, setLoaded] = useState<NightSessionConfigResponse | null>(null)
+  const [idTouched, setIdTouched] = useState(false)
+  // Ids are shared by every show, so this holds all of them.
+  const [usedIds, setUsedIds] = useState<string[]>([])
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [backgroundAudioTargetsError, setBackgroundAudioTargetsError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
@@ -1414,16 +1488,19 @@ export function NightSessionDefinitions({ showId }: { showId?: string }) {
     ])
       .then(async ([response, actionObjects, definitions, assetResponse, mediaPlaylistObjects]) => {
         if (cancelled) return
+        setLoadError(null)
+        setUsedIds(response.objects.map((object) => object.id))
         const summaries = showId === undefined ? response.objects : response.objects.filter((object) => object.show === showId)
         const [full, fullActions] = await Promise.all([Promise.all(summaries.map((object) => getNightSessionConfig(object.id))), Promise.all(actionObjects.objects.map((object) => getShowAction(object.id)))])
         if (cancelled) return
         setObjects(full)
         setActions(fullActions)
+        setActionsRead(true)
         setPlaylistDefinitions(definitions.definitions)
         setAssets(assetResponse.assets)
         setMediaPlaylists(mediaPlaylistObjects.objects)
       })
-      .catch((err: unknown) => { if (!cancelled) setError(describeApiError(err)) })
+      .catch((err: unknown) => { if (!cancelled) setLoadError(describeApiError(err)) })
     getNightSessionActiveConfig().then((active) => { if (!cancelled) setActiveId(active.payload.session) }).catch(() => undefined)
     return () => { cancelled = true }
   }, [reloadKey, showId])
@@ -1439,18 +1516,35 @@ export function NightSessionDefinitions({ showId }: { showId?: string }) {
     if (loaded === null) return
     setDeleting(true); setDeleteError(null)
     deleteNightSessionConfig(loaded.id)
-      .then(() => { setObjects((current) => current?.filter((o) => o.id !== loaded.id) ?? current); closeInspector() })
+      .then(() => { setObjects((current) => current?.filter((o) => o.id !== loaded.id) ?? current); setUsedIds((current) => current.filter((id) => id !== loaded.id)); closeInspector() })
       .catch((err: unknown) => setDeleteError(describeApiError(err)))
       .finally(() => setDeleting(false))
   }
   const updateCues = (which: 'enterShow' | 'enterResting' | 'enterEndOfNight', index: number, patch: Partial<CueDraft>) => setDraft((current) => ({ ...current, [which]: current[which].map((item, itemIndex) => itemIndex === index ? { ...item, ...patch } : item) }))
+  const idTaken = loaded === null && usedIds.includes(draft.id.trim())
+  const saveBlocked = !gate.allowed
+    ? gate.reason
+    : loaded !== null
+      ? undefined
+      : draft.id.trim() === ''
+        ? 'No definition id is set. Enter a label or an id.'
+        : idTaken ? 'Choose another id to create this definition.' : undefined
   const save = () => {
     const showAudioNodes = showAudioNodesState.kind === 'loaded' ? showAudioNodesState.audioNodes : []
     const payload = definitionPayload(draft, audioAssets, showAudioNodes)
     if ('error' in payload) { setError(payload.error); return }
     setSaving(true); setError(null); setBackgroundAudioTargetsError(null)
-    putNightSessionConfig(draft.id.trim(), payload)
-      .then((response) => { setLoaded(response); setDraft(draftFromDefinition(response)); setSelected(response.id); setReloadKey((n) => n + 1) })
+    const id = draft.id.trim()
+    const write = () => putNightSessionConfig(id, payload)
+    const saved = (response: NightSessionConfigResponse) => { setLoaded(response); setDraft(draftFromDefinition(response)); setSelected(response.id); setReloadKey((n) => n + 1) }
+    const request = loaded !== null
+      ? write().then(saved)
+      : guardedCreate({ read: () => getNightSessionConfig(id), write }).then((outcome) => {
+          if (outcome.kind === 'taken') setUsedIds((current) => [...current, id])
+          else if (outcome.kind === 'unreadable') setError(outcome.reason)
+          else saved(outcome.response)
+        })
+    request
       .catch((err: unknown) => {
         const message = describeApiError(err)
         // resting.backgroundAudio.targets[i]/excludeNodes[i] (a coordinator
@@ -1476,6 +1570,21 @@ export function NightSessionDefinitions({ showId }: { showId?: string }) {
   const updateInterlock = (index: number, patch: Partial<InterlockDraft>) => setDraft((current) => ({ ...current, interlocks: current.interlocks.map((item, itemIndex) => itemIndex === index ? { ...item, ...patch } : item) }))
   const addInterlock = () => setDraft((current) => ({ ...current, interlocks: [...current.interlocks, blankInterlock()] }))
   const removeInterlock = (index: number) => setDraft((current) => ({ ...current, interlocks: current.interlocks.filter((_, itemIndex) => itemIndex !== index) }))
+
+  const signalActions = (posture: InterlockDraft['posture']): KnownValues => {
+    if (!actionsRead) {
+      return loadError === null ? { kind: 'loading' } : { kind: 'failed', reason: "The show's actions could not be read. Type the action id." }
+    }
+    return {
+      kind: 'loaded',
+      options: actions.filter((action) => signalProblem(action, draft.show, posture) === null).map((action) => ({ id: action.id, label: `${action.payload.label} · ${action.id}` })),
+    }
+  }
+
+  const signalUnlisted = (item: InterlockDraft) => {
+    const action = actions.find((candidate) => candidate.id === item.signal)
+    return (action === undefined ? null : signalProblem(action, draft.show, item.posture)) ?? 'not found'
+  }
 
   const fppInstances = model.fpp
   const playlistNames = (instanceId: string, retained: string) => {
@@ -1503,7 +1612,7 @@ export function NightSessionDefinitions({ showId }: { showId?: string }) {
   return <div id="sn-definitions" className="sm-night-session-workspace">
     <div className="sm-night-session-heading">
       <div><h2 className="sm-section__title">Night session definitions</h2><p className="sm-small sm-muted">How the night enters the show and returns to resting.</p></div>
-      <Button variant="primary" onClick={() => { setSelected('__new__'); setLoaded(null); setDraft(blankDefinition(showId)); setError(null); setBackgroundAudioTargetsError(null); setDeleteError(null) }}>New definition</Button>
+      <Button variant="primary" onClick={() => { setSelected('__new__'); setIdTouched(false); setLoaded(null); setDraft(blankDefinition(showId)); setError(null); setBackgroundAudioTargetsError(null); setDeleteError(null) }}>New definition</Button>
     </div>
     <Panes
       inspectorOpen={selected !== ''}
@@ -1513,14 +1622,15 @@ export function NightSessionDefinitions({ showId }: { showId?: string }) {
     >
       <div className="sm-night-session-list">
         <p className="sm-eyebrow">Definitions · {objects?.length ?? 0}</p>
-        {objects === null ? <RuledStrip absence="loading" label="Reading" fact="Reading night-session definitions." /> : objects.length === 0 ? <RuledStrip absence="empty" label="No definitions" fact="No definitions yet." /> : <TableWrap label="Night session definitions"><Table minWidth={820}><thead><tr><th>Definition</th><th>Show playlist</th><th>Resting playlist</th><th>Version</th><th>State</th></tr></thead><tbody>{objects.map((object) => <SelectableRow key={object.id} selected={selected === object.id} onActivate={() => selectDefinition(object.id)} ariaLabel={`Edit ${object.payload.label}`}><td><strong>{object.payload.label}</strong><br /><span className="sm-data sm-small">{object.id}</span></td><td><span className="sm-data">{object.payload.showPlaylist.fppInstanceId}</span><br />{object.payload.showPlaylist.playlist}</td><td><span className="sm-data">{object.payload.resting.fppInstanceId}</span><br />{object.payload.resting.playlist}</td><td className="sm-data">{object.revision}</td><td><span className={activeId === object.id ? 'sm-meta-status sm-meta-status--live' : 'sm-meta-status'}>{activeId === object.id ? 'Active' : 'Inactive'}</span></td></SelectableRow>)}</tbody></Table></TableWrap>}
+        {loadError !== null && <RuledStrip absence="failed" label="Read failed" fact={loadError} />}
+        {objects === null ? loadError === null && <RuledStrip absence="loading" label="Reading" fact="Reading night-session definitions." /> : objects.length === 0 ? <RuledStrip absence="empty" label="No definitions" fact="No definitions yet." /> : <TableWrap label="Night session definitions"><Table minWidth={820}><thead><tr><th>Definition</th><th>Show playlist</th><th>Resting playlist</th><th>Version</th><th>State</th></tr></thead><tbody>{objects.map((object) => <SelectableRow key={object.id} selected={selected === object.id} onActivate={() => selectDefinition(object.id)} ariaLabel={`Edit ${object.payload.label}`}><td><strong>{object.payload.label}</strong><br /><span className="sm-data sm-small">{object.id}</span></td><td><span className="sm-data">{object.payload.showPlaylist.fppInstanceId}</span><br />{object.payload.showPlaylist.playlist}</td><td><span className="sm-data">{object.payload.resting.fppInstanceId}</span><br />{object.payload.resting.playlist}</td><td className="sm-data">{object.revision}</td><td><span className={activeId === object.id ? 'sm-meta-status sm-meta-status--live' : 'sm-meta-status'}>{activeId === object.id ? 'Active' : 'Inactive'}</span></td></SelectableRow>)}</tbody></Table></TableWrap>}
         <p className="sm-small sm-muted sm-night-session-list__note">Activate a definition on Show Night.</p>
       </div>
       <aside>
         {selected === '' ? <div className="sm-inspector sm-night-session-empty"><p className="sm-eyebrow">Definition inspector</p><h3 className="sm-inspector__title">Select a definition</h3><p className="sm-small sm-muted">Choose a row to edit it, or create a new definition.</p></div> : <div className="sm-inspector sm-night-session-inspector">
           <p className="sm-eyebrow sm-eyebrow--accent">{loaded === null ? 'Draft · new definition' : `Editing · version ${loaded.revision}`}</p>
           <h3 className="sm-inspector__title" id="sn-definition-inspector-heading">{loaded === null ? 'New night session' : draft.label}</h3>
-          <div className="sm-inspector__group"><Field label="Label">{(p) => <Input {...p} value={draft.label} onChange={(e) => setDraft((d) => ({ ...d, label: e.target.value }))} />}</Field><Field label="Definition id" help={loaded === null ? 'Stable after creation.' : 'Definition ids do not change.'}>{(p) => <Input {...p} className="sm-data" disabled={loaded !== null} value={draft.id} onChange={(e) => setDraft((d) => ({ ...d, id: e.target.value }))} />}</Field></div>
+          <div className="sm-inspector__group"><Field label="Label">{(p) => <Input {...p} value={draft.label} onChange={(e) => { const label = e.target.value; setDraft((d) => ({ ...d, label, id: loaded === null && !idTouched ? derivedDefinitionId(label) : d.id })) }} />}</Field><Field label="Definition id" help={loaded === null ? 'Made from the label. It cannot be changed after creation.' : 'This id cannot be changed.'} error={idTaken ? 'This id is already used. Choose another id.' : undefined}>{(p) => <Input {...p} className="sm-data" disabled={loaded !== null} value={draft.id} onChange={(e) => { setIdTouched(true); setDraft((d) => ({ ...d, id: e.target.value })) }} />}</Field></div>
           <div className="sm-inspector__group"><h4 className="sm-subsection__title">Show playback</h4><Field label="FPP">{(p) => <Select {...p} value={draft.showFpp} onChange={(e) => setDraft((d) => ({ ...d, showFpp: e.target.value, showPlaylist: '' }))}><option value="">Select an instance…</option>{fppIds(draft.showFpp).map((id) => <option key={id}>{id}</option>)}</Select>}</Field><Field label="Show playlist">{(p) => <Select {...p} value={draft.showPlaylist} onChange={(e) => setDraft((d) => ({ ...d, showPlaylist: e.target.value }))}><option value="">Select a playlist…</option>{playlistNames(draft.showFpp, draft.showPlaylist).map((name) => <option key={name}>{name}</option>)}</Select>}</Field></div>
           <div className="sm-inspector__group"><h4 className="sm-subsection__title">Resting playback</h4><Field label="FPP">{(p) => <Select {...p} value={draft.restingFpp} onChange={(e) => setDraft((d) => ({ ...d, restingFpp: e.target.value, restingPlaylist: '', endOfNightPlaylist: '' }))}><option value="">Select an instance…</option>{fppIds(draft.restingFpp).map((id) => <option key={id}>{id}</option>)}</Select>}</Field><Field label="Resting playlist">{(p) => <Select {...p} value={draft.restingPlaylist} onChange={(e) => setDraft((d) => ({ ...d, restingPlaylist: e.target.value }))}><option value="">Select a playlist…</option>{playlistNames(draft.restingFpp, draft.restingPlaylist).map((name) => <option key={name}>{name}</option>)}</Select>}</Field><Field label="End-of-night playlist">{(p) => <Select {...p} value={draft.endOfNightPlaylist} onChange={(e) => setDraft((d) => ({ ...d, endOfNightPlaylist: e.target.value }))}><option value="">Same as resting playlist</option>{playlistNames(draft.restingFpp, draft.endOfNightPlaylist).map((name) => <option key={name}>{name}</option>)}</Select>}</Field><Choice type="checkbox" checked={draft.endOfNightRepeat} onChange={(e) => setDraft((d) => ({ ...d, endOfNightRepeat: e.target.checked }))} label="Repeat the end-of-night playlist" /><Field label="Resting sequence" help="The sequence duration sets the resting period, and render nodes with this sequence display it while resting.">{(p) => <Select {...p} value={draft.timelineSequence} onChange={(e) => setDraft((d) => ({ ...d, timelineSequence: e.target.value, timelineTarget: '' }))}><option value="">Select a sequence…</option>{timelineSequences.map((v) => <option key={v}>{v}</option>)}</Select>}</Field><Field label="Read the length from" help="The node whose copy of the resting sequence is measured, usually the FPP player.">{(p) => <Select {...p} value={draft.timelineTarget} onChange={(e) => setDraft((d) => ({ ...d, timelineTarget: e.target.value }))}><option value="">Select a node…</option>{timelineTargets.map((v) => <option key={v}>{v}</option>)}</Select>}</Field></div>
           <div className="sm-inspector__group"><h4 className="sm-subsection__title">Transition timing</h4><Field label="Blackout hold (ms)">{(p) => <Input {...p} type="number" min="0" step="1" value={draft.blackoutHoldMs} onChange={(e) => setDraft((d) => ({ ...d, blackoutHoldMs: e.target.value }))} />}</Field><Field label="Blackout after show (ms)">{(p) => <Input {...p} type="number" min="0" step="1" value={draft.blackoutAfterShowMs} onChange={(e) => setDraft((d) => ({ ...d, blackoutAfterShowMs: e.target.value }))} />}</Field><Field label="Lights fade-out (ms)" help="Ends with the resting sequence before a show; leave blank for no fade.">{(p) => <Input {...p} type="number" min="1000" step="1" value={draft.lightsFadeOutMs} onChange={(e) => setDraft((d) => ({ ...d, lightsFadeOutMs: e.target.value }))} />}</Field><Field label="Lights fade-in (ms)" help="Starts with resting playback after a show; leave blank for no fade.">{(p) => <Input {...p} type="number" min="1000" step="1" value={draft.lightsFadeInMs} onChange={(e) => setDraft((d) => ({ ...d, lightsFadeInMs: e.target.value }))} />}</Field><Field label="Projection fade-out (ms)" help="Leave empty to use the lights fade-out time.">{(p) => <Input {...p} type="number" min="1000" step="1" value={draft.renderFadeOutMs} onChange={(e) => setDraft((d) => ({ ...d, renderFadeOutMs: e.target.value }))} />}</Field><Field label="Projection fade-in (ms)" help="Leave empty to use the lights fade-in time.">{(p) => <Input {...p} type="number" min="1000" step="1" value={draft.renderFadeInMs} onChange={(e) => setDraft((d) => ({ ...d, renderFadeInMs: e.target.value }))} />}</Field><Field label="Fade Out Night (ms)" help="Fades lights before stopping FPP; leave blank to use the lights fade-out duration.">{(p) => <Input {...p} type="number" min="1000" step="1" value={draft.fadeOutNightMs} onChange={(e) => setDraft((d) => ({ ...d, fadeOutNightMs: e.target.value }))} />}</Field><Field label="Default announcement policy">{(p) => <Select {...p} value={draft.announcementDefaultPolicy} onChange={(e) => setDraft((d) => ({ ...d, announcementDefaultPolicy: e.target.value as DefinitionDraft['announcementDefaultPolicy'] }))}>{ANNOUNCEMENT_POLICIES.map((v) => <option key={v} value={v}>{optionLabel(v)}</option>)}</Select>}</Field></div>
@@ -1664,9 +1774,16 @@ export function NightSessionDefinitions({ showId }: { showId?: string }) {
                   </Field>
                   {item.posture !== 'disabled' && (
                     <>
-                      <Field label="Signal action" help="Pick an MQTT action that waits for a reply.">
-                        {(p) => <Input {...p} value={item.signal} onChange={(e) => updateInterlock(index, { signal: e.target.value })} />}
-                      </Field>
+                      <KnownValueField
+                        label="Signal action"
+                        help={item.posture === 'block' ? BLOCKING_SIGNAL_HELP : SIGNAL_HELP}
+                        known={signalActions(item.posture)}
+                        value={item.signal}
+                        onChange={(signal) => updateInterlock(index, { signal })}
+                        prompt="Select an action…"
+                        none={item.posture === 'block' ? NO_BLOCKING_SIGNAL : NO_SIGNAL}
+                        unlisted={signalUnlisted(item)}
+                      />
                       <Field label="Freshness (s)" help="A reading older than this counts as unavailable.">
                         {(p) => <Input {...p} type="number" min="0" step="1" value={item.freshnessSeconds} onChange={(e) => updateInterlock(index, { freshnessSeconds: e.target.value })} />}
                       </Field>
@@ -1686,7 +1803,7 @@ export function NightSessionDefinitions({ showId }: { showId?: string }) {
           </div>
           {error !== null && <RuledStrip absence="failed" label="Definition failed" fact={error} />}
           {loaded !== null && <RevisionHistory mode="list" id="sn-definition-revisions" fetch={() => getNightSessionConfigRevisions(loaded.id)} reloadKey={reloadKey} fetchRevision={(n) => getNightSessionConfigRevision(loaded.id, n)} />}
-          <div className="sm-inspector__actions"><span className="sm-small sm-muted">{loaded === null ? 'Creates version 1' : `Creates version ${loaded.revision + 1}`}</span><div className="sm-btn-row"><Button variant="quiet" onClick={closeInspector}>Cancel</Button><Button variant="primary" disabled={!gate.allowed || saving} title={gate.allowed ? undefined : gate.reason} onClick={save}>{saving ? 'Saving…' : loaded === null ? 'Create definition' : 'Save definition'}</Button></div></div>
+          <div className="sm-inspector__actions"><span className="sm-small sm-muted">{saveBlocked ?? (loaded === null ? 'Creates version 1' : `Creates version ${loaded.revision + 1}`)}</span><div className="sm-btn-row"><Button variant="quiet" onClick={closeInspector}>Cancel</Button><Button variant="primary" disabled={saving || saveBlocked !== undefined} onClick={save}>{saving ? 'Saving…' : loaded === null ? 'Create definition' : 'Save definition'}</Button></div></div>
           {loaded !== null && (
             <DeletePanel
               key={loaded.id}

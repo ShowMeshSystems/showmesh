@@ -384,6 +384,24 @@ func TestActionInvokeOutcomePersistFailureRespondsPendingConsistently(t *testing
 	if row.State != "pending" {
 		t.Errorf("stored row state = %q, want \"pending\" (matching the response — one dispatch, one story)", row.State)
 	}
+	requireDispatchedAt(t, setup.st, cmdID, testNow)
+
+	replay := invokeForResult(t, api, "stop-now", "persist-fail-key", token)
+	if replay["state"] != "pending" {
+		t.Errorf("replay state = %v, want pending", replay["state"])
+	}
+	requireResultDispatchedAt(t, replay, testNow)
+	if fppFake.hitCount() != 1 {
+		t.Errorf("fpp hits after the replay = %d, want still 1", fppFake.hitCount())
+	}
+
+	dropFailCommandsUpdateTrigger(t, setup.storeDir)
+	if n, err := ReconcileStrandedActionInvocations(context.Background(), deps, fixedClock(testNow.Add(time.Hour)), testLogger()); err != nil || n != 1 {
+		t.Fatalf("reconcile = %d, %v; want 1 row settled", n, err)
+	}
+	if settled := requireDispatchedAt(t, setup.st, cmdID, testNow); settled.State != "resolved" {
+		t.Errorf("state after reconcile = %q, want resolved", settled.State)
+	}
 }
 
 // --- Periodic reconciliation retries while the process stays up,

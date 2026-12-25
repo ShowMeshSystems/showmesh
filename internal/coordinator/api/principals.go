@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	v1 "github.com/showmeshsystems/showmesh/internal/coordinator/api/v1"
+	"github.com/showmeshsystems/showmesh/internal/coordinator/enrollment"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/identity"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/store"
 	"github.com/showmeshsystems/showmesh/pkg/observation"
@@ -149,6 +150,11 @@ func (h *handlers) handleCreatePrincipal(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	unlock, ok := h.lockCallerAccount(w, r, now)
+	if !ok {
+		return
+	}
+	defer unlock()
 	// A password is optional here exactly like the create-principal
 	// subcommand: an empty password is CreatePrincipal's own documented
 	// tolerance for a machine principal that will only ever use an issued
@@ -179,6 +185,111 @@ func (h *handlers) handleCreatePrincipal(w http.ResponseWriter, r *http.Request)
 	jsonWrite(w, v1.PrincipalResponse{ServerTime: formatTime(now), Principal: mapPrincipalObject(created)})
 }
 
+// handleDeletePrincipal serves DELETE /api/v1/principals/{id}. Requires
+// principal:write. Refuses the caller's own account, the built-in recovery
+// account, and the last administrator who can sign in.
+func (h *handlers) handleDeletePrincipal(w http.ResponseWriter, r *http.Request) {
+	now := h.now()
+	id := r.PathValue("id")
+
+	if decodeConfigDeleteConfirmBody(r) != nil {
+		writeProblem(w, h.logger, now, invalidParameterProblem(
+			"This delete was not confirmed. Send it again with confirm set to true."))
+		return
+	}
+	if id == authFromContext(r.Context()).result.Principal.ID {
+		writeProblem(w, h.logger, now, principalDeleteSelfProblem())
+		return
+	}
+	if id == identity.ReservedResolumeRecoveryPrincipalID {
+		writeProblem(w, h.logger, now, invalidParameterProblem("The built-in Resolume recovery account cannot be deleted."))
+		return
+	}
+
+	unlock, ok := h.lockCallerAccount(w, r, now)
+	if !ok {
+		return
+	}
+	defer unlock()
+
+	notFound := func() {
+		writeProblem(w, h.logger, now, resourceNotFoundProblem("This account does not exist. Reload the list and try again."))
+	}
+	target, err := h.deps.Identity.GetPrincipal(r.Context(), id)
+	if errors.Is(err, store.ErrPrincipalNotFound) {
+		notFound()
+		return
+	}
+	if err != nil {
+		h.writeInternalError(w, now, "get principal", err)
+		return
+	}
+	if isEnabledAdmin(target) {
+		locked, lerr := h.wouldLockOutAdministration(r.Context(), now, id, "")
+		if lerr != nil {
+			h.writeInternalError(w, now, "check administrator lockout", lerr)
+			return
+		}
+		if locked {
+			writeProblem(w, h.logger, now, principalLockoutProblem(
+				"This is the last administrator who can sign in. Make another account an administrator, then give it a password or a new token."))
+			return
+		}
+	}
+
+	// A delete that has started finishes and records its outcome even if the
+	// caller goes away: a cancelled context can report a completed write as failed.
+	r = r.WithContext(context.WithoutCancel(r.Context()))
+	deleteAccount := h.deps.Identity.DeletePrincipal
+	outcomeParams := map[string]any{}
+	if h.deps.NodeEnrollment != nil {
+		deleteAccount = func(ctx context.Context, id string) error {
+			cancelled, err := h.deps.NodeEnrollment.DeletePrincipal(ctx, id, now)
+			if len(cancelled) > 0 {
+				outcomeParams["cancelledIds"] = cancelled
+			}
+			return err
+		}
+	}
+	mutateErr, dispatchOK := h.auditPrincipalWrite(w, r, now, "principal.delete", id,
+		map[string]any{"name": target.Name, "kind": string(target.Kind), "role": string(target.Role)},
+		func() error { return deleteAccount(r.Context(), id) }, outcomeParams)
+	if !dispatchOK {
+		return
+	}
+	if errors.Is(mutateErr, enrollment.ErrBrokerLoginNotRestored) {
+		h.writeBrokerLoginProblem(w, now, mutateErr,
+			"The account was not deleted, but its broker login was removed. Enroll the node again to restore it.")
+		return
+	}
+	if errors.Is(mutateErr, enrollment.ErrBrokerFilesUnavailable) {
+		h.writeBrokerLoginProblem(w, now, mutateErr,
+			"The account was not deleted because its broker login could not be removed. See the coordinator log for the cause.")
+		return
+	}
+	if errors.Is(mutateErr, store.ErrPrincipalNotFound) {
+		notFound()
+		return
+	}
+	if mutateErr != nil {
+		h.writeInternalError(w, now, "delete principal", mutateErr)
+		return
+	}
+	h.fppPairings.forgetPrincipal(id)
+	if h.companionStatus.forgetPrincipal(id) {
+		h.notifyStreamHub()
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *handlers) writeBrokerLoginProblem(w http.ResponseWriter, now time.Time, cause error, detail string) {
+	if h.logger != nil {
+		h.logger.Error("api: deleting a node account failed", "error", cause)
+	}
+	writeProblem(w, h.logger, now, enrollmentProblem(http.StatusServiceUnavailable,
+		ProblemTypeNodeEnrollmentUnavailable, "Account not deleted", detail))
+}
+
 // handleSetPrincipalRole serves PUT /api/v1/principals/{id}/role. Requires
 // principal:write. Guarded by [handlers.wouldLockOutAdministration] when
 // the requested role would no longer hold principal:write — demoting the
@@ -200,6 +311,11 @@ func (h *handlers) handleSetPrincipalRole(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	unlock, ok := h.lockCallerAccount(w, r, now)
+	if !ok {
+		return
+	}
+	defer unlock()
 	if !role.Has(identity.ScopePrincipalWrite) {
 		locked, lerr := h.wouldLockOutAdministration(r.Context(), now, id, "")
 		if lerr != nil {
@@ -208,7 +324,7 @@ func (h *handlers) handleSetPrincipalRole(w http.ResponseWriter, r *http.Request
 		}
 		if locked {
 			writeProblem(w, h.logger, now, principalLockoutProblem(
-				"This would leave no one able to manage principals. Make another principal an admin first."))
+				"This would leave no one able to manage accounts. Make another account an administrator, then give it a password or a new token."))
 			return
 		}
 	}
@@ -250,6 +366,11 @@ func (h *handlers) setPrincipalDisabled(w http.ResponseWriter, r *http.Request, 
 	now := h.now()
 	id := r.PathValue("id")
 
+	unlock, ok := h.lockCallerAccount(w, r, now)
+	if !ok {
+		return
+	}
+	defer unlock()
 	if disabled {
 		locked, lerr := h.wouldLockOutAdministration(r.Context(), now, id, "")
 		if lerr != nil {
@@ -258,7 +379,7 @@ func (h *handlers) setPrincipalDisabled(w http.ResponseWriter, r *http.Request, 
 		}
 		if locked {
 			writeProblem(w, h.logger, now, principalLockoutProblem(
-				"This would leave no one able to manage principals. Enable or promote another admin first."))
+				"This would leave no one able to manage accounts. Make another account an administrator, then give it a password or a new token."))
 			return
 		}
 	}
@@ -306,6 +427,11 @@ func (h *handlers) handleResetPrincipalPassword(w http.ResponseWriter, r *http.R
 		return
 	}
 
+	unlock, ok := h.lockCallerAccount(w, r, now)
+	if !ok {
+		return
+	}
+	defer unlock()
 	var updated identity.Principal
 	mutateErr, dispatchOK := h.auditPrincipalWrite(w, r, now, "principal.reset_password", id, nil, func() error {
 		p, err := h.deps.Identity.SetPassword(r.Context(), id, req.Password)
@@ -384,6 +510,11 @@ func (h *handlers) handleIssuePrincipalToken(w http.ResponseWriter, r *http.Requ
 
 	label := strings.TrimSpace(req.Label)
 
+	unlock, ok := h.lockCallerAccount(w, r, now)
+	if !ok {
+		return
+	}
+	defer unlock()
 	var tok identity.Token
 	mutateErr, dispatchOK := h.auditPrincipalWrite(w, r, now, "token.issue", id,
 		map[string]any{"label": label},
@@ -437,6 +568,11 @@ func (h *handlers) handleRevokeToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	unlock, ok := h.lockCallerAccount(w, r, now)
+	if !ok {
+		return
+	}
+	defer unlock()
 	locked, lerr := h.wouldLockOutAdministration(r.Context(), now, "", tokenID)
 	if lerr != nil {
 		h.writeInternalError(w, now, "check administrator lockout", lerr)
@@ -476,6 +612,26 @@ func (h *handlers) writePrincipalMutationError(w http.ResponseWriter, now time.T
 	}
 }
 
+// lockCallerAccount holds principalAdminMu and confirms the caller was not
+// deleted, disabled, demoted or given a new password since it authenticated.
+// When ok is false the response has been written and no lock is held.
+func (h *handlers) lockCallerAccount(w http.ResponseWriter, r *http.Request, now time.Time) (unlock func(), ok bool) {
+	h.principalAdminMu.Lock()
+	caller := authFromContext(r.Context()).result.Principal
+	current, err := h.deps.Identity.GetPrincipal(r.Context(), caller.ID)
+	if err == nil && !current.Disabled && current.Generation == caller.Generation {
+		return h.principalAdminMu.Unlock, true
+	}
+	h.principalAdminMu.Unlock()
+	if err == nil || errors.Is(err, store.ErrPrincipalNotFound) {
+		writeProblem(w, h.logger, now, unauthorizedProblem(
+			"Your account no longer has access, and nothing was changed. Sign in again or ask an administrator."))
+	} else {
+		h.writeInternalError(w, now, "read the calling account", err)
+	}
+	return nil, false
+}
+
 // auditPrincipalWrite runs ADR-024 decision 11's fail-closed dispatch/
 // outcome pattern for one principal or token mutation, matching
 // session.go's handleDeleteSession precedent exactly: identity.Service's
@@ -497,6 +653,8 @@ func (h *handlers) auditPrincipalWrite(
 	w http.ResponseWriter, r *http.Request, now time.Time,
 	action, target string, params map[string]any,
 	mutate func() error,
+	// outcomeParams, filled in by mutate, is recorded on the outcome entry.
+	outcomeParams ...map[string]any,
 ) (mutateErr error, dispatchOK bool) {
 	ac := authFromContext(r.Context())
 	commandID := uuid.NewString()
@@ -523,6 +681,9 @@ func (h *handlers) auditPrincipalWrite(
 		// time this entry is written, matching session.go's identical
 		// reasoning for session.revoke.
 		OutcomeState: string(observation.StateCurrent),
+	}
+	if len(outcomeParams) > 0 && len(outcomeParams[0]) > 0 {
+		outcome.Params = outcomeParams[0]
 	}
 	if mutateErr != nil {
 		outcome.Outcome = "failed"
@@ -561,7 +722,7 @@ func (h *handlers) principalHasReachableCredential(ctx context.Context, p identi
 		return false, err
 	}
 	for _, t := range tokens {
-		if t.ID == excludeTokenID {
+		if t.ID == excludeTokenID || t.Generation < p.Generation {
 			continue
 		}
 		if t.ExpiresAt != nil && !now.Before(*t.ExpiresAt) {

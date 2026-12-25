@@ -3,7 +3,9 @@ package fppreconcile
 import (
 	"bytes"
 	"context"
+	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -324,6 +326,57 @@ func TestPlaylistReadinessCorruptedCueRevisionLogsWarnAndStillReportsCueNotReady
 	}
 }
 
+// A saved test list must not turn an unreadable cue into no report at all,
+// whether the cue belongs to the playlist or to another show.
+func TestPlaylistReadinessUnreadableCueWithSavedTestListStillReports(t *testing.T) {
+	for _, tc := range []struct {
+		name, cue string
+		want      ReadinessCondition
+	}{
+		{"cue of the playlist", "cue-1", ReadinessCueNotReady},
+		{"cue of another show", "elsewhere", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := openTestStore(t)
+			ctx := context.Background()
+			putShow(t, st, "show-1", "Show One")
+			hash := hash64("h1")
+			p := singleEntryPlaylist(t, st, "show-1", "inst-1", "Main", hash, "cue-1", "mainPlaylist", 0, "", "")
+			putDefinitionWithEntries(t, st, "inst-1", hash, "", "")
+			list, err := config.EncodeSequenceTestPayload(config.SequenceTestPayload{
+				Show: "show-1", Entries: []config.SequenceTestEntry{{SequenceFilename: "Test.fseq", Cue: "cue-1"}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, rec := range []store.ConfigRevisionRecord{
+				{Kind: config.ShowSequenceTestConfigKind, ObjectID: "show-1", Revision: 1, PayloadJSON: list, Source: "api"},
+				{Kind: config.ShowCueConfigKind, ObjectID: tc.cue, Revision: 2, PayloadJSON: `{`, Source: "api"},
+			} {
+				if _, err := st.CreateConfigRevision(ctx, rec); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := st.ActivateConfigRevision(ctx, rec.Kind, rec.ObjectID, rec.Revision); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			for _, logger := range []*slog.Logger{nil, slog.New(slog.NewTextHandler(io.Discard, nil))} {
+				report, err := PlaylistReadiness(ctx, st, logger, nil, "playlist-1", 1, p)
+				if err != nil {
+					t.Fatalf("PlaylistReadiness: %v", err)
+				}
+				if report.FailingCondition != tc.want || report.Ready != (tc.want == "") {
+					t.Fatalf("report = %+v, want failing condition %q", report, tc.want)
+				}
+				if !slices.Contains(report.Warnings, "The saved test sequences could not be checked. Run readiness again.") {
+					t.Fatalf("warnings = %q", report.Warnings)
+				}
+			}
+		})
+	}
+}
+
 func TestPlaylistReadinessObservationHashMismatchIsFailureWhenObservationExists(t *testing.T) {
 	st := openTestStore(t)
 	putShow(t, st, "show-1", "Show One")
@@ -332,7 +385,7 @@ func TestPlaylistReadinessObservationHashMismatchIsFailureWhenObservationExists(
 	putDefinitionWithEntries(t, st, "inst-1", hash, "", "")
 
 	obs := baseObservation("inst-1")
-	obs.PlaylistName, obs.PlaylistHash, obs.Section, obs.Position = "Main", hash64("different"), "mainPlaylist", 0
+	obs.PlaylistName, obs.PlaylistHash, obs.Section, obs.Position = "def", hash64("different"), "mainPlaylist", 0
 	obs.EntryKey = entryKeyFor(t, p, "entry-1")
 	putObservation(t, st, obs)
 
@@ -1126,6 +1179,51 @@ func TestPlaylistReadinessNodeRenderFailedOrStoppedFails(t *testing.T) {
 			if !strings.Contains(report.Reason, "wall-1 as "+state) {
 				t.Fatalf("Reason = %q, want it to name the surface and state", report.Reason)
 			}
+		})
+	}
+}
+
+func TestPlaylistReadinessObservationAgainstTheBoundCopy(t *testing.T) {
+	// putDefinitionWithEntries names the copy "def" and receives it at 1000.
+	for _, tc := range []struct {
+		name       string
+		played     string
+		receivedAt int64
+		ready      bool
+		warning    string
+	}{
+		{"another playlist", "Resting", 2000, true, "FPP last played Resting, not def. This playlist is checked again when FPP plays it."},
+		{"same name before the bound copy", "def", 999, true, notPlayedSinceUpdateReason},
+		{"same name with the bound copy", "def", 1000, false, ""},
+		{"same name after the bound copy", "def", 2000, false, ""},
+		{"no name", "", 999, true, notPlayedSinceUpdateReason},
+		{"no name after the bound copy", "", 2000, false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := openTestStore(t)
+			putShow(t, st, "show-1", "Show One")
+			hash := hash64("h1")
+			p := singleEntryPlaylist(t, st, "show-1", "inst-1", "def", hash, "cue-1", "mainPlaylist", 0, "", "")
+			putDefinitionWithEntries(t, st, "inst-1", hash, "", "")
+			obs := baseObservation("inst-1")
+			obs.PlaylistName, obs.PlaylistHash = tc.played, hash64("different")
+			obs.ReceivedAt = time.Unix(tc.receivedAt, 0).UTC()
+			putObservation(t, st, obs)
+
+			report := mustReadiness(t, st, p)
+			if report.Ready != tc.ready {
+				t.Fatalf("Ready = %v, want %v (%q: %s)", report.Ready, tc.ready, report.FailingCondition, report.Reason)
+			}
+			if !tc.ready {
+				if report.FailingCondition != ReadinessObservationHashMismatch || report.Reason != playlistChangedReason {
+					t.Fatalf("got %q: %q, want the changed-playlist failure", report.FailingCondition, report.Reason)
+				}
+				return
+			}
+			if !slices.Contains(report.Warnings, tc.warning) {
+				t.Fatalf("Warnings = %q, want %q", report.Warnings, tc.warning)
+			}
+			assertOneMessage(t, tc.warning)
 		})
 	}
 }

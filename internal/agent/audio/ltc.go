@@ -2,6 +2,7 @@ package audio
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	pkgaudio "github.com/showmeshsystems/showmesh/pkg/audio"
@@ -24,6 +25,10 @@ const (
 	// all, for the stated reason.
 	LTCUnsupported LTCState = "unsupported"
 )
+
+// ErrNoLTCOutput means this node has no LTC output configured, which is a
+// normal setup and not a fault.
+var ErrNoLTCOutput = errors.New("this node has no configured LTC output channel")
 
 // LTCSpec is one LTC run's configuration: the frame rate to encode at and
 // the timecode the first emitted sample carries.

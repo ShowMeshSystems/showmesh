@@ -592,7 +592,7 @@ func TestGetFPPEndpointsConfigDeferredMigrationStatesItRatherThanReportingNothin
 		t.Fatalf("status = %d, want 404; body: %s", resp.StatusCode, body)
 	}
 	detail := fmt.Sprint(decodeMap(t, body)["detail"])
-	if strings.Contains(detail, "has been created yet") {
+	if strings.Contains(detail, "set up yet") {
 		t.Errorf("detail = %q, must not report a coordinator nothing has ever configured: one IS in effect", detail)
 	}
 	for _, want := range []string{"keep the existing environment setting", "cannot be written"} {
@@ -622,7 +622,7 @@ func TestGetFPPEndpointsConfigUnconfiguredKeepsTheOriginalMessage(t *testing.T) 
 		t.Fatalf("status = %d, want 404; body: %s", resp.StatusCode, body)
 	}
 	detail := fmt.Sprint(decodeMap(t, body)["detail"])
-	if !strings.Contains(detail, "has been created yet") {
+	if !strings.Contains(detail, "set up yet") {
 		t.Errorf("detail = %q, want the plain not-configured message when no migration was deferred", detail)
 	}
 }
@@ -1153,4 +1153,38 @@ func TestPutFPPEndpointsConfigTwoDistinctConflictCauses(t *testing.T) {
 			t.Errorf("problem.type = %v, want %v", problem["type"], ProblemTypeConfigRevisionPreconditionFailed)
 		}
 	})
+}
+
+func TestPutFPPConfigsRefuseACapitalizedIDAndStoreNothing(t *testing.T) {
+	const want = `FPP id \"FPP-Main\" can use only lowercase letters, numbers and hyphens. Use \"fpp-main\".`
+	for kind, tc := range map[string]struct{ body, want string }{
+		"fpp.endpoints": {`{"endpoints":[{"id":"FPP-Main","url":"http://10.0.1.20"}]}`, want},
+		"fpp.mqtt":      {`{"hosts":{"FPP-Main":"FPP-Main"}}`, strings.TrimSuffix(want, ".") + ` as the id and \"FPP-Main\" as the host name.`},
+	} {
+		t.Run(kind, func(t *testing.T) {
+			svc, st, _ := newTestIdentityServiceWithStore(t, fixedClock(testNow))
+			admin := mustCreatePrincipal(t, svc, "admin-1", identity.RoleAdmin)
+			adminToken := mustIssueToken(t, svc, admin.ID)
+			deps, _ := fppMQTTConfigTestDeps(svc, st)
+			deps.FPP = &fakeFPPLister{views: []FPPInstanceView{{InstanceID: "fpp-main", Endpoint: "http://10.0.1.20"}}}
+			api := New(deps, Options{Clock: fixedClock(testNow), Logger: testLogger()})
+
+			req := newJSONRequest(t, http.MethodPut, "/api/v1/config/"+kind, tc.body,
+				map[string]string{"Authorization": "Bearer " + adminToken})
+			resp, body := doRawRequest(t, api.Handler, req)
+			if resp.StatusCode != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400; body: %s", resp.StatusCode, body)
+			}
+			if !strings.Contains(string(body), tc.want) {
+				t.Errorf("body = %s, want it to contain %q", body, tc.want)
+			}
+			revs, err := st.ListConfigRevisions(context.Background(), kind, "default")
+			if err != nil {
+				t.Fatalf("ListConfigRevisions: %v", err)
+			}
+			if len(revs) != 0 {
+				t.Fatalf("revisions after a rejected write = %v, want none", revs)
+			}
+		})
+	}
 }

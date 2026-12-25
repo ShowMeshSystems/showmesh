@@ -122,6 +122,9 @@ export const FPP_COMMAND_REQUEST_TIMEOUT_MS = 35_000
  */
 export const NIGHT_PREPARE_SITE_STOP_REQUEST_TIMEOUT_MS = FPP_COMMAND_REQUEST_TIMEOUT_MS + 30_000
 
+/** `run-readiness` answers after its checks; the coordinator's night command write deadline is 215s. */
+export const NIGHT_READINESS_REQUEST_TIMEOUT_MS = 230_000
+
 /**
  * The reconciliation TARGET for [FPP_COMMAND_REQUEST_TIMEOUT_MS] — never
  * itself the value a request uses. A FOURTH independently chosen literal,
@@ -470,8 +473,8 @@ export class ApiClient {
    * so a future `DELETE` route that does return a body is not forced
    * through a second method.
    */
-  async deleteJson<T>(path: string, body: unknown, signal: AbortSignal): Promise<T | undefined> {
-    const response = await this.request(path, signal, { method: 'DELETE', body })
+  async deleteJson<T>(path: string, body: unknown, signal: AbortSignal, ifMatchRevision?: number): Promise<T | undefined> {
+    const response = await this.request(path, signal, { method: 'DELETE', body, ...(ifMatchRevision !== undefined ? { ifMatchRevision } : {}) })
     if (response.status === 204) return undefined
     return parseJsonResponse<T>(response)
   }

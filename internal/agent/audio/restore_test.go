@@ -110,6 +110,57 @@ func TestRestoreAllRetiresExpiredBedSession(t *testing.T) {
 	}
 }
 
+// TestExpiredSessionPlaysPausesAndResumesButIsNeverRestored covers what a
+// node audio test relies on: an expiry already passed at start does not end
+// the running session, but a restarted agent deletes it.
+func TestExpiredSessionPlaysPausesAndResumesButIsNeverRestored(t *testing.T) {
+	dir := t.TempDir()
+	c := newClock(time.Now())
+	m := newTestManagerInDir(dir, c)
+	ctx := context.Background()
+	const id = pkgaudio.SessionID("node-test")
+
+	ref := writeTestAsset(t, dir, "song.wav", "asset-song", []byte("content-song"))
+	wantState := func(step string, want pkgaudio.State) {
+		t.Helper()
+		s, ok := m.get(id)
+		if !ok {
+			t.Fatalf("after %s: the session is gone", step)
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.state != want {
+			t.Fatalf("after %s: state = %s, want %s", step, s.state, want)
+		}
+	}
+	m.Clear(ctx, id, "inv-clear", 1)
+	m.Apply(ctx, id, "inv-apply", 2, pkgaudio.ApplyRequest{
+		SourceRole: pkgaudio.SetField(pkgaudio.SourceRoleManual),
+		Media:      pkgaudio.SetField(ref),
+		MixPolicy:  pkgaudio.SetField(pkgaudio.MixPolicyMix),
+		Expiry:     pkgaudio.SetField(c.now().Add(time.Millisecond)),
+	})
+	c.advance(100 * time.Millisecond)
+	m.Start(ctx, id, "inv-start", 3)
+	wantState("start", pkgaudio.StatePlaying)
+	c.advance(100 * time.Millisecond)
+	m.Pause(ctx, id, "inv-pause", 4)
+	wantState("pause", pkgaudio.StatePaused)
+	m.Resume(ctx, id, "inv-resume", 5, nil)
+	wantState("resume", pkgaudio.StatePlaying)
+
+	restarted := newTestManagerInDir(dir, c)
+	if err := restarted.RestoreAll(ctx); err != nil {
+		t.Fatalf("RestoreAll: %v", err)
+	}
+	if _, ok := restarted.get(id); ok {
+		t.Error("the session came back after a restart")
+	}
+	if _, ok, err := restarted.store.Load(id); err != nil || ok {
+		t.Errorf("the stored session survived the restart: ok=%v err=%v", ok, err)
+	}
+}
+
 // TestRestoreAllNeverRetiresALegacyRecordWithNoExpirySet is ruling 2's
 // own required test: a record persisted before Expiry existed decodes
 // with it nil, and restore must treat that exactly like "no deadline",

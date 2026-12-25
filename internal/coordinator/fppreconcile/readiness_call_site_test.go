@@ -111,7 +111,7 @@ func TestPlaylistReadinessEveryClosedVocabularyConditionFires(t *testing.T) {
 				p := singleEntryPlaylist(t, st, "show-1", "inst-1", "Main", hash, "cue-1", "mainPlaylist", 0, "", "")
 				putDefinitionWithEntries(t, st, "inst-1", hash, "", "")
 				obs := baseObservation("inst-1")
-				obs.PlaylistName, obs.PlaylistHash, obs.Section, obs.Position = "Main", hash64("different"), "mainPlaylist", 0
+				obs.PlaylistName, obs.PlaylistHash, obs.Section, obs.Position = "def", hash64("different"), "mainPlaylist", 0
 				obs.EntryKey = entryKeyFor(t, p, "entry-1")
 				putObservation(t, st, obs)
 				return mustReadiness(t, st, p)
@@ -299,7 +299,7 @@ func TestPlaylistReadinessOrderObservationBeforeNodeRender(t *testing.T) {
 	putSurface(t, st, "wall-1", "show-1", "node-1")
 
 	obs := baseObservation("inst-1")
-	obs.PlaylistName, obs.PlaylistHash, obs.Section, obs.Position = "Main", hash64("different"), "mainPlaylist", 0
+	obs.PlaylistName, obs.PlaylistHash, obs.Section, obs.Position = "def", hash64("different"), "mainPlaylist", 0
 	obs.EntryKey = entryKeyFor(t, p, "entry-1")
 	putObservation(t, st, obs)
 

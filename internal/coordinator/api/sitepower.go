@@ -155,7 +155,7 @@ func (h *handlers) handlePutSitePowerConfig(w http.ResponseWriter, r *http.Reque
 		} else if !errors.Is(gerr, store.ErrConfigObjectNotFound) {
 			return identity.AuditEntry{}, gerr
 		}
-		if err := checkRevisionPrecondition(config.ShowSitePowerConfigKind, config.ShowSitePowerConfigObjectID, precondition, currentRevision); err != nil {
+		if err := checkRevisionPrecondition(config.ShowSitePowerConfigKind, config.ShowSitePowerConfigObjectID, precondition, currentRevision, false); err != nil {
 			return identity.AuditEntry{}, err
 		}
 		rec, cerr := tx.CreateConfigRevision(ctx, store.ConfigRevisionRecord{

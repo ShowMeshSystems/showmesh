@@ -223,3 +223,27 @@ func TestMQTTDispatchParityBetweenMacroAndAPI(t *testing.T) {
 		})
 	}
 }
+
+func TestMacroStepRefusesATopicTheBuiltInBrokerDoesNotAllow(t *testing.T) {
+	fake := &dualFakeMQTTBroker{}
+	src := builtInOnly{}
+	e := &Executor{brokers: fake, integrationBrokers: src, clock: time.Now, logger: testLogger()}
+	target := config.ShowActionTarget{
+		Integration: config.ShowActionIntegrationMQTT, Broker: config.BuiltInIntegrationBrokerID,
+		Publish: &config.ShowActionMQTTPublish{Topic: "home/relay/set", Payload: "ON"},
+		Expect:  &config.ShowActionMQTTExpect{Kind: config.MQTTExpectKindNone},
+	}
+	if res := e.publishAndAwait(context.Background(), target); res.outcome != outcomeFailed || res.outcomeReason == "" || res.publishAttempted || fake.publishCalls != 0 {
+		t.Fatalf("result = %+v after %d publishes, want a refusal and none", res, fake.publishCalls)
+	}
+	target.Publish.Topic = config.BuiltInIntegrationTopicPrefix + "relay/set"
+	if res := e.publishAndAwait(context.Background(), target); res.outcome != outcomeUnconfirmable || fake.publishCalls != 1 {
+		t.Fatalf("allowed topic = %+v after %d publishes", res, fake.publishCalls)
+	}
+}
+
+type builtInOnly struct{ api.StaticIntegrationBrokers }
+
+func (builtInOnly) BuiltIn() (config.IntegrationBroker, bool) {
+	return config.IntegrationBroker{ID: config.BuiltInIntegrationBrokerID, TopicPrefix: config.BuiltInIntegrationTopicPrefix}, true
+}

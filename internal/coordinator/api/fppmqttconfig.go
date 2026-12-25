@@ -64,8 +64,7 @@ func (h *handlers) currentFPPMQTTConfig(ctx context.Context) (config.FPPMQTTConf
 // revision, its decoded non-secret payload, and the password's LIVE
 // presence (read through [Dependencies.FPPMQTTSecret], never from the
 // revision's own stored marker, so this always answers the credentials
-// table's current state even in the rare window where the two could
-// disagree — see handlePutFPPMQTTConfig's own note on write ordering).
+// table's current state).
 // 404 when no revision has ever been activated, mirroring
 // handleGetFPPEndpointsConfig's "not configured yet" vs. "migration
 // deferred" distinction.
@@ -81,7 +80,7 @@ func (h *handlers) handleGetFPPMQTTConfig(w http.ResponseWriter, r *http.Request
 			return
 		}
 		writeProblem(w, h.logger, now, resourceNotFoundProblem(
-			"no fpp.mqtt configuration has been created yet; PUT one to create it"))
+			"The FPP event feed is not set up yet. Set its broker address in Settings, Connections."))
 		return
 	}
 	if err != nil {
@@ -90,7 +89,7 @@ func (h *handlers) handleGetFPPMQTTConfig(w http.ResponseWriter, r *http.Request
 	}
 	if obj.CurrentRevision == 0 {
 		writeProblem(w, h.logger, now, resourceNotFoundProblem(
-			"no fpp.mqtt configuration has been created yet; PUT one to create it"))
+			"The FPP event feed is not set up yet. Set its broker address in Settings, Connections."))
 		return
 	}
 
@@ -278,20 +277,8 @@ func decodeFPPMQTTStringField(raw json.RawMessage, field, clearHint string) (str
 // revision — mirroring handlePutFPPEndpointsConfig's still-set-env 409
 // and fail-closed-on-audit posture.
 //
-// The broker password is written to [Dependencies.FPPMQTTSecret] BEFORE
-// the config_revisions write, as its own statement rather than inside the
-// same SQL transaction as the revision (see
-// internal/coordinator/store/credentials.go: both now live in the same
-// SQLite database, but this ordering predates that move and is kept
-// unchanged rather than combined into one transaction, to keep this write
-// path's shape identical to every other config PUT's). If the credential
-// write fails, nothing below it runs and no revision is created, so a
-// refused write never leaves the revision and the credential disagreeing
-// about whether it happened. The narrower remaining risk, that the
-// credential write succeeds and the SQL transaction fails afterward for an
-// unrelated reason, is the same class of risk this codebase already
-// accepts wherever a write spans two statements (see ADR-024 decision 11's
-// own scope: "a coordinator-local state change").
+// The broker password is written in the revision's own transaction, after
+// the precondition check, so a refused save leaves it unchanged.
 func (h *handlers) handlePutFPPMQTTConfig(w http.ResponseWriter, r *http.Request) {
 	now := h.now()
 	ctx := r.Context()
@@ -348,20 +335,12 @@ func (h *handlers) handlePutFPPMQTTConfig(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	cred := credentialChange{kind: config.FPPMQTTConfigKind, id: config.FPPMQTTConfigObjectID, field: config.FPPMQTTPasswordCredentialField}
+	var passwordSet bool
 	if fields.Password != nil {
-		if *fields.Password == "" {
-			if err := h.deps.FPPMQTTSecret.ClearFPPMQTTPassword(ctx); err != nil {
-				h.writeInternalError(w, now, "clear fpp.mqtt password", err)
-				return
-			}
-		} else if err := h.deps.FPPMQTTSecret.SetFPPMQTTPassword(ctx, *fields.Password); err != nil {
-			h.writeInternalError(w, now, "set fpp.mqtt password", err)
-			return
-		}
-	}
-
-	passwordSet, err := h.deps.FPPMQTTSecret.HasFPPMQTTPassword(ctx)
-	if err != nil {
+		cred.apply, cred.set, cred.value = true, *fields.Password != "", *fields.Password
+		passwordSet = cred.set
+	} else if passwordSet, err = h.deps.FPPMQTTSecret.HasFPPMQTTPassword(ctx); err != nil {
 		h.writeInternalError(w, now, "get fpp.mqtt password presence", err)
 		return
 	}
@@ -385,7 +364,10 @@ func (h *handlers) handlePutFPPMQTTConfig(w http.ResponseWriter, r *http.Request
 		} else if !errors.Is(gerr, store.ErrConfigObjectNotFound) {
 			return identity.AuditEntry{}, gerr
 		}
-		if err := checkRevisionPrecondition(config.FPPMQTTConfigKind, config.FPPMQTTConfigObjectID, precondition, currentRevision); err != nil {
+		if err := checkRevisionPrecondition(config.FPPMQTTConfigKind, config.FPPMQTTConfigObjectID, precondition, currentRevision, false); err != nil {
+			return identity.AuditEntry{}, err
+		}
+		if err := cred.run(ctx, tx); err != nil {
 			return identity.AuditEntry{}, err
 		}
 

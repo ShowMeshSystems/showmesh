@@ -201,8 +201,8 @@ type Dependencies struct {
 	//
 	// It exists because the two states are otherwise indistinguishable
 	// from the store alone, and answering the wrong one is a falsehood in
-	// both directions. handleGetFPPEndpointsConfig would report "no
-	// fpp.endpoints configuration has been created yet" while three hosts
+	// both directions. handleGetFPPEndpointsConfig would report "No
+	// FPP players are set up yet" while three hosts
 	// are being polled from the list that failed to persist, and
 	// handlePutFPPEndpointsConfig's 409 would tell the operator to remove
 	// SHOWMESH_FPP_ENDPOINTS and restart — correct advice once a migration
@@ -367,6 +367,10 @@ type Dependencies struct {
 	// CompanionReports stores files companions upload. nil lists nothing
 	// and refuses uploads.
 	CompanionReports *store.Store
+
+	// CompanionStatus remembers each companion's last status across a
+	// restart. nil lists no companion and refuses status reports.
+	CompanionStatus *store.Store
 
 	// FallbackHolds answers whether an FPP player's plugin is, or may be,
 	// running the show from its fallback program. nil holds no player.
@@ -558,12 +562,8 @@ type Dependencies struct {
 	// dependency is not this API failing" posture.
 	FPPMQTT FPPMQTTHostLister
 
-	// FPPMQTTSecret is Track G seam G-3's write-only credential surface for
-	// the fpp.mqtt broker password (ADR-039 decision 7) — see
-	// [FPPMQTTSecretStore]. A nil field is replaced by
-	// [noFPPMQTTSecretStore], under which GET reports no password set and a
-	// PUT naming one refuses loudly, matching every other unwired write
-	// dependency's posture.
+	// FPPMQTTSecret reports whether an fpp.mqtt broker password is stored. A
+	// nil field is replaced by [noFPPMQTTSecretStore], which reports none.
 	FPPMQTTSecret FPPMQTTSecretStore
 
 	// Previews serves the dashboard preview tiles and proxies the preview
@@ -963,6 +963,10 @@ func (noNightSessionStore) UpdateNightSession(context.Context, store.NightSessio
 	return fmt.Errorf("api: night session store not wired in")
 }
 
+func (noNightSessionStore) MarkNightSessionAttributionDegraded(context.Context, string) error {
+	return fmt.Errorf("api: night session store not wired in")
+}
+
 func (noNightSessionStore) CreateNightReadiness(context.Context, store.NightReadinessRecord) error {
 	return fmt.Errorf("api: night session store not wired in")
 }
@@ -1111,19 +1115,10 @@ func (noFPPMQTTHostLister) CurrentHosts(context.Context) (map[string]string, err
 	return nil, nil
 }
 
-// noFPPMQTTSecretStore is [Dependencies.FPPMQTTSecret]'s nil-safe default:
-// Has reports no password set, Set/Clear refuse loudly — matching every
-// other unwired write dependency's "refuse loudly, never fabricate
-// success" posture under this default.
+// noFPPMQTTSecretStore is [Dependencies.FPPMQTTSecret]'s nil-safe default.
 type noFPPMQTTSecretStore struct{}
 
 func (noFPPMQTTSecretStore) HasFPPMQTTPassword(context.Context) (bool, error) { return false, nil }
-func (noFPPMQTTSecretStore) SetFPPMQTTPassword(context.Context, string) error {
-	return errors.New("api: no fpp.mqtt secret store wired in")
-}
-func (noFPPMQTTSecretStore) ClearFPPMQTTPassword(context.Context) error {
-	return errors.New("api: no fpp.mqtt secret store wired in")
-}
 
 // noAssetSyncNudger is [Dependencies.AssetSyncNudger]'s nil-safe default:
 // Nudge does nothing, which is exactly the pre-nudge behavior (wait out
@@ -1337,6 +1332,10 @@ func (noConfigStore) GetConfigObject(context.Context, string, string) (store.Con
 	return store.ConfigObjectRecord{}, store.ErrConfigObjectNotFound
 }
 
+func (noConfigStore) GetConfigObjectIncludingDeleted(context.Context, string, string) (store.ConfigObjectRecord, error) {
+	return store.ConfigObjectRecord{}, store.ErrConfigObjectNotFound
+}
+
 func (noConfigStore) GetConfigRevision(context.Context, string, string, int64) (store.ConfigRevisionRecord, error) {
 	return store.ConfigRevisionRecord{}, store.ErrConfigRevisionNotFound
 }
@@ -1346,6 +1345,10 @@ func (noConfigStore) ListConfigRevisions(context.Context, string, string) ([]sto
 }
 
 func (noConfigStore) ListConfigObjects(context.Context, string) ([]store.ConfigObjectRecord, error) {
+	return nil, nil
+}
+
+func (noConfigStore) ListDeletedConfigObjects(context.Context, string) ([]store.ConfigObjectRecord, error) {
 	return nil, nil
 }
 
@@ -1898,6 +1901,20 @@ func (a *API) AutoDeployCueCatalog(ctx context.Context, now time.Time, nodeID st
 	a.h.AutoDeployCueCatalog(ctx, now, nodeID)
 }
 
+// StopNodeAudioTestsIfClosed stops audio tests left running by an earlier
+// process, when a night is open or show mode is on. It returns at once.
+func (a *API) StopNodeAudioTestsIfClosed(ctx context.Context) {
+	if a.h.nodeAudioTestClosedReason(ctx) != "" {
+		a.h.stopNodeAudioTests(ctx)
+	}
+}
+
+// NodeHello stops nodeID's audio test when the node reconnects while a night
+// is open or show mode is on. It returns at once.
+func (a *API) NodeHello(ctx context.Context, nodeID string) {
+	a.h.stopNodeAudioTestOnHello(ctx, nodeID)
+}
+
 // New builds an [API] from deps and opts. It does not start anything: no
 // goroutine runs until the caller starts [API.Hub].Run, and no HTTP
 // request is served until the caller mounts [API.Handler] on a listening
@@ -1915,11 +1932,13 @@ func New(deps Dependencies, opts Options) *API {
 		nightReadinessMaxAge:      opts.NightReadinessMaxAge,
 		emergencyStopArms:         newEmergencyStopArmStore(),
 		fppPairings:               newFPPPairingStore(),
+		companionStatus:           newCompanionStatusTracker(deps.CompanionStatus, opts.Logger),
 		fppPairingClaims:          newFPPPairingClaimLimiter(),
 		redeemLimiter:             newRedeemLimiter(),
 	}
 	hub := newHub(deps, opts, opts.Logger)
 	hub.fppPairings = h.fppPairings
+	hub.companionStatus = h.companionStatus
 	// A write whose result is visible in a streamed resource has to say so
 	// here; nothing else connects a handler to the hub. Both wirings are
 	// live: they are the same rule reached two ways, and neither is
@@ -2041,6 +2060,13 @@ func New(deps Dependencies, opts Options) *API {
 	// per-node emergency stop, no sessionId. Same audio:command scope.
 	mux.HandleFunc("POST /api/v1/nodes/{nodeId}/audio/silence", h.writeGuard(&scopeAudioCommand, h.handleAudioNodeSilence))
 
+	// Play one held audio file on a node as a test (nodeaudiotest.go).
+	mux.HandleFunc("GET /api/v1/nodes/{nodeId}/audio/test", h.requireScope(scopeAudioCommand, h.handleGetNodeAudioTest))
+	mux.HandleFunc("POST /api/v1/nodes/{nodeId}/audio/test/play", h.writeGuard(&scopeAudioCommand, h.handlePlayNodeAudioTest))
+	mux.HandleFunc("POST /api/v1/nodes/{nodeId}/audio/test/pause", h.writeGuard(&scopeAudioCommand, h.handlePauseNodeAudioTest))
+	mux.HandleFunc("POST /api/v1/nodes/{nodeId}/audio/test/resume", h.writeGuard(&scopeAudioCommand, h.handleResumeNodeAudioTest))
+	mux.HandleFunc("POST /api/v1/nodes/{nodeId}/audio/test/stop", h.writeGuard(&scopeAudioCommand, h.handleStopNodeAudioTest))
+
 	// Long-run program-to-LTC drift recording, coordinator-side only.
 	// Start/stop are audio:command; reads are observation:read.
 	mux.HandleFunc("POST /api/v1/nodes/{nodeId}/audio/alignment-runs", h.writeGuard(&scopeAudioCommand, h.handleStartAlignmentRun))
@@ -2109,6 +2135,7 @@ func New(deps Dependencies, opts Options) *API {
 	// see handlePutFPPEndpointsConfig.
 	mux.HandleFunc("GET /api/v1/config/fpp.endpoints", h.requireScope(identity.ScopeConfigWrite, h.handleGetFPPEndpointsConfig))
 	mux.HandleFunc("PUT /api/v1/config/fpp.endpoints", h.writeGuard(&scopeConfigWrite, h.handlePutFPPEndpointsConfig))
+	mux.HandleFunc("DELETE /api/v1/config/fpp.endpoints/{id}", h.writeGuard(&scopeConfigWrite, h.handleDeleteFPPEndpoint))
 	mux.HandleFunc("GET /api/v1/config/fpp.endpoints/revisions", h.requireScope(identity.ScopeConfigWrite, h.handleGetFPPEndpointsConfigRevisions))
 
 	// Track G seam G-2 (ADR-039): resolume.instances, mirroring
@@ -2117,6 +2144,7 @@ func New(deps Dependencies, opts Options) *API {
 	// resolumeinstancesconfig.go's own file comment.
 	mux.HandleFunc("GET /api/v1/config/resolume.instances", h.requireScope(identity.ScopeConfigWrite, h.handleGetResolumeInstancesConfig))
 	mux.HandleFunc("PUT /api/v1/config/resolume.instances", h.writeGuard(&scopeConfigWrite, h.handlePutResolumeInstancesConfig))
+	mux.HandleFunc("DELETE /api/v1/config/resolume.instances/{id}", h.writeGuard(&scopeConfigWrite, h.handleDeleteResolumeInstance))
 	mux.HandleFunc("GET /api/v1/config/resolume.instances/revisions", h.requireScope(identity.ScopeConfigWrite, h.handleGetResolumeInstancesConfigRevisions))
 
 	// Track G seam G-3 (ADR-039): fpp.mqtt, mirroring fpp.endpoints in every
@@ -2589,6 +2617,11 @@ func New(deps Dependencies, opts Options) *API {
 	mux.HandleFunc("POST /api/v1/companion-reports", h.writeGuard(&scopeCompanionReport, h.handlePostCompanionReport))
 	mux.HandleFunc("GET /api/v1/companion-reports", h.readGuard(identity.ScopeObservationRead, h.handleListCompanionReports))
 	mux.HandleFunc("GET /api/v1/companion-reports/{reportId}", h.readGuard(identity.ScopeObservationRead, h.handleGetCompanionReport))
+
+	// Each companion's own status (ADR-070): the companion posts it every
+	// few seconds, and reading it back is an observation read.
+	mux.HandleFunc("POST /api/v1/companion-status", h.writeGuard(&scopeCompanionReport, h.handlePostCompanionStatus))
+	mux.HandleFunc("GET /api/v1/companion-status", h.readGuard(identity.ScopeObservationRead, h.handleListCompanionStatus))
 	// GET /api/v1/resolume/recovery (Track D seam D-3a): the open read —
 	// never gated, per ADR-024's reads-stay-open posture and the build
 	// contract §1.3's own "the dashboard renders with no session"
@@ -2701,6 +2734,7 @@ func New(deps Dependencies, opts Options) *API {
 	mux.HandleFunc("GET /api/v1/principals", h.requireScope(identity.ScopePrincipalRead, h.handleListPrincipals))
 	mux.HandleFunc("POST /api/v1/principals", h.writeGuard(&scopePrincipalWrite, h.handleCreatePrincipal))
 	mux.HandleFunc("GET /api/v1/principals/{id}", h.requireScope(identity.ScopePrincipalRead, h.handleGetPrincipal))
+	mux.HandleFunc("DELETE /api/v1/principals/{id}", h.writeGuard(&scopePrincipalWrite, h.handleDeletePrincipal))
 	mux.HandleFunc("PUT /api/v1/principals/{id}/role", h.writeGuard(&scopePrincipalWrite, h.handleSetPrincipalRole))
 	mux.HandleFunc("POST /api/v1/principals/{id}/enable", h.writeGuard(&scopePrincipalWrite, h.handleEnablePrincipal))
 	mux.HandleFunc("POST /api/v1/principals/{id}/disable", h.writeGuard(&scopePrincipalWrite, h.handleDisablePrincipal))

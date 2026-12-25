@@ -166,6 +166,9 @@ func (h *handlers) auditFPPDefinitionRepublishOutcome(r *http.Request, ac authCo
 	case republishErr != nil:
 		entry.Outcome = outcomeWordFailed
 		entry.OutcomeReason = republishErr.Error()
+		if errors.Is(republishErr, fppcommand.ErrPluginRouteMissing) {
+			entry.OutcomeReason = fppDefinitionRepublishPluginMissing(instanceID)
+		}
 	case outcome.Applied:
 		entry.Outcome = outcomeWordConfirmed
 		entry.OutcomeReason = fmt.Sprintf(

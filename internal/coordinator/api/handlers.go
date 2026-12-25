@@ -152,6 +152,10 @@ type handlers struct {
 	// value is a no-op; only a test ever sets it.
 	nightCueHooks nightCueDispatchHooks
 
+	// nightTrackLengths holds what each node last said about the length of
+	// each background audio file.
+	nightTrackLengths nightTrackLengths
+
 	// nightGainWriter substitutes the night lighting cue's transition-gain
 	// write - see [nightTransitionGainWriter] (nightlightinggain.go). Nil
 	// in production; only a test ever sets it.
@@ -180,8 +184,14 @@ type handlers struct {
 	// client address may try to finish one. Both are in-memory and
 	// per-*handlers, for the reason discoveryRunInFlight above is
 	// (ADR-012, one coordinator process).
-	fppPairings      *fppPairingStore
+	fppPairings *fppPairingStore
+	// companionStatus holds each companion's latest status, shared with hub.
+	companionStatus  *companionStatusTracker
 	fppPairingClaims *fppPairingClaimLimiter
+
+	// principalAdminMu is held from an administrator lockout check through its
+	// write, and by every write that leaves a credential or access behind.
+	principalAdminMu sync.Mutex
 
 	// emergencyStopArms is the emergency-stop feature's own hard-stop arm/fire deliberate-
 	// intent gate state. See [emergencyStopArmStore]'s own doc comment
@@ -194,6 +204,13 @@ type handlers struct {
 	// sitePowerRuns lets tests wait for a run's background work.
 	sitePowerBusy atomic.Bool
 	sitePowerRuns sync.WaitGroup
+
+	// nodeAudioTestStops tracks background stops of node audio tests.
+	nodeAudioTestStops sync.WaitGroup
+
+	// nodeAudioTestUnstopped holds each node whose test did not confirm a
+	// stop, so the failure and its later end are each recorded once.
+	nodeAudioTestUnstopped sync.Map
 
 	// cueActivationFailToBlackWG owns every dispatchAssetMissingFailToBlack
 	// goroutine cueActivationTickOne has launched but not yet finished (see
@@ -276,6 +293,9 @@ type handlers struct {
 
 	// surfaceReapplyWG owns every re-apply started by a surface geometry edit.
 	surfaceReapplyWG sync.WaitGroup
+
+	// fppConnectPushWG owns every push started by pushFPPConnectToNode.
+	fppConnectPushWG sync.WaitGroup
 
 	// nightRestingRenderWG owns every resting render dispatch goroutine, and
 	// nightRestingRenderMu guards nightRestingRenders, keyed by

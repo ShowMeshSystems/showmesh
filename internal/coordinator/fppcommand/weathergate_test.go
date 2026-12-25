@@ -114,3 +114,33 @@ func TestWeatherGateNon2xxIsAnError(t *testing.T) {
 		t.Fatalf("a 500 must not be reported as ErrWeatherGateUnsupported: %v", err)
 	}
 }
+
+// Every plugin route answering 404 or 410 is the one shared error, and a 500
+// is not. Only a 404 makes the gate unsupported.
+func TestPluginRouteCallsMatchTheMissingRouteErrorOnlyOn404(t *testing.T) {
+	for _, status := range []int{http.StatusNotFound, http.StatusGone, http.StatusInternalServerError} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }))
+		defer srv.Close()
+		c, err := New(srv.URL, Options{})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		ctx := context.Background()
+		_, gateSet := c.SetWeatherGate(ctx, true, 1)
+		_, gateRead := c.ReadWeatherGate(ctx)
+		_, excluded := c.SetBrightnessExcludedRanges(ctx, nil)
+		_, gain := c.SetTransitionGain(ctx, 50, 1, "r")
+		_, resend := c.RepublishDefinitions(ctx, "r")
+		for name, got := range map[string]error{"gate set": gateSet, "gate read": gateRead, "excluded": excluded, "gain": gain, "resend": resend} {
+			want := status != http.StatusInternalServerError
+			if errors.Is(got, ErrPluginRouteMissing) != want {
+				t.Errorf("%s on %d = %v, missing-route match want %t", name, status, got, want)
+			}
+		}
+		for name, got := range map[string]error{"gate set": gateSet, "gate read": gateRead} {
+			if errors.Is(got, ErrWeatherGateUnsupported) != (status == http.StatusNotFound) {
+				t.Errorf("%s on %d = %v, unsupported match wrong", name, status, got)
+			}
+		}
+	}
+}

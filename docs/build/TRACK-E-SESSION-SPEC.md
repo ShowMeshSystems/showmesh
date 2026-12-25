@@ -228,16 +228,16 @@ differently for the same condition is a thing an operator has to learn twice.
 ```
 showmeshctl show list
 showmeshctl show get <id>
-showmeshctl show set <id> --name <name> [--notes <notes>]
+showmeshctl show set --name <name> [--notes <notes>] <id>
 showmeshctl show revisions <id>
 showmeshctl show active                       # print the active show
 showmeshctl show activate <id>
 showmeshctl surface list [--show <id>]
 showmeshctl surface get <id>
-showmeshctl surface set <id> --show <id> --name <n> --node <n> \
+showmeshctl surface set --show <id> --name <n> --node <n> \
     --start-channel N --channel-count N --width N --height N \
     [--pixel-format rgb|rgbw] --frame-rate N \
-    --transport ndi|hdmi [--ndi-source-name <s>] [--hdmi-display <s>]
+    --transport ndi|hdmi [--ndi-source-name <s>] [--hdmi-display <s>] <id>
 showmeshctl surface revisions <id>
 ```
 
@@ -395,7 +395,7 @@ showmeshctl assets list [--show <id>] [--node <id>] [--sequence <id>]
 showmeshctl assets get <assetId>
 showmeshctl assets upload --show <id> --sequence <id> --media-type fseq|audio|media \
     --target-kind node|show [--target <nodeId>] --file <path>
-showmeshctl assets fetch <assetId> --out <path>     # verifies the hash before writing
+showmeshctl assets fetch --out <path> <assetId>     # verifies the hash before writing
 ```
 
 `assets upload` streams the file rather than reading it into memory, prints progress to

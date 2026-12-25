@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react'
 import { useParams } from 'react-router-dom'
-import { getSequenceTestConfig, listConfigObjects, listFPPSequences, putSequenceTestConfig, type ConfigSequenceTestEntry, type FPPSequenceListResponse, type SequenceTestConfigResponse } from '../api'
-import { Button, Callout, RuledStrip, Section, Select, Table, TableWrap } from '../kit'
+import { ApiError, getSequenceTestConfig, listConfigObjects, listFPPSequences, putSequenceTestConfig, type ConfigSequenceTestEntry, type FPPSequenceListResponse, type SequenceTestConfigResponse } from '../api'
+import { Button, Callout, Notice, RuledStrip, Section, Select, Table, TableWrap } from '../kit'
 import { useModelContext } from '../app/ModelContext'
+import { staleOutcome } from '../domain/save'
 import { describeApiError, evaluateScope } from '../domain/session'
+import { StaleWriteStrip, type StaleWrite } from './StaleWrite'
 
 type CueOption = { id: string; label: string }
 
@@ -18,6 +20,7 @@ export function ShowsSequenceTesting() {
   const [readError, setReadError] = useState<string | null>(null)
   const [saveError, setSaveError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
+  const [conflict, setConflict] = useState<{ stale: StaleWrite; current: SequenceTestConfigResponse } | null>(null)
   const [fpp, setFpp] = useState<FPPSequenceListResponse | null>(null)
   const [fppFailed, setFppFailed] = useState(false)
 
@@ -57,19 +60,34 @@ export function ShowsSequenceTesting() {
   const dirty = JSON.stringify(loaded.payload.entries) !== JSON.stringify(draft)
   const blank = draft.some((e) => e.sequenceFilename.trim() === '' || e.cue === '')
   const fppFiles = fpp?.sequences.map((f) => f.filename) ?? []
+  const pickable = fppFiles.filter((name) => !/[/\\]/.test(name))
+  const hidden = fppFiles.length - pickable.length
   const notOnFPP = (name: string) => fpp !== null && name !== '' && !fppFiles.includes(name)
   const unreachable = fpp?.instances.filter((inst) => inst.error !== undefined && inst.error !== '') ?? []
   const setRow = (i: number, patch: Partial<ConfigSequenceTestEntry>) => setDraft((d) => d.map((e, j) => (j === i ? { ...e, ...patch } : e)))
 
+  const show = (cfg: SequenceTestConfigResponse) => {
+    setLoaded(cfg)
+    setDraft(cfg.payload.entries)
+    setConflict(null)
+    setSaveError(null)
+  }
+
   const save = () => {
     setSaving(true)
     setSaveError(null)
-    putSequenceTestConfig(id, { show: id, entries: draft })
-      .then((cfg) => {
-        setLoaded(cfg)
-        setDraft(cfg.payload.entries)
+    setConflict(null)
+    putSequenceTestConfig(id, { show: id, entries: draft }, loaded.revision === 0 ? 'none' : loaded.revision)
+      .then(show)
+      .catch(async (err: unknown) => {
+        if (!(err instanceof ApiError && err.status === 409)) return setSaveError(describeApiError(err))
+        try {
+          const current = await getSequenceTestConfig(id)
+          setConflict({ stale: staleOutcome(loaded.revision === 0 ? null : loaded, current), current })
+        } catch {
+          setSaveError(describeApiError(err))
+        }
       })
-      .catch((err: unknown) => setSaveError(describeApiError(err)))
       .finally(() => setSaving(false))
   }
 
@@ -80,6 +98,9 @@ export function ShowsSequenceTesting() {
       detail="Playing a listed FPP sequence runs its cue, including audio, projection, LTC and actions; test triggers are disabled during a night session."
     >
       {!loaded.running && loaded.notRunningReason !== undefined && <Callout>{loaded.notRunningReason}</Callout>}
+      {loaded.warnings.map((warning) => (
+        <Notice key={warning} tone="warn" live="status" headline={warning} />
+      ))}
       {fppFailed && <RuledStrip absence="failed" label="FPP files" fact="The FPP file list could not be loaded. Reload the page to try again." />}
       {unreachable.map((inst) => (
         <RuledStrip key={inst.id} absence="failed" label={`FPP ${inst.id}`} fact={inst.error ?? ''} />
@@ -112,7 +133,7 @@ export function ShowsSequenceTesting() {
                       {entry.sequenceFilename !== '' && !fppFiles.includes(entry.sequenceFilename) && (
                         <option value={entry.sequenceFilename}>{notOnFPP(entry.sequenceFilename) ? `${entry.sequenceFilename} (not found on FPP)` : entry.sequenceFilename}</option>
                       )}
-                      {fppFiles.map((name) => (
+                      {pickable.map((name) => (
                         <option key={name} value={name}>
                           {name}
                         </option>
@@ -141,14 +162,20 @@ export function ShowsSequenceTesting() {
           </Table>
         </TableWrap>
       )}
+      {hidden > 0 && (
+        <p className="sm-small sm-muted">
+          {hidden === 1 ? '1 sequence file in an FPP subfolder is' : `${hidden} sequence files in FPP subfolders are`} not listed. Move a file out of its subfolder on FPP to test it.
+        </p>
+      )}
       {blank && <RuledStrip absence="empty" label="Incomplete" fact="Pick a sequence file and a cue for every row, or remove the row." />}
+      {conflict !== null && <StaleWriteStrip stale={conflict.stale} onReload={() => show(conflict.current)} />}
       {saveError !== null && <RuledStrip absence="failed" label="Not saved" fact={saveError} />}
       <div className="sm-btn-row">
         <Button disabled={editReason !== undefined || cues.length === 0} title={cues.length === 0 ? 'This show has no cues yet.' : editReason} onClick={() => setDraft((d) => [...d, { sequenceFilename: '', cue: '' }])}>
           Add test sequence
         </Button>
         <span className="sm-small sm-muted">{loaded.revision === 0 ? 'Not saved yet.' : `Version ${loaded.revision}.`}</span>
-        <Button variant="quiet" disabled={!dirty || saving} onClick={() => setDraft(loaded.payload.entries)}>
+        <Button variant="quiet" disabled={!dirty || saving} onClick={() => (conflict !== null ? show(conflict.current) : setDraft(loaded.payload.entries))}>
           Discard changes
         </Button>
         <Button variant="primary" disabled={editReason !== undefined || !dirty || blank || saving} title={editReason} onClick={save}>

@@ -77,10 +77,23 @@ func IntegrationBrokerURLProblem(raw string) string {
 	return ""
 }
 
+// IntegrationTargetProblem is [IntegrationTopicProblem] for every topic an mqtt action target uses.
+func IntegrationTargetProblem(b IntegrationBroker, t ShowActionTarget) string {
+	if t.Publish != nil {
+		if msg := IntegrationTopicProblem(b, t.Publish.Topic); msg != "" {
+			return msg
+		}
+	}
+	if t.Expect != nil && t.Expect.Kind != MQTTExpectKindNone {
+		return IntegrationTopicProblem(b, t.Expect.Topic)
+	}
+	return ""
+}
+
 // IntegrationTopicProblem is the operator's one line for a topic broker b cannot use, or "".
 func IntegrationTopicProblem(b IntegrationBroker, topic string) string {
 	if b.TopicPrefix == "" || (strings.HasPrefix(topic, b.TopicPrefix) && len(topic) > len(b.TopicPrefix)) {
 		return ""
 	}
-	return fmt.Sprintf("Topic %s is outside what this broker allows. Start the topic with %s and save again.", topic, b.TopicPrefix)
+	return fmt.Sprintf("Topic %s is not allowed on this broker. Pick the broker this action was made for, or start the topic with %s.", topic, b.TopicPrefix)
 }

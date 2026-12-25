@@ -1015,13 +1015,22 @@ const TYPE_OPTIONS: readonly { value: PlaylistType; label: string }[] = [
   { value: 'media', label: 'Media playlist' },
 ]
 
-/** The newest definition per playlist name, for one instance: what "the FPP playlist" picker offers. */
+/** Positive when `a` is newer. Same order as the coordinator: received, then captured, then hash. */
+function compareDefinitionAge(a: FPPPlaylistDefinitionMetadata, b: FPPPlaylistDefinitionMetadata): number {
+  return (
+    Date.parse(a.receivedAt) - Date.parse(b.receivedAt) ||
+    Date.parse(a.capturedAt) - Date.parse(b.capturedAt) ||
+    a.playlistHash.localeCompare(b.playlistHash)
+  )
+}
+
+/** The copy received last per playlist name, for one instance: what "the FPP playlist" picker offers. */
 function latestDefinitionsByName(definitions: readonly FPPPlaylistDefinitionMetadata[], instanceUuid: string): FPPPlaylistDefinitionMetadata[] {
   const byName = new Map<string, FPPPlaylistDefinitionMetadata>()
   for (const definition of definitions) {
     if (definition.instanceUuid !== instanceUuid) continue
     const existing = byName.get(definition.playlistName)
-    if (existing === undefined || definition.capturedAt > existing.capturedAt) byName.set(definition.playlistName, definition)
+    if (existing === undefined || compareDefinitionAge(definition, existing) > 0) byName.set(definition.playlistName, definition)
   }
   return Array.from(byName.values()).sort((a, b) => a.playlistName.localeCompare(b.playlistName))
 }

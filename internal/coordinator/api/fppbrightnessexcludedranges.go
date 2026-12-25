@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 
 	v1 "github.com/showmeshsystems/showmesh/internal/coordinator/api/v1"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/fppcommand"
+	"github.com/showmeshsystems/showmesh/internal/coordinator/fppplugin"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/identity"
 	"github.com/showmeshsystems/showmesh/pkg/mqttproto"
 	"github.com/showmeshsystems/showmesh/pkg/observation"
@@ -58,58 +60,68 @@ func writeFPPBrightnessExcludedRanges(ctx context.Context, baseURL string, range
 	if err != nil {
 		return outcome, nil, err
 	}
-	return outcome, readBackFPPBrightnessExcludedRanges(ctx, baseURL, ranges), nil
+	readBack, notFound := readBackFPPBrightnessExcludedRanges(ctx, baseURL, ranges)
+	outcome.ReadBackNotFound = notFound
+	return outcome, readBack, nil
 }
 
 // readBackFPPBrightnessExcludedRanges polls the plugin's brightness route
 // until it reports the same channels as want or the ceiling write's
-// budget runs out. Nil means the new list was not seen.
-func readBackFPPBrightnessExcludedRanges(ctx context.Context, baseURL string, want []v1.FPPChannelRange) *[]v1.FPPChannelRange {
+// budget runs out. Nil means the new list was not seen; notFound means the
+// last read answered 404 or 410.
+func readBackFPPBrightnessExcludedRanges(ctx context.Context, baseURL string, want []v1.FPPChannelRange) (got *[]v1.FPPChannelRange, notFound bool) {
 	deadline := time.Now().Add(fppBrightnessReadBackBudget)
 	readCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 
 	client := &http.Client{Timeout: fppBrightnessReadBackBudget}
 	for {
-		if got, ok := fetchFPPBrightnessExcludedRanges(readCtx, client, baseURL); ok && sameChannels(got, want) {
-			return &got
+		list, status := fetchFPPBrightnessExcludedRanges(readCtx, client, baseURL)
+		if list != nil && sameChannels(*list, want) {
+			return list, false
+		}
+		// A read cut off by the budget says nothing, so it keeps the last answer.
+		if status != 0 {
+			notFound = status == http.StatusNotFound || status == http.StatusGone
 		}
 		if !time.Now().Add(250 * time.Millisecond).Before(deadline) {
-			return nil
+			return nil, notFound
 		}
 		select {
 		case <-readCtx.Done():
-			return nil
+			return nil, notFound
 		case <-time.After(250 * time.Millisecond):
 		}
 	}
 }
 
 // fetchFPPBrightnessExcludedRanges reads the plugin's current list. Any
-// failure, and a plugin too old to report the list, is ok false.
-func fetchFPPBrightnessExcludedRanges(ctx context.Context, client *http.Client, baseURL string) ([]v1.FPPChannelRange, bool) {
+// failure, and a plugin too old to report the list, is a nil list. status is
+// 0 when the player did not answer.
+func fetchFPPBrightnessExcludedRanges(ctx context.Context, client *http.Client, baseURL string) (list *[]v1.FPPChannelRange, status int) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(baseURL, "/")+fppPluginBrightnessPath, nil)
 	if err != nil {
-		return nil, false
+		return nil, 0
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, false
+		return nil, 0
 	}
 	defer func() {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
 		_ = resp.Body.Close()
 	}()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, false
+		return nil, resp.StatusCode
 	}
 	var body struct {
 		ExcludedRanges *[]v1.FPPChannelRange `json:"excludedRanges"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&body); err != nil || body.ExcludedRanges == nil {
-		return nil, false
+		return nil, resp.StatusCode
 	}
-	return append([]v1.FPPChannelRange{}, *body.ExcludedRanges...), true
+	got := append([]v1.FPPChannelRange{}, *body.ExcludedRanges...)
+	return &got, resp.StatusCode
 }
 
 // sameChannels reports whether a and b cover exactly the same channels,
@@ -278,9 +290,9 @@ func (h *handlers) handleFPPBrightnessExcludedRanges(w http.ResponseWriter, r *h
 // Only the plugin reporting the same channels back confirms anything.
 func fppBrightnessExcludedRangesOutcome(want []v1.FPPChannelRange, written fppcommand.ExcludedRangesOutcome, readBack *[]v1.FPPChannelRange, writeErr error) (outcome, outcomeState, outcomeReason string) {
 	switch {
-	case writeErr != nil && written.StatusCode == http.StatusNotFound:
+	case errors.Is(writeErr, fppcommand.ErrPluginRouteMissing):
 		return outcomeWordFailed, string(observation.StateUnsupported),
-			"The ShowMesh plugin on this FPP cannot exclude channels. Update the plugin."
+			fppplugin.Missing("This FPP cannot exclude channels", "it")
 	case writeErr != nil && written.Refusal != "":
 		return outcomeWordFailed, string(observation.StateCollectionFailed),
 			"FPP refused the excluded channels: " + strings.TrimRight(written.Refusal, ".") + "."
@@ -293,6 +305,9 @@ func fppBrightnessExcludedRangesOutcome(want []v1.FPPChannelRange, written fppco
 	case readBack != nil:
 		return outcomeWordConfirmed, string(observation.StateCurrent),
 			"FPP reports excluded channels: " + formatFPPChannelRanges(*readBack) + "."
+	case written.ReadBackNotFound:
+		return outcomeWordUnconfirmed, string(observation.StateNotCollected),
+			fppplugin.Missing(fmt.Sprintf("FPP took %s but cannot report it back", formatFPPChannelRanges(want)), "it")
 	default:
 		return outcomeWordUnconfirmed, string(observation.StateNotCollected),
 			fmt.Sprintf("FPP took %s and has not reported it back yet. Check again shortly.", formatFPPChannelRanges(want))

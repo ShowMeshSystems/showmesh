@@ -19,6 +19,8 @@ import (
 type IntegrationBrokerSource interface {
 	IntegrationBrokers(ctx context.Context) ([]config.IntegrationBroker, error)
 	BuiltIn() (config.IntegrationBroker, bool)
+	// Notices are the operator's messages about brokers that need attention.
+	Notices() []string
 	// Notify asks the connections to follow a broker change now.
 	Notify()
 }
@@ -32,7 +34,8 @@ func (s StaticIntegrationBrokers) IntegrationBrokers(context.Context) ([]config.
 func (StaticIntegrationBrokers) BuiltIn() (config.IntegrationBroker, bool) {
 	return config.IntegrationBroker{}, false
 }
-func (StaticIntegrationBrokers) Notify() {}
+func (StaticIntegrationBrokers) Notices() []string { return nil }
+func (StaticIntegrationBrokers) Notify()           {}
 
 const (
 	maxIntegrationBrokerRequestBodyBytes = 16 * 1024
@@ -97,7 +100,10 @@ func (h *handlers) handleListIntegrationBrokers(w http.ResponseWriter, r *http.R
 		}
 		out = append(out, mapStoredIntegrationBroker(rev, obj, p))
 	}
-	resp := v1.IntegrationBrokersListResponse{ServerTime: formatTime(now), Brokers: out}
+	resp := v1.IntegrationBrokersListResponse{ServerTime: formatTime(now), Brokers: out, Notices: h.deps.IntegrationBrokers.Notices()}
+	if resp.Notices == nil {
+		resp.Notices = []string{}
+	}
 	if h.deps.IntegrationBrokersEnvVarSet {
 		resp.EditsBlocked = integrationBrokerEditsBlocked
 	}
@@ -158,6 +164,13 @@ func (h *handlers) handlePutIntegrationBroker(w http.ResponseWriter, r *http.Req
 	top, err := decodePreviewPutBody(io.LimitReader(r.Body, maxIntegrationBrokerRequestBodyBytes+1), "url", "username", "password")
 	if err != nil {
 		bad(err.Error())
+		return
+	}
+	if problem, err := h.refuseIfMatchWithoutObject(r.Context(), config.IntegrationBrokerConfigKind, id, precondition); err != nil {
+		h.writeInternalError(w, now, "check integration.broker precondition", err)
+		return
+	} else if problem != nil {
+		writeProblem(w, h.logger, now, *problem)
 		return
 	}
 	cur, err := h.readActivePreviewConfig(r.Context(), config.IntegrationBrokerConfigKind, id)
@@ -226,15 +239,51 @@ func (h *handlers) handlePutIntegrationBroker(w http.ResponseWriter, r *http.Req
 	jsonWrite(w, v1.IntegrationBrokerResponse{ServerTime: formatTime(now), Broker: mapStoredIntegrationBroker(rec, obj, next)})
 }
 
-// errIntegrationBrokerInUse refuses a delete while a stored action still names the broker.
-type errIntegrationBrokerInUse struct{ actions []string }
+// errIntegrationBrokerInUse refuses a delete while a stored action or the
+// events.mqtt setting still names the broker.
+type errIntegrationBrokerInUse struct {
+	actions []string
+	events  bool
+}
 
 func (e *errIntegrationBrokerInUse) Error() string {
-	return fmt.Sprintf("integration broker is used by actions %s", strings.Join(e.actions, ", "))
+	return fmt.Sprintf("integration broker is in use: actions %q, events.mqtt %t", e.actions, e.events)
+}
+
+func (e *errIntegrationBrokerInUse) detail() string {
+	actions := "actions " + strings.Join(e.actions, ", ")
+	switch {
+	case !e.events:
+		return fmt.Sprintf("Not deleted: %s still use this broker. Move them to another broker first.", actions)
+	case len(e.actions) == 0:
+		return "Not deleted: the Home Assistant event settings still use this broker. Pick another broker there first."
+	}
+	return fmt.Sprintf("Not deleted: %s and the Home Assistant event settings still use this broker. Move them to another broker first.", actions)
+}
+
+// errIntegrationBrokerRemoved refuses a save that names a broker deleted after validation.
+type errIntegrationBrokerRemoved struct{ problem v1.Problem }
+
+func (e *errIntegrationBrokerRemoved) Error() string { return e.problem.Detail }
+
+// integrationBrokerRemoved reports a stored broker that has since been deleted.
+// The built-in and environment brokers have no stored object and are never removed.
+func (h *handlers) integrationBrokerRemoved(ctx context.Context, tx *store.Tx, id string) (bool, error) {
+	if h.deps.IntegrationBrokersEnvVarSet || id == "" || id == config.BuiltInIntegrationBrokerID {
+		return false, nil
+	}
+	obj, err := tx.GetConfigObjectIncludingDeleted(ctx, config.IntegrationBrokerConfigKind, id)
+	if errors.Is(err, store.ErrConfigObjectNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return obj.DeletedAt != nil, nil
 }
 
 // handleDeleteIntegrationBroker removes a broker and its password, and refuses
-// while any stored action still names it.
+// while a stored action or the events.mqtt setting still names it.
 func (h *handlers) handleDeleteIntegrationBroker(w http.ResponseWriter, r *http.Request) {
 	now := h.now()
 	id := r.PathValue("id")
@@ -260,8 +309,12 @@ func (h *handlers) handleDeleteIntegrationBroker(w http.ResponseWriter, r *http.
 		if err != nil {
 			return err
 		}
-		if len(users) > 0 {
-			return &errIntegrationBrokerInUse{actions: users}
+		events, err := eventsMQTTNamesBroker(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if len(users) > 0 || events {
+			return &errIntegrationBrokerInUse{actions: users, events: events}
 		}
 		return tx.ClearCredential(ctx, config.IntegrationBrokerConfigKind, id, config.IntegrationBrokerPasswordCredentialField)
 	}
@@ -269,8 +322,8 @@ func (h *handlers) handleDeleteIntegrationBroker(w http.ResponseWriter, r *http.
 	var inUse *errIntegrationBrokerInUse
 	if errors.As(err, &inUse) {
 		writeProblem(w, h.logger, now, v1.Problem{
-			Type: ProblemTypeConflict, Title: "Broker delete refused: actions still use this broker", Status: http.StatusConflict,
-			Detail: fmt.Sprintf("Not deleted: actions %s still use this broker. Move them to another broker first.", strings.Join(inUse.actions, ", ")),
+			Type: ProblemTypeConflict, Title: "Broker delete refused: this broker is still in use", Status: http.StatusConflict,
+			Detail: inUse.detail(),
 		})
 		return
 	}
@@ -307,4 +360,25 @@ func actionsNamingBroker(ctx context.Context, tx *store.Tx, brokerID string) ([]
 		}
 	}
 	return users, nil
+}
+
+// eventsMQTTNamesBroker reports whether the active events.mqtt revision names
+// broker, whether or not publishing is on.
+func eventsMQTTNamesBroker(ctx context.Context, tx *store.Tx, brokerID string) (bool, error) {
+	obj, err := tx.GetConfigObject(ctx, config.EventsMQTTConfigKind, config.EventsMQTTConfigObjectID)
+	if errors.Is(err, store.ErrConfigObjectNotFound) || (err == nil && obj.CurrentRevision == 0) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	rev, err := tx.GetConfigRevision(ctx, config.EventsMQTTConfigKind, config.EventsMQTTConfigObjectID, obj.CurrentRevision)
+	if err != nil {
+		return false, err
+	}
+	settings, err := config.DecodeEventsMQTTPayload(rev.PayloadJSON)
+	if err != nil {
+		return false, err
+	}
+	return settings.Broker == brokerID, nil
 }

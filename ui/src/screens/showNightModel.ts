@@ -572,14 +572,17 @@ const READINESS_OUTCOME_TONE: Record<NonNullable<NightReadiness['outcome']>, Ton
 }
 
 /** The result of a finished run-readiness, stated as its verdict rather than as an accepted command. */
-export function readinessOutcome(readiness: NightReadiness): NightCommandOutcome {
+export function readinessOutcome(
+  readiness: NightReadiness,
+  checksLine = 'Each check is listed under Status.',
+): NightCommandOutcome {
   if (readiness.state !== 'recorded' || readiness.outcome === undefined) {
     return { tone: 'unknown', label: 'Could not be determined', lines: [readiness.reason !== '' ? readiness.reason : READINESS_NOT_RUN], blocked: [] }
   }
   return {
     tone: READINESS_OUTCOME_TONE[readiness.outcome] ?? 'unknown',
     label: readiness.outcomeLabel ?? 'Could not be determined',
-    lines: ['Readiness finished. Each check is listed under Status.'],
+    lines: [`Readiness finished. ${checksLine}`],
     blocked: [],
   }
 }

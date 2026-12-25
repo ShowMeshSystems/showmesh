@@ -413,12 +413,12 @@ func refuseWhileWeatherDelayActive(holder *WeatherDelayHolder, reason string, op
 }
 
 // restoreAudioSessionsAtBoot restores persisted audio sessions, first marking
-// either kind's alert (and an older agent's single alert session) stopped on
-// disk, and every session during a delay, so nothing from before the delay
-// plays now or on a later boot.
+// either kind's alert (and an older agent's single alert session) and an
+// audio test stopped on disk, and every session during a delay, so none of
+// them plays now or on a later boot, whatever the node's clock says.
 func restoreAudioSessionsAtBoot(ctx context.Context, mgr *audio.Manager, delayActive bool, logger *slog.Logger) {
 	match := func(id pkgaudio.SessionID) bool {
-		return id == weatherDelayLegacyAlertSessionID || strings.HasPrefix(string(id), weatherDelayAlertSessionPrefix)
+		return id == pkgaudio.NodeTestSessionID || id == weatherDelayLegacyAlertSessionID || strings.HasPrefix(string(id), weatherDelayAlertSessionPrefix)
 	}
 	if delayActive {
 		match = func(pkgaudio.SessionID) bool { return true }

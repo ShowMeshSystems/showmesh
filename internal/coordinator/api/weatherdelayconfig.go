@@ -142,7 +142,7 @@ func (h *handlers) handlePutWeatherDelayConfig(w http.ResponseWriter, r *http.Re
 		} else if !errors.Is(gerr, store.ErrConfigObjectNotFound) {
 			return identity.AuditEntry{}, gerr
 		}
-		if err := checkRevisionPrecondition(config.ShowWeatherDelayConfigKind, config.ShowWeatherDelayConfigObjectID, precondition, currentRevision); err != nil {
+		if err := checkRevisionPrecondition(config.ShowWeatherDelayConfigKind, config.ShowWeatherDelayConfigObjectID, precondition, currentRevision, false); err != nil {
 			return identity.AuditEntry{}, err
 		}
 

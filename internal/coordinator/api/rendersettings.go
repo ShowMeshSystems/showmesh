@@ -179,7 +179,7 @@ func (h *handlers) handlePutRenderSettingsConfig(w http.ResponseWriter, r *http.
 		} else if !errors.Is(gerr, store.ErrConfigObjectNotFound) {
 			return identity.AuditEntry{}, gerr
 		}
-		if err := checkRevisionPrecondition(config.RenderSettingsConfigKind, config.RenderSettingsConfigObjectID, precondition, currentRevision); err != nil {
+		if err := checkRevisionPrecondition(config.RenderSettingsConfigKind, config.RenderSettingsConfigObjectID, precondition, currentRevision, false); err != nil {
 			return identity.AuditEntry{}, err
 		}
 

@@ -1044,10 +1044,7 @@ func decodeMQTTTarget(targetFields map[string]json.RawMessage, brokers []Integra
 	}
 	declared, ok := findIntegrationBroker(broker, brokers)
 	if !ok {
-		return ShowActionTarget{}, &ValidationError{
-			Code: ValidationCodeFieldUnknownReference, Field: "target.broker",
-			Detail: fmt.Sprintf("Broker %s does not exist. Add it in Settings or pick another broker.", broker),
-		}
+		return ShowActionTarget{}, UnknownActionBroker(broker)
 	}
 
 	publishFields, verr := decodeRequiredObject(targetFields, "publish", "target.publish")
@@ -1261,6 +1258,12 @@ func decodeAudioTarget(targetFields map[string]json.RawMessage, declaredSafetyCl
 	sessionID, verr := decodeRequiredString(targetFields, "audioSessionId", "target.audioSessionId")
 	if verr != nil {
 		return ShowActionTarget{}, verr
+	}
+	if sessionID == string(audio.NodeTestSessionID) {
+		return ShowActionTarget{}, &ValidationError{
+			Code: ValidationCodeFieldInvalid, Field: "target.audioSessionId",
+			Detail: fmt.Sprintf("The session name %s is reserved for audio tests. Use another name.", sessionID),
+		}
 	}
 	action, verr := decodeRequiredString(targetFields, "audioAction", "target.audioAction")
 	if verr != nil {
@@ -1710,6 +1713,14 @@ func fppInstanceConfigured(id string, endpoints []FPPEndpoint) bool {
 	return false
 }
 
+// UnknownActionBroker is the refusal for an action that names no listed broker.
+func UnknownActionBroker(id string) *ValidationError {
+	return &ValidationError{
+		Code: ValidationCodeFieldUnknownReference, Field: "target.broker",
+		Detail: fmt.Sprintf("Broker %s does not exist. Add it in Settings or pick another broker.", id),
+	}
+}
+
 func findIntegrationBroker(id string, brokers []IntegrationBroker) (IntegrationBroker, bool) {
 	for _, b := range brokers {
 		if b.ID == id {
@@ -1918,7 +1929,7 @@ func decodeOptionalStringList(top map[string]json.RawMessage, key, field string)
 	return &out, nil
 }
 
-// decodeRequiredInt reads key from top as a required, non-null whole
+// decodeRequiredInt64 reads key from top as a required, non-null whole
 // number. It decodes as json.Number and parses with strconv.ParseInt
 // rather than round-tripping through float64: a float64 guard
 // (`f != float64(int(f))`) cannot detect a JSON integer literal outside
@@ -1928,7 +1939,7 @@ func decodeOptionalStringList(top map[string]json.RawMessage, key, field string)
 // overflowing visibly. json.Number preserves the literal's exact decimal
 // text, so a non-integer, an out-of-range value, or too many digits is
 // refused outright instead of silently returning a mangled value.
-func decodeRequiredInt(top map[string]json.RawMessage, key, field string) (int, *ValidationError) {
+func decodeRequiredInt64(top map[string]json.RawMessage, key, field string) (int64, *ValidationError) {
 	raw, present := top[key]
 	if !present {
 		return 0, &ValidationError{Code: ValidationCodeFieldRequired, Field: field, Detail: fmt.Sprintf("%s is required", field)}
@@ -1943,6 +1954,15 @@ func decodeRequiredInt(top map[string]json.RawMessage, key, field string) (int, 
 	v, err := strconv.ParseInt(n.String(), 10, 64)
 	if err != nil {
 		return 0, &ValidationError{Code: ValidationCodeFieldInvalid, Field: field, Detail: fmt.Sprintf("%s must be a whole number", field)}
+	}
+	return v, nil
+}
+
+// decodeRequiredInt is [decodeRequiredInt64] limited to the platform int range.
+func decodeRequiredInt(top map[string]json.RawMessage, key, field string) (int, *ValidationError) {
+	v, verr := decodeRequiredInt64(top, key, field)
+	if verr != nil {
+		return 0, verr
 	}
 	if v < math.MinInt || v > math.MaxInt {
 		return 0, &ValidationError{Code: ValidationCodeFieldInvalid, Field: field, Detail: fmt.Sprintf("%s must be a whole number", field)}

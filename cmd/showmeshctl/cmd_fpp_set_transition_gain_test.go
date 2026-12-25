@@ -66,14 +66,14 @@ func TestCmdFPPSetTransitionGainWritesEveryFPPAndPrintsEach(t *testing.T) {
 func TestCmdFPPSetTransitionGainExitsNonZeroWhenAnFPPFailed(t *testing.T) {
 	a := appliedPlayer("bench-fpp", "applied", 100, 50, 0, 60, 30)
 	ts, _, _ := transitionGainServer(t, func(req string) string {
-		return a(req) + `,{"instanceId":"remote-01","requestId":"x","outcome":"failed","reason":"The gain on the player remote-01 was not set. Check that it is on and its ShowMesh plugin is installed."}`
+		return a(req) + `,{"instanceId":"remote-01","requestId":"x","outcome":"failed","reason":"The gain on the player remote-01 was not set because it answered with an error. Check that FPP is running on it."}`
 	})
 	var stdout, stderr bytes.Buffer
 	code := cmdFPP([]string{"set-transition-gain", "--server", ts.URL, "50"}, &stdout, &stderr, time.Now)
 	if code != exitActionFailed {
 		t.Fatalf("exit code = %d, want exitActionFailed; stdout=%s", code, stdout.String())
 	}
-	if !strings.Contains(stdout.String(), "failed: The gain on the player remote-01 was not set.") || !strings.Contains(stdout.String(), "applied: bench-fpp") {
+	if !strings.Contains(stdout.String(), "failed: The gain on the player remote-01 was not set because") || !strings.Contains(stdout.String(), "applied: bench-fpp") {
 		t.Errorf("stdout = %q, want both FPPs' outcomes", stdout.String())
 	}
 }

@@ -505,7 +505,7 @@ func TestShowWriteRequiresConfigWrite(t *testing.T) {
 // with a genuine (non-ErrConfigObjectNotFound) error for one specific
 // (kind, id) pair, and otherwise defers to an embedded real store, for
 // TestPreviousShowSurfaceNodeLogsARealReadFailureDistinctFromNotFound,
-// which needs a failure previousShowSurfaceNode (showobjects.go) must
+// which needs a failure readPreviousShowSurface (showobjects.go) must
 // treat differently from "nothing stored yet".
 type erroringConfigStore struct {
 	ConfigStore
@@ -540,8 +540,8 @@ func TestPreviousShowSurfaceNodeLogsARealReadFailureDistinctFromNotFound(t *test
 
 	// Create the surface for real first, so its config object genuinely
 	// exists with an active revision; the failure this test injects is
-	// on the SECOND read (the one previousShowSurfaceNode performs ahead
-	// of a later PUT), not on its creation.
+	// on the SECOND read (the one readPreviousShowSurface performs during
+	// a later PUT), not on its creation.
 	req := newJSONRequest(t, http.MethodPut, "/api/v1/config/show.surface/garage-door", validSurfaceBodyNDI, map[string]string{"Authorization": "Bearer " + token})
 	if resp, body := doRawRequest(t, api.Handler, req); resp.StatusCode != http.StatusOK {
 		t.Fatalf("PUT show.surface status = %d, want 200; body: %s", resp.StatusCode, body)
@@ -550,17 +550,19 @@ func TestPreviousShowSurfaceNodeLogsARealReadFailureDistinctFromNotFound(t *test
 	var logBuf bytes.Buffer
 	capturing := slog.New(slog.NewTextHandler(&logBuf, nil))
 	h := &handlers{
-		deps:   Dependencies{Config: &erroringConfigStore{ConfigStore: deps.Config, failKind: config.ShowSurfaceConfigKind, failID: "garage-door"}},
 		clock:  fixedClock(testNow),
 		logger: capturing,
 	}
 
-	node, ok := h.previousShowSurfaceNode(context.Background(), "garage-door")
-	if ok {
-		t.Errorf("ok = true, want false on a real read failure")
+	h.readPreviousShowSurface(context.Background(), deps.Config, "never-written")
+	if logBuf.Len() != 0 {
+		t.Errorf("an id with nothing stored logged %q, want silence", logBuf.String())
 	}
-	if node != "" {
-		t.Errorf("node = %q, want empty", node)
+
+	failing := &erroringConfigStore{ConfigStore: deps.Config, failKind: config.ShowSurfaceConfigKind, failID: "garage-door"}
+	previous := h.readPreviousShowSurface(context.Background(), failing, "garage-door")
+	if previous.hasNode || previous.node != "" || previous.payload != nil {
+		t.Errorf("previous = %+v, want nothing on a real read failure", previous)
 	}
 	if !strings.Contains(logBuf.String(), "garage-door") {
 		t.Errorf("log output missing the surface id; got: %s", logBuf.String())

@@ -275,6 +275,10 @@ const (
 	// among the routes the node reports as gone. Warning only, never a
 	// failure.
 	ReadinessAudioRouteMissing ReadinessCondition = "audio-route-missing"
+
+	// ReadinessSequenceTestFileClaimed: the show's saved test list maps a
+	// file another Cue now plays or renders (ADR-067). Warning only.
+	ReadinessSequenceTestFileClaimed ReadinessCondition = "sequence-test-file-claimed"
 )
 
 // Report is [PlaylistReadiness]'s result.
@@ -324,12 +328,24 @@ func PlaylistReadiness(ctx context.Context, st *store.Store, logger *slog.Logger
 		report.Warnings = append(report.Warnings, "No songs are bound to cues, so this playlist runs no cues. Bind a song in the playlist.")
 	}
 
+	// Condition 20 ([ReadinessSequenceTestFileClaimed]) runs first so a later
+	// failing condition does not hide it.
+	claimed, err := assetsync.SequenceTestClaimWarnings(ctx, st, p.Show)
+	if err != nil {
+		// A warning-only check must not take the readiness answer with it.
+		if logger != nil {
+			logger.Warn("fppreconcile: check saved test sequences", "show", p.Show, "error", err)
+		}
+		claimed = []string{assetsync.SequenceTestUncheckedWarning}
+	}
+	report.Warnings = append(report.Warnings, claimed...)
+
 	// Condition 1: a definition is stored for (instanceUuid, playlistHash).
 	defRec, err := st.GetFPPPlaylistDefinition(ctx, p.FPP.InstanceUUID, p.FPP.PlaylistHash)
 	if errors.Is(err, store.ErrFPPPlaylistDefinitionNotFound) {
 		report.Ready = false
 		report.FailingCondition = ReadinessDefinitionMissing
-		report.Reason = "The coordinator has no copy of this FPP playlist. Import it again."
+		report.Reason = "The coordinator has no copy of this FPP playlist. Press Update from FPP."
 		return report, nil
 	}
 	if err != nil {
@@ -417,7 +433,7 @@ func PlaylistReadiness(ctx context.Context, st *store.Store, logger *slog.Logger
 		if !ok {
 			report.Ready = false
 			report.FailingCondition = ReadinessEntryNotInDefinition
-			report.Reason = fmt.Sprintf("The FPP playlist no longer has item %d. Import it again.", entry.FPP.Position+1)
+			report.Reason = entryMissingReason(entry.FPP.Position)
 			return report, nil
 		}
 		if entry.FPP.ExpectedSequenceFilename != "" && entry.FPP.ExpectedSequenceFilename != def.SequenceName {
@@ -449,7 +465,8 @@ func PlaylistReadiness(ctx context.Context, st *store.Store, logger *slog.Logger
 	}
 
 	// Condition 6: the latest accepted observation, when one exists,
-	// carries the same playlistHash. A warning, not a failure, when no
+	// carries the same playlistHash. A warning, not a failure, when it names
+	// another playlist, when it was received before the bound copy, or when no
 	// observation has been received at all — "the normal afternoon
 	// state, not a fault": there is nothing yet for this check to have
 	// evaluated. An observation that exists but could not establish
@@ -477,7 +494,12 @@ func PlaylistReadiness(ctx context.Context, st *store.Store, logger *slog.Logger
 		report.FailingCondition = ReadinessEvidenceUnavailable
 		report.Reason = "FPP's latest report did not name a playlist, so this one cannot be compared. Check again once FPP reports."
 		return report, nil
-	case obs.PlaylistHash != p.FPP.PlaylistHash:
+	case obs.PlaylistHash == p.FPP.PlaylistHash:
+	case obs.PlaylistName != "" && obs.PlaylistName != defRec.PlaylistName:
+		report.Warnings = append(report.Warnings, otherPlaylistWarning(obs.PlaylistName, defRec.PlaylistName))
+	case obs.ReceivedAt.Before(defRec.ReceivedAt):
+		report.Warnings = append(report.Warnings, notPlayedSinceUpdateReason)
+	default:
 		report.Ready = false
 		report.FailingCondition = ReadinessObservationHashMismatch
 		report.Reason = playlistChangedReason
@@ -636,14 +658,26 @@ func PlaylistReadiness(ctx context.Context, st *store.Store, logger *slog.Logger
 }
 
 // playlistChangedReason is the one wording for an FPP playlist edited after import.
-const playlistChangedReason = "The FPP playlist changed since import. Import it again."
+const playlistChangedReason = "The FPP playlist changed since import. Press Update from FPP."
 
-// filenameMismatchReason names the file an item was imported with and the one FPP has now.
+const notPlayedSinceUpdateReason = "FPP has not played the updated playlist yet."
+
+func otherPlaylistWarning(played, bound string) string {
+	return fmt.Sprintf("FPP last played %s, not %s. This playlist is checked again when FPP plays it.", played, bound)
+}
+
+// An entry that disagrees with its own bound copy is not fixed by Update from
+// FPP, so these two name the edit that does fix it.
+func entryMissingReason(position int) string {
+	return fmt.Sprintf("Item %d has a cue but is not in this FPP playlist. Change any cue, change it back, then save to remove it.", position+1)
+}
+
+// filenameMismatchReason names the file an item was saved with and the one FPP's playlist has.
 func filenameMismatchReason(position int, kind, want, got string) string {
 	if got == "" {
-		return fmt.Sprintf("Item %d was imported with %s file %s, but FPP now has none there. Import it again.", position+1, kind, want)
+		got = "none"
 	}
-	return fmt.Sprintf("Item %d was imported with %s file %s, but FPP now has %s. Import it again.", position+1, kind, want, got)
+	return fmt.Sprintf("Item %d was saved with %s file %s, but FPP has %s there. Unbind it, save, then bind it again.", position+1, kind, want, got)
 }
 
 // versionMismatchReadiness returns [ReadinessVersionMismatch]'s warnings, one
@@ -1081,16 +1115,8 @@ func undecodableCueID(err error) (cueID string, ok bool) {
 // [nodeRenderAssignmentReadiness] takes for a surface payload that no
 // longer decodes.
 //
-// A node "participates" for this purpose when [assetsync.ResolveCueCatalog]
-// resolves it at least one non-empty output anywhere in the active show's
-// catalog (render, audio, LTC, or announcement) — the same test
-// [participatingNodesForShow] in internal/coordinator/cueactivate/decide.go
-// applies for its own, unrelated purpose (the blackAndSilence effect's
-// target set), reimplemented narrowly here because that function is
-// unexported and internal/coordinator/cueactivate is out of this seam's
-// bounds to modify. A node with no resolved output has no catalog
-// obligation at all and is silently skipped, matching
-// [NodeCatalogAckStatus]'s own currentRevision == "" rule.
+// A node participates when a cue that is not test-only has an output on it.
+// Other nodes are skipped, as [NodeCatalogAckStatus] skips an empty revision.
 func nodeCatalogReadiness(ctx context.Context, st *store.Store, p config.ShowPlaylistPayload) (ReadinessCondition, string, error) {
 	active, err := assetsync.ResolveActiveShow(ctx, st)
 	if err != nil {
@@ -1110,7 +1136,7 @@ func nodeCatalogReadiness(ctx context.Context, st *store.Store, p config.ShowPla
 		if err != nil {
 			return "", "", fmt.Errorf("fppreconcile: resolve cue catalog for node %q: %w", n.NodeID, err)
 		}
-		if !catalogHasAnyOutput(catalog) {
+		if !catalog.HasReadinessOutput() {
 			continue
 		}
 		status, _, _, err := NodeCatalogAckStatus(ctx, st, n.NodeID, catalog.Revision)
@@ -1123,22 +1149,6 @@ func nodeCatalogReadiness(ctx context.Context, st *store.Store, p config.ShowPla
 		}
 	}
 	return "", "", nil
-}
-
-// catalogHasAnyOutput reports whether catalog resolves at least one
-// non-empty output (render, audio, LTC, or announcement) for ANY Cue —
-// i.e. whether the node this catalog was resolved for actually
-// participates in the active show at all, mirroring
-// internal/coordinator/cueactivate/decide.go's own unexported
-// hasAnyOutput, reimplemented here for the identical reason
-// [nodeCatalogReadiness]'s own doc comment gives.
-func catalogHasAnyOutput(catalog assetsync.Catalog) bool {
-	for _, e := range catalog.Entries {
-		if e.Outputs.Render != nil || e.Outputs.Audio != nil || e.Outputs.LTC != nil || e.Outputs.Announcement != nil {
-			return true
-		}
-	}
-	return false
 }
 
 // cueMultisyncTriggerReadiness implements condition 13 (see
@@ -1186,7 +1196,7 @@ func cueMultisyncTriggerReadiness(ctx context.Context, st *store.Store, p config
 		if err != nil {
 			return "", fmt.Errorf("fppreconcile: resolve cue catalog for node %q: %w", n.NodeID, err)
 		}
-		for _, e := range catalog.Entries {
+		for _, e := range catalog.ReadinessEntries() {
 			if e.Outputs.Audio != nil && len(e.Triggers) == 0 {
 				return fmt.Sprintf(
 					"Cue %s has no FPP sequence, so the coordinator starts its audio.", e.CueID), nil
@@ -1358,7 +1368,7 @@ func audioNodeNotMultisyncRemoteReadiness(ctx context.Context, st *store.Store, 
 			continue
 		}
 		var cues []string
-		for _, e := range catalog.Entries {
+		for _, e := range catalog.ReadinessEntries() {
 			if e.Outputs.Audio != nil {
 				cues = append(cues, e.CueID)
 			}
@@ -1414,7 +1424,7 @@ func audioLTCSeparateLocalClockReadiness(ctx context.Context, st *store.Store, p
 			return "", fmt.Errorf("fppreconcile: resolve cue catalog for node %q: %w", n.NodeID, err)
 		}
 		carriesAudio := false
-		for _, e := range catalog.Entries {
+		for _, e := range catalog.ReadinessEntries() {
 			if e.Outputs.Audio != nil {
 				carriesAudio = true
 				break
@@ -1462,7 +1472,7 @@ func audioLTCCapableUnconfiguredReadiness(ctx context.Context, st *store.Store, 
 			return nil, fmt.Errorf("fppreconcile: resolve cue catalog for node %q: %w", n.NodeID, err)
 		}
 		carriesAudio := false
-		for _, e := range catalog.Entries {
+		for _, e := range catalog.ReadinessEntries() {
 			if e.Outputs.Audio != nil {
 				carriesAudio = true
 				break
@@ -1582,7 +1592,7 @@ func audioRouteMissingReadiness(ctx context.Context, st *store.Store, p config.S
 			return nil, fmt.Errorf("fppreconcile: resolve cue catalog for node %q: %w", n.NodeID, err)
 		}
 		carriesAudio := false
-		for _, e := range catalog.Entries {
+		for _, e := range catalog.ReadinessEntries() {
 			if e.Outputs.Audio != nil {
 				carriesAudio = true
 				break

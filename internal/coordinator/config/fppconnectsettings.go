@@ -108,7 +108,7 @@ func DecodeFPPConnectSettingsPayload(raw string) (FPPConnectSettingsPayload, *Va
 		return FPPConnectSettingsPayload{}, verr
 	}
 
-	maxFileBytes, verr := decodeRequiredInt(top, "maxFileBytes", "maxFileBytes")
+	maxFileBytes, verr := decodeRequiredInt64(top, "maxFileBytes", "maxFileBytes")
 	if verr != nil {
 		return FPPConnectSettingsPayload{}, verr
 	}
@@ -119,7 +119,7 @@ func DecodeFPPConnectSettingsPayload(raw string) (FPPConnectSettingsPayload, *Va
 		}
 	}
 
-	maxAssetDirBytes, verr := decodeRequiredInt(top, "maxAssetDirBytes", "maxAssetDirBytes")
+	maxAssetDirBytes, verr := decodeRequiredInt64(top, "maxAssetDirBytes", "maxAssetDirBytes")
 	if verr != nil {
 		return FPPConnectSettingsPayload{}, verr
 	}
@@ -138,7 +138,7 @@ func DecodeFPPConnectSettingsPayload(raw string) (FPPConnectSettingsPayload, *Va
 
 	return FPPConnectSettingsPayload{
 		Enabled:          enabled,
-		MaxFileBytes:     int64(maxFileBytes),
-		MaxAssetDirBytes: int64(maxAssetDirBytes),
+		MaxFileBytes:     maxFileBytes,
+		MaxAssetDirBytes: maxAssetDirBytes,
 	}, nil
 }

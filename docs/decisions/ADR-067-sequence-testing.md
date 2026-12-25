@@ -50,9 +50,18 @@ that only Cues a show playlist references reach a node's catalog, and
    Cue's audio exactly like a `triggers` filename, and a `triggers` filename
    wins when both name the same file. While a night session is open the
    coordinator's activation decision is exactly what it was before this ADR.
+   Note, 2026-12-24: only nodes that advertise the `cue.testtriggers`
+   capability are sent `night.state.set`.
 6. A filename that a playlist entry of the same show already plays for a
    different Cue, or that another row maps to a different Cue, is refused at
-   save. The same Cue named twice is accepted.
+   save. So is the render output file of a different Cue that a playlist
+   references, that declares an announcement, or that the list itself maps,
+   because nodes start the Cue that renders the file while the coordinator
+   would activate the mapped one. A draft Cue reaches no node and does not
+   count. The same Cue named twice is accepted. A save refuses such
+   a list. When a later change creates the conflict, the Sequence testing page,
+   playlist readiness and night readiness warn with
+   `sequence-test-file-claimed`, and nothing is blocked.
 
 The gate reads the night session, which the operator starts explicitly. It is
 not a playback-derived "is a show running" flag, which

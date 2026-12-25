@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { FPPInstance, Model, NightSessionState, Node, ResolumeInstance } from '../api'
@@ -146,13 +146,16 @@ describe('Dashboard', () => {
   })
 
   it('leaves the live previews out while no gateway is configured', async () => {
+    previewStubs.getPreviews.mockClear()
     previewStubs.getPreviews.mockResolvedValueOnce({
       serverTime: '2026-10-15T12:00:00Z',
       gateway: { state: 'not_configured', message: 'No preview gateway is set up. Add its address in Settings to see previews.', observedAt: '2026-10-15T12:00:00Z' },
       tiles: [],
     })
     renderDashboard({})
-    await waitFor(() => expect(screen.queryByRole('heading', { level: 2, name: 'Live previews' })).toBeNull())
+    await waitFor(() => expect(previewStubs.getPreviews).toHaveBeenCalled())
+    await act(async () => {})
+    expect(screen.queryByRole('heading', { level: 2, name: 'Live previews' })).toBeNull()
     expect(screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual(['Readiness', 'Needs you', 'System health', 'Show now', 'SMPTE timecode', 'Temperatures'])
   })
 

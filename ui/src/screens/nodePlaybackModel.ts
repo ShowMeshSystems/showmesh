@@ -31,7 +31,7 @@ export function unusedSessionIds(entries: readonly ObservationEntry[]): Set<stri
 
 const NOT_REPORTED_REASON = 'This node has not reported this signal.'
 
-function findSignal(entries: readonly ObservationEntry[], kind: string, id: string, signal: string): ObservationEntry | undefined {
+export function findSignal(entries: readonly ObservationEntry[], kind: string, id: string, signal: string): ObservationEntry | undefined {
   return entries.find((entry) => entry.resource.kind === kind && entry.resource.id === id && entry.signal === signal)
 }
 

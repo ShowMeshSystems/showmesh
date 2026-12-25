@@ -224,6 +224,17 @@ func (c *client) deleteJSON(ctx context.Context, apiPath string, body, out any) 
 	return c.writeJSON(ctx, http.MethodDelete, apiPath, body, out)
 }
 
+// deleteJSONIfMatch is deleteJSON with an If-Match header, for a delete
+// that the coordinator refuses when the object has changed. ifMatch is ""
+// for no check, as in putJSON.
+func (c *client) deleteJSONIfMatch(ctx context.Context, apiPath, ifMatch string, body, out any) error {
+	var headers map[string]string
+	if ifMatch != "" {
+		headers = map[string]string{"If-Match": ifMatch}
+	}
+	return c.writeJSONHeaders(ctx, http.MethodDelete, apiPath, body, headers, out)
+}
+
 // writeJSONHeaders is writeJSON plus caller-supplied extra request
 // headers (nil for none): putJSON's own building block for If-Match,
 // kept separate from writeJSON so postJSON/deleteJSON, which never send
@@ -365,14 +376,6 @@ func decodeProblemError(resp *http.Response, body []byte) error {
 	}
 	for _, check := range p.BlockedChecks {
 		msg = fmt.Sprintf("%s\n  %s: %s", msg, check.Name, check.Reason)
-	}
-	if p.Type == problemConfigRevisionPreconditionFailed {
-		// p.Detail (surfaced above, verbatim, not reparsed) already names
-		// the object's current revision: configRevisionConflictProblem's
-		// own "its current revision is N". This only adds the generic
-		// remedy: re-read the object with its matching "get"/"show"
-		// command, then retry the write.
-		msg = fmt.Sprintf("%s Someone else changed this since it was read. Run the matching \"get\", then retry.", msg)
 	}
 	if p.Type == problemUnsupportedAPIVersion && len(p.SupportedVersions) > 0 {
 		msg = fmt.Sprintf("%s (this CLI requested version %s; coordinator supports %v)", msg, clientAPIVersion, p.SupportedVersions)

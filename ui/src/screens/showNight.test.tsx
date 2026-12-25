@@ -1,9 +1,9 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, PROBLEM_TYPE, type FPPInstance, type Model, type NightSessionState } from '../api'
 import { initialModel } from '../api/domain'
-import { NO_AUDIO_PLAN } from '../api/test-support/fixtures'
+import { NO_AUDIO_PLAN, makeCurrentRuns, makeNode, makeResolumeInstance } from '../api/test-support/fixtures'
 import { ModelContext } from '../app/ModelContext'
 import { ShowNight } from './ShowNight'
 import { ShowsNightSession } from './ShowsNightSession'
@@ -23,6 +23,8 @@ const stubs = vi.hoisted(() => ({
   listAssets: (() => Promise.resolve({ serverTime: '', assets: [] })) as (...args: never[]) => Promise<unknown>,
   listFPPPlaylistDefinitions: (() => Promise.resolve({ serverTime: '', definitions: [] })) as (...args: never[]) => Promise<unknown>,
   getShowAction: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
+  getShowSurface: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
+  getResolumeInstancesConfig: (() => Promise.resolve({ payload: { instances: [] } })) as (...args: never[]) => Promise<unknown>,
   getShow: (() =>
     Promise.resolve({
       serverTime: '',
@@ -73,6 +75,8 @@ vi.mock('../api', async () => {
     listAssets: (...args: never[]) => stubs.listAssets(...args),
     listFPPPlaylistDefinitions: (...args: never[]) => stubs.listFPPPlaylistDefinitions(...args),
     getShowAction: (...args: never[]) => stubs.getShowAction(...args),
+    getShowSurface: (...args: never[]) => stubs.getShowSurface(...args),
+    getResolumeInstancesConfig: (...args: never[]) => stubs.getResolumeInstancesConfig(...args),
     getShow: (...args: never[]) => stubs.getShow(...args),
   }
 })
@@ -167,6 +171,7 @@ describe('Show Night', () => {
     expect(screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual([
       'Lifecycle commands',
       'Status',
+      'Outputs',
       'Run of Show',
       'Background Audio Record',
     ])
@@ -767,7 +772,7 @@ describe('Show Night', () => {
 
   it('offers an override retry only after night-not-ready, and only with night:override', async () => {
     stubs.dispatchNightCommand = () =>
-      Promise.reject(new ApiError('Withheld by interlock projector-cooldown.', 409, PROBLEM_TYPE.nightNotReady))
+      Promise.reject(new ApiError('Withheld by interlock projector-cooldown.', 409, PROBLEM_TYPE.nightNotReady, undefined, [{ name: 'projector-cooldown', reason: 'Hot.' }]))
     renderScreen({ nightSession: session(), session: allowedSession })
     fireEvent.click(screen.getByRole('button', { name: 'Power down presentation' }))
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Power down' }))
@@ -780,7 +785,7 @@ describe('Show Night', () => {
     let calls = 0
     stubs.dispatchNightCommand = (...args: unknown[]) => {
       calls += 1
-      if (calls === 1) return Promise.reject(new ApiError('Withheld by interlock projector-cooldown.', 409, PROBLEM_TYPE.nightNotReady))
+      if (calls === 1) return Promise.reject(new ApiError('Withheld by interlock projector-cooldown.', 409, PROBLEM_TYPE.nightNotReady, undefined, [{ name: 'projector-cooldown', reason: 'Hot.' }]))
       return Promise.resolve(commandResponse(args[0] as string, 'applied'))
     }
     renderScreen({
@@ -801,6 +806,164 @@ describe('Show Night', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Retry Power down presentation with override' }))
     expect(await screen.findByText('Accepted')).toBeInTheDocument()
     expect(calls).toBe(2)
+  })
+
+  const overrideSession = { ...allowedSessionBase, scopes: ['night:command', 'night:override'] } as never
+  const startNight = () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Start night' }))
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Start night' }))
+  }
+
+  /** Refuses with each list of blocking checks in turn, then accepts; returns the overrides each call carried. */
+  async function renderBlocked(...refusals: string[][]) {
+    const sent: unknown[] = []
+    stubs.dispatchNightCommand = (...args: unknown[]) => {
+      const names = refusals[sent.length]
+      sent.push(args[2])
+      if (names === undefined) return Promise.resolve(commandResponse(args[0] as string, 'applied'))
+      return Promise.reject(new ApiError('Blocked.', 409, PROBLEM_TYPE.nightNotReady, undefined, names.map((name) => ({ name, reason: 'Not passed.' }))))
+    }
+    renderScreen({ nightSession: session(), session: { ...allowedSessionBase, scopes: ['night:command', 'night:override'] } as never })
+    fireEvent.click(screen.getByRole('button', { name: 'Start night' }))
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Start night' }))
+    await screen.findByLabelText('Safety check')
+    return sent
+  }
+  const retry = () => fireEvent.click(screen.getByRole('button', { name: 'Retry Start night with override' }))
+  const giveReason = (value: string) => fireEvent.change(screen.getByLabelText('Reason'), { target: { value } })
+
+  it('has the only blocking safety check already chosen, and sends its name unchanged', async () => {
+    const sent = await renderBlocked(['gate'])
+    expect(screen.getByLabelText('Safety check')).toHaveValue('gate')
+    giveReason('Gate checked by hand.')
+    retry()
+    await screen.findByText('Accepted')
+    expect(sent[1]).toEqual([{ rule: 'gate', reason: 'Gate checked by hand.' }])
+  })
+
+  it('asks which safety check to override when several blocked the command', async () => {
+    const sent = await renderBlocked(['gate', 'cooldown'])
+    const select = screen.getByLabelText<HTMLSelectElement>('Safety check')
+    expect(Array.from(select.options).map((option) => option.textContent)).toEqual(['Select a safety check…', 'gate', 'cooldown'])
+    expect(select).toHaveValue('')
+    giveReason('Lamp is cool.')
+    retry()
+    expect(await screen.findByText('Choose the safety check to override.')).toBeInTheDocument()
+    expect(sent).toHaveLength(1)
+    fireEvent.change(select, { target: { value: 'cooldown' } })
+    retry()
+    await screen.findByText('Accepted')
+    expect(sent[1]).toEqual([{ rule: 'cooldown', reason: 'Lamp is cool.' }])
+  })
+
+  it('does not carry a reason over to a different safety check after a second refusal', async () => {
+    await renderBlocked(['gate'], ['cooldown'])
+    giveReason('Gate checked by hand.')
+    retry()
+    await waitFor(() => expect(screen.getByLabelText('Safety check')).toHaveValue('cooldown'))
+    expect(screen.getByLabelText('Reason')).toHaveValue('')
+  })
+
+  it('shows only the refusal, with no override form, when no safety check blocked the command', async () => {
+    stubs.dispatchNightCommand = () => Promise.reject(new ApiError('Readiness has not run since the site was prepared. Run readiness.', 409, PROBLEM_TYPE.nightNotReady))
+    renderScreen({ nightSession: session(), session: overrideSession })
+    startNight()
+    expect(await screen.findByText('Start night withheld')).toBeInTheDocument()
+    expect(screen.getByText('Readiness has not run since the site was prepared. Run readiness.')).toBeInTheDocument()
+    expect(screen.queryByLabelText('Safety check')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Reason')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /with override/ })).not.toBeInTheDocument()
+  })
+
+  /** Two overridable checks that block `command`, answered as the coordinator does: a refusal names every check the request leaves uncovered. */
+  function blockWithTwoChecks(command: string) {
+    const sent: { command: string; overrides: { rule: string; reason: string }[] | undefined }[] = []
+    stubs.dispatchNightCommand = (...args: unknown[]) => {
+      const overrides = args[2] as { rule: string; reason: string }[] | undefined
+      sent.push({ command: args[0] as string, overrides })
+      const open = args[0] === command ? ['gate', 'cooldown'].filter((name) => !overrides?.some((o) => o.rule === name)) : []
+      if (open.length === 0) return Promise.resolve(commandResponse(args[0] as string, 'applied'))
+      return Promise.reject(new ApiError(`${open.length} blocked.`, 409, PROBLEM_TYPE.nightNotReady, undefined, open.map((name) => ({ name, reason: 'Not passed.' }))))
+    }
+    renderScreen({ nightSession: session(), session: overrideSession })
+    return sent
+  }
+  const press = (label: string, confirm?: string) => {
+    fireEvent.click(screen.getByRole('button', { name: label }))
+    if (confirm !== undefined) fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: confirm }))
+  }
+  const overridden = () => within(screen.getByRole('list', { name: 'Safety checks you have overridden' })).getAllByRole('listitem').map((item) => item.textContent)
+  const overrideGate = async (retryName: string) => {
+    fireEvent.change(await screen.findByLabelText('Safety check'), { target: { value: 'gate' } })
+    giveReason('Gate checked by hand.')
+    fireEvent.click(screen.getByRole('button', { name: retryName }))
+    await waitFor(() => expect(screen.getByLabelText('Safety check')).toHaveValue('cooldown'))
+  }
+
+  it.each([
+    ['Start night', 'Start night', 'start-night'],
+    ['Fade out night', undefined, 'fade-out-night'],
+    ['Power down presentation', 'Power down', 'power-down-presentation'],
+  ])('clears two safety checks that block %s by sending both overrides together', async (label, confirm, command) => {
+    const sent = blockWithTwoChecks(command)
+    press(label, confirm)
+    const retryName = `Retry ${label} with override`
+    await overrideGate(retryName)
+    expect(overridden()).toEqual(['gate · Overridden: Gate checked by hand.'])
+    expect(Array.from(screen.getByLabelText<HTMLSelectElement>('Safety check').options).map((o) => o.value)).toEqual(['', 'cooldown'])
+    giveReason('Lamp is cool.')
+    fireEvent.click(screen.getByRole('button', { name: retryName }))
+    await screen.findByText('Accepted')
+    expect(sent.map((call) => call.overrides)).toEqual([
+      undefined,
+      [{ rule: 'gate', reason: 'Gate checked by hand.' }],
+      [{ rule: 'gate', reason: 'Gate checked by hand.' }, { rule: 'cooldown', reason: 'Lamp is cool.' }],
+    ])
+    expect(screen.queryByRole('list', { name: 'Safety checks you have overridden' })).not.toBeInTheDocument()
+
+    press(label, confirm)
+    await screen.findByLabelText('Safety check')
+    expect(sent.at(-1)?.overrides).toBeUndefined()
+    expect(screen.queryByRole('list', { name: 'Safety checks you have overridden' })).not.toBeInTheDocument()
+  })
+
+  it('keeps the overrides when the same command is pressed again, and drops them for another command', async () => {
+    const sent = blockWithTwoChecks('start-night')
+    startNight()
+    await overrideGate('Retry Start night with override')
+    startNight()
+    await waitFor(() => expect(sent).toHaveLength(3))
+    await screen.findByText('2 blocked.')
+    expect(overridden()).toEqual(['gate · Overridden: Gate checked by hand.'])
+
+    press('Fade out night')
+    await screen.findByText('Accepted')
+    startNight()
+    await screen.findByText('2 blocked.')
+    expect(screen.queryByRole('list', { name: 'Safety checks you have overridden' })).not.toBeInTheDocument()
+    expect(screen.getByLabelText('Reason')).toHaveValue('')
+  })
+
+  it('offers a check again when its override did not clear it', async () => {
+    await renderBlocked(['gate'], ['gate'])
+    giveReason('Gate checked by hand.')
+    retry()
+    await waitFor(() => expect(screen.getByText('Blocked.')).toBeInTheDocument())
+    expect(screen.getByLabelText('Safety check')).toHaveValue('gate')
+    expect(screen.queryByRole('list', { name: 'Safety checks you have overridden' })).not.toBeInTheDocument()
+  })
+
+  it('retries with the kept overrides alone when they cover every check named', async () => {
+    const sent = await renderBlocked(['gate', 'cooldown'], ['cooldown'], ['gate'])
+    fireEvent.change(screen.getByLabelText('Safety check'), { target: { value: 'gate' } })
+    giveReason('Gate checked by hand.')
+    retry()
+    await waitFor(() => expect(screen.getByLabelText('Safety check')).toHaveValue('cooldown'))
+    startNight()
+    await waitFor(() => expect(screen.queryByLabelText('Safety check')).not.toBeInTheDocument())
+    retry()
+    await screen.findByText('Accepted')
+    expect(sent[3]).toEqual([{ rule: 'gate', reason: 'Gate checked by hand.' }])
   })
 
   it('keeps the full cycle skeleton visible before the repeating cycle begins', () => {
@@ -1269,11 +1432,11 @@ describe('Show Night', () => {
 
   it('reads the night session activation pointer and lists definitions to activate', async () => {
     stubs.getNightSessionActiveConfig = () => Promise.resolve(activeConfigResponse('winter-ridge-2026'))
-    stubs.listConfigObjects = () =>
+    stubs.listConfigObjects = (kind: string) =>
       Promise.resolve({
         serverTime: '2026-08-28T21:07:00Z',
-        kind: 'night.session',
-        objects: [
+        kind,
+        objects: kind !== 'night.session' ? [] : [
           { id: 'winter-ridge-2026', label: 'Winter Ridge 2026', show: '', currentRevision: 2, updatedAt: '2026-08-28T00:00:00Z' },
           { id: 'winter-ridge-backup', label: 'Winter Ridge Backup', show: '', currentRevision: 1, updatedAt: '2026-08-28T00:00:00Z' },
         ],
@@ -1325,11 +1488,11 @@ describe('Show Night', () => {
       calls = args
       return Promise.resolve(activeConfigResponse('winter-ridge-backup', { revision: 4 }))
     }
-    stubs.listConfigObjects = () =>
+    stubs.listConfigObjects = (kind: string) =>
       Promise.resolve({
         serverTime: '2026-08-28T21:07:00Z',
-        kind: 'night.session',
-        objects: [
+        kind,
+        objects: kind !== 'night.session' ? [] : [
           { id: 'winter-ridge-2026', label: 'Winter Ridge 2026', show: '', currentRevision: 2, updatedAt: '2026-08-28T00:00:00Z' },
           { id: 'winter-ridge-backup', label: 'Winter Ridge Backup', show: '', currentRevision: 1, updatedAt: '2026-08-28T00:00:00Z' },
         ],
@@ -1807,6 +1970,84 @@ describe('Show Night', () => {
     expect(captured.body?.interlocks).toEqual([
       { name: 'door-sensor', phase: 'prepare-site', posture: 'block', signal: 'door-check', freshnessSeconds: 30, failureText: 'Door sensor unreachable.', onUnavailable: 'block', overridePolicy: 'authorized-operator' },
     ])
+  })
+
+  type SignalTarget = { integration: string; expect?: { kind: string; value?: string } }
+  /** Opens Winter Ridge, whose block check is signalled by door-check, with these actions in the show. */
+  async function openWithActions(actions: Record<string, SignalTarget>, show = 'winter-ridge') {
+    mockListConfigObjects()
+    const list = stubs.listConfigObjects as (...args: unknown[]) => Promise<unknown>
+    stubs.listConfigObjects = ((kind: string, ...rest: unknown[]) =>
+      kind === 'show.action' ? Promise.resolve({ serverTime: '', kind, objects: Object.keys(actions).map((id) => ({ id })) }) : list(kind, ...rest)) as typeof stubs.listConfigObjects
+    stubs.getShowAction = ((id: string) => Promise.resolve({ id, payload: { show, label: 'Door', target: actions[id] } })) as never
+    stubs.getNightSessionConfig = () => Promise.resolve(fullDefinitionResponse('Winter Ridge'))
+    stubs.listAssets = () => Promise.resolve({ serverTime: '', assets: [audioAsset('asset-1', 'bed-seq', 'audio-01')] })
+    const put = vi.fn<(...args: unknown[]) => Promise<unknown>>(() => Promise.resolve(fullDefinitionResponse('Winter Ridge')))
+    stubs.putNightSessionConfig = put as never
+    renderDefinitions({ session: configWriteSession })
+    await openWinterRidgeDefinition()
+    return put
+  }
+  const signalOptions = () => Array.from(screen.getByLabelText<HTMLSelectElement>('Signal action').options).map((option) => option.textContent)
+  const savedSignal = (put: ReturnType<typeof vi.fn>) => (put.mock.calls[0]?.[1] as { interlocks: { signal: string }[] }).interlocks[0]?.signal
+
+  it('offers only the actions the coordinator accepts as a signal for the chosen mode', async () => {
+    const put = await openWithActions({
+      'door-check': { integration: 'mqtt', expect: { kind: 'boolean' } },
+      'door-match': { integration: 'mqtt', expect: { kind: 'match', value: '' } },
+      'door-number': { integration: 'mqtt', expect: { kind: 'number', value: '1' } },
+      'any-number': { integration: 'mqtt', expect: { kind: 'number' } },
+      'any-text': { integration: 'mqtt', expect: { kind: 'text' } },
+      'no-reply': { integration: 'mqtt', expect: { kind: 'none' } },
+      'fpp-stop': { integration: 'fpp' },
+    })
+    const blocking = ['Select an action…', 'Door · door-check', 'Door · door-match', 'Door · door-number']
+    expect(signalOptions()).toEqual(blocking)
+    expect(screen.getByLabelText('Signal action')).toHaveValue('door-check')
+    fireEvent.change(screen.getByLabelText('Mode'), { target: { value: 'observe' } })
+    expect(signalOptions()).toEqual([...blocking, 'Door · any-number', 'Door · any-text'])
+    fireEvent.change(screen.getByLabelText('Signal action'), { target: { value: 'any-text' } })
+    fireEvent.change(screen.getByLabelText('Mode'), { target: { value: 'block' } })
+    expect(screen.getByRole('option', { name: 'any-text, its reply cannot fail' })).toBeInTheDocument()
+    expect(screen.getByText('Block needs an action whose reply can fail: one that expects true or false, a match, or a number with a value.')).toBeInTheDocument()
+    expect(screen.queryByText('An MQTT action that waits for a reply.')).not.toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('Signal action'), { target: { value: 'door-match' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save definition' }))
+    await waitFor(() => expect(put).toHaveBeenCalled())
+    expect(savedSignal(put)).toBe('door-match')
+  })
+
+  it('does not offer an action that belongs to another show', async () => {
+    await openWithActions({ other: { integration: 'mqtt', expect: { kind: 'boolean' } } }, 'other-show')
+    expect(signalOptions()).toEqual(['Select an action…', 'door-check, not found'])
+  })
+
+  it('keeps a saved signal that no longer exists, marked, and saves it unchanged', async () => {
+    const put = await openWithActions({ 'door-match': { integration: 'mqtt', expect: { kind: 'match', value: 'shut' } } })
+    expect(signalOptions()).toEqual(['Select an action…', 'door-check, not found', 'Door · door-match'])
+    expect(screen.getByLabelText('Signal action')).toHaveValue('door-check')
+    fireEvent.click(screen.getByRole('button', { name: 'Save definition' }))
+    await waitFor(() => expect(put).toHaveBeenCalled())
+    expect(savedSignal(put)).toBe('door-check')
+  })
+
+  it('says which kind of action is needed when none can be a signal', async () => {
+    await openWithActions({ 'any-text': { integration: 'mqtt', expect: { kind: 'text' } } })
+    const needed = 'No MQTT action in this show can report a failure. Add one that expects true or false, a match, or a number with a value.'
+    expect(screen.getByText(needed)).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('Signal action'), { target: { value: '' } })
+    expect(within(screen.getByRole('group', { name: 'Signal action' })).getByText(needed)).toBeInTheDocument()
+  })
+
+  it('takes a typed signal when the actions cannot be read', async () => {
+    stubs.listConfigObjects = (() => Promise.reject(new Error('no route to host'))) as typeof stubs.listConfigObjects
+    renderDefinitions({ session: configWriteSession })
+    await screen.findByText(/no route to host/)
+    fireEvent.click(screen.getByRole('button', { name: 'New definition' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Add safety check' }))
+    expect(screen.getByText("The show's actions could not be read. Type the action id.")).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('Signal action'), { target: { value: 'door-check' } })
+    expect(screen.getByLabelText('Signal action')).toHaveValue('door-check')
   })
 
   it('blocks save when only one side of the background audio fade pair is set', async () => {
@@ -2310,6 +2551,178 @@ describe('Show Night', () => {
       expect(screen.getByRole('button', { name: 'Delete definition' })).toBeDisabled()
     })
   })
+
+  async function openNewDefinition() {
+    fireEvent.click(screen.getByRole('button', { name: 'New definition' }))
+    await screen.findByText('Draft · new definition')
+    return { label: screen.getByLabelText('Label'), id: screen.getByLabelText('Definition id') }
+  }
+
+  it('fills a new definition id from the label until the id is edited', async () => {
+    renderDefinitions({ session: configWriteSession })
+    const { label, id } = await openNewDefinition()
+    expect(screen.getByText('Made from the label. It cannot be changed after creation.')).toBeInTheDocument()
+
+    fireEvent.change(label, { target: { value: 'Winter Ridge: Fri!' } })
+    expect(id).toHaveValue('winter-ridge-fri')
+
+    fireEvent.change(id, { target: { value: 'my-id' } })
+    fireEvent.change(label, { target: { value: 'Something else' } })
+    expect(id).toHaveValue('my-id')
+  })
+
+  it('fills the id again after Cancel, New definition, and opening a saved definition', async () => {
+    mockListConfigObjects()
+    stubs.getNightSessionConfig = () => Promise.resolve(fullDefinitionResponse('Winter Ridge'))
+    renderDefinitions({ session: configWriteSession })
+    await screen.findByRole('row', { name: 'Edit Winter Ridge' })
+
+    const resets = [
+      () => fireEvent.click(screen.getByRole('button', { name: 'Cancel' })),
+      () => {},
+      async () => {
+        await openWinterRidgeDefinition()
+        await screen.findByDisplayValue('Winter Ridge')
+      },
+    ]
+    for (const reset of resets) {
+      const first = await openNewDefinition()
+      fireEvent.change(first.id, { target: { value: 'typed-by-hand' } })
+      await reset()
+      const next = await openNewDefinition()
+      fireEvent.change(next.label, { target: { value: 'Second Night' } })
+      expect(next.id).toHaveValue('second-night')
+    }
+  })
+
+  it('keeps a saved definition id when its label changes, and saves under that id', async () => {
+    const sent: unknown[] = []
+    mockListConfigObjects()
+    stubs.getNightSessionConfig = () => Promise.resolve(fullDefinitionResponse('Winter Ridge'))
+    stubs.listAssets = () => Promise.resolve({ serverTime: '', assets: [audioAsset('asset-1', 'bed-seq', 'audio-01')] })
+    stubs.putNightSessionConfig = (...args: unknown[]) => {
+      sent.push(args[0])
+      return Promise.resolve(fullDefinitionResponse('Renamed'))
+    }
+    renderDefinitions({ session: configWriteSession })
+    const label = await openWinterRidgeDefinition()
+    const id = screen.getByLabelText('Definition id')
+    const savedId = (id as HTMLInputElement).value
+    expect(screen.getByText('This id cannot be changed.')).toBeInTheDocument()
+
+    fireEvent.change(label, { target: { value: 'Renamed' } })
+    expect(id).toHaveValue(savedId)
+    fireEvent.click(screen.getByRole('button', { name: 'Save definition' }))
+    await waitFor(() => expect(sent).toEqual([savedId]))
+  })
+
+  it('refuses a new definition whose id another show already uses', async () => {
+    const put = vi.fn(() => Promise.resolve({}))
+    stubs.putNightSessionConfig = put
+    stubs.listConfigObjects = ((kind: string) =>
+      Promise.resolve({
+        serverTime: '',
+        kind,
+        objects: kind === 'night.session' ? [{ id: 'friday-night', label: 'Friday night', show: 'another-show', currentRevision: 1, updatedAt: '' }] : [],
+      })) as never
+    renderDefinitions({ session: configWriteSession })
+    await screen.findByText('No definitions yet.')
+    const { label } = await openNewDefinition()
+
+    fireEvent.change(label, { target: { value: 'Friday night' } })
+    expect(screen.getByText('This id is already used. Choose another id.')).toBeInTheDocument()
+    const create = screen.getByRole('button', { name: 'Create definition' })
+    expect(create).toBeDisabled()
+    fireEvent.click(create)
+    expect(put).not.toHaveBeenCalled()
+
+    fireEvent.change(label, { target: { value: 'Saturday night' } })
+    expect(screen.queryByText('This id is already used. Choose another id.')).not.toBeInTheDocument()
+    expect(create).toBeEnabled()
+  })
+
+  it('says beside Create why it is disabled without an id', async () => {
+    renderDefinitions({ session: configWriteSession })
+    const { label } = await openNewDefinition()
+    fireEvent.change(label, { target: { value: '!!!' } })
+    expect(screen.getByRole('button', { name: 'Create definition' })).toBeDisabled()
+    expect(screen.getByText('No definition id is set. Enter a label or an id.')).toBeInTheDocument()
+  })
+
+  it('shows a failed read and keeps it on screen with Create still offered', async () => {
+    stubs.listConfigObjects = ((kind: string) =>
+      kind === 'show.action'
+        ? Promise.reject(new Error('The action list could not be read.'))
+        : Promise.resolve({ serverTime: '', kind, objects: [] })) as never
+    renderDefinitions({ session: configWriteSession })
+    expect(await screen.findByText('The action list could not be read.')).toBeInTheDocument()
+    const { label } = await openNewDefinition()
+    fireEvent.change(label, { target: { value: 'Friday night' } })
+    expect(screen.getByText('The action list could not be read.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Create definition' })).toBeEnabled()
+  })
+
+  async function fillNewDefinition() {
+    stubs.listFPPPlaylistDefinitions = () =>
+      Promise.resolve({ serverTime: '', definitions: [{ instanceUuid: 'uuid-1', playlistName: 'main' }] })
+    stubs.listAssets = () =>
+      Promise.resolve({ serverTime: '', assets: [{ id: 'a1', current: true, mediaType: 'fseq', targetKind: 'node', sequence: 'resting-seq', target: 'node-1' }] })
+    renderDefinitions({ session: configWriteSession, fpp: [{ instanceId: 'fpp-1', instanceUuid: 'uuid-1' } as never] })
+    await screen.findByText('No definitions yet.')
+    const { label } = await openNewDefinition()
+    fireEvent.change(label, { target: { value: 'Friday night' } })
+    const [showFpp, restingFpp] = screen.getAllByLabelText('FPP')
+    fireEvent.change(showFpp!, { target: { value: 'fpp-1' } })
+    fireEvent.change(restingFpp!, { target: { value: 'fpp-1' } })
+    fireEvent.change(screen.getByLabelText('Show playlist'), { target: { value: 'main' } })
+    fireEvent.change(screen.getByLabelText('Resting playlist'), { target: { value: 'main' } })
+    fireEvent.change(screen.getByLabelText('Resting sequence'), { target: { value: 'resting-seq' } })
+    fireEvent.change(screen.getByLabelText('Read the length from'), { target: { value: 'node-1' } })
+  }
+
+  const notFound = () => Promise.reject(new ApiError('Not found.', 404, PROBLEM_TYPE.resourceNotFound))
+
+  it('does not write over a definition created after the screen loaded', async () => {
+    const put = vi.fn(() => Promise.resolve({}))
+    stubs.putNightSessionConfig = put
+    stubs.getNightSessionConfig = () => Promise.resolve(fullDefinitionResponse('Made elsewhere'))
+    await fillNewDefinition()
+    fireEvent.click(screen.getByRole('button', { name: 'Create definition' }))
+    expect(await screen.findAllByText('This id is already used. Choose another id.')).not.toHaveLength(0)
+    expect(screen.getByRole('button', { name: 'Create definition' })).toBeDisabled()
+    expect(put).not.toHaveBeenCalled()
+  })
+
+  it('creates the definition when the id is free on the server', async () => {
+    const sent: unknown[] = []
+    stubs.putNightSessionConfig = (...args: unknown[]) => {
+      sent.push(args[0])
+      return Promise.resolve(fullDefinitionResponse('Friday night'))
+    }
+    stubs.getNightSessionConfig = notFound
+    await fillNewDefinition()
+    fireEvent.click(screen.getByRole('button', { name: 'Create definition' }))
+    await waitFor(() => expect(sent).toEqual(['friday-night']))
+  })
+
+  it('writes nothing when the id cannot be checked', async () => {
+    const put = vi.fn(() => Promise.resolve({}))
+    stubs.putNightSessionConfig = put
+    stubs.getNightSessionConfig = () => Promise.reject(new Error('no route to host'))
+    await fillNewDefinition()
+    fireEvent.click(screen.getByRole('button', { name: 'Create definition' }))
+    expect(await screen.findByText('no route to host')).toBeInTheDocument()
+    expect(put).not.toHaveBeenCalled()
+  })
+
+  it('cuts a long derived id to 64 characters without a trailing hyphen', async () => {
+    renderDefinitions({ session: configWriteSession })
+    const { label, id } = await openNewDefinition()
+    fireEvent.change(label, { target: { value: `${'a'.repeat(63)} bcdefg` } })
+    expect(id).toHaveValue('a'.repeat(63))
+    fireEvent.change(label, { target: { value: 'b'.repeat(70) } })
+    expect(id).toHaveValue('b'.repeat(64))
+  })
 })
 
 describe('ShowNight stop hold', () => {
@@ -2349,5 +2762,132 @@ describe('ShowNight stop hold', () => {
     expect(sent).toEqual([])
     fireEvent.click(within(confirm).getByRole('button', { name: 'Resume' }))
     await waitFor(() => expect(sent).toEqual(['resume-show']))
+  })
+})
+
+describe('ShowNight cue catalog deploy', () => {
+  afterEach(() => cleanup())
+
+  it('offers the deploy under Lifecycle commands, naming the active show', async () => {
+    renderScreen({
+      nightSession: session(),
+      currentRuns: { serverTime: '2026-08-28T21:07:00Z', activeShow: { configured: true, show: 'winter-ridge-2026', generation: 1 }, runs: [] } as never,
+    })
+    const section = screen.getByRole('heading', { name: 'Lifecycle commands' }).closest('section') as HTMLElement
+    expect(within(section).getByRole('button', { name: 'Deploy cue catalog' })).toBeDisabled()
+    expect(within(section).getByText('Deploys the cue catalog of winter-ridge-2026 to its nodes.')).toBeInTheDocument()
+  })
+})
+
+describe('Show Night outputs', () => {
+  const AT = '2026-08-28T21:07:00Z'
+  const reported = (kind: string, id: string, signal: string, value: unknown) =>
+    ({ resource: { kind, id }, signal, value, unit: null, state: 'current', reason: null, observedAt: AT, collectedAt: AT, source: 'test', quality: 'direct', validForSeconds: 45 }) as never
+  const garage = (state: string, item: string) =>
+    makeNode('garage', {
+      label: 'Garage',
+      audio: [
+        reported('node', 'garage', 'node.audio.engine.state', 'usable'),
+        reported('node', 'garage', 'node.audio.program.state', 'usable'),
+        reported('audio_session', 's1', 'audio_session.state', state),
+        reported('audio_session', 's1', 'audio_session.source_role', 'cue'),
+        reported('audio_session', 's1', 'audio_session.playlist.item_id', item),
+      ],
+    })
+  const live = (over: Partial<Model>): Model =>
+    ({ ...initialModel(), connection: { kind: 'live', connectedAt: 0 }, nightSession: session(), serverTime: AT, serverTimeReceivedAt: Date.now(), currentRuns: makeCurrentRuns({ activeShow: { configured: true, show: 'winter' } as never }), ...over }) as Model
+  const tree = (model: Model) => (
+    <ModelContext.Provider value={model}>
+      <MemoryRouter>
+        <ShowNight />
+      </MemoryRouter>
+    </ModelContext.Provider>
+  )
+  const section = () => within(screen.getByRole('region', { name: 'Outputs, scrollable' }))
+  const row = (text: string) => within(section().getByText(text).closest('tr') as HTMLElement)
+
+  beforeEach(() => {
+    stubs.listConfigObjects = (kind: string) =>
+      Promise.resolve({
+        serverTime: '',
+        kind,
+        objects:
+          kind === 'audio.node'
+            ? [{ id: 'garage', label: 'hw:0', programChannels: [1, 2], currentRevision: 1, updatedAt: '' }]
+            : kind === 'show.surface'
+              ? [{ id: 'wall', label: 'Wall', show: 'winter', currentRevision: 1, updatedAt: '' }]
+              : [],
+      })
+    stubs.getShowSurface = () => Promise.resolve({ id: 'wall', payload: { name: 'House wall', node: 'projector 1' } })
+    stubs.getResolumeInstancesConfig = () => Promise.resolve({ payload: { instances: [{ id: 'arena', url: '' }] } })
+  })
+  afterEach(() => {
+    cleanup()
+    vi.useRealTimers()
+    stubs.listConfigObjects = () => Promise.resolve({ serverTime: '', kind: 'night.session', objects: [] })
+    stubs.getShowSurface = () => new Promise(() => {})
+    stubs.getResolumeInstancesConfig = () => Promise.resolve({ payload: { instances: [] } })
+  })
+
+  it('changes a row when the stream updates, without a reload', async () => {
+    const view = render(tree(live({ nodes: [garage('playing', 'carol')] })))
+    await section().findByText('House wall')
+    expect(row('Program audio').getByText('Playing')).toBeInTheDocument()
+    expect(row('Program audio').getByText('carol')).toBeInTheDocument()
+
+    view.rerender(tree(live({ nodes: [garage('paused', 'carol')] })))
+    expect(row('Program audio').getByText('Paused')).toBeInTheDocument()
+    expect(row('Program audio').queryByText('Playing')).not.toBeInTheDocument()
+  })
+
+  it('keeps a configured output that never reported, and links each row to its detail screen', async () => {
+    render(tree(live({ nodes: [garage('playing', 'carol')], resolume: [makeResolumeInstance('arena')] })))
+    await section().findByText('House wall')
+    expect(row('House wall').getByText('Not reporting')).toBeInTheDocument()
+    expect(row('House wall').queryByText('Stopped')).not.toBeInTheDocument()
+    expect(section().getByRole('link', { name: 'Garage' })).toHaveAttribute('href', '/monitor/fleet/node/garage')
+    expect(section().getByRole('link', { name: 'projector 1' })).toHaveAttribute('href', '/monitor/fleet/node/projector%201')
+    expect(section().getByRole('link', { name: 'arena' })).toHaveAttribute('href', '/settings/resolume/arena')
+  })
+
+  it('keeps an unchanged report while the stream is connected, and turns it old once the stream is lost', () => {
+    vi.useFakeTimers()
+    const model = live({ nodes: [garage('playing', 'carol')] })
+    const view = render(tree(model))
+    act(() => vi.advanceTimersByTime(600_000))
+    expect(row('Program audio').getByText('Playing')).toBeInTheDocument()
+    expect(row('Program audio').getByText('10 m ago')).toBeInTheDocument()
+
+    view.rerender(tree({ ...model, connection: { kind: 'reconnecting', attempt: 1, nextAttemptAt: 0, lastError: '' } }))
+    act(() => vi.advanceTimersByTime(30_000))
+    expect(row('Program audio').getByText('Playing')).toBeInTheDocument()
+    act(() => vi.advanceTimersByTime(30_000))
+    expect(row('Program audio').getByText('Old report')).toBeInTheDocument()
+    expect(row('Program audio').queryByText('Playing')).not.toBeInTheDocument()
+  })
+
+  it('says a list could not be read, still shows what reports, and reads it again on request', async () => {
+    const works = stubs.listConfigObjects
+    stubs.listConfigObjects = (kind: string) => (kind === 'audio.node' ? Promise.reject(new Error('refused')) : works(...([kind] as never[])))
+    render(tree(live({ nodes: [garage('playing', 'carol')] })))
+    expect(await screen.findByText(/The list of audio nodes could not be read/)).toBeInTheDocument()
+    expect(row('Program audio').getByText('Playing')).toBeInTheDocument()
+    stubs.listConfigObjects = works
+    fireEvent.click(screen.getByRole('button', { name: 'Read the lists again' }))
+    await waitFor(() => expect(screen.queryByText(/The list of audio nodes could not be read/)).not.toBeInTheDocument())
+  })
+
+  it('folds a long list but never a row that needs a look', async () => {
+    const ids = Array.from({ length: 12 }, (_, index) => `n${index}`)
+    stubs.listConfigObjects = (kind: string) =>
+      Promise.resolve({ kind, objects: kind === 'audio.node' ? ids.map((id) => ({ id, label: '', programChannels: [], currentRevision: 1, updatedAt: '' })) : [] })
+    stubs.getResolumeInstancesConfig = () => Promise.resolve({ payload: { instances: [] } })
+    const nodes = ids.slice(0, 11).map((id) => makeNode(id, { audio: [reported('node', id, 'node.audio.engine.state', 'usable'), reported('node', id, 'node.audio.program.state', 'usable')] }))
+    render(tree(live({ nodes })))
+    const more = await screen.findByRole('button', { name: 'Show all 12 outputs' })
+    expect(section().getByText('n11')).toBeInTheDocument()
+    expect(section().getAllByText('Program audio')).toHaveLength(8)
+    fireEvent.click(more)
+    expect(section().getAllByText('Program audio')).toHaveLength(12)
   })
 })

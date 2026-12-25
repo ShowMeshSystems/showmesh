@@ -14,7 +14,9 @@ import (
 	"github.com/google/uuid"
 
 	v1 "github.com/showmeshsystems/showmesh/internal/coordinator/api/v1"
+	"github.com/showmeshsystems/showmesh/internal/coordinator/assetsync"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/config"
+	"github.com/showmeshsystems/showmesh/internal/coordinator/fppreconcile"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/identity"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/store"
 	"github.com/showmeshsystems/showmesh/pkg/observation"
@@ -97,6 +99,9 @@ const (
 // distinguishing that from a genuine store/internal error.
 var errNightCommandRefused = errors.New("api: night command refused")
 
+// errNightEventUnsaved rolls a gated command back so it can run again without its events.
+var errNightEventUnsaved = errors.New("api: night event not saved")
+
 // nightShutdownOrdinary and nightShutdownForced are
 // [applyNightShutdownEffect]'s and [handlers.nightPowerDownPresentationApply]'s
 // own force argument, named at every call site rather than passed as a bare
@@ -162,6 +167,11 @@ type nightCommandOutcome struct {
 	// reason, when non-empty, is reported to the caller as
 	// NightCommandResult.Reason.
 	reason string
+
+	// auditUnsaved and eventUnsaved are set by the runners, never by decide:
+	// the command applied, but its audit entry or its event was not saved.
+	auditUnsaved bool
+	eventUnsaved bool
 }
 
 // nightCloseCycleOutcome is [nightCommandOutcome.closeCycleOutcome]'s
@@ -349,7 +359,7 @@ func (h *handlers) handleNightCommand(w http.ResponseWriter, r *http.Request) {
 
 	switch {
 	case cmd == nightCommandEndSession:
-		out, problem, opErr = h.nightRunExempt(ctx, now, cmd, issuer, &attributionDegraded, func(ctx context.Context, tx *store.Tx, current *store.NightSessionRecord) (nightCommandOutcome, *v1.Problem, error) {
+		out, problem, opErr = h.nightRunExempt(ctx, now, cmd, issuer, &attributionDegraded, nightRecordApplied, func(ctx context.Context, tx *store.Tx, current *store.NightSessionRecord) (nightCommandOutcome, *v1.Problem, error) {
 			return h.nightEndSessionResolvePowerPhase(ctx, tx, current, h.nightEndSessionDecide(now, current)), nil, nil
 		})
 		// end-session must leave no background audio playing, independent
@@ -364,7 +374,7 @@ func (h *handlers) handleNightCommand(w http.ResponseWriter, r *http.Request) {
 		// Runs its own FPP/asset work, and its own phase="run-readiness"
 		// interlock evidence, outside any transaction; see
 		// [handlers.nightRunReadinessCommand]'s own doc comment.
-		out, problem, opErr = h.nightRunReadinessCommand(ctx, now, issuer, interlockOverrides, callerHasOverrideScope)
+		out, problem, opErr = h.nightRunReadinessCommand(ctx, now, issuer, nightRecordApplied, interlockOverrides, callerHasOverrideScope, nightTrackLengthAsk)
 	case cmd == nightCommandPrepareSite:
 		// Its own phase="prepare-site" interlock evidence is dispatched
 		// live, outside any transaction; see
@@ -384,7 +394,7 @@ func (h *handlers) handleNightCommand(w http.ResponseWriter, r *http.Request) {
 		// why.
 		out, problem, opErr = h.nightStartNightCommand(ctx, now, issuer, interlockOverrides, callerHasOverrideScope, skipEnterShowLead)
 	case cmd == nightCommandResumeShow:
-		out, problem, opErr = h.nightRunGated(ctx, now, cmd, issuer, func(ctx context.Context, tx *store.Tx, current *store.NightSessionRecord) (nightCommandOutcome, *v1.Problem, error) {
+		out, problem, opErr = h.nightRunGated(ctx, now, cmd, issuer, nightRecordApplied, func(ctx context.Context, tx *store.Tx, current *store.NightSessionRecord) (nightCommandOutcome, *v1.Problem, error) {
 			return h.nightResumeShowTx(ctx, tx, now, current)
 		})
 	case cmd == nightCommandPowerDownPresentation:
@@ -399,11 +409,11 @@ func (h *handlers) handleNightCommand(w http.ResponseWriter, r *http.Request) {
 		// Only request-final-show remains here: it declares no interlock
 		// phase (RESTING-MODE.md §10.1's nine-phase enum does not include
 		// it) and takes no overrides at all.
-		out, problem, opErr = h.nightRunExempt(ctx, now, cmd, issuer, &attributionDegraded, func(ctx context.Context, tx *store.Tx, current *store.NightSessionRecord) (nightCommandOutcome, *v1.Problem, error) {
+		out, problem, opErr = h.nightRunExempt(ctx, now, cmd, issuer, &attributionDegraded, nightRecordApplied, func(ctx context.Context, tx *store.Tx, current *store.NightSessionRecord) (nightCommandOutcome, *v1.Problem, error) {
 			return h.nightDecideExemptCommand(ctx, tx, cmd, now, current, interlockOverrides, callerHasOverrideScope)
 		})
 	default:
-		out, problem, opErr = h.nightRunGated(ctx, now, cmd, issuer, func(ctx context.Context, tx *store.Tx, current *store.NightSessionRecord) (nightCommandOutcome, *v1.Problem, error) {
+		out, problem, opErr = h.nightRunGated(ctx, now, cmd, issuer, nightRecordApplied, func(ctx context.Context, tx *store.Tx, current *store.NightSessionRecord) (nightCommandOutcome, *v1.Problem, error) {
 			return h.nightDecideGatedCommand(ctx, tx, cmd, now, current, idempotencyKey, interlockOverrides, callerHasOverrideScope)
 		})
 	}
@@ -416,14 +426,11 @@ func (h *handlers) handleNightCommand(w http.ResponseWriter, r *http.Request) {
 		h.refuseNightCommand(w, ctx, now, cmd, *problem)
 		return
 	}
-	h.appendNightCommandApplied(ctx, now, cmd, out.result.ID, out.outcome)
-	// nightRunGated (unlike nightRunExempt) has no *attributionDegraded
-	// pointer parameter to set directly, so its own degraded outcome
-	// arrives here on out.result.AttributionDegraded instead - fold it
-	// into the same local flag every response field below reads, rather
-	// than adding a second, parallel way to report the identical fact.
-	if out.result.AttributionDegraded {
-		attributionDegraded = true
+	// The session's own flag stays set once any command loses its audit
+	// entry; the command's flag is about this command alone.
+	attributionDegraded = attributionDegraded || out.auditUnsaved
+	if out.eventUnsaved {
+		out.reason = strings.TrimSpace(out.reason + " " + nightEventUnsavedReason)
 	}
 	// Pre-show's first steps start now rather than at the loop's next tick.
 	if cmd == nightCommandStartPreshow && out.outcome == nightOutcomeApplied {
@@ -431,7 +438,6 @@ func (h *handlers) handleNightCommand(w http.ResponseWriter, r *http.Request) {
 	}
 
 	state := mapNightSessionState(ctx, h.deps, out.result, now, h.nightReadinessMaxAge, true)
-	state.AttributionDegraded = attributionDegraded
 
 	// 202: the command is accepted, never confirmed by anything downstream
 	// at this layer (invariant 7). jsonWrite always answers 200, so this
@@ -488,11 +494,12 @@ func (h *handlers) nightDecideGatedCommand(ctx context.Context, tx *store.Tx, cm
 // exemption, extended here to fade-out-night, power-down-presentation,
 // request-final-show, and end-session). *attributionDegraded reports
 // whether that audit write failed.
-func (h *handlers) nightRunExempt(ctx context.Context, now time.Time, cmd string, issuer identity.AuditEntry, attributionDegraded *bool,
+func (h *handlers) nightRunExempt(ctx context.Context, now time.Time, cmd string, issuer identity.AuditEntry, attributionDegraded *bool, applied nightAppliedEvent,
 	decide func(ctx context.Context, tx *store.Tx, current *store.NightSessionRecord) (nightCommandOutcome, *v1.Problem, error),
 ) (nightCommandOutcome, *v1.Problem, error) {
 	var out nightCommandOutcome
 	var problem *v1.Problem
+	eventFailed := false
 	txErr := h.deps.NightSessions.InTx(ctx, func(ctx context.Context, tx *store.Tx) error {
 		current, hasCurrent, err := tx.GetCurrentNightSession(ctx)
 		if err != nil {
@@ -538,14 +545,24 @@ func (h *handlers) nightRunExempt(ctx context.Context, now time.Time, cmd string
 				h.logWarn("night command: failed to close night cycle outcome record", "sessionId", c.sessionID, "cycle", c.cycle, "error", err)
 			}
 		}
+		if applied == nightRecordApplied {
+			eventFailed = !h.appendNightAppliedTx(ctx, tx, now, cmd, out)
+		}
 		return nil
 	})
+	if applied == nightRecordApplied && errors.Is(txErr, store.ErrCommitFailed) {
+		// The event may be what broke the commit, and it must never fail the command. Run once more without it.
+		out, problem, err := h.nightRunExempt(ctx, now, cmd, issuer, attributionDegraded, nightOmitEvents, decide)
+		out.eventUnsaved = err == nil && problem == nil
+		return out, problem, err
+	}
 	if txErr != nil {
 		return nightCommandOutcome{}, nil, txErr
 	}
 	if problem != nil {
 		return nightCommandOutcome{}, problem, nil
 	}
+	out.eventUnsaved = eventFailed
 
 	issuer.Timestamp = now
 	issuer.Action = "night." + cmd
@@ -567,34 +584,26 @@ func (h *handlers) nightRunExempt(ctx context.Context, now time.Time, cmd string
 	if h.writeBestEffortAuditBounded(ctx, now, degradedAttributionReasonPostDispatch, issuer) {
 		*attributionDegraded = true
 		out.result.AttributionDegraded = true
-		if uerr := h.deps.NightSessions.UpdateNightSession(ctx, out.result, now); uerr != nil {
+		// Only the flag: another request may have changed the session since the commit above.
+		if uerr := h.deps.NightSessions.MarkNightSessionAttributionDegraded(ctx, out.result.ID); uerr != nil {
 			h.logWarn("failed to persist attributionDegraded on night session", "sessionId", out.result.ID, "error", uerr)
 		}
 	}
 	return out, nil, nil
 }
 
-// nightRunGated wraps decide and the resulting write in one atomic
-// transaction with the command's own audit entry (identity.Service.
-// AuditedWrite). ADR-024 decision 11, amended 2026-08-26 (owner ruling):
-// an unwritable audit store no longer refuses the command. decide's own
-// decision (out, problem) was already computed from a consistent read
-// inside the now-rolled-back transaction (this store's own single
-// connection and _txlock=immediate mean nothing else could have written
-// underneath it), so on an audit failure this redoes ONLY the persist
-// step, through the plain non-transactional store methods, and proceeds
-// with degraded attribution, mirroring dispatchFPPCommand/
-// handleDispatchResolumeAction's identical fallback, never re-running
-// decide itself.
-func (h *handlers) nightRunGated(ctx context.Context, now time.Time, cmd string, issuer identity.AuditEntry,
+// nightRunGated runs decide, its writes and its audit entry in one transaction. When
+// an event or the audit entry cannot be saved, the whole command runs again without
+// it against a fresh read, so neither can fail the command (ADR-024 decision 11).
+func (h *handlers) nightRunGated(ctx context.Context, now time.Time, cmd string, issuer identity.AuditEntry, applied nightAppliedEvent,
 	decide func(ctx context.Context, tx *store.Tx, current *store.NightSessionRecord) (nightCommandOutcome, *v1.Problem, error),
 ) (nightCommandOutcome, *v1.Problem, error) {
 	var out nightCommandOutcome
 	var problem *v1.Problem
-	auditErr := h.deps.Identity.AuditedWrite(ctx, func(ctx context.Context, tx *store.Tx) (identity.AuditEntry, error) {
+	apply := func(ctx context.Context, tx *store.Tx) error {
 		current, hasCurrent, err := tx.GetCurrentNightSession(ctx)
 		if err != nil {
-			return identity.AuditEntry{}, err
+			return err
 		}
 		var curPtr *store.NightSessionRecord
 		if hasCurrent {
@@ -602,17 +611,20 @@ func (h *handlers) nightRunGated(ctx context.Context, now time.Time, cmd string,
 		}
 		out, problem, err = decide(ctx, tx, curPtr)
 		if err != nil {
-			return identity.AuditEntry{}, err
+			return err
 		}
 		if problem != nil {
-			return identity.AuditEntry{}, errNightCommandRefused
+			return errNightCommandRefused
 		}
 		if out.readiness != nil {
 			if err := tx.CreateNightReadiness(ctx, *out.readiness); err != nil {
-				return identity.AuditEntry{}, err
+				return err
 			}
-			if _, err := tx.AppendEvent(ctx, nightReadinessEventRecord(now, out.readiness.SessionID, out.readiness.Outcome, out.readinessFailed)); err != nil {
-				h.logWarn("night events: failed to append readiness event", "error", err)
+			if applied != nightOmitEvents {
+				if _, err := tx.AppendEvent(ctx, nightReadinessEventRecord(now, out.readiness.SessionID, out.readiness.Outcome, out.readinessFailed)); err != nil {
+					h.logWarn("night events: failed to append readiness event", "error", err)
+					return errNightEventUnsaved
+				}
 			}
 		}
 		if out.closeCycleOutcome != nil {
@@ -620,70 +632,79 @@ func (h *handlers) nightRunGated(ctx context.Context, now time.Time, cmd string,
 			// stops a live show (nightPowerDownPresentationApply,
 			// nightEndSessionDecide) is exempt and routes through
 			// nightRunExempt instead, which does know how to persist it.
-			return identity.AuditEntry{}, fmt.Errorf("api: night command %q's decide function set nightCommandOutcome.closeCycleOutcome, which nightRunGated does not know how to persist", cmd)
+			return fmt.Errorf("api: night command %q's decide function set nightCommandOutcome.closeCycleOutcome, which nightRunGated does not know how to persist", cmd)
 		}
 		switch out.persist {
 		case "create":
 			out.result.Issuer = nightIssuerFromAudit(issuer, cmd, now)
 			if err := tx.CreateNightSession(ctx, out.result, now); err != nil {
-				return identity.AuditEntry{}, err
+				return err
 			}
 		case "update":
 			out.result.Issuer = nightIssuerFromAudit(issuer, cmd, now)
 			if err := tx.UpdateNightSession(ctx, out.result, now); err != nil {
+				return err
+			}
+		}
+		if applied == nightRecordApplied && !h.appendNightAppliedTx(ctx, tx, now, cmd, out) {
+			return errNightEventUnsaved
+		}
+		return nil
+	}
+	var entry identity.AuditEntry
+	audited := func() error {
+		return h.deps.Identity.AuditedWrite(ctx, func(ctx context.Context, tx *store.Tx) (identity.AuditEntry, error) {
+			if err := apply(ctx, tx); err != nil {
 				return identity.AuditEntry{}, err
 			}
+			entry = issuer
+			entry.Timestamp = now
+			entry.Action = nightCommandAuditAction(cmd)
+			entry.Target = out.result.ID
+			entry.Kind = identity.AuditOutcome
+			entry.OutcomeState = string(observation.StateCurrent)
+			entry.OutcomeReason = out.outcome
+			if out.auditParams != nil {
+				entry.Params = out.auditParams
+			}
+			return entry, nil
+		})
+	}
+	unaudited := func() error { return h.deps.NightSessions.InTx(ctx, apply) }
+
+	eventUnsaved := false
+	// A failed event ends its transaction: later writes could land without the earlier
+	// ones. A failed commit may be the event's doing, so it also runs again without events.
+	withoutFailedEvents := func(run func() error) error {
+		err := run()
+		if applied != nightOmitEvents && (errors.Is(err, errNightEventUnsaved) || errors.Is(err, store.ErrCommitFailed)) {
+			eventUnsaved, applied = true, nightOmitEvents
+			err = run()
 		}
-		issuer.Timestamp = now
-		issuer.Action = nightCommandAuditAction(cmd)
-		issuer.Target = out.result.ID
-		issuer.Kind = identity.AuditOutcome
-		issuer.OutcomeState = string(observation.StateCurrent)
-		issuer.OutcomeReason = out.outcome
-		if out.auditParams != nil {
-			issuer.Params = out.auditParams
-		}
-		return issuer, nil
-	})
+		return err
+	}
+
+	err := withoutFailedEvents(audited)
+	var auditErr error
+	if errors.Is(err, identity.ErrAuditWrite) {
+		auditErr = err
+		err = withoutFailedEvents(unaudited)
+	}
+	if errors.Is(err, errNightCommandRefused) {
+		return nightCommandOutcome{}, problem, nil
+	}
+	if err != nil {
+		return nightCommandOutcome{}, nil, err
+	}
+	out.eventUnsaved = eventUnsaved
 	if auditErr != nil {
-		if errors.Is(auditErr, errNightCommandRefused) {
-			return nightCommandOutcome{}, problem, nil
+		entry.Target = out.result.ID
+		h.reportDegradedAttribution(now, entry, auditErr, degradedAttributionReasonAuditNeverBlocks)
+		out.auditUnsaved = true
+		out.result.AttributionDegraded = true
+		if uerr := h.deps.NightSessions.MarkNightSessionAttributionDegraded(ctx, out.result.ID); uerr != nil {
+			h.logWarn("failed to persist attributionDegraded on night session", "sessionId", out.result.ID, "error", uerr)
 		}
-		if errors.Is(auditErr, identity.ErrAuditWrite) {
-			// ADR-024 decision 11, amended 2026-08-26 (owner ruling): redo
-			// every write the rolled-back transaction made non-
-			// transactionally (decide's own decision above is still valid;
-			// only the audit append failed), and proceed with degraded
-			// attribution. readiness is redone before persist: persist's
-			// own out.result can reference its ID (out.readiness's own doc
-			// comment on nightCommandOutcome explains why this can no
-			// longer be decide's own problem to remember).
-			if out.readiness != nil {
-				if err := h.deps.NightSessions.CreateNightReadiness(ctx, *out.readiness); err != nil {
-					return nightCommandOutcome{}, nil, err
-				}
-				h.appendNightEvent(ctx, nightReadinessEventRecord(now, out.readiness.SessionID, out.readiness.Outcome, out.readinessFailed))
-			}
-			switch out.persist {
-			case "create":
-				if err := h.deps.NightSessions.CreateNightSession(ctx, out.result, now); err != nil {
-					return nightCommandOutcome{}, nil, err
-				}
-			case "update":
-				if err := h.deps.NightSessions.UpdateNightSession(ctx, out.result, now); err != nil {
-					return nightCommandOutcome{}, nil, err
-				}
-			}
-			// nightRunGated is never called for a command in
-			// nightExemptFromDegradedGate (those route through
-			// nightRunExempt instead), so every command reaching here was
-			// previously fail-closed outright, never safety-class exempt:
-			// the only applicable reason is the general one.
-			h.reportDegradedAttribution(now, issuer, auditErr, degradedAttributionReasonAuditNeverBlocks)
-			out.result.AttributionDegraded = true
-			return out, nil, nil
-		}
-		return nightCommandOutcome{}, nil, auditErr
 	}
 	return out, nil, nil
 }
@@ -811,7 +832,7 @@ func (h *handlers) nightPrepareSiteCommand(ctx context.Context, now time.Time, i
 		}
 	}
 
-	out, problem, err := h.nightRunGated(ctx, now, nightCommandPrepareSite, issuer, func(ctx context.Context, tx *store.Tx, cur *store.NightSessionRecord) (nightCommandOutcome, *v1.Problem, error) {
+	out, problem, err := h.nightRunGated(ctx, now, nightCommandPrepareSite, issuer, nightRecordApplied, func(ctx context.Context, tx *store.Tx, cur *store.NightSessionRecord) (nightCommandOutcome, *v1.Problem, error) {
 		if cur != nil && cur.Degraded && cur.State != nightStateStopped {
 			p := nightAmbiguousProblem(nightDegradedDetail(cur.DegradedReason))
 			return nightCommandOutcome{}, &p, nil
@@ -831,6 +852,7 @@ func (h *handlers) nightPrepareSiteCommand(ctx context.Context, now time.Time, i
 	// comment), and must never affect whether prepare-site itself
 	// succeeded.
 	if err == nil && problem == nil && out.outcome == nightOutcomeApplied {
+		h.stopNodeAudioTests(context.WithoutCancel(ctx))
 		h.nightResetAnnouncementSessionsAtPrepareSite(ctx, now, out.result, newEpochPayload)
 		h.nightRunPrepareSiteActions(ctx, out.result, newEpochPayload)
 	}
@@ -1214,7 +1236,7 @@ func (h *handlers) nightStartNightCommand(ctx context.Context, now time.Time, is
 		case rerr == nil && readiness.EpochID == current.ID:
 			age := now.Sub(readiness.CompletedAt)
 			if age > 0 && age > h.nightReadinessMaxAge {
-				if _, problem, err := h.nightRunReadinessCommand(ctx, now, issuer, interlockOverrides, callerHasOverrideScope); err != nil {
+				if _, problem, err := h.nightRunReadinessCommand(ctx, now, issuer, nightOmitApplied, interlockOverrides, callerHasOverrideScope, nightTrackLengthReuse); err != nil {
 					return nightCommandOutcome{}, nil, err
 				} else if problem != nil {
 					return nightCommandOutcome{}, problem, nil
@@ -1225,7 +1247,7 @@ func (h *handlers) nightStartNightCommand(ctx context.Context, now time.Time, is
 		}
 	}
 
-	return h.nightRunGated(ctx, now, nightCommandStartNight, issuer, func(ctx context.Context, tx *store.Tx, cur *store.NightSessionRecord) (nightCommandOutcome, *v1.Problem, error) {
+	return h.nightRunGated(ctx, now, nightCommandStartNight, issuer, nightRecordApplied, func(ctx context.Context, tx *store.Tx, cur *store.NightSessionRecord) (nightCommandOutcome, *v1.Problem, error) {
 		if cur != nil && cur.Degraded && cur.State != nightStateStopped {
 			p := nightAmbiguousProblem(nightDegradedDetail(cur.DegradedReason))
 			return nightCommandOutcome{}, &p, nil
@@ -1364,7 +1386,7 @@ func (h *handlers) nightFadeOutNightCommand(ctx context.Context, now time.Time, 
 		return nightCommandOutcome{}, nil, err
 	}
 	if !hasCurrent {
-		return h.nightRunExempt(ctx, now, nightCommandFadeOutNight, issuer, attributionDegraded, func(ctx context.Context, tx *store.Tx, cur *store.NightSessionRecord) (nightCommandOutcome, *v1.Problem, error) {
+		return h.nightRunExempt(ctx, now, nightCommandFadeOutNight, issuer, attributionDegraded, nightRecordApplied, func(ctx context.Context, tx *store.Tx, cur *store.NightSessionRecord) (nightCommandOutcome, *v1.Problem, error) {
 			return h.nightFadeOutNightApply(cur, now, nil)
 		})
 	}
@@ -1403,7 +1425,7 @@ func (h *handlers) nightFadeOutNightCommand(ctx context.Context, now time.Time, 
 	// a state-only mismatch here would rediscover the exact defect a
 	// concurrency test already guards: fade-out-night must never be lost
 	// to a race with another command.
-	return h.nightRunExempt(ctx, now, nightCommandFadeOutNight, issuer, attributionDegraded, func(ctx context.Context, tx *store.Tx, cur *store.NightSessionRecord) (nightCommandOutcome, *v1.Problem, error) {
+	return h.nightRunExempt(ctx, now, nightCommandFadeOutNight, issuer, attributionDegraded, nightRecordApplied, func(ctx context.Context, tx *store.Tx, cur *store.NightSessionRecord) (nightCommandOutcome, *v1.Problem, error) {
 		return h.nightFadeOutNightApply(nightDropUnlaunchedShowForHold(cur, heldForFallback), now, overrideAuditParams)
 	})
 }
@@ -1455,12 +1477,12 @@ func (h *handlers) nightPowerDownPresentationCommand(ctx context.Context, now ti
 		return nightCommandOutcome{}, nil, err
 	}
 	if !hasCurrent {
-		return h.nightRunExempt(ctx, now, nightCommandPowerDownPresentation, issuer, attributionDegraded, func(ctx context.Context, tx *store.Tx, cur *store.NightSessionRecord) (nightCommandOutcome, *v1.Problem, error) {
+		return h.nightRunExempt(ctx, now, nightCommandPowerDownPresentation, issuer, attributionDegraded, nightRecordApplied, func(ctx context.Context, tx *store.Tx, cur *store.NightSessionRecord) (nightCommandOutcome, *v1.Problem, error) {
 			return h.nightPowerDownPresentationApply(ctx, tx, cur, now, nil, nightShutdownOrdinary)
 		})
 	}
 	if current.State == nightStateStopped && current.PowerPhase != "" {
-		return h.nightRunExempt(ctx, now, nightCommandPowerDownPresentation, issuer, attributionDegraded, func(ctx context.Context, tx *store.Tx, cur *store.NightSessionRecord) (nightCommandOutcome, *v1.Problem, error) {
+		return h.nightRunExempt(ctx, now, nightCommandPowerDownPresentation, issuer, attributionDegraded, nightRecordApplied, func(ctx context.Context, tx *store.Tx, cur *store.NightSessionRecord) (nightCommandOutcome, *v1.Problem, error) {
 			return h.nightPowerDownPresentationApply(ctx, tx, cur, now, nil, nightShutdownOrdinary)
 		})
 	}
@@ -1491,7 +1513,7 @@ func (h *handlers) nightPowerDownPresentationCommand(ctx context.Context, now ti
 	// this precheck and the transaction below, and
 	// nightPowerDownPresentationApply already recomputes fresh from
 	// whatever that state actually is.
-	return h.nightRunExempt(ctx, now, nightCommandPowerDownPresentation, issuer, attributionDegraded, func(ctx context.Context, tx *store.Tx, cur *store.NightSessionRecord) (nightCommandOutcome, *v1.Problem, error) {
+	return h.nightRunExempt(ctx, now, nightCommandPowerDownPresentation, issuer, attributionDegraded, nightRecordApplied, func(ctx context.Context, tx *store.Tx, cur *store.NightSessionRecord) (nightCommandOutcome, *v1.Problem, error) {
 		if force {
 			return h.nightPowerDownPresentationApplyWith(ctx, tx, nightDropUnlaunchedShowForHold(cur, heldForFallback), now, overrideAuditParams, nightShutdownForced, nightPowerDownSkipFade)
 		}
@@ -1719,7 +1741,7 @@ type nightReadinessCheck struct {
 // phase="run-readiness" interlocks are dispatched live, for the identical
 // reason: a rule that withholds this phase refuses the command before
 // anything else is computed or persisted.
-func (h *handlers) nightRunReadinessCommand(ctx context.Context, now time.Time, issuer identity.AuditEntry, overrides []nightInterlockOverrideRequest, callerHasOverrideScope bool) (nightCommandOutcome, *v1.Problem, error) {
+func (h *handlers) nightRunReadinessCommand(ctx context.Context, now time.Time, issuer identity.AuditEntry, applied nightAppliedEvent, overrides []nightInterlockOverrideRequest, callerHasOverrideScope bool, trackLengths nightTrackLengthSource) (nightCommandOutcome, *v1.Problem, error) {
 	current, ok, err := h.deps.NightSessions.GetCurrentNightSession(ctx)
 	if err != nil {
 		return nightCommandOutcome{}, nil, err
@@ -1758,7 +1780,7 @@ func (h *handlers) nightRunReadinessCommand(ctx context.Context, now time.Time, 
 		overrideAuditParams = nightInterlockOverrideAuditParams(gate.Overridden)
 	}
 
-	checks, outcome := h.nightComputeReadinessChecks(ctx, now, current.ConfigObjectID, payload, interlockChecks)
+	checks, outcome := h.nightComputeReadinessChecks(ctx, now, current.ConfigObjectID, payload, interlockChecks, trackLengths)
 	for _, c := range checks {
 		if c.cause != nil {
 			h.logWarn("night readiness: a check could not finish", "sessionId", current.ID, "check", c.name, "error", c.cause)
@@ -1769,7 +1791,7 @@ func (h *handlers) nightRunReadinessCommand(ctx context.Context, now time.Time, 
 		return nightCommandOutcome{}, nil, fmt.Errorf("api: encode night readiness checks: %w", err)
 	}
 
-	return h.nightRunGated(ctx, now, nightCommandRunReadiness, issuer, func(ctx context.Context, tx *store.Tx, curTx *store.NightSessionRecord) (nightCommandOutcome, *v1.Problem, error) {
+	return h.nightRunGated(ctx, now, nightCommandRunReadiness, issuer, applied, func(ctx context.Context, tx *store.Tx, curTx *store.NightSessionRecord) (nightCommandOutcome, *v1.Problem, error) {
 		var curVal store.NightSessionRecord
 		if curTx != nil {
 			curVal = *curTx
@@ -1832,7 +1854,7 @@ func nightValidateReadinessEpoch(current *store.NightSessionRecord, ok bool) *v1
 // nightinstanceparticipation.go's own per-participating-instance check
 // runs here too: an FPP or Resolume instance the active show selects is
 // checked, and one it does not select is not checked at all.
-func (h *handlers) nightComputeReadinessChecks(ctx context.Context, now time.Time, pinnedSessionID string, payload config.NightSessionPayload, interlockChecks []nightReadinessCheck) ([]nightReadinessCheck, string) {
+func (h *handlers) nightComputeReadinessChecks(ctx context.Context, now time.Time, pinnedSessionID string, payload config.NightSessionPayload, interlockChecks []nightReadinessCheck, trackLengths nightTrackLengthSource) ([]nightReadinessCheck, string) {
 	pinned := nightNamedSession{id: pinnedSessionID, label: payload.Label, show: payload.Show}
 	checks := []nightReadinessCheck{nightShowMatch(ctx, h.deps.Config, &pinned)}
 	instanceIDs := map[string]bool{payload.ShowPlaylist.FPPInstanceID: true, payload.Resting.FPPInstanceID: true}
@@ -1881,6 +1903,7 @@ func (h *handlers) nightComputeReadinessChecks(ctx context.Context, now time.Tim
 	checks = append(checks, h.nightCheckShowCueAudioTargets(ctx, payload.Show)...)
 	checks = append(checks, h.nightCheckShowCueStartTriggers(ctx, payload.Show)...)
 	checks = append(checks, h.nightCheckRestingRender(ctx, payload)...)
+	checks = append(checks, h.nightCheckSequenceTestFiles(ctx, payload.Show)...)
 	checks = append(checks, h.nightCheckShowInstanceParticipation(ctx, now, payload.Show)...)
 	checks = append(checks, h.nightCheckFirstOutwardCueConfirmable(ctx, payload.EnterShow.Cues))
 	checks = append(checks, nightCheckBrightnessComposition("enterShow", payload.EnterShow.Cues))
@@ -1906,7 +1929,7 @@ func (h *handlers) nightComputeReadinessChecks(ctx context.Context, now time.Tim
 	// Track F seam F5: resting.backgroundAudio's own readiness (RESTING-
 	// MODE.md §13), only when it is configured at all.
 	if ba := payload.Resting.BackgroundAudio; ba != nil {
-		checks = append(checks, h.nightCheckBackgroundAudioReadiness(ctx, now, payload.Show, ba)...)
+		checks = append(checks, h.nightCheckBackgroundAudioReadiness(ctx, now, payload.Show, ba, trackLengths)...)
 	}
 	// Program-to-LTC drift beyond audio.settings' driftIgnoreThresholdMs
 	// warns here rather than staying invisible until showtime. Runs for
@@ -2034,6 +2057,32 @@ func (h *handlers) nightCheckFPPPluginReportsRefused(ctx context.Context, instan
 		return nightReadinessCheck{name: name, health: nightHealthHealthy()}
 	}
 	return nightReadinessCheck{name: name, health: nightHealthFailed(), reasons: reasons}
+}
+
+// nightCheckSequenceTestFiles is sequence-test-file-claimed (ADR-067). It
+// warns and never fails; a show with no saved test list gets no check.
+func (h *handlers) nightCheckSequenceTestFiles(ctx context.Context, show string) []nightReadinessCheck {
+	if h.deps.AssetManifests == nil {
+		return nil
+	}
+	name := string(fppreconcile.ReadinessSequenceTestFileClaimed)
+	mappings, err := assetsync.SequenceTestMappings(ctx, h.deps.AssetManifests, show)
+	if err == nil && len(mappings) == 0 {
+		return nil
+	}
+	var warnings []string
+	if err == nil {
+		warnings, err = assetsync.SequenceTestClaimWarnings(ctx, h.deps.AssetManifests, show)
+	}
+	switch {
+	case err != nil:
+		// Degraded, not unknown: a warning-only check never reads as unchecked.
+		return []nightReadinessCheck{{name: name, health: nightHealthDegraded(), cause: err,
+			reason: assetsync.SequenceTestUncheckedWarning}}
+	case len(warnings) > 0:
+		return []nightReadinessCheck{{name: name, health: nightHealthDegraded(), reasons: warnings}}
+	}
+	return []nightReadinessCheck{{name: name, health: nightHealthHealthy()}}
 }
 
 // getPinnedNightSessionPayloadTx is [handlers.getPinnedNightSessionPayload]
