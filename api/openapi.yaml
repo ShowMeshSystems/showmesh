@@ -4001,8 +4001,12 @@ paths:
         `SHOWMESH_FPP_ENDPOINTS` refusal above is checked unconditionally,
         before the precondition and before the body are read, exactly as
         it always has been; the revision precondition is only evaluated
-        once that check has already let the request through. `detail`
-        always names which of the two caused a given `409`.
+        once that check has already let the request through.
+
+        The third cause is a list that drops or renames an FPP id still in
+        use, or does so while a weather delay is active, as for
+        `DELETE /config/fpp.endpoints/{id}`. `detail` always names which of
+        the three caused a given `409`.
 
         On success, appends a new immutable revision and activates it in
         the SAME transaction as its audit log entry (ADR-024 decision 11's
@@ -4121,13 +4125,17 @@ paths:
         case.
 
         This operation's `409` has a SECOND, unrelated cause, mirroring
-        `PUT /config/fpp.endpoints`'s identical two causes: the optional
+        `PUT /config/fpp.endpoints`: the optional
         `If-Match`/`If-None-Match` revision precondition every config PUT
         supports (opt-in; see those parameters). The `SHOWMESH_RESOLUME_URL`
         refusal above is checked unconditionally, before the precondition
         and before the body are read; the revision precondition is only
         evaluated once that check has already let the request through.
-        `detail` always names which of the two caused a given `409`.
+
+        The third cause is a list that drops or renames an instance id still
+        in use, as for `DELETE /config/resolume.instances/{id}`. A Resolume
+        action counts only when the new list is empty. `detail` always names
+        which of the three caused a given `409`.
 
         On success, appends a new immutable revision and activates it in
         the SAME transaction as its audit log entry (ADR-024 decision 11).
@@ -4171,6 +4179,63 @@ paths:
             application/problem+json:
               schema:
                 $ref: "#/components/schemas/Problem"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /config/resolume.instances/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+        description: The id of the saved Resolume instance.
+    delete:
+      operationId: deleteResolumeInstance
+      summary: Delete one Resolume connection
+      description: >-
+        Requires `config:write` and an explicit `{"confirm":true}` body.
+        Writes a new `resolume.instances` revision without this entry. It
+        takes effect without a restart, as the PUT does. `404` when no saved
+        Resolume instance has this id.
+
+        Refused with `409` while a show, a Resolume action or a weather
+        delay power group uses this instance, or when a stored object that
+        may use it cannot be read. `detail` groups the uses by kind, names
+        up to three of each and counts the rest. A Resolume action names no
+        instance and counts as a use of the only one. Only current revisions
+        count. Also refused with
+        `409` when `If-Match` is stale, and while `SHOWMESH_RESOLUME_URL` is
+        still set. Stored observations are kept.
+      parameters:
+        - $ref: "#/components/parameters/ConfigRevisionIfMatch"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConfigObjectDeleteRequest"
+      responses:
+        "200":
+          description: OK. The newly activated revision, without the deleted entry.
+          headers:
+            ShowMesh-API-Version:
+              $ref: "#/components/headers/ShowMesh-API-Version"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResolumeInstancesConfigResponse"
+        "400":
+          $ref: "#/components/responses/InvalidParameter"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/ResourceNotFound"
         "405":
           $ref: "#/components/responses/MethodNotAllowed"
         "409":
@@ -5825,6 +5890,64 @@ paths:
           $ref: "#/components/responses/ResourceNotFound"
         "405":
           $ref: "#/components/responses/MethodNotAllowed"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /config/fpp.endpoints/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+        description: The id of the saved FPP connection.
+    delete:
+      operationId: deleteFPPEndpoint
+      summary: Delete one FPP connection
+      description: >-
+        Requires `config:write` and an explicit `{"confirm":true}` body.
+        Writes a new `fpp.endpoints` revision without this entry and leaves
+        every other entry unchanged. It takes effect without a restart, as
+        the PUT does. `404` when no saved FPP has this id.
+
+        Refused with `409` while a show, an action, a night session, a
+        weather delay power group or an `fpp.mqtt` host names this FPP, or
+        when a stored object that may name it cannot be read. `detail`
+        groups the uses by kind, names up to three of each and counts the
+        rest. Only current revisions count, and the revision an open night
+        was opened with. Also refused with `409` while a weather delay is
+        active, when `If-Match` is stale, and while
+        `SHOWMESH_FPP_ENDPOINTS` is still set. Stored observations and the
+        FPP's pairing are kept.
+      parameters:
+        - $ref: "#/components/parameters/ConfigRevisionIfMatch"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConfigObjectDeleteRequest"
+      responses:
+        "200":
+          description: OK. The newly activated revision, without the deleted entry.
+          headers:
+            ShowMesh-API-Version:
+              $ref: "#/components/headers/ShowMesh-API-Version"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FPPEndpointsConfigResponse"
+        "400":
+          $ref: "#/components/responses/InvalidParameter"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/ResourceNotFound"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "409":
+          $ref: "#/components/responses/Conflict"
         "500":
           $ref: "#/components/responses/InternalError"
   /config/fpp.endpoints/revisions:

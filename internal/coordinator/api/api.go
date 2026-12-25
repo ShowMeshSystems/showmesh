@@ -2114,6 +2114,7 @@ func New(deps Dependencies, opts Options) *API {
 	// see handlePutFPPEndpointsConfig.
 	mux.HandleFunc("GET /api/v1/config/fpp.endpoints", h.requireScope(identity.ScopeConfigWrite, h.handleGetFPPEndpointsConfig))
 	mux.HandleFunc("PUT /api/v1/config/fpp.endpoints", h.writeGuard(&scopeConfigWrite, h.handlePutFPPEndpointsConfig))
+	mux.HandleFunc("DELETE /api/v1/config/fpp.endpoints/{id}", h.writeGuard(&scopeConfigWrite, h.handleDeleteFPPEndpoint))
 	mux.HandleFunc("GET /api/v1/config/fpp.endpoints/revisions", h.requireScope(identity.ScopeConfigWrite, h.handleGetFPPEndpointsConfigRevisions))
 
 	// Track G seam G-2 (ADR-039): resolume.instances, mirroring
@@ -2122,6 +2123,7 @@ func New(deps Dependencies, opts Options) *API {
 	// resolumeinstancesconfig.go's own file comment.
 	mux.HandleFunc("GET /api/v1/config/resolume.instances", h.requireScope(identity.ScopeConfigWrite, h.handleGetResolumeInstancesConfig))
 	mux.HandleFunc("PUT /api/v1/config/resolume.instances", h.writeGuard(&scopeConfigWrite, h.handlePutResolumeInstancesConfig))
+	mux.HandleFunc("DELETE /api/v1/config/resolume.instances/{id}", h.writeGuard(&scopeConfigWrite, h.handleDeleteResolumeInstance))
 	mux.HandleFunc("GET /api/v1/config/resolume.instances/revisions", h.requireScope(identity.ScopeConfigWrite, h.handleGetResolumeInstancesConfigRevisions))
 
 	// Track G seam G-3 (ADR-039): fpp.mqtt, mirroring fpp.endpoints in every

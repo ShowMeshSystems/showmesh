@@ -473,8 +473,8 @@ export class ApiClient {
    * so a future `DELETE` route that does return a body is not forced
    * through a second method.
    */
-  async deleteJson<T>(path: string, body: unknown, signal: AbortSignal): Promise<T | undefined> {
-    const response = await this.request(path, signal, { method: 'DELETE', body })
+  async deleteJson<T>(path: string, body: unknown, signal: AbortSignal, ifMatchRevision?: number): Promise<T | undefined> {
+    const response = await this.request(path, signal, { method: 'DELETE', body, ...(ifMatchRevision !== undefined ? { ifMatchRevision } : {}) })
     if (response.status === 204) return undefined
     return parseJsonResponse<T>(response)
   }

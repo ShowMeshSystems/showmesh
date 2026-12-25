@@ -192,6 +192,8 @@ Commands:
   fpp acknowledge-instance-uuid-change --confirm <id>
                                        clear a pending, unacknowledged FPP instance uuid change
                                        (write, requires config:write)
+  fpp remove --confirm <id>            delete one saved FPP connection; refused while something
+                                       stored still uses it (write, requires config:write)
   fpp set-transition-gain <id> <percent 0-100>
                                        write the brightness transition gain, a multiplier over FPP's
                                        own scheduled ceiling (write, requires fpp:command)
@@ -386,8 +388,9 @@ Commands:
                                        (requires config:write)
   resolume instance set --id --url     write a new resolume.instances revision naming exactly
                                        one instance (write, requires config:write)
-  resolume instance remove             write a new resolume.instances revision naming zero
-                                       instances (write, requires config:write)
+  resolume instance remove [id]        delete the saved Resolume connection; refused while
+                                       something stored still uses it (write, requires
+                                       config:write)
   resolume recovery status             the auto-restore toggle, recovery record, and last
                                        restore report (read)
   resolume recovery enable             turn Arena crash-recovery auto-restore on (write,

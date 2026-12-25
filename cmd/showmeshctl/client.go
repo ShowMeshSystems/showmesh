@@ -224,6 +224,17 @@ func (c *client) deleteJSON(ctx context.Context, apiPath string, body, out any) 
 	return c.writeJSON(ctx, http.MethodDelete, apiPath, body, out)
 }
 
+// deleteJSONIfMatch is deleteJSON with an If-Match header, for a delete
+// that the coordinator refuses when the object has changed. ifMatch is ""
+// for no check, as in putJSON.
+func (c *client) deleteJSONIfMatch(ctx context.Context, apiPath, ifMatch string, body, out any) error {
+	var headers map[string]string
+	if ifMatch != "" {
+		headers = map[string]string{"If-Match": ifMatch}
+	}
+	return c.writeJSONHeaders(ctx, http.MethodDelete, apiPath, body, headers, out)
+}
+
 // writeJSONHeaders is writeJSON plus caller-supplied extra request
 // headers (nil for none): putJSON's own building block for If-Match,
 // kept separate from writeJSON so postJSON/deleteJSON, which never send

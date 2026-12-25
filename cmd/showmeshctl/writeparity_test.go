@@ -362,6 +362,7 @@ var writeCallArgIndex = map[string]int{
 	"putJSON":            1,
 	"postJSON":           1,
 	"deleteJSON":         1,
+	"deleteJSONIfMatch":  1,
 	"postAssetMultipart": 2,
 	"postComposition":    2,
 }

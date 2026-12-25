@@ -15,14 +15,17 @@ capital	problem conflict in handleInvokeAction
 hex	problem conflict in handleInvokeAction
 joined	problem conflict in handleInvokeAction
 kind-name	problem conflict in handleInvokeAction
+length	problem conflict in deleteConnection
 length	problem conflict in handleInvokeAction
 quoted-name	problem conflict in handleInvokeAction
 capital	problem conflict in handlePostFPPPlaylistEntryObservation
 full-stop	problem conflict in handlePostFPPPlaylistEntryObservation
 joined	problem conflict in handlePostFPPPlaylistEntryObservation
 joined	problem conflict in handlePutAssetsSettingsConfig
+length	problem conflict in handlePutFPPEndpointsConfig
 joined	problem conflict in handlePutFPPMQTTConfig
 joined	problem conflict in handlePutResolumeInstancesConfig
+length	problem conflict in handlePutResolumeInstancesConfig
 quoted-name	problem conflict in handlePutShowPlaylist
 quoted-name	problem conflict in writeEnrollmentError
 capital	problem definition-hash-mismatch in handlePostFPPPlaylistDefinition
@@ -38,6 +41,7 @@ quoted-name	problem fpp-definition-republish-failed in handleFPPDefinitionRepubl
 capital	problem fpp-start-playlist-busy in handleFPPCommand
 capital	problem interlock-shutdown-phase-requires-override in handlePutNightSession
 quoted-name	problem interlock-shutdown-phase-requires-override in handlePutNightSession
+quoted-name	problem invalid-parameter in deleteConnection
 capital	problem invalid-parameter in dispatchAudioSessionCommand
 full-stop	problem invalid-parameter in dispatchAudioSessionCommand
 joined	problem invalid-parameter in dispatchAudioSessionCommand
