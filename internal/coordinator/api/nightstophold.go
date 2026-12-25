@@ -18,7 +18,7 @@ import (
 const (
 	nightStopHoldReason          = "The show was stopped with Stop."
 	nightStopHoldCycleReason     = "The operator stopped the show before it finished."
-	nightResumeShowNoHoldDetail  = "Resume requires a stopped show."
+	nightResumeShowNoHoldDetail  = "No show is stopped and held, so there is nothing to resume."
 	nightResumeShowPreshowDetail = "The night has not started yet. Run Start night to start the show."
 )
 

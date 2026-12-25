@@ -43,7 +43,7 @@ func nightWeatherDelayRefusal(rec store.WeatherDelayStateRecord) *v1.Problem {
 	if !rec.Active {
 		return nil
 	}
-	detail := "A weather delay is active. Resume the show to start it."
+	detail := "A weather delay is active. Press Resume on the weather delay banner to end it."
 	if rec.Kind == weatherdelay.KindCancelNight {
 		detail = "Tonight's show was cancelled for weather. Clear the cancellation to start a show."
 	}
@@ -89,7 +89,7 @@ func nightStartNightStateRefusal(current *store.NightSessionRecord) *v1.Problem 
 	case nightStatePreshow, nightStateTransitionToShow, nightStateLive, nightStateTransitionToResting, nightStateRestingIntershow:
 		return nil
 	case nightStateEndOfNightResting:
-		p = nightStateRejectedProblem("The night is ending, so no new show starts. Run Prepare site for the next night.")
+		p = nightStateRejectedProblem("The night is ending, so no new show starts. Run End session, then Prepare site for the next night.")
 	case nightStateFadingOut, nightStateStopped:
 		p = nightStateRejectedProblem("This night has closed. Run Prepare site, Run readiness and Start preshow again.")
 	default: // preparing
@@ -253,7 +253,10 @@ func (h *handlers) nightKnownRefusal(ctx context.Context, r nightRuleReader, cmd
 		if p, err := h.nightPinnedShowRefusal(ctx, r, *current); err != nil || p != nil {
 			return p, err
 		}
-		gate := h.nightStoredPhaseGate(ctx, r, now, *current, config.NightInterlockPhaseStartPreshow, nil, false)
+		gate, err := h.nightStoredPhaseGate(ctx, r, now, *current, config.NightInterlockPhaseStartPreshow, nil, false)
+		if err != nil {
+			return nil, err
+		}
 		return nightFixedGateRefusal(config.NightInterlockPhaseStartPreshow, gate), nil
 
 	case nightCommandStartNight:

@@ -25488,9 +25488,10 @@ components:
           type: array
           description: >-
             The night commands the coordinator would refuse now, each with
-            the text the refusal would give. Empty when none is known to be
-            refused. Absent on a session that is not the current one. This
-            is advice: every command is checked again when it arrives. A
+            the text the refusal would give, in the order a night runs them.
+            Empty when none is known to be refused. Absent on a session that
+            is not the current one, and from a coordinator older than this
+            field. This is advice: every command is checked again when it arrives. A
             command not listed can still be refused, for example by a safety
             check that has to read a live signal or that an override can
             pass. A command whose rules could not be read is not listed.
@@ -25509,6 +25510,16 @@ components:
           type: string
           description: >-
             The command as it appears in `/night/commands/{command}`.
+          enum:
+            - prepare-site
+            - run-readiness
+            - start-preshow
+            - start-night
+            - request-final-show
+            - fade-out-night
+            - power-down-presentation
+            - end-session
+            - resume-show
         withheldReason:
           type: string
           description: The same text the refusal gives.

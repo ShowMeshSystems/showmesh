@@ -188,7 +188,7 @@ type nightSessionStateWire struct {
 
 	Authorization nightAuthorizationWire `json:"authorization"`
 
-	WithheldCommands []nightWithheldCommandWire `json:"withheldCommands,omitempty"`
+	WithheldCommands []nightWithheldCommandWire `json:"withheldCommands,omitzero"`
 
 	UpdatedAt string `json:"updatedAt"`
 }

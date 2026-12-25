@@ -301,8 +301,9 @@ func TestNightTrustedReadinessChecksTx_RejectsWrongEpoch(t *testing.T) {
 	var checks []nightReadinessCheck
 	var age time.Duration
 	err := st.InTx(context.Background(), func(ctx context.Context, tx *store.Tx) error {
-		checks, age = h.nightTrustedReadinessChecksTx(ctx, tx, "s1", testNow)
-		return nil
+		var err error
+		checks, age, err = h.nightTrustedReadinessChecksTx(ctx, tx, "s1", testNow)
+		return err
 	})
 	if err != nil {
 		t.Fatalf("InTx: %v", err)

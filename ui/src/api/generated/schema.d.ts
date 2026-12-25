@@ -9247,15 +9247,18 @@ export interface components {
             /** @description True once any command on this session ran without its audit entry being saved (ADR-024 decision 11), or an autonomous dispatch ran with no authorizing principal recorded. Never cleared once true. */
             attributionDegraded: boolean;
             authorization: components["schemas"]["NightAuthorization"];
-            /** @description The night commands the coordinator would refuse now, each with the text the refusal would give. Empty when none is known to be refused. Absent on a session that is not the current one. This is advice: every command is checked again when it arrives. A command not listed can still be refused, for example by a safety check that has to read a live signal or that an override can pass. A command whose rules could not be read is not listed. */
+            /** @description The night commands the coordinator would refuse now, each with the text the refusal would give, in the order a night runs them. Empty when none is known to be refused. Absent on a session that is not the current one, and from a coordinator older than this field. This is advice: every command is checked again when it arrives. A command not listed can still be refused, for example by a safety check that has to read a live signal or that an override can pass. A command whose rules could not be read is not listed. */
             withheldCommands?: components["schemas"]["NightWithheldCommand"][];
             /** Format: date-time */
             updatedAt: string;
         };
         /** @description One night command the coordinator would refuse now, and why. */
         NightWithheldCommand: {
-            /** @description The command as it appears in `/night/commands/{command}`. */
-            command: string;
+            /**
+             * @description The command as it appears in `/night/commands/{command}`.
+             * @enum {string}
+             */
+            command: "prepare-site" | "run-readiness" | "start-preshow" | "start-night" | "request-final-show" | "fade-out-night" | "power-down-presentation" | "end-session" | "resume-show";
             /** @description The same text the refusal gives. */
             withheldReason: string;
         };

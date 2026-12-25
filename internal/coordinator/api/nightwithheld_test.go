@@ -324,14 +324,23 @@ func TestNightWithheldLeavesOutARuleItCannotRead(t *testing.T) {
 		t.Errorf("withheld = %v, want the commands a weather delay does not hold still named", got)
 	}
 
-	mustNightCommand(t, f.api, f.token, "prepare-site")
-	mustNightCommand(t, f.api, f.token, "start-preshow")
+	f = newWithheldFixture(t, strings.Replace(nightBlockInterlockJSON("cooldown", "start-preshow"), "authorized-operator", "none", 1))
 	deps = f.deps
 	deps.NightSessions = &nightSessionStoreWithReadinessErr{Store: f.st, err: errors.New("injected: disk full")}
 	api = New(deps, Options{Clock: fixedClock(testNow), Logger: testLogger(), NightReadinessMaxAge: time.Hour})
-	if got := withheldByCommand(t, mustGetNightSession(t, api).Session)["start-night"]; got != "" {
-		t.Errorf("start-night shows %q while readiness cannot be read", got)
+	unreadable := func(cmd string) {
+		t.Helper()
+		if got := withheldByCommand(t, mustGetNightSession(t, api).Session)[cmd]; got != "" {
+			t.Errorf("%s shows %q while readiness cannot be read", cmd, got)
+		}
 	}
+	mustNightCommand(t, f.api, f.token, "prepare-site")
+	f.requireRefused("start-preshow")
+	unreadable("start-preshow")
+	f.brokers.msg.Payload = []byte("true")
+	mustNightCommand(t, f.api, f.token, "run-readiness")
+	mustNightCommand(t, f.api, f.token, "start-preshow")
+	unreadable("start-night")
 }
 
 func TestStreamNightSessionFollowsTheWeatherDelay(t *testing.T) {
@@ -368,9 +377,28 @@ func TestStreamNightSessionFollowsTheWeatherDelay(t *testing.T) {
 	}
 	step("first pass", "")
 	f.setDelay(true, weatherdelay.KindDelay)
-	step("delay start", "A weather delay is active. Resume the show to start it.")
+	step("delay start", "A weather delay is active. Press Resume on the weather delay banner to end it.")
 	f.setDelay(true, weatherdelay.KindCancelNight)
 	step("cancel", "Tonight's show was cancelled for weather. Clear the cancellation to start a show.")
 	f.setDelay(false, "")
 	step("delay end", "")
+}
+
+type noListConfig struct {
+	nightConfigReader
+	t *testing.T
+}
+
+func (c noListConfig) ListConfigObjects(context.Context, string) ([]store.ConfigObjectRecord, error) {
+	c.t.Error("the refusal listed every night definition")
+	return nil, nil
+}
+
+func TestNightShowRefusalListsNoNightDefinitions(t *testing.T) {
+	f := newWithheldFixture(t, "")
+	mustPutShowActive(t, f.api, f.admin, "christmas-2026")
+	p, err := nightNewNightShowRefusal(context.Background(), noListConfig{nightConfigReader: f.st, t: t})
+	if err != nil || p == nil {
+		t.Fatalf("refusal = %v, %v, want one for the other show", p, err)
+	}
 }

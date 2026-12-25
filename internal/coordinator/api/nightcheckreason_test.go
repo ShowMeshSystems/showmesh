@@ -59,14 +59,34 @@ func TestNightOperatorReasonShowsOnlyTheFirstMessage(t *testing.T) {
 	}
 }
 
-func TestNightInterlockRefusalListsEachBlockedCheckAndKeepsTheDetailOneLine(t *testing.T) {
+func TestNightInterlockRefusalOffersAnOverrideOnlyWhereOneIsAllowed(t *testing.T) {
+	rule := func(name, policy string) nightWithheldInterlock {
+		return nightWithheldInterlock{Rule: config.NightInterlockRule{Name: name, OverridePolicy: policy}}
+	}
+	fixed, open := config.NightInterlockOverridePolicyNone, config.NightInterlockOverridePolicyAuthorizedOperator
+	for _, c := range []struct {
+		phase    string
+		withheld []nightWithheldInterlock
+		want     string
+	}{
+		{"start-preshow", []nightWithheldInterlock{rule("gate", fixed)}, "Safety check gate blocked Start preshow. Fix it, then run readiness again."},
+		{"start-night", []nightWithheldInterlock{rule("gate", fixed), rule("wind", fixed)}, "Safety checks gate and wind blocked Start night. Fix them, then run readiness again."},
+		{"start-night", []nightWithheldInterlock{rule("gate", open)}, "Safety check gate blocked Start night. Fix it and run readiness again, or retry with an override."},
+		{"start-night", []nightWithheldInterlock{rule("gate", fixed), rule("wind", open)}, "Safety checks gate and wind blocked Start night. Fix gate and run readiness again, then retry with an override for wind."},
+		{"prepare-site", []nightWithheldInterlock{rule("gate", fixed)}, "Safety check gate blocked Prepare site. Fix it, then try again."},
+		{"prepare-site", []nightWithheldInterlock{rule("gate", open), rule("wind", open)}, "Safety checks gate and wind blocked Prepare site. Fix them, or retry with an override."},
+	} {
+		if got := nightInterlockRefusal(c.phase, c.withheld).Detail; got != c.want {
+			t.Errorf("detail = %q, want %q", got, c.want)
+		}
+	}
+}
+
+func TestNightInterlockRefusalListsEachBlockedCheck(t *testing.T) {
 	p := nightInterlockRefusal("start-night", []nightWithheldInterlock{
 		{Rule: config.NightInterlockRule{Name: "gate"}, Reason: "The gate is open."},
 		{Rule: config.NightInterlockRule{Name: "cooldown"}, Reason: ""},
 	})
-	if p.Detail != "2 safety checks blocked Start night. Fix them, or retry with an override." {
-		t.Fatalf("detail = %q", p.Detail)
-	}
 	if len(p.BlockedChecks) != 2 || p.BlockedChecks[0] != (v1.NightBlockedCheck{Name: "gate", Reason: "The gate is open."}) ||
 		p.BlockedChecks[1].Reason != "This safety check did not pass." {
 		t.Fatalf("blockedChecks = %+v, want one item per rule", p.BlockedChecks)
