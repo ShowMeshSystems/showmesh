@@ -449,9 +449,9 @@ func (p *nodeDeletePlanner) readTimecodeNodes() (map[string]bool, error) {
 	return nodes, nil
 }
 
-// timecodePlaysOn returns the node a cue's timecode plays on, none when that
+// timecodeGoesTo returns the node a cue's timecode is sent to, none when that
 // node has no LTC output.
-func (p *nodeDeletePlanner) timecodePlaysOn(target string, defaults []string) []string {
+func (p *nodeDeletePlanner) timecodeGoesTo(target string, defaults []string) []string {
 	var explicit []string
 	if target != "" {
 		explicit = []string{target}
@@ -462,6 +462,10 @@ func (p *nodeDeletePlanner) timecodePlaysOn(target string, defaults []string) []
 
 func (p *nodeDeletePlanner) withTimecode(nodes []string) []string {
 	return slices.DeleteFunc(slices.Clone(nodes), func(id string) bool { return !p.timecodeNodes[id] })
+}
+
+func sharesNode(a, b []string) bool {
+	return slices.ContainsFunc(a, func(id string) bool { return slices.Contains(b, id) })
 }
 
 func (p *nodeDeletePlanner) cues() error {
@@ -498,10 +502,11 @@ func (p *nodeDeletePlanner) cues() error {
 		}
 		if o := c.payload.Outputs.LTC; o != nil {
 			named := o.Target == p.node
-			// Without an LTC output where the cue sends it, timecode comes
-			// from the nodes playing its audio, at the default start offset.
-			from := p.timecodePlaysOn(o.Target, p.defaultsBefore)
-			if len(from) == 0 {
+			// Timecode runs inside the cue's audio. When the node it goes to
+			// does not play that audio, it comes from the nodes that do, at
+			// the default start offset.
+			from := p.timecodeGoesTo(o.Target, p.defaultsBefore)
+			if !sharesNode(from, audioBefore) {
 				from = p.withTimecode(audioBefore)
 			}
 			played := slices.Contains(from, p.node)
@@ -513,17 +518,20 @@ func (p *nodeDeletePlanner) cues() error {
 				n.lose("The timecode no longer plays on %s.", p.node)
 			}
 			if named || played {
-				nodes := p.timecodePlaysOn(o.Target, p.defaults)
-				byAudio := p.withTimecode(audioOn(p.showsAfter, p.defaults))
+				nodes, audio := p.timecodeGoesTo(o.Target, p.defaults), audioOn(p.showsAfter, p.defaults)
+				byAudio := p.withTimecode(audio)
 				switch {
-				case len(nodes) == 0 && len(byAudio) > 0:
+				case sharesNode(nodes, audio):
+					n.then(playsOn("The timecode", nodes))
+				case len(byAudio) > 0:
 					n.then(fmt.Sprintf("The timecode comes from %s at the default start offset, not the cue's own. Set the cue's LTC to %s.",
 						nodeNames(byAudio), byAudio[0]))
+				case len(nodes) > 0:
+					n.then(fmt.Sprintf("The timecode goes to %s, which does not play the cue's audio, so none is sent. Add %s to the cue's audio, or remove the LTC from the cue.",
+						nodes[0], nodes[0]))
 				default:
-					n.then(playsOn("The timecode", nodes))
-					if len(nodes) == 0 {
-						n.then("Give another node an LTC output, or remove the timecode from the cue.")
-					}
+					n.then(playsOn("The timecode", nil))
+					n.then("Give another node an LTC output, or remove the timecode from the cue.")
 				}
 			}
 		}

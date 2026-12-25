@@ -25,9 +25,9 @@ const (
 	nodeDeleteNightOpenReason = "A night is open and still uses the settings it started with. End the night, then delete."
 	nodeDeleteDelayReason     = "A weather delay is active. Resume before deleting."
 	nodeDeleteFPPReason       = "FPP is playing. Stop it, then delete."
-	nodeDeleteAudioReason     = "Audio is playing or paused on this node. Stop it, then delete."
-	nodeDeleteAudioTestReason = "An audio test is playing or paused on this node. Stop it, then delete."
-	nodeDeleteCueReason       = "A cue is playing on this node. Stop it, then delete."
+	nodeDeleteAudioReason     = "Audio is active on this node. Stop it, then delete."
+	nodeDeleteAudioTestReason = "An audio test is active on this node. Stop it, then delete."
+	nodeDeleteSurfaceReason   = "A surface on this node is showing a cue or sequence. Stop it, then delete."
 )
 
 // errNodeDeleteRefused refuses a delete for what is running now, or because
@@ -41,9 +41,8 @@ func nodeDeleteTxSource(tx *store.Tx, codes []enrollment.Code) nodeDeleteSource 
 }
 
 // nodeDeleteBlocked says why a delete cannot run now, or "". An open night
-// runs on the definition revision it was opened with, which a delete cannot
-// change, and reads its shows and playlists live. playing is the answer of
-// [handlers.nodeDeletePlaying].
+// runs on the definition it was opened with, which a delete cannot change.
+// playing is the answer of [handlers.nodeDeletePlaying].
 func nodeDeleteBlocked(plan nodeDeletePlan, night store.NightSessionRecord, nightFound bool, delayActive bool, playing string) string {
 	switch {
 	case !plan.changesConfig():
@@ -71,52 +70,52 @@ func (h *handlers) nodeDeletePlaying(ctx context.Context, now time.Time, node st
 			}
 		}
 	}
-	// The projection behind current runs, without the stored playlists: one
-	// that cannot be read must not hide what is playing.
+	// Stored playlists are left out: one that cannot be read must not hide
+	// what is playing.
 	runs, snap := currentRunsReader{deps: h.deps}, currentrun.Snapshot{}
-	if err := errors.Join(runs.appendFPPRuns(ctx, now, &snap, nil), runs.appendAudioRuns(ctx, now, &snap, nil)); err != nil {
-		h.logWarn("node delete: failed to read what is playing", "node_id", node, "error", err)
+	if err := runs.appendFPPRuns(ctx, now, &snap, nil); err != nil {
+		h.logWarn("node delete: failed to read what fpp is playing", "node_id", node, "error", err)
 	}
 	for _, run := range snap.Runs {
-		playing, paused := run.Playback.State == string(pkgaudio.StatePlaying), run.Playback.State == string(pkgaudio.StatePaused)
-		switch {
-		case run.Freshness.State != string(observation.StateCurrent):
-		case run.Runner == currentrun.RunnerFPP && playing:
+		if run.Freshness.State == string(observation.StateCurrent) && run.Playback.State == string(pkgaudio.StatePlaying) {
 			return nodeDeleteFPPReason
-		case run.Runner != currentrun.RunnerShowmeshAudio || !playing && !paused:
-		case run.ID == "showmesh-audio:"+node+":"+nodeAudioTestSessionID:
-			return nodeDeleteAudioTestReason
-		case slices.ContainsFunc(run.Targets, func(t currentrun.Target) bool { return t.ID == node }):
-			return nodeDeleteAudioReason
 		}
 	}
-	if surfaceCueActive(h.deps.Render.NodeRenderObservations(node), now) {
-		return nodeDeleteCueReason
+	if reason := activeAudioReason(h.deps.Audio.NodeAudioObservations(node), now); reason != "" {
+		return reason
+	}
+	if surfaceDrawing(h.deps.Render.NodeRenderObservations(node), now) {
+		return nodeDeleteSurfaceReason
 	}
 	return ""
 }
 
-// surfaceCueActive reports whether a surface is drawing a cue now. The cue id
-// alone does not say so: a surface keeps the last cue's id while it is idle.
-func surfaceCueActive(obs []observation.Observation, now time.Time) bool {
-	cue, drawing := map[string]bool{}, map[string]bool{}
+// activeAudioReason judges each session by its state reading alone: another
+// reading of the session can be missing while the state is current.
+func activeAudioReason(obs []observation.Observation, now time.Time) string {
 	for _, o := range obs {
-		if o.Resource.Kind != observation.ResourceSurface || o.StateAt(now) != observation.StateCurrent {
+		if o.Signal != audioSessionStateSignalID || o.Resource.Kind != observation.ResourceAudioSession || o.StateAt(now) != observation.StateCurrent {
 			continue
 		}
-		switch o.Signal {
-		case signalSurfaceContentCueIDForSupersede:
-			cue[o.Resource.ID] = o.Value != ""
-		case renderSignalOutputMode:
-			drawing[o.Resource.ID] = o.Value == mqttproto.RenderDrawingContent || o.Value == mqttproto.RenderDrawingFailure
+		state, _ := o.Value.(string)
+		switch pkgaudio.State(state) {
+		case pkgaudio.StatePreparing, pkgaudio.StatePlaying, pkgaudio.StatePaused, pkgaudio.StateStopping, pkgaudio.StateRestorePending:
+			if o.Resource.ID == nodeAudioTestSessionID {
+				return nodeDeleteAudioTestReason
+			}
+			return nodeDeleteAudioReason
 		}
 	}
-	for id := range drawing {
-		if drawing[id] && cue[id] {
-			return true
-		}
-	}
-	return false
+	return ""
+}
+
+// surfaceDrawing reports whether a surface is showing content now, or is
+// trying to and failing.
+func surfaceDrawing(obs []observation.Observation, now time.Time) bool {
+	return slices.ContainsFunc(obs, func(o observation.Observation) bool {
+		return o.Resource.Kind == observation.ResourceSurface && o.Signal == renderSignalOutputMode && o.StateAt(now) == observation.StateCurrent &&
+			(o.Value == mqttproto.RenderDrawingContent || o.Value == mqttproto.RenderDrawingFailure)
+	})
 }
 
 func fppStatusIsPlaying(value any) bool {

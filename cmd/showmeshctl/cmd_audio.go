@@ -994,7 +994,8 @@ func cmdAudioNodeDelete(args []string, stdout, stderr io.Writer, clock func() ti
 		_, _ = fmt.Fprintln(stderr, "audio on it (DELETE /api/v1/config/audio.node/{id}). Its surfaces, clock")
 		_, _ = fmt.Fprintln(stderr, "settings and declaration stay. Without --confirm this prints what would")
 		_, _ = fmt.Fprintln(stderr, "change and changes nothing. Revision history stays readable through \"audio")
-		_, _ = fmt.Fprintln(stderr, "node revisions\". Refused while a night is open or a weather delay is active.")
+		_, _ = fmt.Fprintln(stderr, "node revisions\". Refused while a night is open, a weather delay is active, FPP")
+		_, _ = fmt.Fprintln(stderr, "is playing, or audio is active or a surface is showing content on the node.")
 		_, _ = fmt.Fprintln(stderr, "Requires config:write (admin only).")
 		fs.PrintDefaults()
 	}

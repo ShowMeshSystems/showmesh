@@ -98,20 +98,13 @@ func audioTargetReadiness(ctx context.Context, st *store.Store, logger *slog.Log
 				continue
 			}
 			if len(out.targets) == 0 {
-				// An installation that never had an audio.node stays ready:
-				// it plays no audio through ShowMesh. One whose audio nodes
-				// were all deleted has lost the node this output played on.
-				if len(declared) == 0 {
-					deleted, err := st.ListDeletedConfigObjects(ctx, config.AudioNodeConfigKind)
-					if err != nil {
-						return "", "", nil, fmt.Errorf("fppreconcile: list deleted audio.node objects: %w", err)
-					}
-					if len(deleted) > 0 {
-						return ReadinessAudioTargetUnresolved, fmt.Sprintf(
-							"Cue %s has no node for its %s, because no audio node is left. Set up a node for audio.",
-							entry.Cue, out.name), nil, nil
-					}
-				}
+				// An installation with NO audio.node at all is left
+				// exactly as it was: a Show declaring audio outputs on a
+				// fleet with no audio node has always been reported ready,
+				// and turning that into a failure is a different decision
+				// than ADR-045's routing rules. This condition fires only
+				// where routing is genuinely ambiguous: several audio
+				// nodes, none of them the LTC emitter.
 				if len(declared) > 1 && defaultTarget == "" {
 					return ReadinessAudioTargetUnresolved, fmt.Sprintf(
 						"Cue %s has no node for its %s. Name a node on the cue, or give one node the program+LTC role.",
@@ -135,19 +128,13 @@ func audioTargetReadiness(ctx context.Context, st *store.Store, logger *slog.Log
 						entry.Cue, out.name, target), nil, nil
 				}
 			}
-			// A node with an LTC route sends timecode for any show audio it
-			// plays, from the default start offset unless the cue names it.
-			if out.name == "LTC" && !ltcRouted[out.targets[0]] {
-				i := slices.IndexFunc(audioResolved, func(id string) bool { return ltcRouted[id] })
-				if i < 0 {
-					return ReadinessAudioTargetUnresolved, fmt.Sprintf(
-						"Cue %s sends its LTC to node %s, which has no LTC output. Give a node an LTC output, or remove the LTC from the cue.",
-						entry.Cue, out.targets[0]), nil, nil
+			if out.name == "LTC" {
+				reason, warn := timecodeSource(entry.Cue, out.targets[0], audioResolved, ltcRouted)
+				if reason != "" {
+					return ReadinessAudioTargetUnresolved, reason, nil, nil
 				}
 				if timecodeWarning == "" {
-					timecodeWarning = fmt.Sprintf(
-						"Cue %s's timecode comes from node %s at the default start offset, not the cue's own, because node %s has no LTC output. Set the cue's LTC to %s.",
-						entry.Cue, audioResolved[i], out.targets[0], audioResolved[i])
+					timecodeWarning = warn
 				}
 			}
 			// ADR-049 decision 10: a nudge, not a failure, when the show
@@ -186,6 +173,27 @@ func audioTargetReadiness(ctx context.Context, st *store.Store, logger *slog.Log
 		}
 	}
 	return "", "", warnings, nil
+}
+
+// timecodeSource says what is wrong when target, the node cue's LTC goes to,
+// cannot send it. Timecode runs inside the cue's audio, so a node sends it
+// only when it plays that audio and has an LTC route.
+func timecodeSource(cue, target string, audio []string, ltcRouted map[string]bool) (failure, warning string) {
+	plays := containsID(audio, target)
+	if plays && ltcRouted[target] {
+		return "", ""
+	}
+	why, fix := "has no LTC output", "Give a node an LTC output, or remove the LTC from the cue."
+	if ltcRouted[target] {
+		why, fix = "does not play the cue's audio", fmt.Sprintf("Add %s to the cue's audio, or remove the LTC from the cue.", target)
+	}
+	i := slices.IndexFunc(audio, func(id string) bool { return ltcRouted[id] })
+	if i < 0 {
+		return fmt.Sprintf("Cue %s sends its LTC to node %s, which %s. %s", cue, target, why, fix), ""
+	}
+	return "", fmt.Sprintf(
+		"Cue %s's timecode comes from node %s at the default start offset, not the cue's own, because node %s %s. Set the cue's LTC to %s.",
+		cue, audio[i], target, why, audio[i])
 }
 
 // AudioTargetReadiness is condition 10 on its own, for the night readiness

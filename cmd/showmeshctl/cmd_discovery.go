@@ -155,7 +155,8 @@ func cmdUndeclare(args []string, stdout, stderr io.Writer, clock func() time.Tim
 		_, _ = fmt.Fprintln(stderr, "it out of everything that names it (DELETE /api/v1/nodes/{nodeId}/declaration).")
 		_, _ = fmt.Fprintln(stderr, "Without --confirm this prints what would change and changes nothing. With")
 		_, _ = fmt.Fprintln(stderr, "--confirm it prints the same list, then deletes. Refused while a night is")
-		_, _ = fmt.Fprintln(stderr, "open or a weather delay is active. Requires config:write.")
+		_, _ = fmt.Fprintln(stderr, "open, a weather delay is active, FPP is playing, or audio is active or a")
+		_, _ = fmt.Fprintln(stderr, "surface is showing content on the node. Requires config:write.")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {

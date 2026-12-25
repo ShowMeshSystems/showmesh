@@ -522,7 +522,7 @@ func TestDeleteNodeStatesAShowLeftWithNoAudioNode(t *testing.T) {
 	}
 }
 
-func TestReadinessAfterANodeDeleteNeedsANodeForTheAudio(t *testing.T) {
+func TestReadinessPassesAfterEveryAudioNodeIsDeleted(t *testing.T) {
 	f := newNodeDeleteTest(t)
 	f.put(config.ShowConfigKind, "halloween", `{"name":"Halloween","notes":"","audioNodes":["barn"]}`)
 	f.put(config.ShowCueConfigKind, "c1", cuePayload(`"audio":{"asset":"a1","startOffsetMillis":0,"targets":["barn"]}`))
@@ -541,8 +541,8 @@ func TestReadinessAfterANodeDeleteNeedsANodeForTheAudio(t *testing.T) {
 		t.Errorf("with shed left, readiness = %s %q, want it to pass", cond, reason)
 	}
 	f.delete("/api/v1/nodes/shed/declaration")
-	if cond, _ := readiness(); cond != fppreconcile.ReadinessAudioTargetUnresolved {
-		t.Errorf("with no audio node left, readiness = %q, want %q", cond, fppreconcile.ReadinessAudioTargetUnresolved)
+	if cond, reason := readiness(); cond != "" {
+		t.Errorf("with no audio node left, readiness = %s %q, want it to pass", cond, reason)
 	}
 }
 
@@ -629,13 +629,9 @@ func seenAt(at time.Time, kind observation.ResourceKind, id, signal, value strin
 		ObservedAt: &at, CollectedAt: at, ValidFor: 45 * time.Second, Source: "test", Quality: observation.QualityDirect}
 }
 
-// surface adds what a surface on barn reports: the cue it holds as of cueAt,
-// and what it draws as of drawnAt.
-func (f nodeDeleteTest) surface(id, cue string, cueAt time.Time, drawing string, drawnAt time.Time) {
-	if cue != "" {
-		f.render["barn"] = append(f.render["barn"], seenAt(cueAt, observation.ResourceSurface, id, "surface.content.cue_id", cue))
-	}
-	f.render["barn"] = append(f.render["barn"], seenAt(drawnAt, observation.ResourceSurface, id, "surface.output.mode", drawing))
+// surface adds what a surface on barn draws, as of at.
+func (f nodeDeleteTest) surface(id, drawing string, at time.Time) {
+	f.render["barn"] = append(f.render["barn"], seenAt(at, observation.ResourceSurface, id, "surface.output.mode", drawing))
 }
 
 // playing sets what FPP and barn report, as of at.
@@ -664,21 +660,27 @@ func TestDeleteNodeWhileSomethingPlays(t *testing.T) {
 			f.put(config.ShowPlaylistConfigKind, "bad", `[]`)
 			f.playing(testNow, "", "music", "playing")
 		}},
-		{"cue drawing", nodeDeleteCueReason, func(f nodeDeleteTest) { f.surface("garage", "intro", testNow, "content", testNow) }},
-		{"cue failing to draw", nodeDeleteCueReason, func(f nodeDeleteTest) { f.surface("garage", "intro", testNow, "failure", testNow) }},
-		{"cue on the second surface", nodeDeleteCueReason, func(f nodeDeleteTest) {
-			f.surface("garage", "intro", testNow, "idle", testNow)
-			f.surface("roof", "intro", testNow, "content", testNow)
+		{"audio preparing", nodeDeleteAudioReason, func(f nodeDeleteTest) { f.playing(testNow, "", "music", "preparing") }},
+		{"audio stopping", nodeDeleteAudioReason, func(f nodeDeleteTest) { f.playing(testNow, "", "music", "stopping") }},
+		{"audio waiting to be restored", nodeDeleteAudioReason, func(f nodeDeleteTest) { f.playing(testNow, "", "music", "restore_pending") }},
+		{"audio playing at an unknown position", nodeDeleteAudioReason, func(f nodeDeleteTest) {
+			f.playing(testNow, "", "music", "playing")
+			position, err := observation.NotCollected(observation.ResourceRef{Kind: observation.ResourceAudioSession, ID: "music"}, "audio_session.position_ms",
+				"The position is not known yet.", observation.WithSource("test"), observation.WithCollectedAt(testNow.Add(time.Millisecond)))
+			if err != nil {
+				f.t.Fatal(err)
+			}
+			f.audio.setObservations("barn", append(f.audio.NodeAudioObservations("barn"), position))
 		}},
-		{"finished cue", "", func(f nodeDeleteTest) { f.surface("garage", "intro", testNow, "idle", testNow) }},
-		{"blacked out cue", "", func(f nodeDeleteTest) { f.surface("garage", "intro", testNow, "blackout", testNow) }},
-		{"cue and drawing on different surfaces", "", func(f nodeDeleteTest) {
-			f.surface("garage", "intro", testNow, "idle", testNow)
-			f.surface("roof", "", testNow, "content", testNow)
+		{"surface showing content", nodeDeleteSurfaceReason, func(f nodeDeleteTest) { f.surface("garage", "content", testNow) }},
+		{"surface failing to show content", nodeDeleteSurfaceReason, func(f nodeDeleteTest) { f.surface("garage", "failure", testNow) }},
+		{"second surface showing content", nodeDeleteSurfaceReason, func(f nodeDeleteTest) {
+			f.surface("garage", "idle", testNow)
+			f.surface("roof", "content", testNow)
 		}},
-		{"stale cue", "", func(f nodeDeleteTest) { f.surface("garage", "intro", stale, "content", stale) }},
-		{"stale drawing", "", func(f nodeDeleteTest) { f.surface("garage", "intro", testNow, "content", stale) }},
-		{"stale cue id", "", func(f nodeDeleteTest) { f.surface("garage", "intro", stale, "content", testNow) }},
+		{"idle surface", "", func(f nodeDeleteTest) { f.surface("garage", "idle", testNow) }},
+		{"blacked out surface", "", func(f nodeDeleteTest) { f.surface("garage", "blackout", testNow) }},
+		{"stale surface", "", func(f nodeDeleteTest) { f.surface("garage", "content", stale) }},
 		{"nothing playing", "", func(f nodeDeleteTest) { f.playing(testNow, "idle", "music", "stopped") }},
 		{"unknown FPP status", "", func(f nodeDeleteTest) { f.playing(testNow, "unknown", "", "") }},
 		{"stale evidence", "", func(f nodeDeleteTest) {
@@ -714,9 +716,9 @@ func TestDeleteNodeWhileSomethingPlays(t *testing.T) {
 		f.playing(testNow, "", "music", "playing")
 		f.delete("/api/v1/nodes/shed/declaration")
 	})
-	t.Run("cue on another node", func(t *testing.T) {
+	t.Run("surface on another node", func(t *testing.T) {
 		f := newNodeDeleteTest(t)
-		f.surface("garage", "intro", testNow, "content", testNow)
+		f.surface("garage", "content", testNow)
 		f.delete("/api/v1/nodes/shed/declaration")
 	})
 }
@@ -764,17 +766,30 @@ func TestDeleteNodeListsTimecodeThatNamesNoNode(t *testing.T) {
 
 func TestDeleteNodeSaysWhereTimecodeComesFromWithTheAudio(t *testing.T) {
 	const routed = `{"programRoute":"hw:0,0","ltcRoute":"hw:0,0","programChannels":[1,2],"ltcChannel":3,"role":"program"}`
-	for _, tc := range []struct{ name, barn, shed, yard, outputs, loses, after string }{
+	for _, tc := range []struct{ name, barn, shed, yard, outputs, loses, after, readiness string }{
 		{
 			"another node sends it after the delete", routed, `{"programRoute":"hw:0,0","programChannels":[1,2],"role":"program+ltc"}`, routed,
 			`"audio":{"asset":"a1","startOffsetMillis":0,"targets":["shed","yard"]},"ltc":{"startOffsetMillis":0,"target":"barn"}`,
 			"The timecode no longer names barn.",
-			"The timecode comes from yard at the default start offset, not the cue's own. Set the cue's LTC to yard.",
+			"The timecode comes from yard at the default start offset, not the cue's own. Set the cue's LTC to yard.", "",
 		},
 		{
 			"the deleted node sent it", ltcAudioNode, programAudioNode, programAudioNode,
 			`"audio":{"asset":"a1","startOffsetMillis":0,"targets":["barn","shed"]},"ltc":{"startOffsetMillis":0,"target":"shed"}`,
-			"The timecode no longer plays on barn.", "The timecode has no node to play on.",
+			"The timecode no longer plays on barn.", "The timecode has no node to play on.", "which has no LTC output",
+		},
+		{
+			"the node it moves to does not play the audio", routed, programAudioNode, ltcAudioNode,
+			`"audio":{"asset":"a1","startOffsetMillis":0,"targets":["barn","shed"]},"ltc":{"startOffsetMillis":0,"target":"barn"}`,
+			"The timecode no longer names barn.",
+			"The timecode goes to yard, which does not play the cue's audio, so none is sent. Add yard to the cue's audio, or remove the LTC from the cue.",
+			"node yard, which does not play the cue's audio",
+		},
+		{
+			"another node playing the audio sends it", routed, routed, ltcAudioNode,
+			`"audio":{"asset":"a1","startOffsetMillis":0,"targets":["barn","shed"]},"ltc":{"startOffsetMillis":0,"target":"barn"}`,
+			"The timecode no longer names barn.",
+			"The timecode comes from shed at the default start offset, not the cue's own. Set the cue's LTC to shed.", "",
 		},
 	} {
 		for _, path := range []string{barnNodePath, barnAudioPath} {
@@ -795,8 +810,8 @@ func TestDeleteNodeSaysWhereTimecodeComesFromWithTheAudio(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				sent := strings.Contains(tc.after, "yard")
-				if (cond == "") != sent || strings.Contains(strings.Join(warnings, " "), "timecode comes from node yard") != sent {
+				warned := strings.Contains(strings.Join(warnings, " "), "timecode comes from node")
+				if (cond == "") != (tc.readiness == "") || !strings.Contains(reason, tc.readiness) || warned != (tc.readiness == "") {
 					t.Errorf("readiness = %q %q, warnings %q; want it to agree with the preview", cond, reason, warnings)
 				}
 			})

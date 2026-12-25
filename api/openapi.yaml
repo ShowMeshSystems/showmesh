@@ -405,10 +405,11 @@ paths:
         refused with `409` while a night is open, because an open night runs
         on the definition it started with, while a weather delay is active,
         and while current evidence shows FPP playing, an audio session or
-        audio test playing or paused on the node, or a cue drawing on one of
-        its surfaces, because an emergency stop would no longer reach it. Stale or missing evidence never refuses
-        it. It is also refused with `409` when `previewFingerprint` is
-        sent and no longer matches. Requires an explicit
+        audio test active on the node (preparing, playing, paused, stopping
+        or waiting to be restored), or one of its surfaces showing content,
+        because an emergency stop would no longer reach it. Stale or missing
+        evidence never refuses it. It is also refused with `409` when
+        `previewFingerprint` is sent and no longer matches. Requires an explicit
         `{"confirm":true}` body, so a mis-issued call cannot quietly remove
         inventory - a UI client's own confirmation dialog is in addition to
         this, never instead of it. This is the ONLY path that removes a
@@ -5771,9 +5772,9 @@ paths:
         and declaration stay. `GET /config/audio.node/{id}/delete-preview`
         lists exactly what will change. Refused with `409` while a night is
         open, a weather delay is active, or current evidence shows FPP
-        playing, audio playing or paused on the node, or a cue drawing on one
-        of its surfaces, and when `previewFingerprint` is sent and no longer
-        matches. Re-creating this id with
+        playing, audio active on the node, or one of its surfaces showing
+        content, and when `previewFingerprint` is sent and no longer matches.
+        Re-creating this id with
         a later PUT clears the tombstone and continues revision numbering
         from this object's true history; it never resets to 1 and never
         collides with a revision already used. Optionally carries
@@ -22755,10 +22756,10 @@ components:
         audio.node object; and a Cue output naming no target where more
         than one audio.node exists and none holds role "program+ltc", so
         there is no node for it to resolve to. A Cue LTC output that
-        resolves to a node with no LTC route is `audio-target-unresolved`
-        too, unless a node playing that Cue's audio has an LTC route: that
-        node sends the timecode from the default start offset, which is a
-        warning. An installation with no
+        resolves to a node with no LTC route, or to one that does not play
+        that Cue's audio, is `audio-target-unresolved` too, unless another
+        node playing that audio has an LTC route: that node sends the
+        timecode from the default start offset, which is a warning. An installation with no
         audio.node at all is unchanged by these three: a Show declaring
         audio on a fleet with no audio node is reported exactly as it was
         before. `assets-missing` is a different question from those three:
