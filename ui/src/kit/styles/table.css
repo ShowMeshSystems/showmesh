@@ -52,6 +52,7 @@
 }
 
 /* Keep dense evidence scannable. Long explanatory prose opts back into wrapping. */
+.sm-table th.sm-table__wrap,
 .sm-table td.sm-table__wrap {
   white-space: normal;
 }
