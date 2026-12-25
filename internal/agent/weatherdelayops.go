@@ -391,6 +391,7 @@ func (o *weatherDelayOperations) stopAlert(ctx context.Context) {
 	defer o.holder.alertStartMu.Unlock()
 	o.holder.startedAlertKind = ""
 	if o.audioMgr != nil {
+		o.audioMgr.EndDelayMute()
 		o.clearAlertSession(ctx, weatherDelayAlertSessionIDForKind(weatherdelay.KindDelay))
 		o.clearAlertSession(ctx, weatherDelayAlertSessionIDForKind(weatherdelay.KindCancelNight))
 	}

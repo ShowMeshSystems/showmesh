@@ -241,6 +241,7 @@ func (m *Manager) silenceSessions(ctx context.Context, sessions []*Session) []Se
 			m.dropInterrupterMembershipLocked(s, holder.id)
 		}
 		outcome := m.stopExecLocked(ctx, s, boundedEngineCallContext)
+		s.delayMuted.Store(false)
 		outcome = s.persistOrFailLocked(outcome)
 		s.mu.Unlock()
 		results = append(results, SessionSilenceOutcome{ID: s.id, Outcome: outcome})
@@ -255,9 +256,12 @@ func (m *Manager) silenceSessions(ctx context.Context, sessions []*Session) []Se
 
 // ZeroGainExcept mutes every session other than excludeID on its loaded and
 // staged engine handles, for good, all sessions at once, and returns within
-// bound with the ids of the sessions it could not mute by then.
+// bound with the ids of the sessions it could not mute by then. A handle one
+// of them loads later is muted too; see [muteForDelay].
 func (m *Manager) ZeroGainExcept(ctx context.Context, excludeID pkgaudio.SessionID, bound time.Duration) []pkgaudio.SessionID {
-	return m.zeroGainSessions(ctx, m.liveSessionsExcept(excludeID), bound)
+	sessions := m.liveSessionsExcept(excludeID)
+	muteForDelay(sessions)
+	return m.zeroGainSessions(ctx, sessions, bound)
 }
 
 // zeroGainSessions is [Manager.ZeroGainExcept] over sessions.
@@ -307,6 +311,7 @@ func (m *Manager) zeroGainSession(ctx context.Context, s *Session) bool {
 	if ctx.Err() != nil {
 		return false
 	}
+	s.noteDelayMutedHandleLocked()
 	handles := make([]EngineHandle, 0, 2)
 	if s.handleLoaded {
 		handles = append(handles, s.handle)
