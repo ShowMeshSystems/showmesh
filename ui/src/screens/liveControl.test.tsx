@@ -22,6 +22,7 @@ const stubs = vi.hoisted(() => ({
   getResolumeComposition: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
   blackoutResolume: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
   prepareAudioSession: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
+  alignedStartAudioSession: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
   startAudioSession: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
   pauseAudioSession: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
   resumeAudioSession: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
@@ -64,6 +65,7 @@ vi.mock('../api', async () => {
     getResolumeComposition: (...args: never[]) => stubs.getResolumeComposition(...args),
     blackoutResolume: (...args: never[]) => stubs.blackoutResolume(...args),
     prepareAudioSession: (...args: never[]) => stubs.prepareAudioSession(...args),
+    alignedStartAudioSession: (...args: never[]) => stubs.alignedStartAudioSession(...args),
     startAudioSession: (...args: never[]) => stubs.startAudioSession(...args),
     pauseAudioSession: (...args: never[]) => stubs.pauseAudioSession(...args),
     resumeAudioSession: (...args: never[]) => stubs.resumeAudioSession(...args),
@@ -169,6 +171,7 @@ describe('Live Control', () => {
     stubs.getResolumeComposition = () => new Promise(() => {})
     stubs.blackoutResolume = () => new Promise(() => {})
     stubs.prepareAudioSession = () => new Promise(() => {})
+    stubs.alignedStartAudioSession = () => new Promise(() => {})
     stubs.startAudioSession = () => new Promise(() => {})
     stubs.pauseAudioSession = () => new Promise(() => {})
     stubs.resumeAudioSession = () => new Promise(() => {})
@@ -267,9 +270,9 @@ describe('Live Control', () => {
    * every dispatch test builds on. Returns the drawer, where the target,
    * transport, seek, gain, mute and clear controls all now live.
    */
-  async function renderAudioSessionsReady(opts: { fps?: number } = {}) {
+  async function renderAudioSessionsReady(opts: { fps?: number; nodes?: { id: string; label: string }[] } = {}) {
     stubs.listConfigObjects = ((kind: string) => {
-      if (kind === 'audio.node') return Promise.resolve({ objects: [{ id: 'audio-node-01', label: 'Front porch node' }] })
+      if (kind === 'audio.node') return Promise.resolve({ objects: opts.nodes ?? [{ id: 'audio-node-01', label: 'Front porch node' }] })
       return Promise.resolve({ objects: [] })
     }) as never
     stubs.listObservations = () => Promise.resolve({ observations: [] })
@@ -1313,6 +1316,53 @@ describe('Live Control', () => {
     fireEvent.click(within(region).getByRole('button', { name: 'Seek' }))
 
     expect(stubs.seekAudioSession).toHaveBeenCalledWith('audio-node-01', 'bg-holiday-01', 1n, 90000)
+  })
+
+  const alignNodes = [
+    { id: 'audio-node-01', label: 'Porch' },
+    { id: 'audio-node-02', label: 'Porch' },
+    { id: 'audio-node-03', label: 'audio-node-03' },
+  ]
+  const alignOptions = (region: HTMLElement) =>
+    within(within(region).getByRole('group', { name: 'Align with' })).getAllByRole('checkbox').map((box) => box.closest('label')?.textContent)
+
+  it('offers every audio node but the controlled one to align with, and sends the ticked ones after it', async () => {
+    stubs.alignedStartAudioSession = vi.fn(() => new Promise(() => {}))
+    const region = await renderAudioSessionsReady({ nodes: alignNodes })
+
+    expect(alignOptions(region)).toEqual(['audio-node-02 · Porch', 'audio-node-03'])
+    const start = within(region).getByRole('button', { name: 'Aligned start' })
+    expect(start).toBeDisabled()
+    expect(start).toHaveAttribute('title', 'Choose at least one more node to align with.')
+
+    fireEvent.click(within(region).getByRole('checkbox', { name: 'audio-node-02 · Porch' }))
+    fireEvent.click(within(region).getByRole('checkbox', { name: 'audio-node-03' }))
+    fireEvent.click(start)
+    expect(stubs.alignedStartAudioSession).toHaveBeenCalledWith('bg-holiday-01', 1n, ['audio-node-01', 'audio-node-02', 'audio-node-03'])
+  })
+
+  it('drops a ticked node from the group once it becomes the controlled node', async () => {
+    const region = await renderAudioSessionsReady({ nodes: alignNodes })
+    fireEvent.click(within(region).getByRole('checkbox', { name: 'audio-node-02 · Porch' }))
+    fireEvent.change(within(region).getByLabelText('Node'), { target: { value: 'audio-node-02' } })
+
+    expect(alignOptions(region)).toEqual(['audio-node-01 · Porch', 'audio-node-03'])
+    expect(within(region).getByRole('button', { name: 'Aligned start' })).toBeDisabled()
+  })
+
+  it('says no other audio node is declared when there is nothing to align with', async () => {
+    const region = await renderAudioSessionsReady()
+    expect(within(region).getByText('No other audio node is declared to align with. Add one in Settings › Node routing.')).toBeInTheDocument()
+    expect(within(region).getByRole('button', { name: 'Aligned start' })).toBeDisabled()
+  })
+
+  it('keeps the audio sessions drawer closed, with the reason, when the audio nodes cannot be read', async () => {
+    stubs.listConfigObjects = ((kind: string) =>
+      kind === 'audio.node' ? Promise.reject(new Error('no route to host')) : Promise.resolve({ objects: [] })) as never
+    renderScreen({ session: audioAllowedSession })
+    const button = await screen.findByRole('button', { name: /Audio sessions/ })
+    await waitFor(() => expect(button.getAttribute('title')).toContain('no route to host'))
+    expect(button).toBeDisabled()
   })
 
   it('sends gain set in decibels', async () => {

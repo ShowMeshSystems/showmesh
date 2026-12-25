@@ -79,10 +79,20 @@ func (h *handlers) writeSequenceTestResponse(w http.ResponseWriter, ctx context.
 	for _, e := range payload.Entries {
 		entries = append(entries, v1.ConfigSequenceTestEntry{SequenceFilename: e.SequenceFilename, Cue: e.Cue})
 	}
+	warnings := []string{}
+	if h.deps.AssetManifests != nil {
+		found, err := assetsync.SequenceTestClaimWarnings(ctx, h.deps.AssetManifests, showID)
+		if err != nil {
+			// The list must still load, or the operator cannot fix it.
+			h.logger.Warn("api: check saved test sequences", "show", showID, "error", err)
+			found = []string{"The saved test sequences could not be checked. Reload the page to try again."}
+		}
+		warnings = append(warnings, found...)
+	}
 	resp := v1.SequenceTestConfigResponse{
 		ServerTime: formatTime(now), Kind: config.ShowSequenceTestConfigKind, ID: showID,
 		Payload: v1.ConfigSequenceTestPayload{Show: showID, Entries: entries},
-		Running: running, NotRunningReason: reason,
+		Running: running, NotRunningReason: reason, Warnings: warnings,
 		UpdatedAt: formatTime(now), Source: "default",
 	}
 	if configured {
@@ -123,10 +133,8 @@ func sequenceTestRenderRefusal(ctx context.Context, st *store.Store, payload con
 		return "", err
 	}
 	for _, e := range payload.Entries {
-		for _, other := range claims[e.SequenceFilename] {
-			if other != e.Cue {
-				return fmt.Sprintf("%s is the render file of cue %s. Pick a different sequence file for cue %s.", e.SequenceFilename, other, e.Cue), nil
-			}
+		if other, claimed := config.SequenceTestOtherCue(claims, e.SequenceFilename, e.Cue); claimed {
+			return fmt.Sprintf("%s is the render file of cue %s. Pick a different sequence file for cue %s.", e.SequenceFilename, other, e.Cue), nil
 		}
 	}
 	return "", nil
