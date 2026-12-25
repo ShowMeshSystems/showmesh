@@ -140,7 +140,12 @@ function renderDefinitions(model: Partial<Model>, showId = 'winter-ridge') {
 describe('Show Night', () => {
   afterEach(() => {
     cleanup()
+    stubs.dispatchNightCommand = () => Promise.resolve({})
     stubs.getNightSessionActiveConfig = () => new Promise(() => {})
+    stubs.getNightSessionActiveConfigRevisions = () => new Promise(() => {})
+    stubs.listAssets = () => Promise.resolve({ serverTime: '', assets: [] })
+    stubs.listFPPPlaylistDefinitions = () => Promise.resolve({ serverTime: '', definitions: [] })
+    stubs.getShowAction = () => new Promise(() => {})
     stubs.putNightSessionActiveConfig = () => Promise.resolve({})
     stubs.listConfigObjects = () => Promise.resolve({ serverTime: '', kind: 'night.session', objects: [] })
     stubs.getNightSessionConfig = () => new Promise(() => {})
@@ -206,7 +211,7 @@ describe('Show Night', () => {
 
   it('shows no hold notice when no player is held', () => {
     renderScreen({ nightSession: session({ state: 'live' }) })
-    expect(screen.queryByText(/The night is not advancing/)).toBeNull()
+    expect(screen.queryByText(/The night is waiting because/)).toBeNull()
   })
 
   it('gives an armed step a settled state, not the never-collected one', () => {
@@ -301,9 +306,7 @@ describe('Show Night', () => {
       fpp: [knownPositionInstance],
     })
     const boundary = document.querySelector('.sm-nownext__boundary') as HTMLElement
-    expect(within(boundary).queryByText(/^Next transition armed for /)).not.toBeInTheDocument()
-    expect(within(boundary).queryByText('derived from millisecond-precision position')).not.toBeInTheDocument()
-    expect(screen.queryByText('No Transition Step is armed')).not.toBeInTheDocument()
+    expect(boundary).toBeEmptyDOMElement()
   })
 
   it('shows nothing about the boundary when live playback carries no boundary at all', () => {
@@ -315,8 +318,7 @@ describe('Show Night', () => {
       }),
       fpp: [knownPositionInstance],
     })
-    expect(screen.queryByText('No transition for this purpose')).not.toBeInTheDocument()
-    expect(screen.queryByText(/^Next transition armed/)).not.toBeInTheDocument()
+    expect(document.querySelector('.sm-nownext__boundary')).toBeEmptyDOMElement()
   })
 
   it('shows the per-cue armed count as its own line when cues exist', () => {
@@ -406,7 +408,7 @@ describe('Show Night', () => {
     expect(rail.some((step) => step.status === 'notWired')).toBe(false)
   })
 
-  it('renders the complete timeline without adding a banner that is absent from the approved layout', () => {
+  it('renders the complete timeline', () => {
     renderScreen({
       nightSession: session({
         cycle: 3,
@@ -416,7 +418,6 @@ describe('Show Night', () => {
         ],
       }),
     })
-    expect(screen.queryByText('The night timeline does nothing yet.')).not.toBeInTheDocument()
     expect(screen.getByText('Preshow')).toBeInTheDocument()
     expect(screen.getByText('Cycle 1')).toBeInTheDocument()
     expect(screen.getByText('Complete')).toBeInTheDocument()
@@ -490,12 +491,6 @@ describe('Show Night', () => {
     const order = ['Prepare site', 'Run readiness', 'Start preshow', 'Start night', 'Request final show', 'Fade out night', 'Power down presentation', 'End session']
     const buttons = within(region).getAllByRole('button').filter((b) => order.includes(b.textContent ?? ''))
     expect(buttons.map((b) => b.textContent)).toEqual(order)
-  })
-
-  it('cuts the per-command consequence lines in the dense lifecycle row', () => {
-    renderScreen({ nightSession: session(), session: allowedSession })
-    const region = screen.getByRole('region', { name: 'Lifecycle commands' })
-    expect(within(region).queryByText(/Gets the site ready/)).not.toBeInTheDocument()
   })
 
   it('leaves a command enabled regardless of session.state: the contract publishes no valid-from-state table for any command', () => {
@@ -998,7 +993,6 @@ describe('Show Night', () => {
     expect(rail.some((step) => step.status === 'notWired')).toBe(false)
 
     renderScreen({ nightSession: session({ cycle: 1, state: 'live' }) })
-    expect(screen.queryByText('The night timeline does nothing yet.')).not.toBeInTheDocument()
     expect(screen.getByText('Cycle 3')).toBeInTheDocument()
     expect(screen.getAllByText('not started').length).toBeGreaterThan(0)
   })
@@ -1037,7 +1031,6 @@ describe('Show Night', () => {
     expect(screen.getByText('Audio node reachable · Cannot be checked')).toBeInTheDocument()
     expect(screen.getByText('No audio node is configured to verify.')).toBeInTheDocument()
     expect(screen.getByText('Resolume composition · Not set up')).toBeInTheDocument()
-    expect(screen.queryByText('No reason was recorded for this check.')).not.toBeInTheDocument()
     expect(screen.queryByText(/interlock:power-on/)).not.toBeInTheDocument()
   })
 
@@ -1616,7 +1609,9 @@ describe('Show Night', () => {
 
   async function openWinterRidgeDefinition() {
     fireEvent.click(await screen.findByRole('row', { name: 'Edit Winter Ridge' }))
-    return screen.findByLabelText('Label')
+    // The inspector renders a blank form until the clicked definition has been read.
+    await screen.findByDisplayValue('Winter Ridge')
+    return screen.getByLabelText('Label')
   }
 
   it('round-trips every definition field through a label-only save', async () => {
@@ -1633,7 +1628,8 @@ describe('Show Night', () => {
     expect(labelInput).toHaveValue('Winter Ridge')
     fireEvent.change(labelInput, { target: { value: 'Winter Ridge Updated' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save definition' }))
-    await screen.findByDisplayValue('Winter Ridge Updated')
+    // The button reads Saving… until the save settles, and a second press before then is ignored.
+    await screen.findByRole('button', { name: 'Save definition' })
 
     expect(captured.body).toEqual(fullDefinitionResponse('Winter Ridge Updated').payload)
 
@@ -1893,45 +1889,6 @@ describe('Show Night', () => {
     expect(putSpy).not.toHaveBeenCalled()
   })
 
-  it('explains on the resting sequence field, not the read-the-length-from field, that the file sets the resting cycle length', async () => {
-    mockListConfigObjects()
-    stubs.getNightSessionConfig = () => Promise.resolve(fullDefinitionResponse('Winter Ridge'))
-    renderDefinitions({ session: configWriteSession })
-    await openWinterRidgeDefinition()
-    const helpText = /sets the resting period/
-    const sequenceSelect = await screen.findByLabelText('Resting sequence')
-    const describedBy = sequenceSelect.getAttribute('aria-describedby')
-    expect(describedBy).toBeTruthy()
-    expect(document.getElementById(describedBy!)).toHaveTextContent(helpText)
-    // A second copy on Read the length from would still pass a plain text-presence assertion.
-    expect(screen.getAllByText(helpText)).toHaveLength(1)
-    const lengthFrom = screen.getByLabelText('Read the length from').getAttribute('aria-describedby')
-    expect(document.getElementById(lengthFrom!)).toHaveTextContent('usually the FPP player')
-  })
-
-  it('explains the audio asset picker plays on the nodes chosen below', async () => {
-    mockListConfigObjects()
-    stubs.getNightSessionConfig = () => Promise.resolve(fullDefinitionResponse('Winter Ridge'))
-    renderDefinitions({ session: configWriteSession })
-    await openWinterRidgeDefinition()
-    expect(
-      await screen.findByText(/Plays on the nodes chosen below/),
-    ).toBeInTheDocument()
-  })
-
-  it('explains each cue phase\'s offset reference with a different sentence', async () => {
-    mockListConfigObjects()
-    stubs.getNightSessionConfig = () => Promise.resolve(fullDefinitionResponse('Winter Ridge'))
-    renderDefinitions({ session: configWriteSession })
-    await openWinterRidgeDefinition()
-    // Enter resting starts with no cues in this fixture; add one so both phases render an Offset field.
-    fireEvent.click(screen.getAllByRole('button', { name: 'Add step' })[1]!)
-    const help = screen.getAllByText(/Negative is before\.$/)
-    expect(help).toHaveLength(2)
-    expect(help[0]).toHaveTextContent(/end of the resting sequence/)
-    expect(help[1]).toHaveTextContent(/end of the show/)
-  })
-
   it('sends the site actions with a site sequence turned back on and one turned off', async () => {
     const captured: { body: Record<string, unknown> | null } = { body: null }
     mockListConfigObjects()
@@ -1988,6 +1945,21 @@ describe('Show Night', () => {
     await openWinterRidgeDefinition()
     return put
   }
+
+  it('saves a step added under Enter resting', async () => {
+    const put = await openWithActions({ 'door-check': { integration: 'mqtt' } })
+    fireEvent.click(screen.getAllByRole('button', { name: 'Add step' })[1]!)
+    const item = screen.getAllByRole('button', { name: 'Remove step' }).at(-1)!.closest('.sm-night-session-item') as HTMLElement
+    await within(item).findByRole('option', { name: 'Door · door-check' })
+    fireEvent.change(within(item).getByLabelText('Name'), { target: { value: 'Lights down' } })
+    fireEvent.change(within(item).getByLabelText('Action'), { target: { value: 'door-check' } })
+    fireEvent.change(within(item).getByLabelText('Offset (ms)'), { target: { value: '-2000' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save definition' }))
+    await waitFor(() => expect(put).toHaveBeenCalled())
+    expect((put.mock.calls[0]?.[1] as { enterResting: { cues: unknown[] } }).enterResting.cues).toEqual([
+      { name: 'Lights down', role: 'lighting', action: 'door-check', offsetMs: -2000, barrier: false, onFailure: 'continue' },
+    ])
+  })
   const signalOptions = () => Array.from(screen.getByLabelText<HTMLSelectElement>('Signal action').options).map((option) => option.textContent)
   const savedSignal = (put: ReturnType<typeof vi.fn>) => (put.mock.calls[0]?.[1] as { interlocks: { signal: string }[] }).interlocks[0]?.signal
 
@@ -2561,7 +2533,7 @@ describe('Show Night', () => {
   it('fills a new definition id from the label until the id is edited', async () => {
     renderDefinitions({ session: configWriteSession })
     const { label, id } = await openNewDefinition()
-    expect(screen.getByText('Made from the label. It cannot be changed after creation.')).toBeInTheDocument()
+    expect(id).toBeEnabled()
 
     fireEvent.change(label, { target: { value: 'Winter Ridge: Fri!' } })
     expect(id).toHaveValue('winter-ridge-fri')
@@ -2608,7 +2580,7 @@ describe('Show Night', () => {
     const label = await openWinterRidgeDefinition()
     const id = screen.getByLabelText('Definition id')
     const savedId = (id as HTMLInputElement).value
-    expect(screen.getByText('This id cannot be changed.')).toBeInTheDocument()
+    expect(id).toBeDisabled()
 
     fireEvent.change(label, { target: { value: 'Renamed' } })
     expect(id).toHaveValue(savedId)

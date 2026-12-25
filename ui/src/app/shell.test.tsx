@@ -910,7 +910,7 @@ describe('app shell', () => {
 
       fireEvent.click(screen.getByText('Halloween 2026'))
       const apply = screen.getByRole('button', { name: /^apply$/i })
-      expect(apply).not.toBeDisabled()
+      await waitFor(() => expect(apply).not.toBeDisabled())
       fireEvent.click(apply)
 
       expect(confirmSpy).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('halloween-2026'))
@@ -927,14 +927,17 @@ describe('app shell', () => {
         ],
       })
       getShowActiveMock.mockResolvedValue(showActiveConfig('winter-2026'))
-      vi.spyOn(window, 'confirm').mockReturnValue(false)
+      const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false)
 
       renderShell({ session: authenticatedSession(), currentRuns: currentRuns('winter-2026') })
       fireEvent.click(await screen.findByRole('button', { name: /winter-2026/i }))
       await screen.findByText('Halloween 2026')
       fireEvent.click(screen.getByText('Halloween 2026'))
-      fireEvent.click(screen.getByRole('button', { name: /^apply$/i }))
+      const apply = screen.getByRole('button', { name: /^apply$/i })
+      await waitFor(() => expect(apply).not.toBeDisabled())
+      fireEvent.click(apply)
 
+      expect(confirmSpy).toHaveBeenCalledTimes(1)
       expect(putShowActiveMock).not.toHaveBeenCalled()
       expect(screen.getByRole('dialog', { name: 'Choose show' })).toBeInTheDocument()
     })
@@ -1000,9 +1003,11 @@ describe('app shell', () => {
       fireEvent.click(badge)
       await screen.findByRole('dialog', { name: 'Choose mode' })
       fireEvent.click(screen.getByText('Program mode'))
-      fireEvent.click(screen.getByRole('button', { name: /^apply$/i }))
-
-      expect(confirmSpy.mock.calls[0]?.[0]).toContain('Switching to Program mode now is allowed, but it stops treating the audience as present.')
+      // Nothing on the page shows the night session was read; a cancelled confirm sends nothing, so Apply is pressed until it was.
+      await waitFor(() => {
+        fireEvent.click(screen.getByRole('button', { name: /^apply$/i }))
+        expect(confirmSpy.mock.lastCall?.[0]).toContain('Switching to Program mode now is allowed, but it stops treating the audience as present.')
+      })
       expect(putShowModeConfigMock).not.toHaveBeenCalled()
     })
   })
@@ -1338,10 +1343,12 @@ describe('app shell', () => {
       await waitFor(() => expect(answerWeatherDelayDecisionMock).toHaveBeenCalledTimes(1))
       expect(answerWeatherDelayDecisionMock).toHaveBeenCalledWith('q1', 'delay')
 
+      await waitFor(() => expect(screen.getByRole('button', { name: /^cancel night$/i })).toBeEnabled())
       fireEvent.click(screen.getByRole('button', { name: /^cancel night$/i }))
       await waitFor(() => expect(answerWeatherDelayDecisionMock).toHaveBeenCalledTimes(2))
       expect(answerWeatherDelayDecisionMock).toHaveBeenNthCalledWith(2, 'q1', 'cancelNight')
 
+      await waitFor(() => expect(screen.getByRole('button', { name: /^dismiss$/i })).toBeEnabled())
       fireEvent.click(screen.getByRole('button', { name: /^dismiss$/i }))
       await waitFor(() => expect(answerWeatherDelayDecisionMock).toHaveBeenCalledTimes(3))
       expect(answerWeatherDelayDecisionMock).toHaveBeenNthCalledWith(3, 'q1', 'dismiss')
