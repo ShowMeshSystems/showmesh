@@ -117,6 +117,11 @@ type Engine interface {
 	// given and does not itself hold a ceiling.
 	SetGain(ctx context.Context, handle EngineHandle, gain pkgaudio.Gain) (EngineObservation, error)
 
+	// Mute silences handle where it is mixed, so sound already queued
+	// behind its gain is not heard either. It lasts for the handle's whole
+	// life, so it is only for a handle that is about to be stopped.
+	Mute(ctx context.Context, handle EngineHandle) error
+
 	// Fade begins ramping handle's output gain toward fade.TargetGain over
 	// fade.Duration along fade.Curve, replacing any fade already in
 	// progress. It returns immediately with the fade just started, not its

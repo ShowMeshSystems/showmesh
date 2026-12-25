@@ -525,10 +525,9 @@ func (b *branch) freeStreamingThreads() {
 // MEASURED: the queue and the mixer pads behind it hold up to 289ms.
 const fadeOutLimit = 3 * queueMaxSizeTime
 
-// awaitFadeOut waits, up to fadeOutLimit, until the mixers have mixed the
-// end of a completed fade to silence. FadeActive clears at volume, ahead of
-// everything the queue and mixer pads still hold. It reports false only
-// when ctx ended the wait.
+// awaitFadeOut waits, up to fadeOutLimit, until the end of a completed fade
+// to silence is mixed: FadeActive clears ahead of what the queue and mixer
+// pads still hold. It reports false only when ctx ended the wait.
 func (b *branch) awaitFadeOut(ctx context.Context) bool {
 	// Settles a fade that has arrived since anything last observed it.
 	b.observe(b.engine.cfg.now())

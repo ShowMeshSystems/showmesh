@@ -164,22 +164,22 @@ func TestAReleaseOutOfTimeDuringAFadeIsFinishedInTheBackground(t *testing.T) {
 	}
 }
 
-// TestAnEmergencyStopDoesNotWaitForAFadedSound proves a stop silences a
-// loud sound at once even when others have only just finished fading out.
-func TestAnEmergencyStopDoesNotWaitForAFadedSound(t *testing.T) {
-	e, capture := newLTCLagEngine(t)
+// managerOver returns a Manager driving engine with one 10s tone in its
+// asset directory, and a function that starts a session playing it.
+func managerOver(t *testing.T, ctx context.Context, e *Engine, engine agentaudio.Engine) (*agentaudio.Manager, func(pkgaudio.SessionID, pkgaudio.SourceRole, pkgaudio.MixPolicy)) {
+	t.Helper()
 	dir := t.TempDir()
 	e.cfg.Resolve = resolveFromAssetDir(dir)
 	wav := filepath.Join(dir, "tone.wav")
 	generateWAV(t, wav, 10)
 	media := pkgaudio.MediaRef{AssetID: "tone", ContentHash: contentHashOf(t, wav), RuntimeFilename: "tone.wav"}
-	m := agentaudio.NewManager(e, agentaudio.NewFileSessionStore(dir), dir, agentaudio.RealDecoder{}, time.Now, nil)
-	ctx, cancel := context.WithTimeout(context.Background(), engineOpTimeout)
-	defer cancel()
-	start := func(id pkgaudio.SessionID) {
+	m := agentaudio.NewManager(engine, agentaudio.NewFileSessionStore(dir), dir, agentaudio.RealDecoder{}, time.Now, nil)
+	return m, func(id pkgaudio.SessionID, role pkgaudio.SourceRole, policy pkgaudio.MixPolicy) {
+		t.Helper()
 		if r := m.Apply(ctx, id, pkgaudio.InvocationID(id+"-apply"), 1, pkgaudio.ApplyRequest{
-			SourceRole: pkgaudio.SetField(pkgaudio.SourceRoleShow),
+			SourceRole: pkgaudio.SetField(role),
 			Media:      pkgaudio.SetField(media),
+			MixPolicy:  pkgaudio.SetField(policy),
 		}); r.Outcome == pkgaudio.OutcomeRefused {
 			t.Fatalf("apply %s: %+v", id, r)
 		}
@@ -187,12 +187,21 @@ func TestAnEmergencyStopDoesNotWaitForAFadedSound(t *testing.T) {
 			t.Fatalf("start %s: %+v", id, r)
 		}
 	}
-	start("faded")
+}
+
+// TestAnEmergencyStopDoesNotWaitForAFadedSound proves a stop silences a
+// loud sound at once even when others have only just finished fading out.
+func TestAnEmergencyStopDoesNotWaitForAFadedSound(t *testing.T) {
+	e, capture := newLTCLagEngine(t)
+	ctx, cancel := context.WithTimeout(context.Background(), engineOpTimeout)
+	defer cancel()
+	m, start := managerOver(t, ctx, e, e)
+	start("faded", pkgaudio.SourceRoleShow, pkgaudio.MixPolicyMix)
 	handles, err := e.LiveHandles(ctx)
 	if err != nil || len(handles) != 1 {
 		t.Fatalf("live handles = %v, %v, want the one to fade", handles, err)
 	}
-	start("loud")
+	start("loud", pkgaudio.SourceRoleShow, pkgaudio.MixPolicyMix)
 	time.Sleep(500 * time.Millisecond)
 	fadeToSilence(t, ctx, e, handles[0])
 
@@ -210,6 +219,35 @@ func TestAnEmergencyStopDoesNotWaitForAFadedSound(t *testing.T) {
 	// what shows a wait even when the loud one happened to go first.
 	if heard > 100*time.Millisecond || took > 100*time.Millisecond {
 		t.Fatalf("the stop took %s and sound was heard for %s, want both within 100ms", took, heard)
+	}
+}
+
+// slowReleaseEngine holds every Release for a second before running it.
+type slowReleaseEngine struct{ *Engine }
+
+func (e slowReleaseEngine) Release(ctx context.Context, handle agentaudio.EngineHandle) error {
+	time.Sleep(time.Second)
+	return e.Engine.Release(ctx, handle)
+}
+
+// TestAnEmergencyStopIsSilentWhileItsReleasesAreSlow proves the mute also
+// covers sound already queued, which no gain change can reach.
+func TestAnEmergencyStopIsSilentWhileItsReleasesAreSlow(t *testing.T) {
+	e, capture := newLTCLagEngine(t)
+	ctx, cancel := context.WithTimeout(context.Background(), engineOpTimeout)
+	defer cancel()
+	m, start := managerOver(t, ctx, e, slowReleaseEngine{e})
+	start("first", pkgaudio.SourceRoleShow, pkgaudio.MixPolicyMix)
+	start("second", pkgaudio.SourceRoleShow, pkgaudio.MixPolicyMix)
+	time.Sleep(500 * time.Millisecond)
+
+	at := capture.framesCaptured()
+	m.SilenceAll(ctx)
+	mix, _ := capture.snapshot()
+	heard := time.Duration(lastAudible(mix)-at) * time.Second / ltcLagSampleRate
+	t.Logf("sound was heard for %s after the stop was called", heard)
+	if heard > 100*time.Millisecond {
+		t.Fatalf("sound was heard for %s after the stop was called, want it silent within 100ms", heard)
 	}
 }
 
