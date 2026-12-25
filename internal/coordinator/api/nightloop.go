@@ -139,6 +139,10 @@ func (h *handlers) resolveFPPEndpoint(ctx context.Context, instanceID string) (e
 }
 
 func (h *handlers) nightTick(ctx context.Context, now time.Time) {
+	// The session does not show this stop yet, so nothing may act on it.
+	if h.nightStops().active() {
+		return
+	}
 	waitingFor := ""
 	defer func() { nightNoteRestartWaiting(h.deps, waitingFor, waitingFor != "") }()
 	delayed, err := h.weatherDelayActive(ctx)
@@ -438,6 +442,10 @@ func (h *handlers) nightCommit(ctx context.Context, now time.Time, sessionID, ex
 // starts output: a tick that read rec seconds ago may be racing an
 // operator stop that has since ended, moved or held the session.
 func (h *handlers) nightSessionUnchanged(ctx context.Context, rec store.NightSessionRecord) bool {
+	if h.nightStops().active() {
+		h.logWarn("night loop: an emergency stop is under way; not starting output", "sessionId", rec.ID, "state", rec.State)
+		return false
+	}
 	cur, ok, err := h.deps.NightSessions.GetCurrentNightSession(ctx)
 	if err != nil {
 		h.logWarn("night loop: failed to re-read the night session before starting output; not starting it", "sessionId", rec.ID, "error", err)
@@ -1423,6 +1431,9 @@ func (h *handlers) nightEnsureAnchor(ctx context.Context, now time.Time, rec sto
 	// failed dispatch (err != nil, nothing persisted) legitimately mints
 	// a new key and retries on a later tick.
 	idemKey := nightStartKey(rec, purpose, now)
+	stops := h.nightStops()
+	stopsBefore := stops.count.Load()
+	stopped := func() bool { return stops.count.Load() != stopsBefore }
 	if !h.nightSessionUnchanged(ctx, rec) {
 		return nightContentAnchor{}, false, false
 	}
@@ -1433,7 +1444,11 @@ func (h *handlers) nightEnsureAnchor(ctx context.Context, now time.Time, rec sto
 		IdempotencyKey:              idemKey,
 		Issuer:                      issuer,
 		NeverWithholdOnAuditFailure: true,
+		withdrawn:                   stopped,
 	})
+	if err == nil && problem == nil && outcome.DispatchedAt == nil && stopped() {
+		return nightContentAnchor{}, false, false
+	}
 	if err != nil {
 		h.logWarn("night loop: dispatch startPlaylist failed", "sessionId", rec.ID, "instanceId", instanceID, "error", err)
 		return nightContentAnchor{}, false, false

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/showmeshsystems/showmesh/internal/coordinator/api"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/config"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/store"
 )
@@ -74,14 +75,30 @@ func (e *Executor) resolveStrandedStep(ctx context.Context, runID string, step s
 	}
 }
 
+// stepMayBeStop reports whether step's pinned action stops FPP. An action that
+// cannot be read may be one.
+func (e *Executor) stepMayBeStop(ctx context.Context, step store.MacroRunStepRecord) bool {
+	rev, err := e.store.GetConfigRevision(ctx, config.ShowActionConfigKind, step.ActionObjectID, step.ActionRevision)
+	if err != nil {
+		return true
+	}
+	var payload config.ShowActionPayload
+	if err := json.Unmarshal([]byte(rev.PayloadJSON), &payload); err != nil {
+		return true
+	}
+	class, known := api.FPPCommandSafetyClassForAction(payload.Target.Primitive)
+	return !known || class == api.FPPCommandSafetyClassExempt
+}
+
 // resolveStrandedFPPStep implements this file's own rule for an FPP step:
 // look up a commands-table row under this step's own deterministic
-// idempotency key. Its presence or absence is unambiguous, because
-// dispatchFPPStep's own dispatch seam (fppcommand_dispatch.go's
+// idempotency key. Its presence or absence is unambiguous for every step
+// but a stop, because dispatchFPPStep's own dispatch seam (fppcommand_dispatch.go's
 // AuditedWrite) inserts that row and its dispatch audit entry together,
 // before ever attempting the request FPP actually sees — so a crash before
 // the row exists is a crash before anything reached FPP, and a crash after
-// is recoverable from the row.
+// is recoverable from the row. A stop is sent before its row is written, so a
+// stop with no row may still have reached FPP and is recorded as unconfirmed.
 //
 // Ordering matters here: [api.ReconcileStrandedFPPCommands] runs BEFORE
 // this reconciler (coordinator.go wires them in that order, synchronously,
@@ -101,6 +118,13 @@ func (e *Executor) resolveStrandedFPPStep(ctx context.Context, runID string, ste
 	key := stepIdempotencyKey(runID, step.StepIndex)
 	cmd, err := e.store.GetCommandByIdempotencyKey(ctx, key)
 	if errors.Is(err, store.ErrCommandNotFound) {
+		if e.stepMayBeStop(ctx, step) {
+			state, outcome, outcomeState := stepStateResolved, outcomeUnconfirmed, "not_collected"
+			reason := "The coordinator restarted, so it is not known whether this stop was sent to FPP. Check that the playlist has stopped."
+			return e.store.UpdateMacroRunStepOutcome(ctx, runID, step.StepIndex, store.MacroRunStepOutcomeUpdate{
+				State: &state, ResolvedAt: &now, Outcome: &outcome, OutcomeState: &outcomeState, OutcomeReason: &reason,
+			})
+		}
 		// No command row was ever created under this step's own key: the
 		// prior process stopped existing before this step's dispatch call
 		// even began, so nothing reached FPP. "skipped" is correct here.

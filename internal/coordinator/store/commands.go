@@ -156,7 +156,7 @@ func getCommandByIdempotencyKey(ctx context.Context, q querier, key string) (Com
 	return rec, nil
 }
 
-func insertCommand(ctx context.Context, q querier, s *Store, rec CommandRecord, now time.Time, hooks commitHook) (CommandRecord, error) {
+func insertCommand(ctx context.Context, q querier, s *Store, rec CommandRecord, sentAt *time.Time, now time.Time, hooks commitHook) (CommandRecord, error) {
 	rec.CreatedAt = now
 	if rec.State == "" {
 		return CommandRecord{}, fmt.Errorf("store: insert command %q: State is empty", rec.ID)
@@ -174,11 +174,11 @@ func insertCommand(ctx context.Context, q querier, s *Store, rec CommandRecord, 
 			issuer_principal_id, issuer_principal_name, caller_intent, confirmation_method,
 			deadline_at, created_at, dispatched_at, resolved_at, state, result_json,
 			outcome_state, outcome_reason
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)
 	`,
 		rec.ID, rec.IdempotencyKey, rec.Action, rec.TargetKind, rec.TargetID, rec.ParamsJSON,
 		rec.IssuerPrincipalID, rec.IssuerPrincipalName, rec.CallerIntent, rec.ConfirmationMethod,
-		timePtrToDB(rec.DeadlineAt), timeToDB(rec.CreatedAt), rec.State, rec.ResultJSON,
+		timePtrToDB(rec.DeadlineAt), timeToDB(rec.CreatedAt), timePtrToDB(sentAt), rec.State, rec.ResultJSON,
 		rec.OutcomeState, rec.OutcomeReason,
 	)
 	if err != nil {
@@ -214,7 +214,7 @@ func insertCommand(ctx context.Context, q querier, s *Store, rec CommandRecord, 
 	}
 	hooks.after(func() { s.commandInsertCount.Add(1) })
 
-	// The INSERT above hardcodes dispatched_at/resolved_at to NULL — see
+	// The INSERT above writes sentAt as dispatched_at and resolved_at as NULL; see
 	// [Store.InsertCommand]'s doc comment — but rec, at this point, is
 	// still whatever the caller passed in on those two fields, unchanged.
 	// Returning rec as-is would hand back a record that CONTRADICTS the
@@ -224,9 +224,9 @@ func insertCommand(ctx context.Context, q querier, s *Store, rec CommandRecord, 
 	// dispatched when the stored row says otherwise — exactly the defect a
 	// reviewer found by running this, not by reading it: seam C, taking
 	// this returned record as the command's current state, would believe
-	// a fresh insert had already been dispatched. Clear both explicitly so
+	// a fresh insert had already been dispatched. Set both explicitly so
 	// the returned value can never disagree with the database.
-	rec.DispatchedAt = nil
+	rec.DispatchedAt = sentAt
 	rec.ResolvedAt = nil
 
 	return rec, nil
@@ -244,7 +244,19 @@ func insertCommand(ctx context.Context, q querier, s *Store, rec CommandRecord, 
 // audit entry rather than dispatching the command a second time.
 func (s *Store) InsertCommand(ctx context.Context, rec CommandRecord) (CommandRecord, error) {
 	guardNotInTx(ctx, "Store.InsertCommand")
-	return insertCommand(ctx, s.db, s, rec, s.now(), immediateHook{})
+	return insertCommand(ctx, s.db, s, rec, nil, s.now(), immediateHook{})
+}
+
+// InsertSentCommand is [Store.InsertCommand] for a command that has already been
+// sent: rec.DispatchedAt is stored with the row, so no crash can part the two.
+func (s *Store) InsertSentCommand(ctx context.Context, rec CommandRecord) (CommandRecord, error) {
+	guardNotInTx(ctx, "Store.InsertSentCommand")
+	return insertCommand(ctx, s.db, s, rec, rec.DispatchedAt, s.now(), immediateHook{})
+}
+
+// InsertSentCommand is [Store.InsertSentCommand]'s [Tx] form.
+func (t *Tx) InsertSentCommand(ctx context.Context, rec CommandRecord) (CommandRecord, error) {
+	return insertCommand(ctx, t.tx, t.s, rec, rec.DispatchedAt, t.s.now(), t)
 }
 
 // InsertCommand is [Store.InsertCommand]'s [Tx] form — needed because
@@ -253,7 +265,7 @@ func (s *Store) InsertCommand(ctx context.Context, rec CommandRecord) (CommandRe
 // transaction as the insert, exactly as the same-transaction rule requires
 // for a coordinator-local change.
 func (t *Tx) InsertCommand(ctx context.Context, rec CommandRecord) (CommandRecord, error) {
-	return insertCommand(ctx, t.tx, t.s, rec, t.s.now(), t)
+	return insertCommand(ctx, t.tx, t.s, rec, nil, t.s.now(), t)
 }
 
 func getCommand(ctx context.Context, q querier, id string) (CommandRecord, error) {

@@ -194,6 +194,10 @@ func (f *fakeCommandStore) InsertCommand(context.Context, store.CommandRecord) (
 	return store.CommandRecord{}, errCommandStoreNotConfigured
 }
 
+func (f *fakeCommandStore) InsertSentCommand(context.Context, store.CommandRecord) (store.CommandRecord, error) {
+	return store.CommandRecord{}, errCommandStoreNotConfigured
+}
+
 func (f *fakeCommandStore) SetDesiredState(context.Context, store.DesiredStateRecord) (store.DesiredStateRecord, error) {
 	return store.DesiredStateRecord{}, errCommandStoreNotConfigured
 }

@@ -424,6 +424,10 @@ type CommandStore interface {
 	// store.ErrCommandIdempotencyKeyExists, carrying the pre-existing row.
 	InsertCommand(ctx context.Context, rec store.CommandRecord) (store.CommandRecord, error)
 
+	// InsertSentCommand is InsertCommand for a command that has already been
+	// sent; it stores rec.DispatchedAt with the row.
+	InsertSentCommand(ctx context.Context, rec store.CommandRecord) (store.CommandRecord, error)
+
 	// SetDesiredState records ADR-003's desired half of the split for one
 	// (resourceKind, resourceID, signal) triple — this endpoint's proof
 	// that a dispatched command has a recorded target to confirm against,

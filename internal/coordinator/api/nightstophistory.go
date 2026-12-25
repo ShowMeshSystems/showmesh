@@ -26,6 +26,8 @@ type nightStopHistory struct {
 	audit  *identity.AuditEntry
 	events []store.EventRecord
 	cycle  *nightCloseCycleOutcome
+	// night is the session the step found, nil when there was none.
+	night *store.NightSessionRecord
 	// auditLost says a player's stop has already lost its own audit entry.
 	auditLost bool
 }

@@ -158,6 +158,10 @@ type FPPCommandInput struct {
 	// beforeWrites, when set, runs before anything is written about it.
 	readsDone    func()
 	beforeWrites func()
+
+	// withdrawn, when set, is asked right before the send. If it answers true the
+	// command is not sent, because an emergency stop has overtaken it.
+	withdrawn func() bool
 }
 
 // readsFinished says the store is free for others, then waits for their reads.
@@ -695,7 +699,12 @@ func (h *handlers) dispatchFPPCommand(ctx context.Context, now time.Time, in FPP
 		dispatchedAt    *time.Time // nil unless dispatch was actually ATTEMPTED
 	)
 	client, cerr := fppcommand.New(target.Endpoint, fppcommand.Options{})
-	if cerr != nil {
+	if in.readsDone != nil {
+		in.readsDone()
+	}
+	if in.withdrawn != nil && in.withdrawn() {
+		dispatchErr = errFPPCommandWithdrawn
+	} else if cerr != nil {
 		dispatchErr = fmt.Errorf("building fpp command client: %w", cerr)
 	} else {
 		dispatchedAt = &dispatchAttemptedAt
@@ -709,7 +718,7 @@ func (h *handlers) dispatchFPPCommand(ctx context.Context, now time.Time, in FPP
 	if sendFirst {
 		in.readsFinished()
 		var replay *store.CommandRecord
-		replay, recorded, dispatchDegraded = h.recordSentFPPStop(bgCtx, now, primitive, env, paramsJSON, in.Params, dispatchEntry)
+		replay, recorded, dispatchDegraded = h.recordSentFPPStop(bgCtx, now, primitive, env, dispatchedAt, paramsJSON, in.Params, dispatchEntry)
 		if replay != nil {
 			replayCtx, cancel := context.WithTimeout(bgCtx, stopHistoryWriteLimit)
 			defer cancel()
@@ -741,6 +750,9 @@ func (h *handlers) dispatchFPPCommand(ctx context.Context, now time.Time, in FPP
 		outcomeState = string(observation.StateCollectionFailed)
 		h.logger.Warn("fpp command dispatch failed", "instance", in.InstanceID, "error", dispatchErr)
 		outcomeReason = "The command could not be sent to FPP. Check that FPP is running and reachable."
+		if errors.Is(dispatchErr, errFPPCommandWithdrawn) {
+			outcomeReason = "The show was stopped before this command was sent."
+		}
 	} else {
 		// Post-dispatch poll nudge — best-effort, rate-limited; its bool
 		// return is deliberately not consulted here (see
@@ -805,15 +817,19 @@ func (h *handlers) dispatchFPPCommand(ctx context.Context, now time.Time, in FPP
 	}, nil, nil
 }
 
+var errFPPCommandWithdrawn = errors.New("an emergency stop overtook this command before it was sent")
+
 // recordSentFPPStop writes a stop's command row, desired state and dispatch audit
 // entry after the stop went out. A stop sent twice does no harm, so its idempotency
 // key does not need the row first. replay is another request's row for the same key.
-func (h *handlers) recordSentFPPStop(ctx context.Context, now time.Time, primitive fppPrimitive, env command.Envelope, paramsJSON string, params map[string]any, entry identity.AuditEntry) (replay *store.CommandRecord, recorded, degraded bool) {
+func (h *handlers) recordSentFPPStop(ctx context.Context, now time.Time, primitive fppPrimitive, env command.Envelope, sentAt *time.Time, paramsJSON string, params map[string]any, entry identity.AuditEntry) (replay *store.CommandRecord, recorded, degraded bool) {
 	var dup *store.DuplicateCommandError
+	rec := fppCommandRecordFor(env, paramsJSON)
+	rec.DispatchedAt = sentAt
 	auditCtx, cancel := context.WithTimeout(ctx, stopHistoryWriteLimit)
 	defer cancel()
 	err := h.deps.Identity.AuditedWrite(auditCtx, func(ctx context.Context, tx *store.Tx) (identity.AuditEntry, error) {
-		if _, err := tx.InsertCommand(ctx, fppCommandRecordFor(env, paramsJSON)); err != nil {
+		if _, err := tx.InsertSentCommand(ctx, rec); err != nil {
 			return identity.AuditEntry{}, err
 		}
 		h.setFPPCommandDesiredState(ctx, tx, primitive, env, now, params)
@@ -829,7 +845,7 @@ func (h *handlers) recordSentFPPStop(ctx context.Context, now time.Time, primiti
 
 	rowCtx, cancelRow := context.WithTimeout(ctx, stopHistoryWriteLimit)
 	defer cancelRow()
-	if _, err := h.deps.Commands.InsertCommand(rowCtx, fppCommandRecordFor(env, paramsJSON)); errors.As(err, &dup) {
+	if _, err := h.deps.Commands.InsertSentCommand(rowCtx, rec); errors.As(err, &dup) {
 		return &dup.Existing, false, true
 	} else if err != nil {
 		h.logWarn("failed to record a stop that was sent", "commandId", env.ID, "error", err)

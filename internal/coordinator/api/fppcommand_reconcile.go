@@ -129,6 +129,10 @@ func ReconcileStrandedFPPCommands(ctx context.Context, deps Dependencies, now fu
 			// at all.
 			outcomeState = string(observation.StateNotCollected)
 			reason = "This command was never sent to FPP before the coordinator restarted."
+			if primitive.SafetyClass == fppSafetyClassExempt {
+				// A stop's row is written after its send, so it proves neither.
+				reason = "It is not known whether this stop was sent to FPP. Check that the playlist has stopped."
+			}
 
 		default:
 			notBefore := *rec.DispatchedAt

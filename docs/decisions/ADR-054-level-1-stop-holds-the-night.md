@@ -37,6 +37,14 @@ the first entry.
    never stops the stop from proceeding. A live cycle is closed as stopped by
    the operator once the targets have been stopped.
 
+   **AMENDED 2026-12-25: the stop waits at most 250 ms for the hold.** A hold
+   that hangs, rather than fails, would otherwise keep the stop from being
+   sent. If the hold is not saved in time the stops go out first, and the hold
+   is tried again before the answer. Until it is saved or given up, the night
+   loop and the cue activation loop start nothing. Levels 2 and 3 change the
+   session under the same limit. If the coordinator dies in that time, the
+   session is left without the hold.
+
 2. **While held, nothing starts.** The night loop runs a reduced tick that
    starts no playlist, background audio bed, cue or announcement, on the same
    model as the weather delay tick in [ADR-053](ADR-053-weather-delay.md). It

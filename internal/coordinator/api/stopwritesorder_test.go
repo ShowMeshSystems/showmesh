@@ -5,10 +5,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/showmeshsystems/showmesh/internal/coordinator/config"
+	"github.com/showmeshsystems/showmesh/internal/coordinator/identity"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/store"
 	"github.com/showmeshsystems/showmesh/pkg/mqttproto"
 )
@@ -20,6 +22,70 @@ const stickAuditWritesSQL = slowRowsSQL + `
 	BEGIN SELECT count(*) FROM slow_rows a, slow_rows b, slow_rows c WHERE a.n + b.n + c.n = NEW.id; END;
 `
 
+// stopBackstop only catches a hang. What these tests check is the order of events,
+// because a slow test machine can delay any send.
+const stopBackstop = 5 * time.Second
+
+// writeLog records when the writes a stop must not wait for start and finish.
+type writeLog struct {
+	mu   sync.Mutex
+	seen map[string]time.Time
+}
+
+func (l *writeLog) note(what string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.seen == nil {
+		l.seen = map[string]time.Time{}
+	}
+	if _, ok := l.seen[what]; !ok {
+		l.seen[what] = time.Now()
+	}
+}
+
+func (l *writeLog) at(what string) time.Time {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.seen[what]
+}
+
+const auditStarted, silenceDone, closeStarted = "audit started", "silence done", "close started"
+
+type loggedIdentity struct {
+	identity.Service
+	log *writeLog
+}
+
+func (i loggedIdentity) WriteAudit(ctx context.Context, e identity.AuditEntry) error {
+	i.log.note(auditStarted)
+	return i.Service.WriteAudit(ctx, e)
+}
+
+func (i loggedIdentity) AuditedWrite(ctx context.Context, fn func(context.Context, *store.Tx) (identity.AuditEntry, error)) error {
+	var action string
+	err := i.Service.AuditedWrite(ctx, func(ctx context.Context, tx *store.Tx) (identity.AuditEntry, error) {
+		e, err := fn(ctx, tx)
+		if action = e.Action; action != audioNodeSilenceAction {
+			i.log.note(auditStarted)
+		}
+		return e, err
+	})
+	if action == audioNodeSilenceAction {
+		i.log.note(silenceDone)
+	}
+	return err
+}
+
+type loggedNightStore struct {
+	NightSessionStore
+	log *writeLog
+}
+
+func (s loggedNightStore) CloseNightCycleOutcome(ctx context.Context, id string, cycle int64, at time.Time, outcome, reason string) error {
+	s.log.note(closeStarted)
+	return s.NightSessionStore.CloseNightCycleOutcome(ctx, id, cycle, at, outcome, reason)
+}
+
 func TestStopWrites_AStuckAuditWriteDoesNotHoldUpTheStop(t *testing.T) {
 	for _, level := range []string{"stop", "stop-power-down", "hard-stop"} {
 		t.Run(level, func(t *testing.T) {
@@ -28,11 +94,20 @@ func TestStopWrites_AStuckAuditWriteDoesNotHoldUpTheStop(t *testing.T) {
 			r.api.h.fppCommandConfirmDeadline, r.api.h.fppCommandPollInterval = 50*time.Millisecond, 10*time.Millisecond
 			r.createLiveSession()
 			execRawSQL(t, r.storeDir, stickAuditWritesSQL)
+			log := &writeLog{}
+			r.api.h.deps.Identity = loggedIdentity{r.api.h.deps.Identity, log}
 
-			waited := r.fireEmergencyStop(level, nil)
+			waited := r.fireEmergencyStop(level, func() {
+				if !log.at(auditStarted).IsZero() {
+					t.Error("an audit write started before the stop reached the player")
+				}
+			})
 			t.Logf("sent after %s", waited)
-			if waited >= 100*time.Millisecond {
-				t.Fatalf("the player waited %s for its stop, want under 100ms", waited)
+			if waited >= stopBackstop {
+				t.Fatalf("the player waited %s for its stop", waited)
+			}
+			if log.at(auditStarted).IsZero() {
+				t.Fatal("no audit write was attempted after the stop")
 			}
 			// The same key again answers from the stop's command row, which was saved without its audit entry.
 			if level == "stop" {
@@ -123,6 +198,8 @@ func TestStopWrites_OneTargetsWritesDoNotHoldUpAnotherPlayersStop(t *testing.T) 
 		CREATE TRIGGER slow_silence BEFORE INSERT ON audit_log WHEN NEW.action = '`+audioNodeSilenceAction+`'
 		BEGIN SELECT count(*) FROM slow_rows a, slow_rows b, slow_rows c WHERE c.n <= 40 AND a.n + b.n + c.n = NEW.id; END;
 	`)
+	log := &writeLog{}
+	f.api.h.deps.Identity = loggedIdentity{f.api.h.deps.Identity, log}
 
 	start := time.Now()
 	resp, body := doRawRequest(t, f.api.Handler, newJSONRequest(t, http.MethodPost, "/api/v1/emergency-stop/stop", `{"idempotencyKey":"stop-1"}`,
@@ -134,8 +211,8 @@ func TestStopWrites_OneTargetsWritesDoNotHoldUpAnotherPlayersStop(t *testing.T) 
 		select {
 		case at := <-reached:
 			t.Logf("sent after %s", at.Sub(start))
-			if waited := at.Sub(start); waited >= 100*time.Millisecond {
-				t.Fatalf("stop %d arrived after %s, want under 100ms", i+1, waited)
+			if done := log.at(silenceDone); done.IsZero() || !at.Before(done) || at.Sub(start) >= stopBackstop {
+				t.Fatalf("stop %d arrived after %s, want it before the node's write finished", i+1, at.Sub(start))
 			}
 		default:
 			t.Fatalf("%d stops arrived, want %d", i, players)
@@ -161,6 +238,8 @@ func TestStopWrites_AStuckHistoryCloseDoesNotHoldUpTheShutdownSequence(t *testin
 		CREATE TRIGGER slow_close BEFORE UPDATE ON night_cycle_outcomes
 		BEGIN SELECT count(*) FROM slow_rows a, slow_rows b, slow_rows c WHERE a.n + b.n + c.n = NEW.cycle + 5000; END;
 	`)
+	log := &writeLog{}
+	r.api.h.deps.NightSessions = loggedNightStore{r.api.h.deps.NightSessions, log}
 
 	start := time.Now()
 	r.fireEmergencyStop("hard-stop", nil)
@@ -169,8 +248,8 @@ func TestStopWrites_AStuckHistoryCloseDoesNotHoldUpTheShutdownSequence(t *testin
 		select {
 		case at := <-resolume.sent:
 			t.Logf("sent after %s", at.Sub(start))
-			if waited := at.Sub(start); waited >= 100*time.Millisecond {
-				t.Fatalf("step %d was sent after %s, want under 100ms", i+1, waited)
+			if closed := log.at(closeStarted); closed.IsZero() || !at.Before(closed) || at.Sub(start) >= stopBackstop {
+				t.Fatalf("step %d was sent after %s, want it before the history close started", i+1, at.Sub(start))
 			}
 		default:
 			t.Fatalf("%d steps were sent, want 3", i)
