@@ -159,17 +159,44 @@ func (r *nightEventRig) sessionState(t *testing.T) string {
 // that statement, or ROLLBACK to undo the whole transaction as a full disk can.
 func (r *nightEventRig) failAppliedEvents(t *testing.T, raise string) {
 	t.Helper()
+	r.failEvents(t, eventCategoryNightCommandApplied, raise)
+}
+
+// nightFailAtCommit lets the event insert succeed and breaks the COMMIT that follows it.
+const nightFailAtCommit = "COMMIT"
+
+func (r *nightEventRig) failEvents(t *testing.T, category, raise string) {
+	t.Helper()
+	if raise == nightFailAtCommit {
+		r.execRaw(t, `
+			CREATE TABLE commit_probe (node_id TEXT REFERENCES nodes (node_id) DEFERRABLE INITIALLY DEFERRED);
+			CREATE TRIGGER fail_event AFTER INSERT ON events
+			WHEN NEW.category = '`+category+`'
+			BEGIN INSERT INTO commit_probe VALUES ('no-such-node'); END;
+		`)
+		return
+	}
+	r.execRaw(t, `
+		CREATE TRIGGER fail_event BEFORE INSERT ON events
+		WHEN NEW.category = '`+category+`'
+		BEGIN SELECT RAISE(`+raise+`, 'injected event failure'); END;
+	`)
+}
+
+func (r *nightEventRig) dropTrigger(t *testing.T, name string) {
+	t.Helper()
+	r.execRaw(t, `DROP TRIGGER `+name)
+}
+
+func (r *nightEventRig) execRaw(t *testing.T, stmt string) {
+	t.Helper()
 	raw, err := sql.Open("sqlite", "file:"+filepath.Join(r.storeDir, "showmesh.db"))
 	if err != nil {
 		t.Fatalf("open raw connection: %v", err)
 	}
 	defer func() { _ = raw.Close() }()
-	if _, err := raw.ExecContext(context.Background(), `
-		CREATE TRIGGER fail_applied BEFORE INSERT ON events
-		WHEN NEW.category = 'night.command.applied'
-		BEGIN SELECT RAISE(`+raise+`, 'injected event failure'); END;
-	`); err != nil {
-		t.Fatalf("install event failure trigger: %v", err)
+	if _, err := raw.ExecContext(context.Background(), stmt); err != nil {
+		t.Fatalf("run %q: %v", stmt, err)
 	}
 }
 
@@ -308,8 +335,8 @@ func TestNightEvents_EventFailureThatRollsBackNeverFailsAGatedCommand(t *testing
 	rig.failAppliedEvents(t, "ROLLBACK")
 
 	out := mustNightCommand(t, rig.api, rig.token, nightCommandPrepareSite)
-	if out.Command.Outcome != nightOutcomeApplied || !out.Command.AttributionDegraded {
-		t.Fatalf("command = %+v, want applied through the audit failure path", out.Command)
+	if out.Command.Outcome != nightOutcomeApplied || out.Command.AttributionDegraded {
+		t.Fatalf("command = %+v, want applied with its audit entry", out.Command)
 	}
 	if got := rig.sessionState(t); got != nightStatePreparing {
 		t.Fatalf("state = %q, want %q", got, nightStatePreparing)

@@ -8957,7 +8957,7 @@ export interface components {
             degraded: boolean;
             degradedReason?: string;
             fallbackHold?: components["schemas"]["NightFallbackHold"];
-            /** @description True when this session's most recent command applied despite its audit entry failing to write (ADR-024 decision 11), or when an autonomous dispatch ran with no authorizing principal recorded. Never cleared once true. */
+            /** @description True once any command on this session ran without its audit entry being saved (ADR-024 decision 11), or an autonomous dispatch ran with no authorizing principal recorded. Never cleared once true. */
             attributionDegraded: boolean;
             authorization: components["schemas"]["NightAuthorization"];
             /** Format: date-time */
@@ -9046,6 +9046,7 @@ export interface components {
             /** @enum {string} */
             outcome: "applied" | "idempotent_no_op";
             reason?: string;
+            /** @description True when this command ran without its own audit entry being saved; it says nothing about earlier commands on the session. */
             attributionDegraded: boolean;
         };
         /** @description The 202 body of POST /night/commands/{command}: acceptance plus the resulting session state, never a held connection waiting on a downstream outcome. */

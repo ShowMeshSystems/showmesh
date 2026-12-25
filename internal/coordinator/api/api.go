@@ -963,6 +963,10 @@ func (noNightSessionStore) UpdateNightSession(context.Context, store.NightSessio
 	return fmt.Errorf("api: night session store not wired in")
 }
 
+func (noNightSessionStore) MarkNightSessionAttributionDegraded(context.Context, string) error {
+	return fmt.Errorf("api: night session store not wired in")
+}
+
 func (noNightSessionStore) CreateNightReadiness(context.Context, store.NightReadinessRecord) error {
 	return fmt.Errorf("api: night session store not wired in")
 }

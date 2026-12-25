@@ -93,12 +93,16 @@ func (r *heldResponse) send() error {
 
 // nightAppliedEvent says whether a night command records its applied event. Every
 // caller of nightRunExempt and nightRunGated states it.
-type nightAppliedEvent bool
+type nightAppliedEvent int
 
 const (
-	nightRecordApplied nightAppliedEvent = true
-	nightOmitApplied   nightAppliedEvent = false
+	nightRecordApplied nightAppliedEvent = iota
+	nightOmitApplied
+	nightOmitEvents // no event of any kind: a run repeated because an event could not be saved
 )
+
+// nightEventUnsavedReason tells the operator an applied command left no event.
+const nightEventUnsavedReason = "The event history has no entry for this command. Check the disk space on the coordinator."
 
 func nightAppliedEventRecord(now time.Time, cmd, sessionID, outcome string) store.EventRecord {
 	summary := inWords(cmd) + " was applied."
