@@ -20,6 +20,7 @@ type fakeConfigStore struct {
 	objects   map[string]store.ConfigObjectRecord
 	revisions map[string]store.ConfigRevisionRecord
 	byKind    map[string][]string
+	deleted   map[string]bool
 }
 
 func newFakeConfigStore() *fakeConfigStore {
@@ -27,6 +28,7 @@ func newFakeConfigStore() *fakeConfigStore {
 		objects:   map[string]store.ConfigObjectRecord{},
 		revisions: map[string]store.ConfigRevisionRecord{},
 		byKind:    map[string][]string{},
+		deleted:   map[string]bool{},
 	}
 }
 
@@ -41,6 +43,7 @@ func (f *fakeConfigStore) put(kind, id string, revision int64, payloadJSON strin
 		f.byKind[kind] = append(f.byKind[kind], id)
 	}
 	f.objects[key(kind, id)] = store.ConfigObjectRecord{Kind: kind, ID: id, CurrentRevision: revision}
+	delete(f.deleted, key(kind, id))
 	f.revisions[revisionKey(kind, id, revision)] = store.ConfigRevisionRecord{
 		Kind: kind, ObjectID: id, Revision: revision, PayloadJSON: payloadJSON,
 	}
@@ -63,12 +66,21 @@ func (f *fakeConfigStore) GetConfigRevision(_ context.Context, kind, id string, 
 }
 
 func (f *fakeConfigStore) ListConfigObjects(_ context.Context, kind string) ([]store.ConfigObjectRecord, error) {
-	ids := f.byKind[kind]
-	out := make([]store.ConfigObjectRecord, 0, len(ids))
-	for _, id := range ids {
-		out = append(out, f.objects[key(kind, id)])
+	return f.list(kind, false), nil
+}
+
+func (f *fakeConfigStore) ListDeletedConfigObjects(_ context.Context, kind string) ([]store.ConfigObjectRecord, error) {
+	return f.list(kind, true), nil
+}
+
+func (f *fakeConfigStore) list(kind string, deleted bool) []store.ConfigObjectRecord {
+	var out []store.ConfigObjectRecord
+	for _, id := range f.byKind[kind] {
+		if f.deleted[key(kind, id)] == deleted {
+			out = append(out, f.objects[key(kind, id)])
+		}
 	}
-	return out, nil
+	return out
 }
 
 func putSurface(f *fakeConfigStore, id, show, node string, start, count int) {
@@ -769,4 +781,38 @@ func TestEachWriteProducesExactlyOnePushPerAffectedNode(t *testing.T) {
 	if len(pub.published) != 1 {
 		t.Fatalf("published %d commands, want exactly 1", len(pub.published))
 	}
+}
+
+// TestIdempotencyKeyNeverRepeatsWhenASurfaceIsDeleted: an agent answers a
+// repeated key from its cache, so a delete that restored an earlier key
+// would leave the node advertising the deleted surface's range.
+func TestIdempotencyKeyNeverRepeatsWhenASurfaceIsDeleted(t *testing.T) {
+	cs := newFakeConfigStore()
+	putShow(cs, "halloween", "Halloween")
+	seen := map[string]string{}
+	push := func(step, wantRanges string) {
+		t.Helper()
+		pub := &fakePublisher{}
+		if err := ToNode(context.Background(), cs, pub, time.Now, "node-1", nil, nil); err != nil {
+			t.Fatalf("ToNode (%s): %v", step, err)
+		}
+		cmd, _ := pub.last()
+		if cmd.Params["channelRanges"] != wantRanges {
+			t.Fatalf("%s: channelRanges = %v, want %q", step, cmd.Params["channelRanges"], wantRanges)
+		}
+		if earlier, repeated := seen[cmd.IdempotencyKey]; repeated {
+			t.Errorf("%s repeats the idempotency key of %s", step, earlier)
+		}
+		seen[cmd.IdempotencyKey] = step
+	}
+
+	push("before the surface exists", "")
+	putSurface(cs, "garage-door", "halloween", "node-1", 1, 150)
+	push("surface added", "0-149")
+	cs.deleted[key(config.ShowSurfaceConfigKind, "garage-door")] = true
+	push("surface deleted", "")
+	cs.put(config.ShowSurfaceConfigKind, "garage-door", 2, addedSurfaceRaw(t))
+	push("surface created again", "0-149")
+	cs.deleted[key(config.ShowSurfaceConfigKind, "garage-door")] = true
+	push("surface deleted again", "")
 }

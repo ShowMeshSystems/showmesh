@@ -277,6 +277,9 @@ type handlers struct {
 	// surfaceReapplyWG owns every re-apply started by a surface geometry edit.
 	surfaceReapplyWG sync.WaitGroup
 
+	// fppConnectPushWG owns every push started by pushFPPConnectToNode.
+	fppConnectPushWG sync.WaitGroup
+
 	// nightRestingRenderWG owns every resting render dispatch goroutine, and
 	// nightRestingRenderMu guards nightRestingRenders, keyed by
 	// nightRestingRenderKey. In-memory: a restart sends once more.

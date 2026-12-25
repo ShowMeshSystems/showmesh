@@ -368,8 +368,9 @@ func (h *handlers) handleDeleteShowMacro(w http.ResponseWriter, r *http.Request)
 // require the confirm body, tombstone, map the result. refuseIfActive is
 // threaded straight through to deleteConfigObjectRevision; nil for every
 // caller except handleDeleteShow/handleDeleteNightSession (showobjects.go,
-// nightsession.go), which pass their own live-selector check.
-func (h *handlers) handleDeleteShowConfigObject(w http.ResponseWriter, r *http.Request, kind string, refuseIfActive func(ctx context.Context, tx *store.Tx) error) {
+// nightsession.go), which pass their own live-selector check. It reports
+// whether the delete committed.
+func (h *handlers) handleDeleteShowConfigObject(w http.ResponseWriter, r *http.Request, kind string, refuseIfActive func(ctx context.Context, tx *store.Tx) error) bool {
 	now := h.now()
 	ac := authFromContext(r.Context())
 	id := r.PathValue("id")
@@ -377,18 +378,19 @@ func (h *handlers) handleDeleteShowConfigObject(w http.ResponseWriter, r *http.R
 	precondition, problem := parseDeleteRevisionPrecondition(r)
 	if problem != nil {
 		writeProblem(w, h.logger, now, *problem)
-		return
+		return false
 	}
 	if problem := decodeConfigDeleteConfirmBody(r); problem != nil {
 		writeProblem(w, h.logger, now, *problem)
-		return
+		return false
 	}
 
 	_, err := h.deleteConfigObjectRevision(r, now, ac, kind, id, precondition, refuseIfActive)
 	if h.writeConfigDeleteResponse(w, now, kind, id, err) {
-		return
+		return err == nil
 	}
 	h.writeInternalError(w, now, "delete "+kind+" config object", err)
+	return false
 }
 
 // --- write: PUT /config/{kind}/{id} ---
