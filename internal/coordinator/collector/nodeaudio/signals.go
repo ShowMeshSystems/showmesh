@@ -61,6 +61,10 @@ const (
 	SignalLTCTimecode        observation.SignalID = "node.audio.ltc.timecode"
 	SignalLTCGeneratorState  observation.SignalID = "node.audio.ltc.generator.state"
 	SignalLTCGeneratorReason observation.SignalID = "node.audio.ltc.generator.reason"
+
+	// SignalLTCTestRunning is true while a timecode test, and not a show
+	// session, holds the node's timecode run.
+	SignalLTCTestRunning observation.SignalID = "node.audio.ltc.test.running"
 )
 
 // SignalEngineStartedAt, SignalEngineWarningsStream,
@@ -210,6 +214,7 @@ var AllSignalIDs = []observation.SignalID{
 	SignalLTCTimecode,
 	SignalLTCGeneratorState,
 	SignalLTCGeneratorReason,
+	SignalLTCTestRunning,
 	SignalEngineStartedAt,
 	SignalEngineWarningsStream,
 	SignalEngineWarningsResource,

@@ -208,6 +208,10 @@ var dynamicWritePathCoverage = map[string]string{
 		"/api/v1/nodes/<nodeId>/audio/test/<op> with op=resume (showmeshctl audio test resume)",
 	"POST /nodes/{nodeId}/audio/test/stop": "cmd_audio_testplay.go cmdAudioTestCommand builds " +
 		"/api/v1/nodes/<nodeId>/audio/test/<op> with op=stop (showmeshctl audio test stop)",
+	"POST /nodes/{nodeId}/audio/ltc-test/start": "cmd_audio_ltctest.go cmdAudioLTCTestCommand builds " +
+		"/api/v1/nodes/<nodeId>/audio/ltc-test/<op> with op=start (showmeshctl audio ltc-test start)",
+	"POST /nodes/{nodeId}/audio/ltc-test/stop": "cmd_audio_ltctest.go cmdAudioLTCTestCommand builds " +
+		"/api/v1/nodes/<nodeId>/audio/ltc-test/<op> with op=stop (showmeshctl audio ltc-test stop)",
 	"POST /emergency-stop/stop": "cmd_emergency_stop.go cmdEmergencyStopLevel builds its own apiPath " +
 		"parameter, called with \"/api/v1/emergency-stop/stop\" from cmdEmergencyStop's own \"stop\" case " +
 		"(showmeshctl emergency-stop stop)",

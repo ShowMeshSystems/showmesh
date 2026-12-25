@@ -142,6 +142,10 @@ type Manager struct {
 	// without a real sleep. Nil in production, always: NewManager never
 	// sets it, and nothing outside this package's tests may.
 	duckFadeWait func(ctx context.Context, d time.Duration) error
+
+	// The timecode test's timings, fixed by NewManager and shortened only by
+	// this package's own tests.
+	ltcTestLimit, ltcTestConfirm, ltcTestStopRetry time.Duration
 }
 
 // NewManager builds a Manager. decoder is [RealDecoder]{} in production
@@ -152,6 +156,8 @@ func NewManager(engine Engine, store SessionStore, assetDir string, decoder Deco
 		engine: engine, store: store, assetDir: assetDir, decoder: decoder, now: now, logger: logger,
 		sessions: make(map[pkgaudio.SessionID]*Session),
 		settings: DefaultSettings,
+
+		ltcTestLimit: pkgaudio.LTCTestLimit, ltcTestConfirm: ltcTestConfirmLimit, ltcTestStopRetry: ltcTestStopRetryDelay,
 	}
 }
 
@@ -182,6 +188,7 @@ func (m *Manager) RebindEngine(ctx context.Context, engine *SwitchableEngine, ne
 	// sink clock while still believing it is anchored to the old one.
 	m.engineEpoch.Add(1)
 	prev := engine.Set(next)
+	m.dropLTCTest(ctx)
 	// A nil next detaches the node (rebuild closes the outgoing engine
 	// before it probes the device); there is nothing to retry a deferred
 	// restore against until the replacement is bound.

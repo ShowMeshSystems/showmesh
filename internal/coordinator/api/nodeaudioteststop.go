@@ -215,7 +215,7 @@ func (h *handlers) executeAudioSessionDispatch(ctx context.Context, now time.Tim
 }
 
 // executeAudioNodeSilenceDispatch silences one node. A Silence stops the
-// node's audio test too, so it is recorded like a stop.
+// node's audio and timecode tests too, so it is recorded like a stop.
 func (h *handlers) executeAudioNodeSilenceDispatch(ctx context.Context, now time.Time, in AudioNodeSilenceDispatchInput) (v1.AudioNodeSilenceResult, *v1.Problem, error) {
 	sent := h.noteNodeAudioTestStopSent(ctx, in.NodeID, nodeAudioTestStopIssuedBy(in.IssuerID, false), now)
 	result, problem, err := h.sendAudioNodeSilence(ctx, now, in)
@@ -223,6 +223,7 @@ func (h *handlers) executeAudioNodeSilenceDispatch(ctx context.Context, now time
 	case problem != nil || result.Replay:
 	case err == nil && result.Outcome == mqttproto.OutcomeConfirmed:
 		h.confirmNodeAudioTestStop(ctx, in.NodeID, now)
+		h.noteNodeLTCTestSilenced(ctx, in.NodeID, now)
 	default:
 		_ = h.failNodeAudioTestStop(ctx, in.NodeID, sent())
 	}

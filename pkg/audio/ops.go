@@ -1,6 +1,6 @@
 package audio
 
-// Operation is one of the eighteen reserved agent operations, in the
+// Operation is one of the twenty reserved agent operations, in the
 // exact spelling the identifier register carries. select_media,
 // select_playlist, set_loop, announce, and duck
 // from AUDIO-ENGINE section 14 mint no operation of their own: they are
@@ -39,6 +39,11 @@ const (
 	// currently holds unconditionally, so an installation-wide emergency
 	// stop can reach a session the coordinator never observed.
 	OperationNodeSilence Operation = "audio.node.silence"
+
+	// OperationLTCTestStart and OperationLTCTestStop are node-scoped: test
+	// timecode has no session, and only a show session may take its run.
+	OperationLTCTestStart Operation = "audio.ltc_test.start"
+	OperationLTCTestStop  Operation = "audio.ltc_test.stop"
 )
 
 var operations = map[string]struct{}{
@@ -48,15 +53,16 @@ var operations = map[string]struct{}{
 	string(OperationGainSet): {}, string(OperationGainFade): {}, string(OperationOutputMute): {},
 	string(OperationOutputUnmute): {}, string(OperationDeviceProbe): {}, string(OperationMediaProbe): {},
 	string(OperationNodeConfigure): {}, string(OperationSettingsConfigure): {},
-	string(OperationNodeSilence): {},
+	string(OperationNodeSilence):  {},
+	string(OperationLTCTestStart): {}, string(OperationLTCTestStop): {},
 }
 
-// Validate reports whether op is one of the eighteen reserved operations.
+// Validate reports whether op is one of the twenty reserved operations.
 func (op Operation) Validate() error {
 	return closedSet("audio.Operation", string(op), operations)
 }
 
-// Operations returns the eighteen reserved operations in the declaration
+// Operations returns the twenty reserved operations in the declaration
 // order above. The returned slice is a fresh copy on every call.
 func Operations() []Operation {
 	return []Operation{
@@ -66,5 +72,6 @@ func Operations() []Operation {
 		OperationGainSet, OperationGainFade, OperationOutputMute,
 		OperationOutputUnmute, OperationDeviceProbe, OperationMediaProbe,
 		OperationNodeConfigure, OperationSettingsConfigure, OperationNodeSilence,
+		OperationLTCTestStart, OperationLTCTestStop,
 	}
 }

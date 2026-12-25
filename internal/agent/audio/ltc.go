@@ -53,6 +53,10 @@ type LTCObservation struct {
 	Timecode      pkgaudio.LTCTimecode
 
 	ObservedAt time.Time
+
+	// TestRunning is set by [Manager.ObserveLTC], never by an engine: a
+	// timecode test, and not a show session, holds the run.
+	TestRunning bool
 }
 
 // LTCGenerator is implemented by an [Engine] that can also place generated
