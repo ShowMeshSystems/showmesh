@@ -743,6 +743,13 @@ export function Specimen() {
                 commands: [
                   { command: 'prepare-site', label: 'Prepare site', detail: 'Opens a new preparation.', onRun: () => {} },
                   {
+                    command: 'start-preshow',
+                    label: 'Start preshow',
+                    detail: 'Enters preshow.',
+                    withheldReason: 'Prepare site has not run since the last preshow. Run Prepare site first.',
+                    onRun: () => {},
+                  },
+                  {
                     command: 'start-night',
                     label: 'Start night',
                     detail: 'Commits the armed show and starts the first cycle.',

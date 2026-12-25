@@ -86,7 +86,7 @@ import {
 import { EmergencyStopOutcome } from '../app/EmergencyStopOutcome'
 import { useModelContext } from '../app/ModelContext'
 import { audioNodeIdentityText, useFleetNodes } from './audioRouteModel'
-import { RESUME_CONFIRM_TITLE, useCurrentNightSession, useResumeShow } from '../app/stopHold'
+import { RESUME_CONFIRM_TITLE, useCurrentNightSession, useResumeShow, withheldReasons } from '../app/stopHold'
 import { useWeatherDelay } from '../app/WeatherDelayContext'
 import { describeApiError, evaluateScope } from '../domain/session'
 import { effectiveServerTimeIso, millisToTimecode, timecodeToMillis } from '../domain/time'
@@ -359,7 +359,8 @@ export function LiveControl() {
   } = useEmergencyStop(model)
   const weatherDelayGate = evaluateScope(model.session, model.sessionFetchFailed, 'show:weatherdelay:invoke')
   const weatherDelay = useWeatherDelay()
-  const resumeShow = useResumeShow(model, useCurrentNightSession(model))
+  const nightSession = useCurrentNightSession(model)
+  const resumeShow = useResumeShow(model, nightSession)
 
   const [selected, setSelected] = useState<string | null>(null)
   const instance = model.fpp.find((entry) => entry.instanceId === selected) ?? model.fpp[0]
@@ -654,6 +655,7 @@ export function LiveControl() {
               {weatherDelay.busy === 'cancelNight' ? 'Cancelling night…' : 'Cancel night'}
             </Button>
           </ButtonRow>
+          {resumeShow.withheldReason !== undefined && <p className="sm-small sm-muted">{resumeShow.withheldReason}</p>}
           {resumeShow.error !== null && <Notice tone="bad" headline={`Resume was refused: ${resumeShow.error}`} />}
           <ConfirmDialog
             open={resumeShow.confirmOpen}
@@ -868,14 +870,18 @@ export function LiveControl() {
 
       <Section id="lc-lifecycle" title="Night lifecycle" aside={<Link to="/night">Show Night →</Link>}>
         <LifecycleCommands
-          groups={nightLifecycleGroups(nightGate, (command) =>
-            command === 'start-night'
-              ? setStartNightConfirmOpen(true)
-              : command === 'prepare-site'
-                ? prepareSite.start()
-                : command === 'power-down-presentation'
-                  ? powerDown.start()
-                  : night(command),
+          groups={nightLifecycleGroups(
+            nightGate,
+            (command) =>
+              command === 'start-night'
+                ? setStartNightConfirmOpen(true)
+                : command === 'prepare-site'
+                  ? prepareSite.start()
+                  : command === 'power-down-presentation'
+                    ? powerDown.start()
+                    : night(command),
+            undefined,
+            withheldReasons(model, nightSession),
           )}
         />
         {prepareSite.dialog}

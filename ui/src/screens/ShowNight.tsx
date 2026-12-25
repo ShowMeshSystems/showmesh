@@ -69,7 +69,7 @@ import {
 } from '../kit'
 import { useModelContext } from '../app/ModelContext'
 import { KnownValueField, type KnownValues } from './knownValueField'
-import { RESUME_CONFIRM_TITLE, useResumeShow } from '../app/stopHold'
+import { RESUME_CONFIRM_TITLE, useCurrentNightSession, useResumeShow, withheldReasons } from '../app/stopHold'
 import { describeApiError, evaluateScope } from '../domain/session'
 import { guardedCreate, guardedSave, type SaveOutcome } from '../domain/save'
 import { effectiveServerTimeIso, formatClock } from '../domain/time'
@@ -196,7 +196,8 @@ export function ShowNight() {
   const nowIso = effectiveServerTimeIso(model.serverTime, model.serverTimeReceivedAt, Date.now())
   const gate = evaluateScope(model.session, model.sessionFetchFailed, 'night:command')
   const overrideGate = evaluateScope(model.session, model.sessionFetchFailed, 'night:override')
-  const resumeShow = useResumeShow(model, session)
+  const current = useCurrentNightSession(model)
+  const resumeShow = useResumeShow(model, current)
   const [outcome, setOutcome] = useState<NightCommandOutcome | null>(null)
   const [override, setOverride] = useState<OverrideForm>(NO_OVERRIDES)
   const uncovered = uncoveredChecks(override)
@@ -563,6 +564,7 @@ export function ShowNight() {
             {resumeShow.busy ? 'Resuming…' : 'Resume'}
           </Button>
         </ButtonRow>
+        {resumeShow.withheldReason !== undefined && <p className="sm-small sm-muted">{resumeShow.withheldReason}</p>}
         {resumeShow.error !== null && <Notice tone="bad" headline="Resume was refused." explanation={resumeShow.error} />}
         <ConfirmDialog
           open={resumeShow.confirmOpen}
@@ -578,12 +580,17 @@ export function ShowNight() {
           groups={[
             {
               id: 'sn-lifecycle',
-              commands: nightLifecycleGroups(gate, (command) => {
-                if (command === 'start-night') setStartNightConfirmOpen(true)
-                else if (command === 'prepare-site') prepareSite.start()
-                else if (command === 'power-down-presentation') powerDown.start()
-                else send(command)
-              }).flatMap((group) => group.commands),
+              commands: nightLifecycleGroups(
+                gate,
+                (command) => {
+                  if (command === 'start-night') setStartNightConfirmOpen(true)
+                  else if (command === 'prepare-site') prepareSite.start()
+                  else if (command === 'power-down-presentation') powerDown.start()
+                  else send(command)
+                },
+                undefined,
+                withheldReasons(model, current),
+              ).flatMap((group) => group.commands),
             },
           ]}
         />

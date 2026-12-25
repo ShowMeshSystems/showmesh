@@ -1,7 +1,8 @@
-import { act, cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, render, renderHook, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Model } from '../api'
 import { initialModel } from '../api/domain'
+import { useCurrentNightSession } from './stopHold'
 import { StopHoldShellBanner } from './StopHoldShellBanner'
 
 const getCurrentNightSession = vi.hoisted(() => vi.fn((): Promise<{ session: unknown }> => new Promise(() => {})))
@@ -54,5 +55,32 @@ describe('StopHoldShellBanner', () => {
 
     await act(async () => answer({ session: cleared }))
     expect(screen.queryByText(BANNER)).not.toBeInTheDocument()
+  })
+})
+
+describe('useCurrentNightSession before the stream reports a session', () => {
+  afterEach(() => {
+    cleanup()
+    vi.useRealTimers()
+  })
+
+  it('reads again, and drops the reasons when a read fails', async () => {
+    vi.useFakeTimers()
+    const listed = { state: 'inactive', withheldCommands: [{ command: 'prepare-site', withheldReason: 'No.' }] }
+    getCurrentNightSession.mockReset()
+    getCurrentNightSession
+      .mockResolvedValueOnce({ session: listed })
+      .mockResolvedValueOnce({ session: { state: 'inactive', withheldCommands: [] } })
+      .mockResolvedValueOnce({ session: listed })
+      .mockRejectedValue(new Error('gone'))
+    const view = renderHook(() => useCurrentNightSession(initialModel()))
+    await act(async () => {})
+    expect(view.result.current?.withheldCommands).toHaveLength(1)
+    await act(() => vi.advanceTimersByTimeAsync(5000))
+    expect(view.result.current?.withheldCommands).toHaveLength(0)
+    await act(() => vi.advanceTimersByTimeAsync(5000))
+    expect(view.result.current?.withheldCommands).toHaveLength(1)
+    await act(() => vi.advanceTimersByTimeAsync(5000))
+    expect(view.result.current?.withheldCommands).toHaveLength(0)
   })
 })

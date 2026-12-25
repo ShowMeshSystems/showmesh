@@ -56,14 +56,22 @@ export const NIGHT_LIFECYCLE_GROUPS: readonly { id: string; title: string; comma
   },
 ]
 
+/** Commands that end a night stay pressable whatever the coordinator lists. */
+const NEVER_WITHHELD: ReadonlySet<NightCommandName> = new Set(['fade-out-night', 'power-down-presentation', 'end-session'])
+
 /** Turns a `[command, label, detail]` tuple into a `LifecycleCommands` spec, gated the same way every night command is. */
-export function nightCommandSpec(gate: NightGate, onRun: (command: NightCommandName) => void) {
+export function nightCommandSpec(
+  gate: NightGate,
+  onRun: (command: NightCommandName) => void,
+  withheld: ReadonlyMap<string, string> = new Map(),
+) {
   return ([command, label, detail]: NightCommandTuple): LifecycleCommandSpec => ({
     command,
     label,
     detail,
     disabled: !gate.allowed,
     disabledReason: gate.allowed ? undefined : gate.reason,
+    withheldReason: gate.allowed && !NEVER_WITHHELD.has(command) ? withheld.get(command) : undefined,
     onRun: () => onRun(command),
   })
 }
@@ -74,8 +82,9 @@ export function nightLifecycleGroups(
   gate: NightGate,
   onRun: (command: NightCommandName) => void,
   startNightOptions?: LifecycleCommandSpec['options'],
+  withheld?: ReadonlyMap<string, string>,
 ): LifecycleCommandGroup[] {
-  const spec = nightCommandSpec(gate, onRun)
+  const spec = nightCommandSpec(gate, onRun, withheld)
   return NIGHT_LIFECYCLE_GROUPS.map((group) => ({
     id: group.id,
     title: group.title,

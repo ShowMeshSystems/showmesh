@@ -2739,11 +2739,59 @@ describe('ShowNight stop hold', () => {
   } as never
   const hold = { reason: 'The show was stopped with Stop.', at: '2026-09-23T20:05:00Z', principal: 'bench' }
 
-  it('disables Resume with a hint when no hold stands', () => {
-    renderScreen({ nightSession: session(), session: nightCommandSession })
-    const resume = screen.getByRole('button', { name: 'Resume' })
-    expect(resume).toBeDisabled()
-    expect(resume).toHaveAttribute('title', 'No show is stopped and held, so there is nothing to resume.')
+  const live = { kind: 'live', connectedAt: 0 } as const
+  const reason = 'Coordinator words for this refusal.'
+  const listed = (...commands: string[]) =>
+    session({ withheldCommands: commands.map((command) => ({ command, withheldReason: reason })) } as Partial<NightSessionState>)
+  const tree = (model: Partial<Model>) => (
+    <ModelContext.Provider value={{ ...initialModel(), connection: live, session: nightCommandSession, ...model }}>
+      <MemoryRouter>
+        <ShowNight />
+      </MemoryRouter>
+    </ModelContext.Provider>
+  )
+  const button = (name: string) => screen.getByRole('button', { name })
+
+  it('disables a listed command, Resume included, and shows the reason as text', () => {
+    render(tree({ nightSession: listed('start-preshow', 'resume-show') }))
+    expect(button('Start preshow')).toBeDisabled()
+    expect(button('Resume')).toBeDisabled()
+    expect(screen.getAllByText(reason)).toHaveLength(2)
+    expect(button('Run readiness')).toBeEnabled()
+  })
+
+  it('leaves every command enabled when the coordinator sends no list', () => {
+    render(tree({ nightSession: session() }))
+    expect(button('Start preshow')).toBeEnabled()
+    expect(button('Resume')).toBeEnabled()
+  })
+
+  it('shows the missing permission and not the coordinator reason', () => {
+    render(tree({ nightSession: listed('start-preshow', 'resume-show'), session: { ...(nightCommandSession as object), scopes: [] } as never }))
+    expect(button('Start preshow')).toBeDisabled()
+    expect(button('Start preshow').getAttribute('title')).toContain('night:command')
+    expect(screen.queryByText(reason)).not.toBeInTheDocument()
+  })
+
+  it('enables the command again when the stream drops the reason', () => {
+    const view = render(tree({ nightSession: listed('start-preshow') }))
+    expect(button('Start preshow')).toBeDisabled()
+    view.rerender(tree({ nightSession: listed() }))
+    expect(button('Start preshow')).toBeEnabled()
+    expect(screen.queryByText(reason)).not.toBeInTheDocument()
+  })
+
+  it('enables listed commands while the connection is lost', () => {
+    const lost = { kind: 'reconnecting', attempt: 1, nextAttemptAt: 0, lastError: 'gone' } as const
+    render(tree({ nightSession: listed('start-preshow', 'resume-show'), connection: lost }))
+    expect(button('Start preshow')).toBeEnabled()
+    expect(button('Resume')).toBeEnabled()
+    expect(screen.queryByText(reason)).not.toBeInTheDocument()
+  })
+
+  it('never disables the commands that end a night', () => {
+    render(tree({ nightSession: listed('fade-out-night', 'power-down-presentation', 'end-session') }))
+    for (const name of ['Fade out night', 'Power down presentation', 'End session']) expect(button(name)).toBeEnabled()
   })
 
   it('sends resume-show while held and shows the hold on the status line', async () => {
