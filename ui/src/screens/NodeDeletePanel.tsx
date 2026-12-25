@@ -43,12 +43,17 @@ function groupByShow(preview: NodeDeletePreview): { show: string; title: string;
     .map(([show, objects]) => ({ show, title: show === '' ? 'Not in a show' : `Show ${names.get(show) ?? show}`, objects }))
 }
 
-function PreviewList({ preview, emptyFact }: { preview: NodeDeletePreview; emptyFact: string }) {
+function itemLabel(object: NodeDeleteObject): string {
+  const kind = KIND_WORD[object.kind] ?? object.kind
+  return kind === object.name ? kind : `${kind}: ${object.name}`
+}
+
+function PreviewList({ preview, emptyFact, refusal }: { preview: NodeDeletePreview; emptyFact: string; refusal: string | null }) {
   const nothingElse = preview.objects.every((o) => o.id === preview.nodeId && OWN_KINDS.has(o.kind))
   return (
     <div className="sm-stack-3">
       <p className="sm-small">{preview.summary}</p>
-      {preview.blockedReason !== '' && <Notice tone="warn" live="status" headline={preview.blockedReason} />}
+      {preview.blockedReason !== '' && preview.blockedReason !== refusal && <Notice tone="warn" live="status" headline={preview.blockedReason} />}
       {preview.showsWithoutAudioNode.map((show) => (
         <Notice key={show.id} tone="warn" live="status" headline={`Show ${show.name}`} explanation={show.summary} />
       ))}
@@ -70,10 +75,8 @@ function PreviewList({ preview, emptyFact }: { preview: NodeDeletePreview; empty
               <tbody>
                 {group.objects.map((object) => (
                   <tr key={`${object.kind}/${object.id}`}>
-                    <td>
-                      {KIND_WORD[object.kind] ?? object.kind}: {object.name}
-                    </td>
-                    <td>{OUTCOME_WORD[object.outcome]}</td>
+                    <td>{itemLabel(object)}</td>
+                    <td>{OUTCOME_WORD[object.outcome] ?? object.outcome}</td>
                     <td>
                       {[...object.loses, ...object.after].map((line, i) => (
                         <p key={i} className="sm-small">
@@ -122,6 +125,8 @@ export function NodeDeletePanel({
   const [deleting, setDeleting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const latest = useRef(0)
+  // A refusal empties the typed id, so the new list is read before it is confirmed.
+  const [refusals, setRefusals] = useState(0)
 
   const read = () => {
     const request = ++latest.current
@@ -143,6 +148,7 @@ export function NodeDeletePanel({
       .then(onDeleted)
       .catch((err: unknown) => {
         setError(describeApiError(err))
+        setRefusals((n) => n + 1)
         read()
       })
       .finally(() => setDeleting(false))
@@ -150,6 +156,7 @@ export function NodeDeletePanel({
 
   return (
     <DeletePanel
+      key={refusals}
       title={title}
       confirmNoun="the node's own id"
       confirmValue={nodeId}
@@ -178,7 +185,7 @@ export function NodeDeletePanel({
           </ButtonRow>
         </>
       ) : (
-        <PreviewList preview={state.preview} emptyFact={emptyFact} />
+        <PreviewList preview={state.preview} emptyFact={emptyFact} refusal={error} />
       )}
     </DeletePanel>
   )

@@ -1353,12 +1353,12 @@ The asset list has not been received.{' '}
         )}
       </Section>
 
-      <Section id="nd-danger" title="Remove this node">
+      <Section id="nd-danger" title="Delete this node">
         <NodeDeletePanel
           key={node.nodeId}
           nodeId={node.nodeId}
           actionLabel="Delete node"
-          intro="Deletes this node and takes it out of everything that names it. Files on its disk stay."
+          intro="Deletes this node. The list shows everything that changes. Files on its disk stay."
           emptyFact="Nothing else names this node."
           gate={gate}
           load={previewNodeDelete}

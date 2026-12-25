@@ -3343,14 +3343,29 @@ describe('ApiStore: Step 7 seam B (RES-008 D2/D6) — discovery and declaration'
     })
     const store = makeStore(s.baseUrl)
 
-    await store.deleteNodeDeclaration('shed-01')
+    await store.deleteNodeDeclaration('shed-01', 'fp-1')
 
     expect(gotMethod).toBe('DELETE')
     expect(gotPath).toBe('/nodes/shed-01/declaration')
     // The server REQUIRES this exact body (BUILD-PLAN Step 7 seam B B2):
     // a `false`, an omitted key, or any other shape is a silent refusal
     // this client must never risk sending.
-    expect(JSON.parse(gotBody)).toEqual({ confirm: true })
+    expect(JSON.parse(gotBody)).toEqual({ confirm: true, previewFingerprint: 'fp-1' })
+  })
+
+  it.each([
+    ['previewNodeDelete', '/nodes/node%2F1/declaration/delete-preview'],
+    ['previewAudioNodeDelete', '/config/audio.node/node%2F1/delete-preview'],
+  ] as const)('%s() reads %s', async (method, path) => {
+    let got = ''
+    const s = await server((req, res) => {
+      got = `${req.method} ${req.url}`
+      respondJson(res, 200, { serverTime: '2026-08-12T22:00:00Z' })
+    })
+
+    await makeStore(s.baseUrl)[method]('node/1')
+
+    expect(got).toBe(`GET ${path}`)
   })
 
   it('deleteNodeDeclaration() rejects on a 409 (e.g. confirm not honored) rather than resolving as if it succeeded', async () => {
@@ -4724,11 +4739,11 @@ describe('ApiStore: show-configuration deletes', () => {
     })
     const store = makeStore(s.baseUrl)
 
-    await store.deleteAudioNode('node-01/stage')
+    await store.deleteAudioNode('node-01/stage', 'fp-1')
 
     expect(gotMethod).toBe('DELETE')
     expect(gotPath).toBe('/config/audio.node/node-01%2Fstage')
-    expect(JSON.parse(gotBody)).toEqual({ confirm: true })
+    expect(JSON.parse(gotBody)).toEqual({ confirm: true, previewFingerprint: 'fp-1' })
   })
 
   it('rejects on a 409 (e.g. the active show) rather than resolving as if it succeeded', async () => {

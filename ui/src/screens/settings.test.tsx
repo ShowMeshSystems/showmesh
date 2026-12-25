@@ -1905,6 +1905,21 @@ describe('Settings › Node routing', () => {
       expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
     })
 
+    it('reads the audio list again on Retry', async () => {
+      oneNode()
+      stubs.previewAudioNodeDelete = vi
+        .fn()
+        .mockRejectedValueOnce(new ApiError('The list could not be built.', 500))
+        .mockImplementation((nodeId: string) => Promise.resolve(preview(nodeId)))
+      renderAt('/settings/node-routing', { nodes: [] })
+
+      await waitFor(() => expect(screen.getByText(/Routing check passed/)).toBeInTheDocument())
+      fireEvent.change(screen.getByLabelText('Type audio-node-01 to confirm'), { target: { value: 'audio-node-01' } })
+      fireEvent.click(await screen.findByRole('button', { name: 'Retry' }))
+      expect(await screen.findByText('The audio settings are deleted.')).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Delete audio settings' })).not.toBeDisabled()
+    })
+
     it('drops the deleted settings from a node that still reports audio', async () => {
       oneNode()
       stubs.deleteAudioNode = () => Promise.resolve()

@@ -287,7 +287,7 @@ describe('Monitor · Fleet', () => {
     expect(dialog.className).toContain('sm-drawer--wide')
     expect(within(dialog).getByRole('heading', { name: 'media-garage', level: 2 })).toBeInTheDocument()
     expect(within(dialog).getByRole('heading', { name: 'Identity', level: 2 })).toBeInTheDocument()
-    expect(within(dialog).getByRole('heading', { name: 'Remove this node', level: 2 })).toBeInTheDocument()
+    expect(within(dialog).getByRole('heading', { name: 'Delete this node', level: 2 })).toBeInTheDocument()
   })
 
   it('deep-links the node drawer from the route and closing it navigates back to Fleet', () => {
