@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { Link, MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '../api'
 import type { ConfigObjectSummary, Model, Node, NodeAssetManifest, ObservationEntry, SessionResponse, ShowSurfaceConfigResponse } from '../api'
@@ -24,6 +24,7 @@ const stubs = vi.hoisted(() => ({
   getNodeAssetManifest: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
   declareNode: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
   deleteNodeDeclaration: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
+  previewNodeDelete: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
   runDiscovery: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
   applyRenderSurface: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
   clearRenderSurface: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
@@ -58,6 +59,7 @@ vi.mock('../api', async () => {
     getNodeAssetManifest: (...args: never[]) => stubs.getNodeAssetManifest(...args),
     declareNode: (...args: never[]) => stubs.declareNode(...args),
     deleteNodeDeclaration: (...args: never[]) => stubs.deleteNodeDeclaration(...args),
+    previewNodeDelete: (...args: never[]) => stubs.previewNodeDelete(...args),
     runDiscovery: (...args: never[]) => stubs.runDiscovery(...args),
     applyRenderSurface: (...args: never[]) => stubs.applyRenderSurface(...args),
     clearRenderSurface: (...args: never[]) => stubs.clearRenderSurface(...args),
@@ -205,6 +207,7 @@ describe('Node detail', () => {
     stubs.getNodeAssetManifest = () => new Promise(() => {})
     stubs.declareNode = () => new Promise(() => {})
     stubs.deleteNodeDeclaration = () => new Promise(() => {})
+    stubs.previewNodeDelete = () => new Promise(() => {})
     stubs.runDiscovery = () => new Promise(() => {})
     stubs.applyRenderSurface = () => new Promise(() => {})
     stubs.listAssets = () => new Promise(() => {})
@@ -229,7 +232,7 @@ describe('Node detail', () => {
       'Capabilities',
       'Surfaces on this node',
       'Assets held locally',
-      'Remove this node',
+      'Delete this node',
     ])
   })
 
@@ -423,28 +426,177 @@ describe('Node detail', () => {
     expect(screen.queryByText('Failed')).not.toBeInTheDocument()
   })
 
-  it('keeps Remove declaration disabled until the typed id matches exactly', async () => {
-    stubs.listShowSurfacesForNode = () => Promise.resolve({ serverTime: '2026-08-30T21:07:00Z', kind: 'show.surface', objects: [] })
-    stubs.getNodeAssetManifest = () => Promise.resolve({ serverTime: '2026-08-30T21:07:00Z', manifest: manifest() })
-    renderScreen([node()])
-    const button = screen.getByRole('button', { name: /Remove declaration/ })
-    expect(button).toBeDisabled()
-    const input = screen.getByLabelText('Type media-garage to confirm')
-    fireEvent.change(input, { target: { value: 'wrong-id' } })
-    expect(button).toBeDisabled()
-    fireEvent.change(input, { target: { value: 'media-garage' } })
-    await waitFor(() => expect(button).not.toBeDisabled())
-  })
+  describe('deleting the node', () => {
+    const preview = (overrides: Record<string, unknown> = {}) => ({
+      serverTime: '2026-08-30T21:07:00Z',
+      nodeId: 'media-garage',
+      fingerprint: 'fp-1',
+      summary: 'Deleting media-garage removes 2 items and changes 1 other.',
+      blockedReason: '',
+      objects: [
+        { kind: 'node', id: 'media-garage', name: 'Garage', show: '', outcome: 'deleted', loses: ['The node is no longer declared.'], after: [] },
+        { kind: 'show', id: 'xmas', name: 'Christmas', show: 'xmas', outcome: 'changed', loses: ["The show's audio nodes no longer include media-garage."], after: [] },
+        { kind: 'show.cue', id: 'c1', name: 'Opening', show: 'xmas', outcome: 'changed', loses: [], after: ['The timecode comes from porch at the default start offset.'] },
+      ],
+      showsWithoutAudioNode: [{ id: 'xmas', name: 'Christmas', summary: 'This show is left with no audio node set.' }],
+      ...overrides,
+    })
 
-  it('disables Remove declaration with its reason without config:write', async () => {
-    stubs.listShowSurfacesForNode = () => Promise.resolve({ serverTime: '2026-08-30T21:07:00Z', kind: 'show.surface', objects: [] })
-    stubs.getNodeAssetManifest = () => Promise.resolve({ serverTime: '2026-08-30T21:07:00Z', manifest: manifest() })
-    renderScreen([node()], { session: signedIn([]) })
-    const input = screen.getByLabelText('Type media-garage to confirm')
-    fireEvent.change(input, { target: { value: 'media-garage' } })
-    const button = screen.getByRole('button', { name: /Remove declaration/ })
-    expect(button).toBeDisabled()
-    expect(button).toHaveAttribute('title')
+    function open(options: Parameters<typeof renderScreen>[1] = {}) {
+      stubs.listShowSurfacesForNode = () => Promise.resolve({ serverTime: '2026-08-30T21:07:00Z', kind: 'show.surface', objects: [] })
+      stubs.getNodeAssetManifest = () => Promise.resolve({ serverTime: '2026-08-30T21:07:00Z', manifest: manifest() })
+      renderScreen([node()], options)
+    }
+    const typeId = (value = 'media-garage') => fireEvent.change(screen.getByLabelText('Type media-garage to confirm'), { target: { value } })
+    const button = () => screen.getByRole('button', { name: 'Delete node' })
+
+    it('reads the list only once the operator types, and stays disabled while reading', () => {
+      const load = vi.fn(() => new Promise(() => {}))
+      stubs.previewNodeDelete = load
+      open()
+      expect(load).not.toHaveBeenCalled()
+      typeId()
+      typeId('media-garag')
+      typeId()
+      expect(load).toHaveBeenCalledTimes(1)
+      expect(screen.getByText('Reading what deleting changes.')).toBeInTheDocument()
+      expect(button()).toBeDisabled()
+    })
+
+    it('shows the list and deletes only what it listed once the id is typed', async () => {
+      stubs.previewNodeDelete = () => Promise.resolve(preview())
+      const remove = vi.fn(() => Promise.resolve())
+      stubs.deleteNodeDeclaration = remove
+      open()
+      typeId('media')
+      expect(await screen.findByText('Show Christmas (2)')).toBeInTheDocument()
+      expect(screen.getByText('Not in a show (1)')).toBeInTheDocument()
+      expect(screen.getByText('This show is left with no audio node set.').closest('.sm-notice')).not.toBeNull()
+      expect(screen.getByText('The timecode comes from porch at the default start offset.')).toBeInTheDocument()
+      expect(screen.queryByText('Nothing else names this node.')).not.toBeInTheDocument()
+      expect(button()).toBeDisabled()
+      typeId()
+      fireEvent.click(button())
+      await waitFor(() => expect(remove).toHaveBeenCalledWith('media-garage', 'fp-1'))
+    })
+
+    it('says nothing else names the node', async () => {
+      stubs.previewNodeDelete = () => Promise.resolve(preview({ objects: [preview().objects[0]], showsWithoutAudioNode: [] }))
+      open()
+      typeId()
+      expect(await screen.findByText('Nothing else names this node.')).toBeInTheDocument()
+      expect(button()).not.toBeDisabled()
+    })
+
+    it('stays disabled on a failed read and reads again on Retry', async () => {
+      stubs.previewNodeDelete = () => Promise.reject(new ApiError('The list could not be built.', 500))
+      open()
+      typeId()
+      expect(await screen.findByText('The list could not be built.')).toBeInTheDocument()
+      expect(button()).toBeDisabled()
+      stubs.previewNodeDelete = () => Promise.resolve(preview())
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+      await waitFor(() => expect(button()).not.toBeDisabled())
+    })
+
+    it('shows the coordinator’s refusal and reads the list again', async () => {
+      const load = vi.fn().mockResolvedValueOnce(preview()).mockResolvedValue(preview({ blockedReason: 'FPP is playing. Stop it, then delete.' }))
+      stubs.previewNodeDelete = load
+      stubs.deleteNodeDeclaration = () => Promise.reject(new ApiError('Something changed since the list was shown.', 409))
+      open()
+      typeId()
+      await waitFor(() => expect(button()).not.toBeDisabled())
+      fireEvent.click(button())
+      expect(await screen.findByText('Something changed since the list was shown.')).toBeInTheDocument()
+      expect(await screen.findByText('FPP is playing. Stop it, then delete.')).toBeInTheDocument()
+      expect(load).toHaveBeenCalledTimes(2)
+    })
+
+    it('empties the id after a refusal and then sends the new fingerprint', async () => {
+      stubs.previewNodeDelete = vi.fn().mockResolvedValueOnce(preview()).mockResolvedValue(preview({ fingerprint: 'fp-2' }))
+      const remove = vi.fn().mockRejectedValueOnce(new ApiError('The list has changed.', 409)).mockResolvedValue(undefined)
+      stubs.deleteNodeDeclaration = remove
+      open()
+      typeId()
+      await waitFor(() => expect(button()).not.toBeDisabled())
+      fireEvent.click(button())
+      expect(await screen.findByText('The list has changed.')).toBeInTheDocument()
+      expect(await screen.findByText('Show Christmas (2)')).toBeInTheDocument()
+      expect(screen.getByLabelText('Type media-garage to confirm')).toHaveValue('')
+      expect(button()).toBeDisabled()
+      typeId()
+      fireEvent.click(button())
+      await waitFor(() => expect(remove).toHaveBeenLastCalledWith('media-garage', 'fp-2'))
+    })
+
+    it('keeps the button usable beside a blocked reason and shows a repeated sentence once', async () => {
+      const blocked = 'FPP is playing. Stop it, then delete.'
+      stubs.previewNodeDelete = () => Promise.resolve(preview({ blockedReason: blocked }))
+      stubs.deleteNodeDeclaration = () => Promise.reject(new ApiError(blocked, 409))
+      open()
+      typeId()
+      expect(await screen.findByText(blocked)).toBeInTheDocument()
+      expect(button()).not.toBeDisabled()
+      fireEvent.click(button())
+      expect(await screen.findByText('Delete failed')).toBeInTheDocument()
+      await screen.findByText('Show Christmas (2)')
+      expect(screen.getAllByText(blocked)).toHaveLength(1)
+    })
+
+    it('shows an unknown kind and result as sent, and a name equal to its kind once', async () => {
+      const object = { show: '', loses: [], after: [] }
+      stubs.previewNodeDelete = () =>
+        Promise.resolve(
+          preview({
+            objects: [
+              { ...object, kind: 'new.kind', id: 'n1', name: 'Thing', outcome: 'moved' },
+              { ...object, kind: 'node-enrollment', id: 'e1', name: 'Enrollment code', outcome: 'kept' },
+              { ...object, kind: 'show.weatherdelay', id: 'w1', name: 'Weather delay', outcome: 'changed' },
+            ],
+            showsWithoutAudioNode: [],
+          }),
+        )
+      open()
+      typeId()
+      expect(await screen.findByRole('cell', { name: 'new.kind: Thing' })).toBeInTheDocument()
+      expect(screen.getByRole('cell', { name: 'moved' })).toBeInTheDocument()
+      expect(screen.getByRole('cell', { name: 'Enrollment code' })).toBeInTheDocument()
+      expect(screen.getByRole('cell', { name: 'Weather delay' })).toBeInTheDocument()
+    })
+
+    it('clears the field and the list when the page moves to another node', async () => {
+      stubs.previewNodeDelete = () => Promise.resolve(preview())
+      stubs.listShowSurfacesForNode = () => Promise.resolve({ serverTime: '2026-08-30T21:07:00Z', kind: 'show.surface', objects: [] })
+      stubs.getNodeAssetManifest = () => Promise.resolve({ serverTime: '2026-08-30T21:07:00Z', manifest: manifest() })
+      render(
+        <ModelContext.Provider
+          value={{ ...initialModel(), session: signedIn(['config:write']), nodes: [node(), node({ nodeId: 'porch' })] }}
+        >
+          <MemoryRouter initialEntries={['/nodes/media-garage']}>
+            <Link to="/nodes/porch">Other node</Link>
+            <Routes>
+              <Route path="/nodes/:nodeId" element={<NodeDetail />} />
+            </Routes>
+          </MemoryRouter>
+        </ModelContext.Provider>,
+      )
+      typeId()
+      expect(await screen.findByText('Show Christmas (2)')).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('link', { name: 'Other node' }))
+      expect(screen.getByLabelText('Type porch to confirm')).toHaveValue('')
+      expect(screen.queryByText('Show Christmas (2)')).not.toBeInTheDocument()
+      expect(button()).toBeDisabled()
+    })
+
+    it('reads nothing and stays disabled without config:write', () => {
+      const load = vi.fn(() => new Promise(() => {}))
+      stubs.previewNodeDelete = load
+      open({ session: signedIn([]) })
+      typeId()
+      expect(button()).toBeDisabled()
+      expect(button()).toHaveAttribute('title')
+      expect(load).not.toHaveBeenCalled()
+    })
   })
 
   it('saves the label edit through declareNode and reports a failure without blanking the block', async () => {
