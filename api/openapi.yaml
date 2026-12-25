@@ -3222,7 +3222,9 @@ paths:
         cancelled codes) are limited to 5 a minute from one client address
         and 30 an hour overall, then refused with `429`; a successful
         redemption is not counted. When any step fails the coordinator
-        undoes what it did and the code stays pending.
+        undoes what it did and the code stays pending. A code that would
+        set the last administrator's account to the node role is refused
+        with `409` and stays pending.
       security: []
       requestBody:
         required: true
@@ -3485,7 +3487,9 @@ paths:
         When the principal is an enrolled node's account, the node's built-in
         broker login is removed too, or the delete is refused with `503`. An
         external broker's shared node login is not changed. Open FPP pairings
-        for the principal are dropped.
+        for the principal, or opened by it, are dropped. Unused node enrollment
+        codes it created, or for the node enrolled as it, are cancelled, and
+        the audit outcome lists their ids.
         The name can be used again by a new principal with a new id. Refused
         with `409` for the caller's own principal and for the last
         administrator who can sign in, and with `400` for the built-in
@@ -24106,6 +24110,16 @@ components:
         decide where background audio plays,
         `resting:background-audio-item-targets` warns about each item
         whose own target node is not among them.
+
+        Each node that plays more than one background audio track gets
+        `resting:background-audio-track-length:<node>`. It is
+        `degraded`, never `failed`, when the node cannot play a track,
+        or cannot read its length and so cannot prepare the change to
+        the next one. `run-readiness` asks the nodes and waits a few
+        seconds in total. The rerun inside `start-night` asks nothing
+        and uses each node's last answer. It is `not_verifiable` when a
+        node has not answered, does not know the question, does not hold
+        the file, or has no GStreamer to read it with.
 
         Each show playlist of this session's show gets
         `show:cue-audio-targets:<playlistId>`, the same audio routing

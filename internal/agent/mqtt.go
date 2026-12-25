@@ -406,7 +406,7 @@ func registerCommandHandling(ctx context.Context, cm *autopaho.ConnectionManager
 		}
 		payload := pr.Packet.Payload
 
-		// HandleMessage runs in its own goroutine, on a context DERIVED
+		// receive runs HandleMessage in its own goroutine, on a context DERIVED
 		// FROM context.Background() — deliberately NOT ctx (this
 		// connection's own lifetime context) and deliberately NOT
 		// whatever connection-teardown context a caller elsewhere might
@@ -418,7 +418,7 @@ func registerCommandHandling(ctx context.Context, cm *autopaho.ConnectionManager
 		// context. Bounded per-publish timeouts inside HandleMessage
 		// (commandPublishTimeout in command.go) are what actually bound
 		// this goroutine's lifetime, not this context.
-		go cmdHandler.HandleMessage(context.Background(), &mqttConn{cm: pr.ConnectionManager}, topic, payload)
+		cmdHandler.receive(context.Background(), &mqttConn{cm: pr.ConnectionManager}, topic, payload)
 
 		return true, nil
 	})

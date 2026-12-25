@@ -332,7 +332,7 @@ func (h *handlers) nightCheckAudioOutputCapabilities(ctx context.Context, now ti
 // playlist object deleted AFTER the session was saved - and, resolved
 // either way, the same asset/item-transition/output-capability checks the
 // inline form has always run.
-func (h *handlers) nightCheckBackgroundAudioReadiness(ctx context.Context, now time.Time, show string, ba *config.NightSessionBackgroundAudio) []nightReadinessCheck {
+func (h *handlers) nightCheckBackgroundAudioReadiness(ctx context.Context, now time.Time, show string, ba *config.NightSessionBackgroundAudio, trackLengths nightTrackLengthSource) []nightReadinessCheck {
 	resolved := ba
 	if ba.MediaPlaylist != "" {
 		payload, _, ok := nightResolveMediaPlaylist(ctx, h.deps, ba.MediaPlaylist)
@@ -365,7 +365,7 @@ func (h *handlers) nightCheckBackgroundAudioReadiness(ctx context.Context, now t
 		checks = append(checks, h.nightCheckBackgroundAudioItemTransition(ctx, now, nodeID, resolved))
 		checks = append(checks, h.nightCheckAudioOutputCapabilities(ctx, now, nodeID, resolved))
 	}
-	return checks
+	return append(checks, h.nightCheckBackgroundAudioTrackLengths(ctx, show, resolved, resolvedNodeIDs, showAudioNodes, trackLengths)...)
 }
 
 // nightCheckBackgroundAudioBedTargetCoverage is ADR-049 decision 7's own
