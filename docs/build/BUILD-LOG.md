@@ -29,16 +29,13 @@ The **Current state** block at the top of this file is overwritten each session:
 ---
 ## Current state
 
-> **`main` is at `a20512d`** (2026-09-09 01:57 CDT). Sixty-eight pull requests
-> merged between the 2026-09-05 tip `6dfecdd` and this commit, in one recorded
-> session: the two-day build of 2026-09-08 and 2026-09-09 (`144c247` through
-> `a20512d`). This block otherwise describes `main` as of that commit and has
-> not been brought forward; the newest dated entry below is the 2026-09-19
-> weather delay session, which took `main` to `1f56fdb`. Every count and
-> commit identifier in this block is read from `git log` on `main`; every gate
-> statement is read from a pull request's own verification record or a GitHub
-> run identifier, never from a builder's unsupported summary. All merges are
-> squashes, so `git log --merges` reports nothing for these two days.
+> **`main` is at `8e2749b`** (2026-12-25). The newest dated entry below
+> describes the session that took it there from `426302d`. The rest of this
+> block still describes `main` as of `a20512d` (2026-09-09) and has not been
+> brought forward. Every count and commit identifier in this block is read from
+> `git log` on `main`; every gate statement is read from a pull request's own
+> verification record or a GitHub run identifier, never from a builder's
+> unsupported summary.
 >
 > **A release spine exists, and publication has still never been executed.**
 > The tag-driven workflow in `.github/workflows/release.yml` now builds the
@@ -128,6 +125,50 @@ The **Current state** block at the top of this file is overwritten each session:
 > `TestStartAfterLoadGapPlaysFromNamedPosition` and
 > `TestLTCSeekRealignsAudioToNewPosition` in `internal/agent/audio/gstengine`,
 > and re-running. That class is not fixed.
+
+---
+
+## 2026-12-24 to 2026-12-25 (backlog push after 0.6.2: stop ordering, restart pickup, account and broker work, operator screens; `main` `426302d` to `8e2749b`)
+
+**Goal:** work through the open backlog on top of the 0.6.2 release commit, `426302d`.
+
+**Completed:** 117 pull requests merged to `main`, grouped here by area. A number marks where the work landed, not that it has been accepted on hardware.
+
+- **Emergency stop and stop ordering:** an FPP stop, a node Silence and a surface blackout are now sent before anything is written about them (#948, #975). Cue actions, cue audio and video, and resting video and audio stay held after a stop, a node refuses a start it received before a later stop, and a Stop pressed during Start night or a weather delay resume wins (#970, #971, #972, #973, #974). A stop no longer fails because show history could not be saved (#928), and it silences already queued and ducked sound (#936).
+- **Weather delay:** a new `weather` role can start a delay or cancel the night but not resume (#932, #940). The delay alert beats a cue start that is still loading, and the mute holds when a muted playlist moves to its next item (#978, #981).
+- **Night session and restart:** after a coordinator restart the night carries on from what FPP is playing, or says why it cannot (#941). A waiting power down stays parked until the operator asks for it again (#946, #949). The session names the commands that would be refused and why, and Show Night and Live Control disable them (#947, #950). Night commands keep their event and no longer save a stale session (#877, #903), and node disks are no longer written every minute (#872).
+- **Sign-in and accounts:** an administrator can delete an account, which also cancels what it left pending (#886, #914). A token that can no longer sign in does not count as a way back in (#915), first setup is refused once an account exists (#977), and neither a failed last-used write nor a database failure is reported as a bad credential (#952, #976).
+- **Node audio and timecode tests:** the API, `showmeshctl` and the node page can play, pause and stop one audio file on a node, and keep saying when it may still be playing (#910, #930, #937, #942). The same three can send and stop test timecode (#944, #951).
+- **Audio engine:** fixes for a release that could hang (#891), silence after a busy start-up (#898), a level set after a fade or duck not being heard (#935), and an LTC warning on every cue of a program-only node (#874).
+- **Readiness and sequence testing:** a cue used only for sequence testing no longer makes readiness fail, replaces a resting sequence or starts audio during a night (#870, #907, #938). Saves refuse conflicting files and later conflicts raise a warning (#894, #919). Readiness also warns about unreadable background tracks and shows the two FPP MultiSync warnings again (#908, #927).
+- **Operator screens:** Show Night shows every output (#918), Monitor Activity records night events and lost or returned FPP and Resolume connections (#929, #943), and Monitor lists companion apps (#909, #925, #926). Forms offer known values instead of free text (#916, #931). The Shows page deploys the cue catalog (#878), players, Resolume instances and nodes can be deleted with their references handled (#900, #939, #945), and saves keep what was typed or saved by others (#869, #882, #896, #902). Smaller fixes and clearer messages: #873, #876, #881, #883, #890, #892, #911.
+- **Brokers, FPP and Resolume:** broker changes, deletion and built-in login retry (#885, #913, #923, #924, #933), ordered FPP Connect pushes and node updates on surface or show deletion (#897, #904, #920), FPP playlist change reporting (#901), plugin version and missing-plugin messages (#884, #922), and Resolume group launch and clear over REST (#889).
+- **Store and reliability:** a deleted config object can be created again (#875), 32-bit builds accept upload limits above 2 GiB (#871), an action keeps its sent time (#879), broker callbacks no longer race start-up and shutdown waits are bounded (#980, #982).
+- **Tests and comments:** UI tests wait for the data they read (#899, #912, #917, #934), test-only fixes (#880, #887, #979, #983), stricter helper types and checks (#883, #895, #906), and comments rewritten to state the rule instead of its history (#953 to #969).
+- **Dependencies, tooling and records:** Go 1.26.12 and `golang.org/x/net` 0.64.0 (#867), one UI dependency bump (#863), help text and spec examples (#868, #888), and register rows (#905, #921).
+
+**Decisions made:**
+
+- [ADR-024](../decisions/ADR-024-identity-authorization-and-audit.md): decision 11 amended so a stop is sent before its records are written (#948, #975); decision 4 gained the `weather` role and `show:weatherdelay:decide` (#932, #940).
+- [ADR-054](../decisions/ADR-054-level-1-stop-holds-the-night.md): decision 1 amended so a stop waits at most 250 ms for the hold (#948), and decision 4 so a later stop wins over `resume-show`, `start-night` and a weather delay resume (#948, #971).
+- [ADR-070](../decisions/ADR-070-companions-report-their-status.md) added as Proposed (#909). Notes added to ADR-053 (#932) and ADR-067 (#872, #894, #919).
+- Store schema v51, `companion_status` (#909). [IDENTIFIER-REGISTER.md](IDENTIFIER-REGISTER.md) also gained rows for the role and scope above, the timecode test capability, operations, audit actions and signal, the plugin version signal, the companion path, stream kind and audit action, `sequence-test-file-claimed`, event categories for night, connection and test events, and `principal.delete`. `audio.media.probe` moved to shipped.
+
+**Questions raised with the owner:** the open questions and reversible decisions from this session are with the owner and unanswered at the time of writing.
+
+**Deferred:**
+
+- AES67 node receive and send: not started, needs hardware.
+- Home Assistant event follow-ups, the FPP collector write rate and the `showmeshctl` wording pass.
+- Four of the fourteen parts of the comment sweep, in the coordinator API package.
+
+**Verification gates:**
+
+- CI: `gh pr checks` was read for all 117. 111 show every check passing. #868, #870, #871, #874, #876 and #880 show only `vuln` failing; #867 carried the Go and `golang.org/x/net` update.
+- FPP: CI's `test-integration-fpp` job, against its pinned FPP container, ran and passed on #867, #884, #948, #959, #968, #969 and #975. No pull request in the range records an FPP 9 or FPP 10 bench run outside CI.
+- CI hit test-only data races, fixed in #979 and #983. Pull request bodies also record intermittent tests that no merge here claims to fix, including `TestLightsFade_FadeOutFinishesWhenRestingEnds` (#928) and `TestCueActivationOfOtherMediaDuringMultiSyncStartStillPreempts` (#872).
+- Some pull requests record browser checks against local throwaway coordinators; several UI changes record none. Nothing ran on real hardware, a real Arena, the deployed fleet or a browser against a deployed coordinator.
+- Nothing was tagged, released or deployed.
 
 ---
 
