@@ -140,6 +140,9 @@ type Dependencies struct {
 	// (see step_mqtt.go).
 	Brokers mqttRegistry
 
+	// IntegrationBrokers says which topics the built-in broker allows. Nil skips that check.
+	IntegrationBrokers api.IntegrationBrokerSource
+
 	// ResolumeActions is Track D seam D-3/A's action engine, reached
 	// through the SAME [api.ResolumeActionDispatcher]
 	// api.Dependencies.ResolumeActions holds — coordinator.go wires this
@@ -283,17 +286,18 @@ func (o Options) withDefaults() Options {
 // that method's own doc comment for what it does and, as importantly, what
 // it does not.
 type Executor struct {
-	store           *store.Store
-	identity        identity.Service
-	dispatch        fppDispatcher
-	brokers         mqttRegistry
-	resolumeActions resolumeActionDispatcher
-	audioActions    audioActionDispatcher
-	prims           config.FPPPrimitiveRegistry
-	notify          func()
-	clock           func() time.Time
-	newID           func() string
-	logger          *slog.Logger
+	store              *store.Store
+	identity           identity.Service
+	dispatch           fppDispatcher
+	brokers            mqttRegistry
+	integrationBrokers api.IntegrationBrokerSource
+	resolumeActions    resolumeActionDispatcher
+	audioActions       audioActionDispatcher
+	prims              config.FPPPrimitiveRegistry
+	notify             func()
+	clock              func() time.Time
+	newID              func() string
+	logger             *slog.Logger
 
 	maxSnapshotFinishedRuns   int
 	maxPriorFailuresPerSubmit int
@@ -318,6 +322,7 @@ func NewExecutor(deps Dependencies, opts Options) *Executor {
 		identity:                  deps.Identity,
 		dispatch:                  deps.Dispatch,
 		brokers:                   deps.Brokers,
+		integrationBrokers:        deps.IntegrationBrokers,
 		resolumeActions:           deps.ResolumeActions,
 		audioActions:              deps.AudioActions,
 		prims:                     deps.Primitives,

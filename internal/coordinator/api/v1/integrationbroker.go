@@ -23,6 +23,8 @@ type IntegrationBrokersListResponse struct {
 	Brokers    []IntegrationBroker `json:"brokers"`
 	// EditsBlocked is empty when brokers can be edited, and otherwise says why not.
 	EditsBlocked string `json:"editsBlocked"`
+	// Notices are operator messages about brokers that need attention, empty when none do.
+	Notices []string `json:"notices"`
 }
 
 // IntegrationBrokerResponse is GET or PUT /api/v1/config/integration.broker/{id}.

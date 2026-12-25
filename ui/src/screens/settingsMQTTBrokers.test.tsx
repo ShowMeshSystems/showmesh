@@ -34,8 +34,8 @@ function broker(overrides: Partial<IntegrationBroker> = {}): IntegrationBroker {
 
 const builtIn = broker({ id: 'built-in', url: 'tcp://mosquitto:1883', username: 'integration', builtIn: true, topicPrefix: 'showmesh-actions/', revision: 0, updatedAt: null, createdByPrincipalName: null, source: 'built-in' })
 
-function listResponse(brokers: IntegrationBroker[], editsBlocked = ''): IntegrationBrokersListResponse {
-  return { serverTime: '2026-10-22T18:00:00Z', brokers, editsBlocked }
+function listResponse(brokers: IntegrationBroker[], editsBlocked = '', notices: string[] = []): IntegrationBrokersListResponse {
+  return { serverTime: '2026-10-22T18:00:00Z', brokers, editsBlocked, notices }
 }
 
 function renderScreen(scopes: string[] = ['config:write']) {
@@ -111,6 +111,16 @@ describe('SettingsMQTTBrokers', () => {
     renderScreen()
     expect(await screen.findByText(/SHOWMESH_INTEGRATION_BROKERS/)).toBeTruthy()
     expect((screen.getByRole('button', { name: 'Add a broker' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('shows each coordinator notice as written and keeps editing on', async () => {
+    const notices = ['The built-in broker is not available. Enroll the node again.', 'The variable names built-in. Remove it.']
+    stubs.listIntegrationBrokers = () => Promise.resolve(listResponse([], '', notices))
+    renderScreen()
+    for (const notice of notices) expect(await screen.findByText(notice)).toBeTruthy()
+    expect((screen.getByRole('button', { name: 'Add a broker' }) as HTMLButtonElement).disabled).toBe(false)
+    expect(screen.getByText(/No broker is available to MQTT actions/)).toBeTruthy()
+    expect(screen.queryByText(/Only the built-in broker is set/)).toBeNull()
   })
 
   it('shows the server refusal when a broker in use is removed', async () => {

@@ -28,6 +28,7 @@ type integrationBrokersListResponse struct {
 	ServerTime   time.Time           `json:"serverTime"`
 	Brokers      []integrationBroker `json:"brokers"`
 	EditsBlocked string              `json:"editsBlocked"`
+	Notices      []string            `json:"notices"`
 }
 
 type integrationBrokerResponse struct {
@@ -130,6 +131,9 @@ func cmdMQTTBrokerList(args []string, stdout, stderr io.Writer, clock func() tim
 	}
 	if resp.EditsBlocked != "" {
 		_, _ = fmt.Fprintln(stdout, resp.EditsBlocked)
+	}
+	for _, notice := range resp.Notices {
+		_, _ = fmt.Fprintln(stdout, notice)
 	}
 	return exitOK
 }
