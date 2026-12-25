@@ -56,7 +56,13 @@ type nodeDeleteTest struct {
 	token string
 	fpp   *fakeFPPLister
 	audio *fakeNodeAudioLister
+	// render is what the nodes report about their surfaces, by node id.
+	render nodeRenderByID
 }
+
+type nodeRenderByID map[string][]observation.Observation
+
+func (r nodeRenderByID) NodeRenderObservations(id string) []observation.Observation { return r[id] }
 
 // pluginPlaying stores a player report that a playlist entry is playing.
 func (f nodeDeleteTest) pluginPlaying(at time.Time) {
@@ -79,9 +85,11 @@ func newNodeDeleteTest(t *testing.T) nodeDeleteTest {
 	audio, nodes := &fakeNodeAudioLister{}, &fakeNodeLister{}
 	nodes.setViews([]inventory.NodeView{{NodeID: "barn"}, {NodeID: "shed"}, {NodeID: "yard"}})
 	deps.FPP, deps.Audio, deps.Nodes, deps.FPPObservations = fpp, audio, nodes, st
+	render := nodeRenderByID{}
+	deps.Render = render
 	deps.NodeEnrollment = enrollment.NewService(st, svc, nil, enrollment.Config{})
 	deps.Discovery, deps.Assets, deps.NightSessions, deps.WeatherDelay = st, st, st, st
-	f := nodeDeleteTest{t: t, st: st, dir: dir, token: token, fpp: fpp, audio: audio, api: New(deps, Options{Clock: fixedClock(testNow), Logger: testLogger()})}
+	f := nodeDeleteTest{t: t, st: st, dir: dir, token: token, fpp: fpp, audio: audio, render: render, api: New(deps, Options{Clock: fixedClock(testNow), Logger: testLogger()})}
 	for _, id := range []string{"barn", "shed", "yard"} {
 		if _, err := st.DeclareNode(context.Background(), store.NodeDeclarationRecord{NodeID: id, DeclaredAt: testNow}); err != nil {
 			t.Fatal(err)
@@ -616,17 +624,27 @@ func TestDeleteNodeRefusals(t *testing.T) {
 	}
 }
 
+func seenAt(at time.Time, kind observation.ResourceKind, id, signal, value string) observation.Observation {
+	return observation.Observation{Resource: observation.ResourceRef{Kind: kind, ID: id}, Signal: observation.SignalID(signal), Value: value,
+		ObservedAt: &at, CollectedAt: at, ValidFor: 45 * time.Second, Source: "test", Quality: observation.QualityDirect}
+}
+
+// surface adds what a surface on barn reports: the cue it holds as of cueAt,
+// and what it draws as of drawnAt.
+func (f nodeDeleteTest) surface(id, cue string, cueAt time.Time, drawing string, drawnAt time.Time) {
+	if cue != "" {
+		f.render["barn"] = append(f.render["barn"], seenAt(cueAt, observation.ResourceSurface, id, "surface.content.cue_id", cue))
+	}
+	f.render["barn"] = append(f.render["barn"], seenAt(drawnAt, observation.ResourceSurface, id, "surface.output.mode", drawing))
+}
+
 // playing sets what FPP and barn report, as of at.
 func (f nodeDeleteTest) playing(at time.Time, fppStatus, session, state string) {
-	seen := func(kind observation.ResourceKind, id, signal, value string) observation.Observation {
-		return observation.Observation{Resource: observation.ResourceRef{Kind: kind, ID: id}, Signal: observation.SignalID(signal), Value: value,
-			ObservedAt: &at, CollectedAt: at, ValidFor: 45 * time.Second, Source: "test", Quality: observation.QualityDirect}
-	}
 	if fppStatus != "" {
-		f.fpp.views[0].Observations = []observation.Observation{seen(observation.ResourceFPP, "player", fppStatusSignal, fppStatus)}
+		f.fpp.views[0].Observations = []observation.Observation{seenAt(at, observation.ResourceFPP, "player", fppStatusSignal, fppStatus)}
 	}
 	if session != "" {
-		f.audio.setObservations("barn", []observation.Observation{seen(observation.ResourceAudioSession, session, "audio_session.state", state)})
+		f.audio.setObservations("barn", []observation.Observation{seenAt(at, observation.ResourceAudioSession, session, "audio_session.state", state)})
 	}
 }
 
@@ -646,6 +664,21 @@ func TestDeleteNodeWhileSomethingPlays(t *testing.T) {
 			f.put(config.ShowPlaylistConfigKind, "bad", `[]`)
 			f.playing(testNow, "", "music", "playing")
 		}},
+		{"cue drawing", nodeDeleteCueReason, func(f nodeDeleteTest) { f.surface("garage", "intro", testNow, "content", testNow) }},
+		{"cue failing to draw", nodeDeleteCueReason, func(f nodeDeleteTest) { f.surface("garage", "intro", testNow, "failure", testNow) }},
+		{"cue on the second surface", nodeDeleteCueReason, func(f nodeDeleteTest) {
+			f.surface("garage", "intro", testNow, "idle", testNow)
+			f.surface("roof", "intro", testNow, "content", testNow)
+		}},
+		{"finished cue", "", func(f nodeDeleteTest) { f.surface("garage", "intro", testNow, "idle", testNow) }},
+		{"blacked out cue", "", func(f nodeDeleteTest) { f.surface("garage", "intro", testNow, "blackout", testNow) }},
+		{"cue and drawing on different surfaces", "", func(f nodeDeleteTest) {
+			f.surface("garage", "intro", testNow, "idle", testNow)
+			f.surface("roof", "", testNow, "content", testNow)
+		}},
+		{"stale cue", "", func(f nodeDeleteTest) { f.surface("garage", "intro", stale, "content", stale) }},
+		{"stale drawing", "", func(f nodeDeleteTest) { f.surface("garage", "intro", testNow, "content", stale) }},
+		{"stale cue id", "", func(f nodeDeleteTest) { f.surface("garage", "intro", stale, "content", testNow) }},
 		{"nothing playing", "", func(f nodeDeleteTest) { f.playing(testNow, "idle", "music", "stopped") }},
 		{"unknown FPP status", "", func(f nodeDeleteTest) { f.playing(testNow, "unknown", "", "") }},
 		{"stale evidence", "", func(f nodeDeleteTest) {
@@ -679,6 +712,11 @@ func TestDeleteNodeWhileSomethingPlays(t *testing.T) {
 	t.Run("audio on another node", func(t *testing.T) {
 		f := newNodeDeleteTest(t)
 		f.playing(testNow, "", "music", "playing")
+		f.delete("/api/v1/nodes/shed/declaration")
+	})
+	t.Run("cue on another node", func(t *testing.T) {
+		f := newNodeDeleteTest(t)
+		f.surface("garage", "intro", testNow, "content", testNow)
 		f.delete("/api/v1/nodes/shed/declaration")
 	})
 }
@@ -718,6 +756,48 @@ func TestDeleteNodeListsTimecodeThatNamesNoNode(t *testing.T) {
 				})
 				if err != nil || (cond == "") != plays {
 					t.Errorf("readiness = %q %q, %v; want a pass only when the timecode plays", cond, reason, err)
+				}
+			})
+		}
+	}
+}
+
+func TestDeleteNodeSaysWhereTimecodeComesFromWithTheAudio(t *testing.T) {
+	const routed = `{"programRoute":"hw:0,0","ltcRoute":"hw:0,0","programChannels":[1,2],"ltcChannel":3,"role":"program"}`
+	for _, tc := range []struct{ name, barn, shed, yard, outputs, loses, after string }{
+		{
+			"another node sends it after the delete", routed, `{"programRoute":"hw:0,0","programChannels":[1,2],"role":"program+ltc"}`, routed,
+			`"audio":{"asset":"a1","startOffsetMillis":0,"targets":["shed","yard"]},"ltc":{"startOffsetMillis":0,"target":"barn"}`,
+			"The timecode no longer names barn.",
+			"The timecode comes from yard at the default start offset, not the cue's own. Set the cue's LTC to yard.",
+		},
+		{
+			"the deleted node sent it", ltcAudioNode, programAudioNode, programAudioNode,
+			`"audio":{"asset":"a1","startOffsetMillis":0,"targets":["barn","shed"]},"ltc":{"startOffsetMillis":0,"target":"shed"}`,
+			"The timecode no longer plays on barn.", "The timecode has no node to play on.",
+		},
+	} {
+		for _, path := range []string{barnNodePath, barnAudioPath} {
+			t.Run(tc.name+" "+path, func(t *testing.T) {
+				f := newNodeDeleteTest(t)
+				f.put(config.AudioNodeConfigKind, "barn", tc.barn)
+				f.put(config.AudioNodeConfigKind, "shed", tc.shed)
+				f.put(config.AudioNodeConfigKind, "yard", tc.yard)
+				f.put(config.ShowCueConfigKind, "c1", cuePayload(tc.outputs))
+				got := previewObject(t, f.preview(path), config.ShowCueConfigKind, "c1")
+				if !slices.Contains(got.Loses, tc.loses) || !slices.Contains(got.After, tc.after) {
+					t.Errorf("preview says %+v, want %q then %q", got, tc.loses, tc.after)
+				}
+				f.delete(path)
+				cond, reason, warnings, err := fppreconcile.AudioTargetReadiness(context.Background(), f.st, testLogger(), config.ShowPlaylistPayload{
+					Show: "halloween", Entries: []config.ShowPlaylistEntry{{ID: "e1", Cue: "c1"}},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				sent := strings.Contains(tc.after, "yard")
+				if (cond == "") != sent || strings.Contains(strings.Join(warnings, " "), "timecode comes from node yard") != sent {
+					t.Errorf("readiness = %q %q, warnings %q; want it to agree with the preview", cond, reason, warnings)
 				}
 			})
 		}

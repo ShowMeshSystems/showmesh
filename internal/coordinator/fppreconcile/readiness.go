@@ -204,7 +204,8 @@ const (
 	// any role; an installation with two or more audio nodes and no
 	// program+ltc among them, or whose audio nodes were all deleted, leaves
 	// that output pointing nowhere. An LTC output that resolves to a node
-	// with no LTC route plays nowhere either, and is reported here too.
+	// with no LTC route is reported here too, unless a node playing the
+	// Cue's audio has one: that is a warning.
 	ReadinessAudioTargetUnresolved ReadinessCondition = "audio-target-unresolved"
 
 	// ReadinessAssetsMissing: a node that must render or play one of this

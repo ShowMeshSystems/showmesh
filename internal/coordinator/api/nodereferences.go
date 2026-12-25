@@ -457,6 +457,10 @@ func (p *nodeDeletePlanner) timecodePlaysOn(target string, defaults []string) []
 		explicit = []string{target}
 	}
 	nodes, _ := config.ResolveAudioNodes(explicit, nil, nil, defaults)
+	return p.withTimecode(nodes)
+}
+
+func (p *nodeDeletePlanner) withTimecode(nodes []string) []string {
 	return slices.DeleteFunc(slices.Clone(nodes), func(id string) bool { return !p.timecodeNodes[id] })
 }
 
@@ -468,6 +472,15 @@ func (p *nodeDeletePlanner) cues() error {
 	for _, c := range cues {
 		var n notes
 		show, changed := c.payload.Show, false
+		audioOn := func(shows map[string][]string, defaults []string) []string {
+			o := c.payload.Outputs.Audio
+			if o == nil {
+				return nil
+			}
+			nodes, _ := config.ResolveAudioNodes(o.Targets, shows[show], o.ExcludeNodes, defaults)
+			return nodes
+		}
+		audioBefore := audioOn(p.showsBefore, p.defaultsBefore)
 		route := func(what string, targets, excludes *[]string) {
 			newTargets, newExcludes, ok := p.routing(what, show, *targets, *excludes, &n)
 			if !ok {
@@ -485,7 +498,13 @@ func (p *nodeDeletePlanner) cues() error {
 		}
 		if o := c.payload.Outputs.LTC; o != nil {
 			named := o.Target == p.node
-			played := slices.Contains(p.timecodePlaysOn(o.Target, p.defaultsBefore), p.node)
+			// Without an LTC output where the cue sends it, timecode comes
+			// from the nodes playing its audio, at the default start offset.
+			from := p.timecodePlaysOn(o.Target, p.defaultsBefore)
+			if len(from) == 0 {
+				from = p.withTimecode(audioBefore)
+			}
+			played := slices.Contains(from, p.node)
 			switch {
 			case named:
 				o.Target, changed = "", true
@@ -495,9 +514,16 @@ func (p *nodeDeletePlanner) cues() error {
 			}
 			if named || played {
 				nodes := p.timecodePlaysOn(o.Target, p.defaults)
-				n.then(playsOn("The timecode", nodes))
-				if len(nodes) == 0 {
-					n.then("Give another node an LTC output, or remove the timecode from the cue.")
+				byAudio := p.withTimecode(audioOn(p.showsAfter, p.defaults))
+				switch {
+				case len(nodes) == 0 && len(byAudio) > 0:
+					n.then(fmt.Sprintf("The timecode comes from %s at the default start offset, not the cue's own. Set the cue's LTC to %s.",
+						nodeNames(byAudio), byAudio[0]))
+				default:
+					n.then(playsOn("The timecode", nodes))
+					if len(nodes) == 0 {
+						n.then("Give another node an LTC output, or remove the timecode from the cue.")
+					}
 				}
 			}
 		}

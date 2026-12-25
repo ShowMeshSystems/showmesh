@@ -2,6 +2,7 @@ package fppreconcile
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -460,6 +461,38 @@ func TestAudioTargetReadinessRefusesTimecodeOnANodeWithNoLTCRoute(t *testing.T) 
 			}
 			if cond != ReadinessAudioTargetUnresolved || !strings.Contains(reason, "node pi, which has no LTC output") {
 				t.Errorf("condition = %q (%s), want %q naming pi", cond, reason, ReadinessAudioTargetUnresolved)
+			}
+		})
+	}
+}
+
+func TestAudioTargetReadinessWarnsWhenAnotherNodeSendsTheTimecode(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		targets []string
+		cond    ReadinessCondition
+	}{
+		{"audio also on the node with an LTC output", []string{"pi", "barn"}, ""},
+		{"audio only on the node without one", []string{"pi"}, ReadinessAudioTargetUnresolved},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := openTestStore(t)
+			putShow(t, st, "show-1", "Show One")
+			putProgramOnlyAudioNode(t, st, "pi")
+			putAudioNode(t, st, "barn")
+			putCueWithOutputs(t, st, "cue-1", "show-1", config.ShowCueOutputs{
+				Audio: &config.ShowCueAudioOutput{Asset: "a", Targets: tc.targets}, LTC: &config.ShowCueLTCOutput{Target: "pi"},
+			})
+			cond, reason, warnings, err := audioTargetReadiness(context.Background(), st, nil, playlistWithCue("show-1", "cue-1"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cond != tc.cond {
+				t.Fatalf("condition = %q (%s), want %q", cond, reason, tc.cond)
+			}
+			const want = "Cue cue-1's timecode comes from node barn at the default start offset, not the cue's own, because node pi has no LTC output. Set the cue's LTC to barn."
+			if got := slices.Contains(warnings, want); got != (tc.cond == "") {
+				t.Errorf("warnings = %q, want the timecode warning only on a pass", warnings)
 			}
 		})
 	}

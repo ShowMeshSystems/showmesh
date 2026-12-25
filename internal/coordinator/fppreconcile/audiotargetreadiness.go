@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"time"
 
@@ -64,7 +65,7 @@ func audioTargetReadiness(ctx context.Context, st *store.Store, logger *slog.Log
 		return "", "", nil, fmt.Errorf("fppreconcile: audio target readiness: %w", err)
 	}
 
-	warning := ""
+	warning, timecodeWarning := "", ""
 	audioNodesDefaultedWarning := ""
 	for _, entry := range p.Entries {
 		payload, ok, err := decodeCueForAudioTargets(ctx, st, logger, entry.Cue)
@@ -134,12 +135,20 @@ func audioTargetReadiness(ctx context.Context, st *store.Store, logger *slog.Log
 						entry.Cue, out.name, target), nil, nil
 				}
 			}
-			// A node with no LTC route is left out of the catalog's LTC
-			// output, so the timecode would play nowhere.
+			// A node with an LTC route sends timecode for any show audio it
+			// plays, from the default start offset unless the cue names it.
 			if out.name == "LTC" && !ltcRouted[out.targets[0]] {
-				return ReadinessAudioTargetUnresolved, fmt.Sprintf(
-					"Cue %s sends its LTC to node %s, which has no LTC output. Give a node an LTC output, or remove the LTC from the cue.",
-					entry.Cue, out.targets[0]), nil, nil
+				i := slices.IndexFunc(audioResolved, func(id string) bool { return ltcRouted[id] })
+				if i < 0 {
+					return ReadinessAudioTargetUnresolved, fmt.Sprintf(
+						"Cue %s sends its LTC to node %s, which has no LTC output. Give a node an LTC output, or remove the LTC from the cue.",
+						entry.Cue, out.targets[0]), nil, nil
+				}
+				if timecodeWarning == "" {
+					timecodeWarning = fmt.Sprintf(
+						"Cue %s's timecode comes from node %s at the default start offset, not the cue's own, because node %s has no LTC output. Set the cue's LTC to %s.",
+						entry.Cue, audioResolved[i], out.targets[0], audioResolved[i])
+				}
 			}
 			// ADR-049 decision 10: a nudge, not a failure, when the show
 			// has not named its own audio nodes and this output only
@@ -171,7 +180,7 @@ func audioTargetReadiness(ctx context.Context, st *store.Store, logger *slog.Log
 		}
 	}
 	var warnings []string
-	for _, w := range []string{warning, audioNodesDefaultedWarning} {
+	for _, w := range []string{warning, timecodeWarning, audioNodesDefaultedWarning} {
 		if w != "" {
 			warnings = append(warnings, w)
 		}

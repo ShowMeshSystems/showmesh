@@ -27,6 +27,7 @@ const (
 	nodeDeleteFPPReason       = "FPP is playing. Stop it, then delete."
 	nodeDeleteAudioReason     = "Audio is playing or paused on this node. Stop it, then delete."
 	nodeDeleteAudioTestReason = "An audio test is playing or paused on this node. Stop it, then delete."
+	nodeDeleteCueReason       = "A cue is playing on this node. Stop it, then delete."
 )
 
 // errNodeDeleteRefused refuses a delete for what is running now, or because
@@ -89,7 +90,33 @@ func (h *handlers) nodeDeletePlaying(ctx context.Context, now time.Time, node st
 			return nodeDeleteAudioReason
 		}
 	}
+	if surfaceCueActive(h.deps.Render.NodeRenderObservations(node), now) {
+		return nodeDeleteCueReason
+	}
 	return ""
+}
+
+// surfaceCueActive reports whether a surface is drawing a cue now. The cue id
+// alone does not say so: a surface keeps the last cue's id while it is idle.
+func surfaceCueActive(obs []observation.Observation, now time.Time) bool {
+	cue, drawing := map[string]bool{}, map[string]bool{}
+	for _, o := range obs {
+		if o.Resource.Kind != observation.ResourceSurface || o.StateAt(now) != observation.StateCurrent {
+			continue
+		}
+		switch o.Signal {
+		case signalSurfaceContentCueIDForSupersede:
+			cue[o.Resource.ID] = o.Value != ""
+		case renderSignalOutputMode:
+			drawing[o.Resource.ID] = o.Value == mqttproto.RenderDrawingContent || o.Value == mqttproto.RenderDrawingFailure
+		}
+	}
+	for id := range drawing {
+		if drawing[id] && cue[id] {
+			return true
+		}
+	}
+	return false
 }
 
 func fppStatusIsPlaying(value any) bool {
