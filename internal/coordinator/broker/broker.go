@@ -605,7 +605,7 @@ func WithRefusedMessage(message string) Option {
 }
 
 // coordinatorRefusedMessage is for the coordinator's own broker connection.
-const coordinatorRefusedMessage = "mqtt broker rejected connection: not authorized; this is a permanent condition (wrong or revoked credential), not a transient network fault, and will not resolve by retrying — the coordinator is NOT exiting and will keep retrying anyway in case the credential is fixed, but see SHOWMESH_MQTT_USERNAME/SHOWMESH_MQTT_PASSWORD"
+const coordinatorRefusedMessage = "mqtt broker rejected connection: not authorized; this is a permanent condition (wrong or revoked credential), not a transient network fault, and will not resolve by retrying; the coordinator is NOT exiting and will keep retrying anyway in case the credential is fixed, but see SHOWMESH_MQTT_USERNAME/SHOWMESH_MQTT_PASSWORD"
 
 // localPort matches the local port in a network error, new on every attempt.
 var localPort = regexp.MustCompile(`:\d+->`)
