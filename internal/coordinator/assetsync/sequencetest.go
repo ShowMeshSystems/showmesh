@@ -188,6 +188,9 @@ func RenderSequenceFilenameClaims(ctx context.Context, st *store.Store, showID s
 	return out, nil
 }
 
+// SequenceTestUncheckedWarning is the readiness message when the check cannot read.
+const SequenceTestUncheckedWarning = "The saved test sequences could not be checked. Run readiness again."
+
 // SequenceTestClaimWarnings returns one operator message per file in showID's
 // saved test list that another Cue now plays or renders.
 func SequenceTestClaimWarnings(ctx context.Context, st *store.Store, showID string) ([]string, error) {
@@ -206,9 +209,9 @@ func SequenceTestClaimWarnings(ctx context.Context, st *store.Store, showID stri
 	var out []string
 	for _, filename := range slices.Sorted(maps.Keys(mappings)) {
 		if other, claimed := config.SequenceTestOtherCue(playlist, filename, mappings[filename]); claimed {
-			out = append(out, fmt.Sprintf("A playlist of this show plays %s for cue %s. Change or remove its row on the Sequence testing page.", filename, other))
+			out = append(out, fmt.Sprintf("A playlist of this show plays %s for cue %s. Change or remove the row for %s on the Sequence testing page.", filename, other, filename))
 		} else if other, claimed := config.SequenceTestOtherCue(render, filename, mappings[filename]); claimed {
-			out = append(out, fmt.Sprintf("Cue %s renders %s. Change or remove its row on the Sequence testing page.", other, filename))
+			out = append(out, fmt.Sprintf("Cue %s renders %s. Change or remove the row for %s on the Sequence testing page.", other, filename, filename))
 		}
 	}
 	return out, nil

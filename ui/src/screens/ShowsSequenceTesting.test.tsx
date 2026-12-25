@@ -54,7 +54,7 @@ describe('ShowsSequenceTesting', () => {
   })
 
   it('shows on load that a saved row no longer passes', async () => {
-    const warning = 'Cue other renders Thriller.fseq. Change or remove its row on the Sequence testing page.'
+    const warning = 'Cue other renders Thriller.fseq. Change or remove the row for Thriller.fseq on the Sequence testing page.'
     stubs.getSequenceTestConfig.mockResolvedValue({ ...response([{ sequenceFilename: 'Thriller.fseq', cue: 'thriller' }], 1, true), warnings: [warning] })
     stubs.listFPPSequences.mockResolvedValue(fppList(['Thriller.fseq']))
     stubs.listConfigObjects.mockResolvedValue({ objects: [] })

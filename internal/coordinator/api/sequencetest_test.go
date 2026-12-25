@@ -166,7 +166,7 @@ func TestSequenceTestSaveRefusesAnotherCuesRenderFileAndAStaleSave(t *testing.T)
 	if resp, body := doRawRequest(t, api.Handler, newJSONRequest(t, http.MethodPut, "/api/v1/config/show.playlist/main", playlist, auth)); resp.StatusCode != http.StatusOK {
 		t.Fatalf("seed playlist: status = %d; body: %s", resp.StatusCode, body)
 	}
-	const want = "Cue late renders Other.fseq. Change or remove its row on the Sequence testing page."
+	const want = "Cue late renders Other.fseq. Change or remove the row for Other.fseq on the Sequence testing page."
 	checks = h.nightCheckSequenceTestFiles(context.Background(), "halloween-2026")
 	if len(checks) != 1 || checks[0].name != "sequence-test-file-claimed" || !slices.Equal(checks[0].reasons, []string{want}) {
 		t.Fatalf("claimed file: checks = %+v", checks)
@@ -187,5 +187,46 @@ func TestSequenceTestSaveRefusesAnotherCuesRenderFileAndAStaleSave(t *testing.T)
 	}
 	if !strings.Contains(string(got), `"revision":2`) || !strings.Contains(string(got), "Other.fseq") {
 		t.Fatalf("refused saves changed the list: %s", got)
+	}
+}
+
+// A failed read warns on every path and replaces no other answer.
+func TestSequenceTestUnreadableCueWarnsOnGetAndNightReadiness(t *testing.T) {
+	svc, st, _ := newTestIdentityServiceWithStore(t, fixedClock(testNow))
+	admin := mustCreatePrincipal(t, svc, "admin-1", identity.RoleAdmin)
+	token := mustIssueToken(t, svc, admin.ID)
+	deps := assetManifestTestDeps(t, svc, st)
+	api := New(deps, Options{Clock: fixedClock(testNow), Logger: testLogger()})
+	h := &handlers{deps: deps}
+	ctx := context.Background()
+	mustPutShow(t, api, token, "halloween-2026", `{"name":"Halloween 2026"}`)
+	mustPutCue(t, api, token, "thriller", validCueBody)
+	if checks := h.nightCheckSequenceTestFiles(ctx, "halloween-2026"); len(checks) != 0 {
+		t.Fatalf("no saved list: checks = %+v, want none", checks)
+	}
+	auth := map[string]string{"Authorization": "Bearer " + token}
+	list := `{"entries":[{"sequenceFilename":"Thriller.fseq","cue":"thriller"}]}`
+	if resp, body := doRawRequest(t, api.Handler, newJSONRequest(t, http.MethodPut, "/api/v1/config/show.sequencetest/halloween-2026", list, auth)); resp.StatusCode != http.StatusOK {
+		t.Fatalf("seed list: status = %d; body: %s", resp.StatusCode, body)
+	}
+	if _, err := st.CreateConfigRevision(ctx, store.ConfigRevisionRecord{
+		Kind: config.ShowCueConfigKind, ObjectID: "thriller", Revision: 2, PayloadJSON: `{`, Source: "api",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.ActivateConfigRevision(ctx, config.ShowCueConfigKind, "thriller", 2); err != nil {
+		t.Fatal(err)
+	}
+
+	resp, got := doRequest(t, api.Handler, "GET", "/api/v1/config/show.sequencetest/halloween-2026", auth)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(got), "The saved test sequences could not be checked. Reload the page to try again.") {
+		t.Fatalf("GET: status = %d; body: %s", resp.StatusCode, got)
+	}
+	checks := h.nightCheckSequenceTestFiles(ctx, "halloween-2026")
+	if len(checks) != 1 || !slices.Equal(checks[0].messages(), []string{"The saved test sequences could not be checked. Run readiness again."}) {
+		t.Fatalf("night: checks = %+v", checks)
+	}
+	if outcome := nightOutcomeFromChecks(checks); outcome != "ready_with_warnings" {
+		t.Fatalf("outcome = %q, want ready_with_warnings", outcome)
 	}
 }

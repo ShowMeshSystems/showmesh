@@ -3,7 +3,9 @@ package fppreconcile
 import (
 	"bytes"
 	"context"
+	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -321,6 +323,57 @@ func TestPlaylistReadinessCorruptedCueRevisionLogsWarnAndStillReportsCueNotReady
 	}
 	if !strings.Contains(logged, "cue-1") {
 		t.Errorf("log output = %q, want it to name cue id %q", logged, "cue-1")
+	}
+}
+
+// A saved test list must not turn an unreadable cue into no report at all,
+// whether the cue belongs to the playlist or to another show.
+func TestPlaylistReadinessUnreadableCueWithSavedTestListStillReports(t *testing.T) {
+	for _, tc := range []struct {
+		name, cue string
+		want      ReadinessCondition
+	}{
+		{"cue of the playlist", "cue-1", ReadinessCueNotReady},
+		{"cue of another show", "elsewhere", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := openTestStore(t)
+			ctx := context.Background()
+			putShow(t, st, "show-1", "Show One")
+			hash := hash64("h1")
+			p := singleEntryPlaylist(t, st, "show-1", "inst-1", "Main", hash, "cue-1", "mainPlaylist", 0, "", "")
+			putDefinitionWithEntries(t, st, "inst-1", hash, "", "")
+			list, err := config.EncodeSequenceTestPayload(config.SequenceTestPayload{
+				Show: "show-1", Entries: []config.SequenceTestEntry{{SequenceFilename: "Test.fseq", Cue: "cue-1"}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, rec := range []store.ConfigRevisionRecord{
+				{Kind: config.ShowSequenceTestConfigKind, ObjectID: "show-1", Revision: 1, PayloadJSON: list, Source: "api"},
+				{Kind: config.ShowCueConfigKind, ObjectID: tc.cue, Revision: 2, PayloadJSON: `{`, Source: "api"},
+			} {
+				if _, err := st.CreateConfigRevision(ctx, rec); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := st.ActivateConfigRevision(ctx, rec.Kind, rec.ObjectID, rec.Revision); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			for _, logger := range []*slog.Logger{nil, slog.New(slog.NewTextHandler(io.Discard, nil))} {
+				report, err := PlaylistReadiness(ctx, st, logger, nil, "playlist-1", 1, p)
+				if err != nil {
+					t.Fatalf("PlaylistReadiness: %v", err)
+				}
+				if report.FailingCondition != tc.want || report.Ready != (tc.want == "") {
+					t.Fatalf("report = %+v, want failing condition %q", report, tc.want)
+				}
+				if !slices.Contains(report.Warnings, "The saved test sequences could not be checked. Run readiness again.") {
+					t.Fatalf("warnings = %q", report.Warnings)
+				}
+			}
+		})
 	}
 }
 

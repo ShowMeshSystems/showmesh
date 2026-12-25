@@ -104,3 +104,20 @@ func TestSeqTestSequencesListsFPPFilesAndAnUnreachableFPP(t *testing.T) {
 		t.Fatalf("stdout = %s", stdout.String())
 	}
 }
+
+func TestSeqTestGetPrintsWarnings(t *testing.T) {
+	const warning = "Cue other renders Thriller.fseq. Change or remove the row for Thriller.fseq on the Sequence testing page."
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("ShowMesh-API-Version", "1")
+		_, _ = fmt.Fprintf(w, `{"serverTime":"2026-10-21T21:00:00Z","id":"halloween","revision":1,"warnings":[%q],"payload":{"show":"halloween","entries":[{"sequenceFilename":"Thriller.fseq","cue":"thriller"}]}}`, warning)
+	}))
+	defer ts.Close()
+	var stdout, stderr bytes.Buffer
+	if code := cmdSeqTest([]string{"get", "--show", "halloween", "--server", ts.URL}, &stdout, &stderr, fixedClock(mustParse(t, "2026-10-21T21:00:00Z"))); code != exitOK {
+		t.Fatalf("exit = %d, stderr = %s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "  warning: "+warning+"\n") {
+		t.Fatalf("stdout = %s", stdout.String())
+	}
+}

@@ -2069,8 +2069,9 @@ func (h *handlers) nightCheckSequenceTestFiles(ctx context.Context, show string)
 	}
 	switch {
 	case err != nil:
-		return []nightReadinessCheck{{name: name, health: nightHealthUnknown(), cause: err,
-			reason: "The coordinator could not check the test sequence files. Run readiness again."}}
+		// Degraded, not unknown: a warning-only check never reads as unchecked.
+		return []nightReadinessCheck{{name: name, health: nightHealthDegraded(), cause: err,
+			reason: assetsync.SequenceTestUncheckedWarning}}
 	case len(warnings) > 0:
 		return []nightReadinessCheck{{name: name, health: nightHealthDegraded(), reasons: warnings}}
 	}

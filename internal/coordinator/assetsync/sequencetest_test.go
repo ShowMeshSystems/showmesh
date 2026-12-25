@@ -221,7 +221,7 @@ func TestRenderSequenceFilenameClaimsFollowCuesThatReachANode(t *testing.T) {
 // Each change below happens after the test list was saved clean.
 func TestSequenceTestClaimWarningsFollowChangesMadeAfterTheSave(t *testing.T) {
 	const show = "halloween-2026"
-	warning := []string{"Cue other renders Other.fseq. Change or remove its row on the Sequence testing page."}
+	warning := []string{"Cue other renders Other.fseq. Change or remove the row for Other.fseq on the Sequence testing page."}
 	render := func(t *testing.T, st *store.Store, sequence string) {
 		putCue(t, st, "other", show, config.ShowCuePayload{
 			Name: "Other", Outputs: config.ShowCueOutputs{Render: &config.ShowCueRenderOutput{Sequence: sequence}},
@@ -274,7 +274,7 @@ func TestSequenceTestClaimWarningsFollowChangesMadeAfterTheSave(t *testing.T) {
 			p := simplePlaylist(show, "other")
 			p.Entries[0].FPP.ExpectedSequenceFilename = "Other.fseq"
 			putPlaylist(t, st, "main", p)
-		}, []string{"A playlist of this show plays Other.fseq for cue other. Change or remove its row on the Sequence testing page."}},
+		}, []string{"A playlist of this show plays Other.fseq for cue other. Change or remove the row for Other.fseq on the Sequence testing page."}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := openTestStore(t)
@@ -300,5 +300,14 @@ func TestSequenceTestClaimWarningsFollowChangesMadeAfterTheSave(t *testing.T) {
 				t.Fatalf("after the change: warnings = %q, err = %v; want %q", got, err, tc.want)
 			}
 		})
+	}
+}
+
+func TestSequenceTestClaimWarningsWithNoSavedListIsEmpty(t *testing.T) {
+	st := openTestStore(t)
+	putShow(t, st, "halloween-2026", "Halloween 2026")
+	got, err := SequenceTestClaimWarnings(context.Background(), st, "halloween-2026")
+	if err != nil || len(got) != 0 {
+		t.Fatalf("warnings = %q, err = %v; want none", got, err)
 	}
 }

@@ -332,7 +332,11 @@ func PlaylistReadiness(ctx context.Context, st *store.Store, logger *slog.Logger
 	// failing condition does not hide it.
 	claimed, err := assetsync.SequenceTestClaimWarnings(ctx, st, p.Show)
 	if err != nil {
-		return Report{}, fmt.Errorf("fppreconcile: check saved test sequences: %w", err)
+		// A warning-only check must not take the readiness answer with it.
+		if logger != nil {
+			logger.Warn("fppreconcile: check saved test sequences", "show", p.Show, "error", err)
+		}
+		claimed = []string{assetsync.SequenceTestUncheckedWarning}
 	}
 	report.Warnings = append(report.Warnings, claimed...)
 
