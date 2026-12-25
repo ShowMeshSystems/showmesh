@@ -767,7 +767,7 @@ describe('Show Night', () => {
 
   it('offers an override retry only after night-not-ready, and only with night:override', async () => {
     stubs.dispatchNightCommand = () =>
-      Promise.reject(new ApiError('Withheld by interlock projector-cooldown.', 409, PROBLEM_TYPE.nightNotReady))
+      Promise.reject(new ApiError('Withheld by interlock projector-cooldown.', 409, PROBLEM_TYPE.nightNotReady, undefined, [{ name: 'projector-cooldown', reason: 'Hot.' }]))
     renderScreen({ nightSession: session(), session: allowedSession })
     fireEvent.click(screen.getByRole('button', { name: 'Power down presentation' }))
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Power down' }))
@@ -780,7 +780,7 @@ describe('Show Night', () => {
     let calls = 0
     stubs.dispatchNightCommand = (...args: unknown[]) => {
       calls += 1
-      if (calls === 1) return Promise.reject(new ApiError('Withheld by interlock projector-cooldown.', 409, PROBLEM_TYPE.nightNotReady))
+      if (calls === 1) return Promise.reject(new ApiError('Withheld by interlock projector-cooldown.', 409, PROBLEM_TYPE.nightNotReady, undefined, [{ name: 'projector-cooldown', reason: 'Hot.' }]))
       return Promise.resolve(commandResponse(args[0] as string, 'applied'))
     }
     renderScreen({
@@ -802,6 +802,12 @@ describe('Show Night', () => {
     expect(await screen.findByText('Accepted')).toBeInTheDocument()
     expect(calls).toBe(2)
   })
+
+  const overrideSession = { ...allowedSessionBase, scopes: ['night:command', 'night:override'] } as never
+  const startNight = () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Start night' }))
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Start night' }))
+  }
 
   /** Refuses with each list of blocking checks in turn, then accepts; returns the overrides each call carried. */
   async function renderBlocked(...refusals: string[][]) {
@@ -853,14 +859,106 @@ describe('Show Night', () => {
     expect(screen.getByLabelText('Reason')).toHaveValue('')
   })
 
-  it('takes a typed name when the refusal lists no safety check', async () => {
-    const sent = await renderBlocked([])
-    expect(screen.getByText('The refusal named no safety check. Type its name.')).toBeInTheDocument()
+  it('shows only the refusal, with no override form, when no safety check blocked the command', async () => {
+    stubs.dispatchNightCommand = () => Promise.reject(new ApiError('Readiness has not run since the site was prepared. Run readiness.', 409, PROBLEM_TYPE.nightNotReady))
+    renderScreen({ nightSession: session(), session: overrideSession })
+    startNight()
+    expect(await screen.findByText('Start night withheld')).toBeInTheDocument()
+    expect(screen.getByText('Readiness has not run since the site was prepared. Run readiness.')).toBeInTheDocument()
+    expect(screen.queryByLabelText('Safety check')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Reason')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /with override/ })).not.toBeInTheDocument()
+  })
+
+  /** Two overridable checks that block `command`, answered as the coordinator does: a refusal names every check the request leaves uncovered. */
+  function blockWithTwoChecks(command: string) {
+    const sent: { command: string; overrides: { rule: string; reason: string }[] | undefined }[] = []
+    stubs.dispatchNightCommand = (...args: unknown[]) => {
+      const overrides = args[2] as { rule: string; reason: string }[] | undefined
+      sent.push({ command: args[0] as string, overrides })
+      const open = args[0] === command ? ['gate', 'cooldown'].filter((name) => !overrides?.some((o) => o.rule === name)) : []
+      if (open.length === 0) return Promise.resolve(commandResponse(args[0] as string, 'applied'))
+      return Promise.reject(new ApiError(`${open.length} blocked.`, 409, PROBLEM_TYPE.nightNotReady, undefined, open.map((name) => ({ name, reason: 'Not passed.' }))))
+    }
+    renderScreen({ nightSession: session(), session: overrideSession })
+    return sent
+  }
+  const press = (label: string, confirm?: string) => {
+    fireEvent.click(screen.getByRole('button', { name: label }))
+    if (confirm !== undefined) fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: confirm }))
+  }
+  const overridden = () => within(screen.getByRole('list', { name: 'Safety checks you have overridden' })).getAllByRole('listitem').map((item) => item.textContent)
+  const overrideGate = async (retryName: string) => {
+    fireEvent.change(await screen.findByLabelText('Safety check'), { target: { value: 'gate' } })
+    giveReason('Gate checked by hand.')
+    fireEvent.click(screen.getByRole('button', { name: retryName }))
+    await waitFor(() => expect(screen.getByLabelText('Safety check')).toHaveValue('cooldown'))
+  }
+
+  it.each([
+    ['Start night', 'Start night', 'start-night'],
+    ['Fade out night', undefined, 'fade-out-night'],
+    ['Power down presentation', 'Power down', 'power-down-presentation'],
+  ])('clears two safety checks that block %s by sending both overrides together', async (label, confirm, command) => {
+    const sent = blockWithTwoChecks(command)
+    press(label, confirm)
+    const retryName = `Retry ${label} with override`
+    await overrideGate(retryName)
+    expect(overridden()).toEqual(['gate · Overridden: Gate checked by hand.'])
+    expect(Array.from(screen.getByLabelText<HTMLSelectElement>('Safety check').options).map((o) => o.value)).toEqual(['', 'cooldown'])
+    giveReason('Lamp is cool.')
+    fireEvent.click(screen.getByRole('button', { name: retryName }))
+    await screen.findByText('Accepted')
+    expect(sent.map((call) => call.overrides)).toEqual([
+      undefined,
+      [{ rule: 'gate', reason: 'Gate checked by hand.' }],
+      [{ rule: 'gate', reason: 'Gate checked by hand.' }, { rule: 'cooldown', reason: 'Lamp is cool.' }],
+    ])
+    expect(screen.queryByRole('list', { name: 'Safety checks you have overridden' })).not.toBeInTheDocument()
+
+    press(label, confirm)
+    await screen.findByLabelText('Safety check')
+    expect(sent.at(-1)?.overrides).toBeUndefined()
+    expect(screen.queryByRole('list', { name: 'Safety checks you have overridden' })).not.toBeInTheDocument()
+  })
+
+  it('keeps the overrides when the same command is pressed again, and drops them for another command', async () => {
+    const sent = blockWithTwoChecks('start-night')
+    startNight()
+    await overrideGate('Retry Start night with override')
+    startNight()
+    await waitFor(() => expect(sent).toHaveLength(3))
+    await screen.findByText('2 blocked.')
+    expect(overridden()).toEqual(['gate · Overridden: Gate checked by hand.'])
+
+    press('Fade out night')
+    await screen.findByText('Accepted')
+    startNight()
+    await screen.findByText('2 blocked.')
+    expect(screen.queryByRole('list', { name: 'Safety checks you have overridden' })).not.toBeInTheDocument()
+    expect(screen.getByLabelText('Reason')).toHaveValue('')
+  })
+
+  it('offers a check again when its override did not clear it', async () => {
+    await renderBlocked(['gate'], ['gate'])
+    giveReason('Gate checked by hand.')
+    retry()
+    await waitFor(() => expect(screen.getByText('Blocked.')).toBeInTheDocument())
+    expect(screen.getByLabelText('Safety check')).toHaveValue('gate')
+    expect(screen.queryByRole('list', { name: 'Safety checks you have overridden' })).not.toBeInTheDocument()
+  })
+
+  it('retries with the kept overrides alone when they cover every check named', async () => {
+    const sent = await renderBlocked(['gate', 'cooldown'], ['cooldown'], ['gate'])
     fireEvent.change(screen.getByLabelText('Safety check'), { target: { value: 'gate' } })
-    giveReason('Checked.')
+    giveReason('Gate checked by hand.')
+    retry()
+    await waitFor(() => expect(screen.getByLabelText('Safety check')).toHaveValue('cooldown'))
+    startNight()
+    await waitFor(() => expect(screen.queryByLabelText('Safety check')).not.toBeInTheDocument())
     retry()
     await screen.findByText('Accepted')
-    expect(sent[1]).toEqual([{ rule: 'gate', reason: 'Checked.' }])
+    expect(sent[3]).toEqual([{ rule: 'gate', reason: 'Gate checked by hand.' }])
   })
 
   it('keeps the full cycle skeleton visible before the repeating cycle begins', () => {
@@ -1905,7 +2003,9 @@ describe('Show Night', () => {
     expect(signalOptions()).toEqual([...blocking, 'Door · any-number', 'Door · any-text'])
     fireEvent.change(screen.getByLabelText('Signal action'), { target: { value: 'any-text' } })
     fireEvent.change(screen.getByLabelText('Mode'), { target: { value: 'block' } })
-    expect(screen.getByRole('option', { name: 'any-text, cannot be used here' })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: 'any-text, its reply cannot fail' })).toBeInTheDocument()
+    expect(screen.getByText('Block needs an action whose reply can fail: one that expects true or false, a match, or a number with a value.')).toBeInTheDocument()
+    expect(screen.queryByText('An MQTT action that waits for a reply.')).not.toBeInTheDocument()
     fireEvent.change(screen.getByLabelText('Signal action'), { target: { value: 'door-match' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save definition' }))
     await waitFor(() => expect(put).toHaveBeenCalled())

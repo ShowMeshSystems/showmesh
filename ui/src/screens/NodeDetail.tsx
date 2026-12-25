@@ -161,23 +161,32 @@ function useNodeAssetManifest(nodeId: string): { state: ManifestState; reload: (
 
 type ShowAssetsState = { kind: 'loading' } | { kind: 'loaded'; assets: Asset[] } | { kind: 'failed' }
 
-function useShowAssets(showId: string | null): ShowAssetsState {
-  const [read, setRead] = useState<{ showId: string; state: ShowAssetsState } | null>(null)
+type ShowAssets = { state: ShowAssetsState; reading: boolean; reload: () => void }
+
+/** A reload keeps the last list on screen until the new one arrives. */
+function useShowAssets(showId: string | null): ShowAssets {
+  const [attempt, setAttempt] = useState(0)
+  const [read, setRead] = useState<{ showId: string; attempt: number; state: ShowAssetsState } | null>(null)
   useEffect(() => {
     if (showId === null) return
     let cancelled = false
     listAssets({ show: showId })
       .then((response) => {
-        if (!cancelled) setRead({ showId, state: { kind: 'loaded', assets: response.assets } })
+        if (!cancelled) setRead({ showId, attempt, state: { kind: 'loaded', assets: response.assets } })
       })
       .catch(() => {
-        if (!cancelled) setRead({ showId, state: { kind: 'failed' } })
+        if (!cancelled) setRead({ showId, attempt, state: { kind: 'failed' } })
       })
     return () => {
       cancelled = true
     }
-  }, [showId])
-  return read !== null && read.showId === showId ? read.state : { kind: 'loading' }
+  }, [showId, attempt])
+  const current = read !== null && read.showId === showId ? read : null
+  return {
+    state: current?.state ?? { kind: 'loading' },
+    reading: showId !== null && current?.attempt !== attempt,
+    reload: () => setAttempt((n) => n + 1),
+  }
 }
 
 /** Sequences with exactly one current FSEQ file for this node, which is what the coordinator needs to apply one. */
@@ -415,9 +424,10 @@ function MissingAssignmentRepair({ nodeId, gate }: { nodeId: string; gate: Retur
 }
 
 /** A surface's four real render commands stay beside the assignment they address. */
-function RenderSurfaceControls({ nodeId, surface, assetsState, gate }: { nodeId: string; surface: ShowSurfaceConfigResponse; assetsState: ShowAssetsState; gate: ReturnType<typeof evaluateScope> }) {
+function RenderSurfaceControls({ nodeId, surface, showAssets, gate }: { nodeId: string; surface: ShowSurfaceConfigResponse; showAssets: ShowAssets; gate: ReturnType<typeof evaluateScope> }) {
   const surfaceId = surface.id
-  const { known, none } = surfaceSequences(useModelContext(), surface, assetsState)
+  const model = useModelContext()
+  const { known, none } = surfaceSequences(model, surface, showAssets.state)
   const [sequenceId, setSequenceId] = useState('')
   const [running, setRunning] = useState<string | null>(null)
   const [outcome, setOutcome] = useState<RenderOutcome | null>(null)
@@ -434,6 +444,13 @@ function RenderSurfaceControls({ nodeId, surface, assetsState, gate }: { nodeId:
   return (
     <div className="sm-stack-2">
       <KnownValueField label="Sequence id" known={known} value={sequenceId} onChange={setSequenceId} prompt="Select a sequence…" none={none} />
+      {surface.payload.show === activeShowId(model) && (
+        <ButtonRow>
+          <Button size="compact" variant="quiet" disabled={showAssets.reading} title={showAssets.reading ? 'Reading the sequences.' : undefined} onClick={showAssets.reload}>
+            {showAssets.reading ? 'Reading…' : 'Reload sequences'}
+          </Button>
+        </ButtonRow>
+      )}
       <ButtonRow>
         <Button
           variant="primary"
@@ -1164,7 +1181,7 @@ export function NodeDetail() {
                             {status.tone === 'bad' && status.detail !== null && <p className="sm-small">{status.detail}</p>}
                             {status.needsRedeploy && (status.unclaimed || surface.payload.show === activeShowId(model)) && <MissingAssignmentRepair nodeId={node.nodeId} gate={gate} />}
                             <p className="sm-small sm-muted">Maintenance controls</p>
-                            <RenderSurfaceControls nodeId={node.nodeId} surface={surface} assetsState={showAssets} gate={renderGate} />
+                            <RenderSurfaceControls nodeId={node.nodeId} surface={surface} showAssets={showAssets} gate={renderGate} />
                           </td>
                         </SelectableRow>
                       )

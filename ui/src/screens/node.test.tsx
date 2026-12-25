@@ -698,6 +698,29 @@ describe('Node detail', () => {
     await waitFor(() => expect(stubs.applyRenderSurface).toHaveBeenCalledWith('media-garage', 'garage-door', 'typed-one'))
   })
 
+  it('picks up a sequence uploaded while the screen is open, keeping the chosen one', async () => {
+    renderSequences([fseq('preshow-loop')])
+    await screen.findByRole('option', { name: 'preshow-loop' })
+    fireEvent.change(screen.getByLabelText('Sequence id'), { target: { value: 'preshow-loop' } })
+    let finish: (value: unknown) => void = () => {}
+    stubs.listAssets = () => new Promise((resolve) => { finish = resolve })
+    fireEvent.click(screen.getByRole('button', { name: 'Reload sequences' }))
+    expect(screen.getByRole('button', { name: 'Reading…' })).toBeDisabled()
+    expect(screen.getByLabelText('Sequence id')).toHaveValue('preshow-loop')
+    finish({ serverTime: '', assets: [fseq('preshow-loop'), fseq('uploaded')] })
+    await screen.findByRole('option', { name: 'uploaded' })
+    expect(screen.getByLabelText('Sequence id')).toHaveValue('preshow-loop')
+  })
+
+  it('offers the reload when the list is empty, and typing when the reload fails', async () => {
+    renderSequences([])
+    await screen.findByText(/No sequence has exactly one FSEQ file/)
+    stubs.listAssets = () => Promise.reject(new Error('no route to host'))
+    fireEvent.click(screen.getByRole('button', { name: 'Reload sequences' }))
+    expect(await screen.findByText("The show's sequences could not be read. Type the sequence id.")).toBeInTheDocument()
+    expect(screen.getByLabelText('Sequence id').tagName).toBe('INPUT')
+  })
+
   it('keeps typing available when the active show cannot be read', async () => {
     renderSequences([], { currentRuns: null, currentRunsFetchFailed: true })
     expect(await screen.findByText('The active show could not be read. Type the sequence id.')).toBeInTheDocument()
