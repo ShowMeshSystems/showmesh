@@ -224,7 +224,7 @@ func (h *handlers) handleDeletePrincipal(w http.ResponseWriter, r *http.Request)
 		}
 		if locked {
 			writeProblem(w, h.logger, now, principalLockoutProblem(
-				"This is the last administrator who can sign in. Make another account an administrator first."))
+				"This is the last administrator who can sign in. Make another account an administrator, then give it a password or a new token."))
 			return
 		}
 	}
@@ -303,7 +303,7 @@ func (h *handlers) handleSetPrincipalRole(w http.ResponseWriter, r *http.Request
 		}
 		if locked {
 			writeProblem(w, h.logger, now, principalLockoutProblem(
-				"This would leave no one able to manage accounts. Make another account an administrator first."))
+				"This would leave no one able to manage accounts. Make another account an administrator, then give it a password or a new token."))
 			return
 		}
 	}
@@ -355,7 +355,7 @@ func (h *handlers) setPrincipalDisabled(w http.ResponseWriter, r *http.Request, 
 		}
 		if locked {
 			writeProblem(w, h.logger, now, principalLockoutProblem(
-				"This would leave no one able to manage principals. Enable or promote another admin first."))
+				"This would leave no one able to manage accounts. Make another account an administrator, then give it a password or a new token."))
 			return
 		}
 	}

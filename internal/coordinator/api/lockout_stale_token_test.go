@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"testing"
 
@@ -81,5 +82,74 @@ func TestLockoutCheckIgnoresATokenThatNoLongerSignsIn(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// Setting the role an account already has must leave its tokens working.
+func TestSettingTheSameAdministratorRoleAgainKeepsTokensWorking(t *testing.T) {
+	for _, admins := range []int{1, 2} {
+		t.Run(fmt.Sprintf("%d token-only administrators", admins), func(t *testing.T) {
+			ctx := context.Background()
+			svc := newTestIdentityService(t, fixedClock(testNow))
+			var ids, tokens []string
+			for i := range admins {
+				p, err := svc.CreatePrincipal(ctx, fmt.Sprintf("admin-%d", i), identity.KindMachine, identity.RoleAdmin, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				ids, tokens = append(ids, p.ID), append(tokens, mustIssueToken(t, svc, p.ID))
+			}
+			api := New(authTestDeps(svc), Options{Clock: fixedClock(testNow), Logger: testLogger()})
+			setOwnRole := func(i int, role string) {
+				t.Helper()
+				resp, body := doRawRequest(t, api.Handler, newJSONRequest(t, http.MethodPut,
+					"/api/v1/principals/"+ids[i]+"/role", `{"role":"`+role+`"}`, bearer(tokens[i])))
+				if resp.StatusCode != http.StatusOK {
+					t.Fatalf("set role: %d %s", resp.StatusCode, body)
+				}
+			}
+			keeper := admins - 1
+			if admins == 2 {
+				setOwnRole(0, "viewer")
+			}
+			setOwnRole(keeper, "admin")
+
+			if _, err := svc.AuthenticateToken(ctx, tokens[keeper]); err != nil {
+				t.Fatalf("the remaining administrator cannot sign in: %v", err)
+			}
+		})
+	}
+}
+
+func TestDeleteLockoutIgnoresATokenThatNoLongerSignsIn(t *testing.T) {
+	ctx := context.Background()
+	svc := newTestIdentityService(t, fixedClock(testNow))
+	// A session is not counted as a way back in, so this caller is not either.
+	caller, err := svc.CreatePrincipal(ctx, "session-only", identity.KindHuman, identity.RoleAdmin, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, secret, err := svc.CreateSession(ctx, caller.ID, caller.Name, "test", "", testNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	working := mustCreatePrincipal(t, svc, "working", identity.RoleAdmin)
+	other, err := svc.CreatePrincipal(ctx, "other", identity.KindMachine, identity.RoleViewer, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustIssueToken(t, svc, other.ID)
+	if _, err := svc.SetRole(ctx, other.ID, identity.RoleAdmin); err != nil {
+		t.Fatal(err)
+	}
+	api := New(authTestDeps(svc), Options{Clock: fixedClock(testNow), Logger: testLogger()})
+	headers := map[string]string{"Cookie": sessionCookieName + "=" + secret, "Sec-Fetch-Site": "same-origin"}
+
+	if status, body := deletePrincipalRequest(t, api.Handler, working.ID, `{"confirm":true}`, headers); status != http.StatusConflict {
+		t.Fatalf("status = %d, want 409; body: %s", status, body)
+	}
+	mustIssueToken(t, svc, other.ID)
+	if status, body := deletePrincipalRequest(t, api.Handler, working.ID, `{"confirm":true}`, headers); status != http.StatusNoContent {
+		t.Fatalf("with a working token for the other administrator: %d %s", status, body)
 	}
 }
