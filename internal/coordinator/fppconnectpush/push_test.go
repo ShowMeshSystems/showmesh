@@ -783,6 +783,39 @@ func TestEachWriteProducesExactlyOnePushPerAffectedNode(t *testing.T) {
 	}
 }
 
+// TestIdempotencyKeyNeverRepeatsWhenAShowIsDeleted: a delete that restored an
+// earlier key would leave the node offering the deleted show.
+func TestIdempotencyKeyNeverRepeatsWhenAShowIsDeleted(t *testing.T) {
+	cs := newFakeConfigStore()
+	putShow(cs, "halloween", "Halloween")
+	seen := map[string]string{}
+	push := func(step, wantNames string) {
+		t.Helper()
+		pub := &fakePublisher{}
+		if err := ToNode(context.Background(), cs, pub, time.Now, "node-1", nil, nil); err != nil {
+			t.Fatalf("ToNode (%s): %v", step, err)
+		}
+		cmd, _ := pub.last()
+		if got := fmt.Sprint(cmd.Params["showNames"]); got != wantNames {
+			t.Fatalf("%s: showNames = %s, want %s", step, got, wantNames)
+		}
+		if earlier, repeated := seen[cmd.IdempotencyKey]; repeated {
+			t.Errorf("%s repeats the idempotency key of %s", step, earlier)
+		}
+		seen[cmd.IdempotencyKey] = step
+	}
+
+	push("before the show exists", "[Halloween]")
+	putShow(cs, "christmas", "Christmas")
+	push("show added", "[Christmas Halloween]")
+	cs.deleted[key(config.ShowConfigKind, "christmas")] = true
+	push("show deleted", "[Halloween]")
+	cs.put(config.ShowConfigKind, "christmas", 2, `{"name":"Christmas"}`)
+	push("show created again", "[Christmas Halloween]")
+	cs.deleted[key(config.ShowConfigKind, "christmas")] = true
+	push("show deleted again", "[Halloween]")
+}
+
 // TestIdempotencyKeyNeverRepeatsWhenASurfaceIsDeleted: an agent answers a
 // repeated key from its cache, so a delete that restored an earlier key
 // would leave the node advertising the deleted surface's range.
