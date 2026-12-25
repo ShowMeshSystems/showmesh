@@ -7,16 +7,21 @@ import (
 	"testing"
 	"time"
 
+	"github.com/showmeshsystems/showmesh/internal/coordinator/config"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/store"
 )
+
+// slowRowsSQL creates the rows a trigger joins with themselves to run for seconds.
+const slowRowsSQL = `
+		CREATE TABLE slow_rows (n INTEGER);
+		WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 300) INSERT INTO slow_rows SELECT n FROM c;
+`
 
 // stickNightStateEvents makes every state event insert run for several seconds
 // unless something interrupts it.
 func (r *resumeHarness) stickNightStateEvents() {
 	r.t.Helper()
-	execRawSQL(r.t, r.storeDir, `
-		CREATE TABLE slow_rows (n INTEGER);
-		WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 300) INSERT INTO slow_rows SELECT n FROM c;
+	execRawSQL(r.t, r.storeDir, slowRowsSQL+`
 		CREATE TRIGGER slow_event BEFORE INSERT ON events WHEN NEW.category = '`+eventCategoryNightStateChanged+`'
 		BEGIN SELECT count(*) FROM slow_rows a, slow_rows b, slow_rows c WHERE a.n + b.n + c.n = NEW.seq; END;
 	`)
@@ -90,6 +95,88 @@ func TestNightEvents_EmergencyStopIsSentBeforeItsEventIsWritten(t *testing.T) {
 			}
 			assertNightSummaries(t, r.st, eventCategoryNightStateChanged, nil)
 		})
+	}
+}
+
+// timedResolume records when each action was sent.
+type timedResolume struct {
+	*fakeResolumeActionDispatcher
+	sent chan time.Time
+}
+
+func (d *timedResolume) Dispatch(ctx context.Context, action string, params map[string]any, now time.Time) (ResolumeActionResult, error) {
+	d.sent <- time.Now()
+	return d.fakeResolumeActionDispatcher.Dispatch(ctx, action, params, now)
+}
+
+func TestNightEvents_AStuckEventDoesNotHoldUpWhatAnEmergencyStopSendsNext(t *testing.T) {
+	const followUp = `{"stop":{"actions":[]},"stopPowerDown":{"actions":["lamps-off"]},"hardStop":{"actions":["lamps-off"]}}`
+	const sequence = `{"shutdownSequences":[{"id":"lamps","label":"Lamps","steps":[{"action":"lamps-off"}]}]}`
+	for _, tc := range []struct {
+		name, level, kind, object, body string
+		limit                           time.Duration
+	}{
+		{"level 2 follow-up", "stop-power-down", config.ShowEmergencyStopConfigKind, config.ShowEmergencyStopConfigObjectID, followUp, 250 * time.Millisecond},
+		{"level 3 follow-up", "hard-stop", config.ShowEmergencyStopConfigKind, config.ShowEmergencyStopConfigObjectID, followUp, 250 * time.Millisecond},
+		// A sequence runs in the background and can wait once for each stuck event write.
+		{"level 2 sequence", "stop-power-down", config.ShowSitePowerConfigKind, config.ShowSitePowerConfigObjectID, sequence, 2 * time.Second},
+		{"level 3 sequence", "hard-stop", config.ShowSitePowerConfigKind, config.ShowSitePowerConfigObjectID, sequence, time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newResumeHarness(t)
+			r.h.fppCommandConfirmDeadline, r.h.fppCommandPollInterval = 50*time.Millisecond, 10*time.Millisecond
+			resolume := &timedResolume{sent: make(chan time.Time, 8), fakeResolumeActionDispatcher: &fakeResolumeActionDispatcher{
+				results: map[string]ResolumeActionResult{"blackout": resolumeConfirmed("dark", r.now)},
+			}}
+			r.api.h.deps.ResolumeActions, r.h.deps.ResolumeActions = resolume, resolume
+			putNightAction(t, r.st, "lamps-off", config.ShowActionPayload{
+				Show: "halloween-2026", Label: "Lamps off", SafetyClass: config.ShowSafetyClassNone,
+				Target: config.ShowActionTarget{Integration: config.ShowActionIntegrationResolume, Action: "blackout", Ref: map[string]any{}},
+			})
+			putConfigForTest(t, r.st, tc.kind, tc.object, tc.body)
+			r.createLiveSession()
+			r.stickNightStateEvents()
+
+			start := time.Now()
+			r.fireEmergencyStop(tc.level, nil)
+			if tc.name == "level 2 sequence" {
+				// With a night open, the night loop runs level 2's sequences.
+				r.fadeToStopped()
+				r.tick()
+			}
+			r.api.h.sitePowerRuns.Wait()
+			select {
+			case at := <-resolume.sent:
+				t.Logf("sent after %s", at.Sub(start))
+				if waited := at.Sub(start); waited >= tc.limit {
+					t.Fatalf("sent after %s, want under %s", waited, tc.limit)
+				}
+			default:
+				t.Fatal("the action was never sent")
+			}
+		})
+	}
+}
+
+func TestNightEvents_RecordingAfterAStopGivesUpOnABusyDatabase(t *testing.T) {
+	r := newResumeHarness(t)
+	held, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = r.st.InTx(context.Background(), func(context.Context, *store.Tx) error {
+			close(held)
+			<-release
+			return nil
+		})
+	}()
+	<-held
+	start := time.Now()
+	r.h.recordNightEvents(context.Background(), []store.EventRecord{nightEventRecord(r.now, eventCategoryNightStateChanged, "informational", "The night ended.", nil)})
+	waited := time.Since(start)
+	close(release)
+	<-done
+	if waited >= 4*time.Second {
+		t.Fatalf("recording waited %s for the database, want about 2s", waited)
 	}
 }
 

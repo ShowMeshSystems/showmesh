@@ -227,3 +227,35 @@ func TestNightChangeEvents_WeatherDelayResume(t *testing.T) {
 		})
 	}
 }
+
+func TestNightChangeEvents_ASlowPruneDoesNotCostTheEvent(t *testing.T) {
+	r := newResumeHarness(t)
+	r.createSession(store.NightSessionRecord{State: nightStateLive, StateEnteredAt: r.now, Cycle: 1})
+	execRawSQL(t, r.storeDir, slowRowsSQL+`
+		INSERT INTO events (recorded_at, source, resource_kind, resource_id, category, severity, summary, details)
+		VALUES ('2000-01-01T00:00:00.000000000Z', 'test', 'node', 'n1', 'expired', 'informational', 'Expired.', '{}');
+		CREATE TRIGGER slow_prune BEFORE DELETE ON events
+		BEGIN SELECT count(*) FROM slow_rows a, slow_rows b, slow_rows c WHERE a.n + b.n + c.n = OLD.seq; END;
+	`)
+	move := func(from, to string) {
+		r.h.nightCommit(context.Background(), r.now, "sess-1", from, func(cur store.NightSessionRecord) store.NightSessionRecord {
+			cur.State = to
+			return cur
+		})
+	}
+
+	move(nightStateLive, nightStateTransitionToResting)
+	move(nightStateTransitionToResting, nightStateRestingIntershow)
+	assertNightSummaries(t, r.st, eventCategoryNightStateChanged, []string{"The show ended.", "The display is resting until the next show."})
+	if got := len(nightEventsByCategory(t, r.st, "expired")); got != 1 {
+		t.Fatalf("expired events = %d, want 1: a night event must not prune", got)
+	}
+
+	execRawSQL(t, r.storeDir, `DROP TRIGGER slow_prune`)
+	if _, err := r.st.AppendEvent(context.Background(), nightEventRecord(r.now, "other", "informational", "Another writer.", nil)); err != nil {
+		t.Fatalf("append an ordinary event: %v", err)
+	}
+	if got := len(nightEventsByCategory(t, r.st, "expired")); got != 0 {
+		t.Fatalf("expired events after an ordinary event = %d, want 0: it still has to prune", got)
+	}
+}

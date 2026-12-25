@@ -18,6 +18,10 @@ const (
 // The store has one connection, so a stuck write would hold up an emergency stop.
 const nightEventWriteLimit = 250 * time.Millisecond
 
+// nightStopEventLimit bounds all of recordNightEvents, including its wait for the
+// connection, because an emergency stop answers only after it.
+const nightStopEventLimit = 2 * time.Second
+
 // nightUpdateSessionTx is the only way this package updates a night session. It
 // records what the update changed for the operator in the same transaction.
 func (h *handlers) nightUpdateSessionTx(ctx context.Context, tx *store.Tx, next store.NightSessionRecord, now time.Time, withEvents bool) error {
@@ -55,7 +59,7 @@ func (h *handlers) appendNightEventsTx(ctx context.Context, tx *store.Tx, events
 	ctx, cancel := context.WithTimeout(ctx, nightEventWriteLimit)
 	defer cancel()
 	for _, ev := range events {
-		if _, err := tx.AppendEvent(ctx, ev); err != nil {
+		if _, err := tx.AppendEventWithoutPruning(ctx, ev); err != nil {
 			h.logWarn("night events: failed to append a night change event", "category", ev.Category, "error", err)
 			return errNightEventUnsaved
 		}
@@ -64,12 +68,12 @@ func (h *handlers) appendNightEventsTx(ctx context.Context, tx *store.Tx, events
 }
 
 // recordNightEvents saves events whose change is already committed. An emergency
-// stop calls it after dispatch, because a stop outranks its history.
+// stop calls it after everything it sends, because a stop outranks its history.
 func (h *handlers) recordNightEvents(ctx context.Context, events []store.EventRecord) {
 	if len(events) == 0 {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dbWriteTimeout)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), nightStopEventLimit)
 	defer cancel()
 	err := h.deps.NightSessions.InTx(ctx, func(ctx context.Context, tx *store.Tx) error {
 		return h.appendNightEventsTx(ctx, tx, events)

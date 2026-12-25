@@ -605,7 +605,7 @@ func emergencyStopFollowUpCommandID(idempotencyKey, actionID string) string {
 // itself does not need this component to have succeeded.
 //
 // It writes no event. The caller records the returned ones with
-// recordNightEvents once every stop has been dispatched.
+// recordNightEvents after its last stop, follow-up and audit entry.
 func (h *handlers) nightEmergencyPowerDown(ctx context.Context, now time.Time, issuer identity.AuditEntry) (v1.EmergencyStopNightSessionOutcome, []store.EventRecord) {
 	current, hasCurrent, err := h.deps.NightSessions.GetCurrentNightSession(ctx)
 	if err != nil {
@@ -793,7 +793,7 @@ func (h *handlers) emergencyStopHTTPWriteDeadline() time.Duration {
 	if resolumeActionMaxDispatchDuration > longest {
 		longest = resolumeActionMaxDispatchDuration
 	}
-	return longest + emergencyStopHTTPWriteDeadlineMargin
+	return longest + emergencyStopHTTPWriteDeadlineMargin + nightStopEventLimit
 }
 
 // --- the four trigger routes ---
@@ -871,7 +871,6 @@ func (h *handlers) handleEmergencyStopPowerDown(w http.ResponseWriter, r *http.R
 	// stopped player as a finished show and start the next thing.
 	nightOutcome, nightEvents := h.nightEmergencyPowerDown(ctx, now, issuer)
 	stopOutcomes, noInstancesConfigured := h.emergencyStopDispatchAllTargets(ctx, now, idempotencyKey, ac, clientAddr)
-	h.recordNightEvents(ctx, nightEvents)
 	payload, configErr := h.resolveEmergencyStopPayloadDegrading(ctx)
 	// With a night open, its own power down runs the sequences level 2
 	// picked (nightPowerDownSequences). Without one, they run from here.
@@ -889,6 +888,7 @@ func (h *handlers) handleEmergencyStopPowerDown(w http.ResponseWriter, r *http.R
 
 	h.writeBestEffortAuditBounded(ctx, now, degradedAttributionReasonPostDispatch, emergencyStopAuditEntry(
 		issuer, auditActionEmergencyStopPowerDown, idempotencyKey, emergencyStopLevelStopPowerDown, stopOutcomes, followUps, &nightOutcome, configErr))
+	h.recordNightEvents(ctx, nightEvents)
 
 	jsonWrite(w, v1.EmergencyStopResponse{ServerTime: formatTime(now), Result: v1.EmergencyStopResult{
 		Level: emergencyStopLevelStopPowerDown, IdempotencyKey: idempotencyKey, StopOutcomes: stopOutcomes,
@@ -999,7 +999,6 @@ func (h *handlers) handleEmergencyStopFire(w http.ResponseWriter, r *http.Reques
 	nightBefore, hadNight, nightErr := h.deps.NightSessions.GetCurrentNightSession(ctx)
 	nightOutcome, nightEvents := h.nightEmergencyEndSession(ctx, now, issuer)
 	stopOutcomes, noInstancesConfigured := h.emergencyStopDispatchAllTargets(ctx, now, top.IdempotencyKey, ac, clientAddr)
-	h.recordNightEvents(ctx, nightEvents)
 	payload, configErr := h.resolveEmergencyStopPayloadDegrading(ctx)
 	var night *store.NightSessionRecord
 	if nightErr == nil && hadNight {
@@ -1011,6 +1010,7 @@ func (h *handlers) handleEmergencyStopFire(w http.ResponseWriter, r *http.Reques
 
 	h.writeBestEffortAuditBounded(ctx, now, degradedAttributionReasonPostDispatch, emergencyStopAuditEntry(
 		issuer, auditActionEmergencyStopHardStop, top.IdempotencyKey, emergencyStopLevelHardStop, stopOutcomes, followUps, &nightOutcome, configErr))
+	h.recordNightEvents(ctx, nightEvents)
 
 	jsonWrite(w, v1.EmergencyStopResponse{ServerTime: formatTime(now), Result: v1.EmergencyStopResult{
 		Level: emergencyStopLevelHardStop, IdempotencyKey: top.IdempotencyKey, StopOutcomes: stopOutcomes,
