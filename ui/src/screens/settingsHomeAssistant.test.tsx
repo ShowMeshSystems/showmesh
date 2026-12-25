@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SessionResponse } from '../api'
 import { initialModel } from '../api/domain'
@@ -105,5 +105,28 @@ describe('SettingsHomeAssistant', () => {
     stubs.listIntegrationBrokers.mockResolvedValue(brokerList())
     renderWith(['config:write'])
     expect(await screen.findByText(/No MQTT broker is set up/)).toBeTruthy()
+  })
+
+  it('clears a missing broker when publishing is off and no other broker is set up', async () => {
+    stubs.getEventsMQTTConfig.mockResolvedValue(saved('lot-a'))
+    stubs.listIntegrationBrokers.mockResolvedValue(brokerList())
+    stubs.putEventsMQTTConfig.mockResolvedValue({ ...blank, revision: 2 })
+    renderWith(['config:write'])
+    await screen.findByText(/Broker lot-a no longer exists/)
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Send events to the broker' }))
+    fireEvent.change(screen.getByLabelText('Broker'), { target: { value: '' } })
+    expect(screen.getByLabelText('Broker')).toHaveDisplayValue('No broker')
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(stubs.putEventsMQTTConfig).toHaveBeenCalledWith({ enabled: false, broker: '', topicPrefix: 'showmesh' }))
+  })
+
+  it('keeps what was typed when the broker list arrives late', async () => {
+    stubs.getEventsMQTTConfig.mockResolvedValue(blank)
+    let arrive!: (list: unknown) => void
+    stubs.listIntegrationBrokers.mockReturnValue(new Promise((resolve) => (arrive = resolve)))
+    renderWith(['config:write'])
+    fireEvent.change(await screen.findByLabelText('Broker'), { target: { value: 'typed-broker' } })
+    await act(async () => arrive(brokerList('showmesh', 'ha')))
+    expect((screen.getByLabelText('Broker') as HTMLSelectElement).value).toBe('typed-broker')
   })
 })

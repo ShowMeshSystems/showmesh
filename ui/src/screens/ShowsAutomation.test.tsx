@@ -1231,6 +1231,7 @@ describe('Shows · Automation tab', () => {
 
 describe('Shows · Automation: session and playlist are chosen', () => {
   afterEach(() => {
+    stubs.listIntegrationBrokers = () => new Promise(() => {})
     stubs.listObservations = () => new Promise(() => {})
     stubs.listFPPPlaylistDefinitions = () => new Promise(() => {})
     cleanup()
@@ -1274,6 +1275,21 @@ describe('Shows · Automation: session and playlist are chosen', () => {
     expect(within(aside).getByRole('option', { name: 's1, from action Start Preshow Playlist' })).toBeInTheDocument()
     fireEvent.change(within(aside).getByLabelText('Session'), { target: { value: 'bed' } })
     expect((await save()).audioSessionId).toBe('bed')
+  })
+
+  it('never offers the audio test session', async () => {
+    stubs.listObservations = sessions('node-test', 'bed')
+    const { aside } = await edit(audio)
+    await within(aside).findByRole('option', { name: 'bed, reported by a node' })
+    expect(within(aside).queryByRole('option', { name: /node-test/ })).not.toBeInTheDocument()
+  })
+
+  it('saves an MQTT action whose broker is missing with that broker', async () => {
+    stubs.listIntegrationBrokers = () => Promise.resolve({ brokers: [{ id: 'other', builtIn: false }], editsBlocked: '' })
+    const publish = { topic: 'sign/set', payload: 'on', qos: 0 as const, retain: false }
+    const { aside, save } = await edit({ integration: 'mqtt', broker: 'lot-a', publish, expect: { kind: 'none' } })
+    await within(aside).findByText('Broker lot-a no longer exists. Pick another one.')
+    expect(await save()).toEqual({ integration: 'mqtt', broker: 'lot-a', publish, expect: { kind: 'none' } })
   })
 
   it('accepts a session id that does not exist yet', async () => {

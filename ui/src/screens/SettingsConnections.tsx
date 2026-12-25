@@ -748,7 +748,7 @@ export function SettingsConnections() {
                         mqttForm.edit()
                       }}
                       prompt="Select a player…"
-                      none={savedPlayerIds.length === 0 ? 'No FPP player is saved. Add and save one first.' : 'Every saved player is on the feed. Add another player first.'}
+                      none={savedPlayerIds.length === 0 ? 'No FPP player is saved. Add and save one first.' : 'Every saved player is on the feed. Add and save another player first.'}
                       noneDetail={<a href="#st-fpp">Go to FPP players</a>}
                     />
                     <Field label="Host name">

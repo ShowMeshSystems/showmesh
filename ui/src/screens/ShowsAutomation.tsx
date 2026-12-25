@@ -1735,7 +1735,8 @@ function SessionField({ value, onChange, actions }: { value: string; onChange: (
         ? { kind: 'failed', reason: `The session list could not be read: ${state.reason} Type the id.` }
         : {
             kind: 'loaded',
-            options: audioSessionOptions(state.observations, actions).map((o) => ({
+            // The API refuses the audio test's reserved session in an action.
+            options: audioSessionOptions(state.observations, actions).filter((o) => o.sessionId !== 'node-test').map((o) => ({
               id: o.sessionId,
               label: `${o.sessionId}, ${o.origin === 'observed' ? 'reported by a node' : o.origin}`,
             })),

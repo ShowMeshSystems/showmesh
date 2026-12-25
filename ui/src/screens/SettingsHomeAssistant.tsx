@@ -87,6 +87,7 @@ export function SettingsHomeAssistant() {
               <BrokerField
                 value={draft.broker}
                 brokers={brokers}
+                allowNone
                 disabled={editReason !== undefined}
                 help="The built-in broker requires a topic prefix under showmesh-actions/."
                 onChange={(broker) => setDraft((d) => ({ ...d, broker }))}

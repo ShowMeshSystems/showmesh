@@ -30,12 +30,15 @@ export function BrokerField({
   onChange,
   help,
   disabled,
+  allowNone = false,
 }: {
   value: string
   brokers: BrokersState
   onChange: (broker: string) => void
   help?: string
   disabled?: boolean
+  /** Always offer an empty choice, for a setting that may be saved without a broker. */
+  allowNone?: boolean
 }) {
   const withHelp = (fact: string) => (help === undefined ? fact : `${fact} ${help}`)
   if (brokers.kind !== 'loaded') {
@@ -51,7 +54,7 @@ export function BrokerField({
       <Field label="Broker" help={missing ? withHelp(`Broker ${value} no longer exists. Pick another one.`) : help}>
         {(props) => (
           <Select {...props} className="sm-data" value={value} disabled={disabled} onChange={(e) => onChange(e.target.value)}>
-            {value === '' && <option value="">Pick a broker</option>}
+            {(allowNone || value === '') && <option value="">{allowNone ? 'No broker' : 'Pick a broker'}</option>}
             {missing && <option value={value}>{value}</option>}
             {brokers.brokers.map((b) => (
               <option key={b.id} value={b.id}>
