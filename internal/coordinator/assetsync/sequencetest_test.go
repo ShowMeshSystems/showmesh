@@ -217,3 +217,97 @@ func TestRenderSequenceFilenameClaimsFollowCuesThatReachANode(t *testing.T) {
 		t.Fatalf("claims = %v, want a draft Cue to claim nothing", claims)
 	}
 }
+
+// Each change below happens after the test list was saved clean.
+func TestSequenceTestClaimWarningsFollowChangesMadeAfterTheSave(t *testing.T) {
+	const show = "halloween-2026"
+	warning := []string{"Cue other renders Other.fseq. Change or remove the row for Other.fseq on the Sequence testing page."}
+	render := func(t *testing.T, st *store.Store, sequence string) {
+		putCue(t, st, "other", show, config.ShowCuePayload{
+			Name: "Other", Outputs: config.ShowCueOutputs{Render: &config.ShowCueRenderOutput{Sequence: sequence}},
+		})
+	}
+	inPlaylist := func(t *testing.T, st *store.Store) {
+		putPlaylist(t, st, "main", simplePlaylist(show, "other"))
+	}
+	surface := func(t *testing.T, st *store.Store) { putSurface(t, st, "roof", show, "render-01") }
+	upload := func(t *testing.T, st *store.Store) {
+		createAsset(t, st, show, "other", store.AssetTargetKindShow, "", "h1", "Other.fseq")
+	}
+	for _, tc := range []struct {
+		name          string
+		before, after func(t *testing.T, st *store.Store)
+		want          []string
+	}{
+		{"draft cue joins a playlist", func(t *testing.T, st *store.Store) {
+			render(t, st, "other")
+			surface(t, st)
+			upload(t, st)
+		}, inPlaylist, warning},
+		{"render sequence changes", func(t *testing.T, st *store.Store) {
+			render(t, st, "unused")
+			inPlaylist(t, st)
+			surface(t, st)
+			upload(t, st)
+		}, func(t *testing.T, st *store.Store) {
+			raw, err := config.EncodeShowCuePayload(config.ShowCuePayload{
+				Show: show, Name: "Other", Outputs: config.ShowCueOutputs{Render: &config.ShowCueRenderOutput{Sequence: "other"}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			putConfigRev(t, st, config.ShowCueConfigKind, "other", 2, raw)
+		}, warning},
+		{"fseq uploaded later", func(t *testing.T, st *store.Store) {
+			render(t, st, "other")
+			inPlaylist(t, st)
+			surface(t, st)
+		}, upload, warning},
+		{"surface added", func(t *testing.T, st *store.Store) {
+			render(t, st, "other")
+			inPlaylist(t, st)
+			upload(t, st)
+		}, surface, warning},
+		{"playlist plays the file for another cue", func(t *testing.T, st *store.Store) {
+			render(t, st, "other")
+		}, func(t *testing.T, st *store.Store) {
+			p := simplePlaylist(show, "other")
+			p.Entries[0].FPP.ExpectedSequenceFilename = "Other.fseq"
+			putPlaylist(t, st, "main", p)
+		}, []string{"A playlist of this show plays Other.fseq for cue other. Change or remove the row for Other.fseq on the Sequence testing page."}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := openTestStore(t)
+			ctx := context.Background()
+			putShow(t, st, show, "Halloween 2026")
+			declareNode(t, st, "render-01")
+			tc.before(t, st)
+			payload, err := config.EncodeSequenceTestPayload(config.SequenceTestPayload{
+				Show: show, Entries: []config.SequenceTestEntry{{SequenceFilename: "Other.fseq", Cue: "mapped"}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			putConfigRev(t, st, config.ShowSequenceTestConfigKind, show, 1, payload)
+
+			got, err := SequenceTestClaimWarnings(ctx, st, show)
+			if err != nil || len(got) != 0 {
+				t.Fatalf("before the change: warnings = %q, err = %v; want none", got, err)
+			}
+			tc.after(t, st)
+			got, err = SequenceTestClaimWarnings(ctx, st, show)
+			if err != nil || !slices.Equal(got, tc.want) {
+				t.Fatalf("after the change: warnings = %q, err = %v; want %q", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestSequenceTestClaimWarningsWithNoSavedListIsEmpty(t *testing.T) {
+	st := openTestStore(t)
+	putShow(t, st, "halloween-2026", "Halloween 2026")
+	got, err := SequenceTestClaimWarnings(context.Background(), st, "halloween-2026")
+	if err != nil || len(got) != 0 {
+		t.Fatalf("warnings = %q, err = %v; want none", got, err)
+	}
+}
