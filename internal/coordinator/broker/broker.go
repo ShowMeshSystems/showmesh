@@ -86,18 +86,9 @@ type Subscription struct {
 	QoS    byte
 }
 
-// Message is one inbound publish, normalized out of paho's wire type.
-//
-// Retained is the single most consequential field on this type. Per the
-// Step 2 round 2 shared design contract, it is what distinguishes a live
-// publish (MQTT RETAIN=0, proof the sender is doing something right now)
-// from a retained-store replay (RETAIN=1, which only proves the broker
-// once held this value — possibly hours or days ago). A caller that stamps
-// its own receipt time as an observation time for a message with
-// Retained==true reproduces exactly the failure ADR-011 exists to prevent:
-// a long-dead node's last heartbeat looking perfectly fresh forever. See
-// internal/coordinator/inventory, the one caller in this codebase that
-// reads this field.
+// Message is one inbound publish. Retained separates a live publish from a replay of stored
+// state, which may be days old: a receipt time must never be taken as a replay's observation
+// time, or a dead node's last heartbeat looks fresh forever (ADR-011).
 type Message struct {
 	Topic    string
 	Payload  []byte
@@ -116,8 +107,7 @@ type Message struct {
 // goroutine too. So a slow handler here delays this client's own PUBACKs
 // (which can eventually make the QoS 1 sender re-deliver) and, once the
 // buffered channel fills, delays acking further inbound publishes — it
-// does not stall the read loop or the ping handler the way an earlier
-// version of this comment claimed, unverified, that it did. This has been
+// does not stall the read loop or the ping handler. This has been
 // read from paho.golang's source (Client.incoming/routePublishPackets in
 // client.go), not measured under load; requestTimeout in
 // internal/coordinator/inventory exists so a hung store call cannot grow
@@ -162,25 +152,9 @@ type subscriber interface {
 	Subscribe(ctx context.Context, s *paho.Subscribe) (*paho.Suback, error)
 }
 
-// subscribeAll (re)establishes every one of the coordinator's
-// subscriptions in one MQTT SUBSCRIBE call. It is called from
-// OnConnectionUp, which autopaho invokes both on the initial connection and
-// on every reconnection after a broker outage (see
-// autopaho/examples/basics in the eclipse/paho.golang module, which this
-// follows) — that is the mechanism that makes a subscription survive a
-// broker restart, since nothing about a subscription is durable on the
-// broker side unless the session itself persists, and this codebase does
-// not currently rely on session persistence (CleanStartOnInitialConnection
-// is left at its default). subscribeAll always sends the complete set
-// again on every call rather than tracking what is "already subscribed",
-// which is what makes it correct to call repeatedly from OnConnectionUp
-// without assuming anything survived the outage.
-//
-// A subscribe failure here is logged loudly rather than silently retried:
-// per the Step 2 round 2 task spec, a subscription that silently fails to
-// re-establish after a broker restart is invisible until a node changes
-// state and nobody notices, which is exactly the failure mode ADR-011
-// exists to prevent one layer up.
+// subscribeAll sends the complete subscription set on every connect and reconnect, since nothing
+// is assumed to survive a broker restart. Failure is logged loudly: a silently lost subscription
+// goes unnoticed until a node changes state (ADR-011).
 func subscribeAll(ctx context.Context, sub subscriber, opts []paho.SubscribeOptions, logger *slog.Logger) {
 	if len(opts) == 0 {
 		return
@@ -191,22 +165,9 @@ func subscribeAll(ctx context.Context, sub subscriber, opts []paho.SubscribeOpti
 	}
 }
 
-// dispatchReconnectInventoryRequests asks every node bm.nodeLister
-// currently lists for a fresh asset inventory report, once per successful
-// connection (including the very first one): the coordinator no longer
-// waits out a node's own ordinary reporting interval before it has any
-// post-outage evidence at all. It runs on its own goroutine so a slow node
-// list or a slow publish can never delay OnConnectionUp's own subscribeAll
-// call.
-//
-// A node that refuses this action (the deployed agent may predate it and
-// not recognize it at all) or never answers is treated as ORDINARY, not as
-// evidence about the node: every failure here is logged and dropped, never
-// retried from this call, and never feeds back into any refusal decision.
-// [cueactivate.Authorize]'s own reconnect-staleness allowance is what
-// actually governs whether a cue is refused while the coordinator waits
-// for a report; this dispatch only ever shortens that wait when the node
-// in fact understands the request.
+// dispatchReconnectInventoryRequests asks each listed node for a fresh asset inventory on every
+// connect, on its own goroutine so subscribeAll is never delayed. A refusal or silence is normal:
+// it is logged, not retried, and never feeds a refusal decision ([cueactivate.Authorize] does that).
 func (b *BrokerManager) dispatchReconnectInventoryRequests(ctx context.Context, logger *slog.Logger) {
 	if b.nodeLister == nil {
 		return
@@ -423,22 +384,9 @@ type BrokerManager struct {
 	respTopics   map[string]*responseTopicState
 	nextWaiterID atomic.Uint64
 
-	// respTopicLocks holds one *sync.Mutex per response topic ever
-	// registered, returned by topicLock (below) and held by
-	// registerResponseWaiter/releaseResponseWaiter (response.go) across
-	// their network SUBSCRIBE/UNSUBSCRIBE calls — see topicLock's doc
-	// comment for why this has to live here, outside responseTopicState
-	// itself, and review finding 3 on commit 9dcab74 for the race this
-	// closes.
-	//
-	// Entries are deliberately never removed: response topics come from
-	// operator-authored show macro definitions (STEP-9-SPEC.md §7), not
-	// arbitrary or attacker-controlled input, so the set of distinct topics
-	// this map ever holds is bounded by the deployment's own configuration
-	// — the same reasoning [Registry]'s own map (registry.go), which also
-	// never shrinks, already relies on. This is not the unbounded,
-	// caller-triggerable growth LESSONS.md's "unbounded write on a failure
-	// path" rule warns about.
+	// respTopicLocks holds one mutex per response topic (see topicLock). Entries are never
+	// removed: topics come from operator-authored macros, so the set is bounded by
+	// configuration rather than by anything a caller can grow.
 	respTopicLocks map[string]*sync.Mutex
 
 	// fixedSubs is the subscription set passed to NewBrokerManager: the
@@ -451,26 +399,9 @@ type BrokerManager struct {
 	wg sync.WaitGroup
 }
 
-// subscriptionsToResubscribe computes the complete MQTT SUBSCRIBE set to
-// send on every (re)connection: fixedSubs plus every response topic that
-// currently has at least one live waiter (see registerResponseWaiter in
-// response.go), read fresh at call time rather than captured once.
-//
-// This distinction matters because a response waiter's subscription is
-// scoped to one in-flight AwaitResponse call, not to the broker connection's
-// own lifetime: a waiter can be registered, and a reconnect can happen,
-// entirely independently of each other. Before this method existed,
-// OnConnectionUp resent only the construction-time fixed slice, so a broker
-// outage during an active AwaitResponse call silently dropped that
-// subscription — the external responder's eventual answer would then arrive
-// at the broker with nowhere registered to route it to, and the waiter
-// would run out its full deadline having genuinely never had a chance to
-// see it, indistinguishable on the wire from a responder that never
-// answered at all.
-//
-// A topic present in both sets is only sent once, at the fixed set's QoS:
-// resubscribing a topic filter you already hold is a harmless, idempotent
-// refresh, but sending it twice in the same SUBSCRIBE packet is needless.
+// subscriptionsToResubscribe returns fixedSubs plus every response topic with a live waiter, read at
+// call time, so a reconnect during AwaitResponse does not silently drop its subscription.
+// A topic in both sets is sent once, at the fixed set's QoS.
 func (b *BrokerManager) subscriptionsToResubscribe() []paho.SubscribeOptions {
 	opts := subscriptionsToOptions(b.fixedSubs)
 	seen := make(map[string]bool, len(opts))
@@ -493,33 +424,16 @@ func (b *BrokerManager) subscriptionsToResubscribe() []paho.SubscribeOptions {
 			// lifetime of this subscription including across a reconnect
 			// that resubscribes it here.
 			RetainAsPublished: false,
-			// RetainHandling deliberately left at its zero value — see
-			// registerResponseWaiter's own SubscribeOptions in response.go
-			// for why review finding 2's optional RetainHandling=2
-			// hardening is not applied here either.
+			// RetainHandling stays zero; see registerResponseWaiter's SubscribeOptions.
 		})
 		seen[topic] = true
 	}
 	return opts
 }
 
-// topicLock returns the *sync.Mutex serializing every network
-// SUBSCRIBE/UNSUBSCRIBE call response.go's registerResponseWaiter and
-// releaseResponseWaiter issue for topic, creating it on first use.
-//
-// This has to be a mutex keyed by the topic STRING, held independently of
-// any particular [responseTopicState] value, because responseTopicState
-// itself is deleted from respTopics and recreated across a topic's
-// subscribe/unsubscribe lifecycle (see releaseResponseWaiter and
-// registerResponseWaiter): a mutex embedded in that struct would be a new,
-// unrelated lock on every recreation and would serialize nothing across the
-// boundary where the race actually lives. Returning the SAME *sync.Mutex
-// instance across however many times a topic's responseTopicState has been
-// created and deleted is what lets a releaseResponseWaiter's in-flight
-// UNSUBSCRIBE and a concurrent registerResponseWaiter's SUBSCRIBE for the
-// identical topic string actually exclude each other — see review finding
-// 3 on commit 9dcab74 and response.go's own doc comments on both functions
-// for the full race this closes.
+// topicLock returns the mutex serializing SUBSCRIBE/UNSUBSCRIBE for topic. It is keyed by the
+// topic string and outlives responseTopicState, which is deleted and recreated; a lock inside
+// that struct would not exclude an in-flight UNSUBSCRIBE from a new SUBSCRIBE.
 func (b *BrokerManager) topicLock(topic string) *sync.Mutex {
 	b.respMu.Lock()
 	defer b.respMu.Unlock()
@@ -674,14 +588,8 @@ func NewBrokerManager(ctx context.Context, cfg config.Config, logger *slog.Logge
 	// change what gets resubscribed.
 	bm.fixedSubs = append([]Subscription(nil), subs...)
 
-	// combinedHandler is the ONE process-wide OnPublishReceived callback
-	// slot (see MessageHandler's doc comment): it fans every inbound
-	// publish out to the caller-supplied handler unchanged, exactly as
-	// before this field existed, and also to response.go's waiter registry
-	// (dispatchToWaiters), so a second consumer of inbound messages never
-	// needs — and must never claim — a second slot of its own. handler
-	// runs first and unconditionally, so an AwaitResponse caller can never
-	// alter what the original subscriber sees.
+	// combinedHandler fills the one OnPublishReceived slot: handler runs first and
+	// unconditionally, then dispatchToWaiters, so AwaitResponse cannot alter what it sees.
 	combinedHandler := func(m Message) {
 		if handler != nil {
 			handler(m)

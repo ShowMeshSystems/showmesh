@@ -45,31 +45,9 @@ var _ api.MacroRunner = (*macro.Executor)(nil)
 
 // --- api.NodeLister over *inventory.Manager, observing liveness on every read ---
 
-// livenessObservingNodeLister wraps *inventory.Manager so every Snapshot
-// call — not only one triggered by an inbound MQTT message — feeds each
-// node's freshly computed Liveness back into the manager's own
-// once-per-actual-transition event bookkeeping
-// ([inventory.Manager.RecordLivenessObservation]).
-//
-// Step 3 review finding 3.4: inventory.Manager.recordLivenessTransition
-// (its unexported liveness-transition recorder) was called only from
-// HandleMessage's three call sites, so a node whose heartbeats simply
-// stop — no further hello, last-will, or heartbeat message ever arrives —
-// transitions online -> offline by staleness alone, recomputed fresh on
-// every read (deriveLiveness, against the caller's own now), with nothing
-// recording that transition to event history: GET /api/v1/nodes and the
-// SSE stream both correctly show the new state the moment enough time has
-// passed, but GET /api/v1/events stays silent about precisely the
-// transition an operator most needs a durable record of.
-//
-// Snapshot is already called on every hub render tick (contract section
-// 6.5, api.Hub.render) in addition to every direct API request, so
-// wrapping it here closes the gap at the same cadence liveness is already
-// being recomputed on, with no new goroutine, no new ticker, and no
-// change to inventory.Manager's own Snapshot method — that method lives
-// in snapshot.go, a file outside this fix's ownership, which is exactly
-// why the fix is a wrapper at the wiring seam rather than a change to
-// Snapshot itself.
+// livenessObservingNodeLister records each node's liveness on every Snapshot, not only on inbound
+// messages, so a node whose heartbeats just stop still gets a transition in event history.
+// Snapshot runs on every hub render tick (contract section 6.5), so no extra ticker is needed.
 type livenessObservingNodeLister struct {
 	inv *inventory.Manager
 }
@@ -212,11 +190,8 @@ func storeEventToAPI(rec store.EventRecord) api.EventRecord {
 type fppInstanceLister struct {
 	st *store.Store
 
-	// endpoints is resolved LIVE, per call, rather than captured at
-	// startup. It used to be a plain []config.FPPEndpoint field, and the
-	// consequence of that is recorded in fppendpoints.go's own file
-	// comment: an endpoint removed through the API kept receiving
-	// commands until someone restarted the coordinator.
+	// endpoints is resolved live, per call, so an endpoint removed through the API stops
+	// receiving commands without a restart.
 	endpoints fppEndpointProvider
 }
 
@@ -255,16 +230,8 @@ func (l fppInstanceLister) ListInstances(ctx context.Context) ([]api.FPPInstance
 		lastPollAt := fppLastPollAt(obs)
 		lastPollError := fppLastPollError(obs)
 		if len(obs) == 0 {
-			// The store holds nothing at all for this instance: no poll
-			// has completed yet (freshly configured, or the coordinator
-			// just restarted and the FPP runner has not ticked once).
-			// api.FPPInstanceView.Observations' own doc comment, and
-			// v1.FPPInstance.Observations' wire counterpart, both already
-			// documented this case as "one not_collected Evidence per
-			// configured signal", not an absent field or a bare empty
-			// list — this is the implementation that makes that
-			// documented behavior real rather than aspirational (Step 3
-			// review finding 3.8).
+			// No poll has completed yet. The API contract is one not_collected Evidence per
+			// configured signal, never an absent field or an empty list.
 			obs = notYetPolledObservations(ep.ID, time.Now())
 		}
 
@@ -448,17 +415,9 @@ func (r fppPluginEndpointResolver) ResolveEndpointID(ctx context.Context, instan
 // verbatim was not worth the diff over one assignment.
 var fppSignals = fpp.AllSignals
 
-// notYetPolledObservations synthesizes one [observation.StateNotCollected]
-// observation per [fppSignals] entry for instanceID. now only has to
-// satisfy [observation.Observation]'s non-zero-CollectedAt invariant
-// ([observation.Validate]); it is never rendered on the wire for this
-// state — internal/coordinator/api's mapEvidence masks CollectedAt to
-// null whenever State is not_collected (Step 3 review finding 3.6), which
-// is what makes passing time.Now() here safe: an arbitrary, ever-advancing
-// placeholder would otherwise re-trigger the hub's change detection on
-// every render tick for a signal that has not actually changed at all
-// (contract section 6.5) — exactly the bug [helloObservation]'s doc
-// comment in mapping.go already describes fixing once, for node evidence.
+// notYetPolledObservations returns one not_collected observation per [fppSignals] entry. now only
+// satisfies the non-zero CollectedAt invariant; the API renders it as null, so an advancing value
+// does not trigger the hub's change detection (contract section 6.5).
 func notYetPolledObservations(instanceID string, now time.Time) []observation.Observation {
 	res := observation.ResourceRef{Kind: observation.ResourceFPP, ID: instanceID}
 	out := make([]observation.Observation, 0, len(fppSignals))
@@ -546,35 +505,9 @@ func fppLastPollError(obs []observation.Observation) *string {
 	return nil
 }
 
-// fppCollectorStatusLister reports the FPP REST collector's own run state
-// for GET /api/v1/snapshot's "collectors" list (contract section 6.10):
-// always exactly one entry, id [fppCollectorSourceID], regardless of how
-// many (if any) FPP instances are configured — [api.CollectorRunning] when
-// SHOWMESH_FPP_ENDPOINTS names one or more, [api.CollectorNotConfigured]
-// naming why when it does not (contract section 4's "an operator with no
-// SHOWMESH_FPP_ENDPOINTS set must be able to ask the API about FPP and be
-// told 'nothing is configured'", applied to the collector-status list
-// rather than the, necessarily empty and correctly so, instance list
-// itself).
-//
-// This used to report one row per configured endpoint (id
-// "fpp-rest:<instanceID>") — a shape that changed with configuration, so
-// the collector had no single, stable identity at all — and used
-// observation.StateNotCollected (an evidence-absence state) for the
-// zero-endpoints case while using the bare, unenumerated string "running"
-// otherwise: two different vocabularies for the same field, with nothing
-// pinning either (Step 3 review finding 3.7). [api.CollectorRunState]'s
-// doc comment is where the correct, closed vocabulary now lives.
-//
-// This package does not attempt to distinguish a healthy collector from
-// one whose every instance is currently failing at the "collectors" level
-// — internal/coordinator/api's per-instance Health (mapping.go's
-// deriveInstanceHealth) is where that distinction actually lives, from real
-// evidence; [api.CollectorRunning] here means only "this collector is
-// registered and being polled on a cadence", the same sense
-// internal/coordinator/collector.Runner itself uses the word — see
-// [api.CollectorRunState]'s doc comment for why that is a normal, expected
-// value even alongside every instance reading collection_failed.
+// fppCollectorStatusLister always reports one entry, id [fppCollectorSourceID]: running when any
+// FPP endpoint is configured, else not_configured (contract sections 4 and 6.10).
+// Running means registered and polled; per-instance Health says whether polls succeed.
 type fppCollectorStatusLister struct {
 	// Live per call, for the same reason as fppInstanceLister.endpoints:
 	// after an operator removes the last endpoint this must start saying
@@ -719,18 +652,9 @@ type fppSink struct {
 	connections *connectionEvents
 }
 
-// RecordObservations persists one Poll call's delivery. complete (see
-// collector.Collector.Poll's doc comment) selects which store method
-// applies it: complete=true routes through [store.Store.ReplaceObservations],
-// which additionally prunes any previously-stored row for a
-// (resource_kind, resource_id, source) this call mentions whose signal is
-// NOT among what was just delivered — this is what stops a shrunk port
-// list, a removed sensor, or a reconfigured instance from leaving ghost
-// rows behind forever. complete=false (a skipped/backed-off poll) instead
-// upserts each observation individually via [store.Store.UpsertObservation],
-// exactly as before this completeness contract existed, so a skipped
-// cycle's near-always-empty delivery can never be read as "this source now
-// owns zero signals" and prune anything.
+// RecordObservations persists one Poll delivery. complete=true uses [store.Store.ReplaceObservations],
+// pruning signals no longer delivered. complete=false upserts each one, so a skipped poll's
+// near-empty delivery prunes nothing.
 func (s *fppSink) RecordObservations(ctx context.Context, observations []observation.Observation, complete bool) {
 	if complete {
 		if err := s.st.ReplaceObservations(ctx, observations); err != nil {
@@ -753,16 +677,9 @@ func (s *fppSink) RecordObservations(ctx context.Context, observations []observa
 	}
 }
 
-// recordInstanceUUIDs hooks into the poll path: the fpp.uuid
-// signal already carries FPP's SystemUUID (signals.go's own doc comment;
-// docs/build/FPP-PLUGIN-COORDINATOR-CONTRACTS.md section 1.5 records that
-// nothing consumed it before this), and this is the one place every FPP
-// poll's observations pass through regardless of source (fpp-rest,
-// fpp-mqtt) or completeness. Only a genuinely present string value counts
-// , an absence observation (not_collected/collection_failed/unsupported)
-// carries no Value and must never be recorded as "this endpoint reported
-// an empty uuid", which would fabricate the changed-uuid rule's changed-uuid conflict out
-// of a poll that simply failed to reach the host.
+// recordInstanceUUIDs records fpp.uuid (FPP's SystemUUID) from every poll, whatever its source
+// or completeness. Only a present string counts: an absence observation must never be recorded
+// as an empty uuid, which would raise a changed-uuid conflict for an unreachable host.
 func (s *fppSink) recordInstanceUUIDs(ctx context.Context, observations []observation.Observation) {
 	for _, obs := range observations {
 		if obs.Resource.Kind != observation.ResourceFPP || obs.Signal != fpp.SignalUUID {

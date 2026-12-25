@@ -60,19 +60,9 @@ func (l resolumeCollectorStatusLister) CollectorStatuses(context.Context) ([]api
 	return []api.CollectorState{{ID: resolumeCollectorSourceID, State: string(api.CollectorRunning)}}, nil
 }
 
-// resolumeInstanceLister adapts *store.Store plus one instance id into
-// api.ResolumeLister. An empty instanceID means ListInstances always
-// answers an empty slice.
-//
-// Track G seam G-2: instanceID used to be resolved once, at coordinator.go's
-// own startup, into a value that "cannot change without a coordinator
-// restart" — this type's own doc comment said so directly. That stopped
-// being true when resolume.instances became store-backed configuration
-// applied without a restart (ADR-036): [resolumeManager] now constructs a
-// fresh resolumeInstanceLister on every call, carrying whatever instance id
-// is current at that moment, so a value that reads as "resolved once" here
-// is in fact resolved live by its caller — see
-// [resolumeManager.ListInstances].
+// resolumeInstanceLister is the api.ResolumeLister for one instance id; empty lists nothing.
+// [resolumeManager] builds a new one per call, so configuration changes apply without a
+// restart (ADR-036).
 type resolumeInstanceLister struct {
 	st         *store.Store
 	instanceID string
@@ -90,12 +80,8 @@ func (l resolumeInstanceLister) ListInstances(ctx context.Context) ([]api.Resolu
 		return nil, fmt.Errorf("coordinator: list resolume instance observations for %q: %w", l.instanceID, err)
 	}
 	if len(obs) == 0 {
-		// No poll has completed yet (freshly configured, or the
-		// coordinator just restarted) — synthesize a not_collected row per
-		// static signal rather than an empty list, mirroring
-		// fppInstanceLister's identical notYetPolledObservations
-		// (apiwiring.go): an empty array renders as blank, and blank reads
-		// as fine (finding 5, owner review 2026-08-16).
+		// No poll has completed yet: synthesize a not_collected row per static signal, since
+		// an empty list renders as blank and blank reads as fine.
 		obs = notYetPolledResolumeObservations(l.instanceID, time.Now())
 	}
 	return []api.ResolumeInstanceView{{InstanceID: l.instanceID, Observations: obs}}, nil
@@ -147,19 +133,9 @@ func oscControlledResolumeObservations(instanceID string, now time.Time) []obser
 	return out
 }
 
-// resolumeWiring is what newResolumeWiring hands back to coordinator.go's
-// Run: the collector (Track D seam D-2/C), the watcher, and the
-// collector's own status lister for apiDeps.Collectors. watcher and
-// collector are both nil when the collector is disabled — see
-// newResolumeWiring's doc comment.
-//
-// There used to be a second goroutine here, an Adapter that owned the
-// only `GET /composition` read this seam performed. ADR-032 decision 2
-// forbids that call outright — it is known to crash the target Arena
-// build — so the Adapter, and the goroutine that ran it, are gone. What
-// replaces the object-id resolution it used to perform is a later seam's
-// job (a stored id map sourced from the operator's own composition file),
-// not this file's.
+// resolumeWiring is what newResolumeWiring returns to Run. watcher and collector are nil when
+// the collector is disabled. GET /composition is never called: it can crash the target Arena
+// build (ADR-032 decision 2).
 type resolumeWiring struct {
 	watcher   *resolume.Watcher
 	collector *resolume.Collector
@@ -239,76 +215,9 @@ func (w resolumeWiring) RunWatcherSupervisor(ctx context.Context) {
 	}
 }
 
-// newResolumeWiring constructs Track D seam D-1's REST collector and
-// WebSocket watcher, and registers the collector on runner.
-// Returns a zero-value watcher (status reporting CollectorNotConfigured)
-// when cfg.ResolumeURL is empty — the identical feature-flag shape
-// cfg.FPPMQTTBrokerURL already established in coordinator.go: no
-// goroutine, no warning storm, no failed-connection signals for a feature
-// the operator did not enable.
-//
-// runner is the SAME *collector.Runner coordinator.go registers every
-// configured FPP endpoint's collector on, not a second Runner built for
-// this seam alone. collector.Runner's own package doc comment states the
-// design intent directly ("a second source ... slots in later without
-// reshaping anything here"), and Runner.Add/Runner.Nudge both key their
-// internal maps by one collector id string regardless of which Runner
-// instance holds the entry — so a second Runner here would not remove the
-// id-collision hazard [config.ValidateResolumeIDAgainstFPPEndpoints]
-// guards against, it would only hide the same hazard behind two maps
-// instead of one, while adding a second goroutine-management and shutdown-
-// join story for no benefit. One Runner, one shared collector.Sink
-// (coordinator.go's *fppSink, which persists via *store.Store and pokes
-// the hub — nothing in it is FPP-specific despite its name; see its own
-// doc comment), one shutdown join.
-//
-// Every error path here is treated the same way fpp.New's own construction
-// loop in coordinator.go already treats a per-endpoint construction
-// failure: cfg.Validate has already checked SHOWMESH_RESOLUME_URL's shape
-// (config.validateResolumeConfig) and SHOWMESH_RESOLUME_ID's syntax and
-// uniqueness, so resolume.NewClient, resolume.New, or resolume.NewWatcher
-// failing here would mean those checks and this package's own have
-// drifted apart — a startup-worthy inconsistency in this binary, not a
-// per-instance condition to skip past silently. This is deliberately
-// UNLIKE the collector actually being unreachable at runtime (a wrong
-// host, Resolume not running, a refused WebSocket handshake), which is
-// never fatal — see resolume.Collector.Poll's and resolume.Watcher.Run's
-// own doc comments: those failures become collection_failed observations
-// and reconnect-with-backoff respectively, not a startup error.
-// compositionStore is Track D seam D-2/B's own [resolume.CompositionStore]
-// (built by newResolumeCompositionWiring, which coordinator.go's Run now
-// constructs BEFORE calling this function, precisely so that store already
-// exists to hand to the Collector here) — the same store an uploaded
-// composition lands in, regardless of whether any live Resolume instance
-// is configured at all. Passing it through as a parameter, rather than
-// this function constructing its own, is what lets [resolume.Collector.Survey]
-// see a composition uploaded before this coordinator process ever started,
-// with no restart required — the identical property
-// newResolumeCompositionWiring's own doc comment already establishes for
-// itself.
-// onReachableTransition is Track D seam D-3a's own hook
-// (resolume.Options.OnReachableTransition): called by the collector,
-// already in its own goroutine, on every unreachable->reachable
-// transition. nil means no crash-recovery gate is wired in (no live
-// Resolume instance configured — see this function's own cfg.ResolumeURL
-// gate).
-//
-// onUnreachableTransition is the same seam's OTHER hook
-// (resolume.Options.OnUnreachableTransition): called by the collector,
-// SYNCHRONOUSLY from its own liveness-poll goroutine (never spawned — see
-// that Options field's own doc comment), on every reachable->unreachable
-// transition, i.e. the crash itself. Production wires this to
-// *resolume.Recovery.CaptureCrashTarget through the identical
-// atomic.Pointer late-binding cell onReachableTransition's own production
-// closure uses (coordinator.go), because the *Recovery neither closure
-// can call into exists yet at THIS function's own call time. Review
-// finding B1 (2026-08-16): this parameter did not previously exist, so
-// production never supplied anything for
-// [resolume.Options.OnUnreachableTransition] and a real crash left
-// Recovery's own crash-target snapshot permanently empty. nil (every
-// caller in this package's own test suite besides the one wiring-level
-// test built for that finding) means no crash-recovery gate is wired in,
-// identical to onReachableTransition's own nil case.
+// newResolumeWiring registers on the shared runner and sink, using the caller's compositionStore so
+// earlier uploads are seen. An empty ResolumeURL disables it; bad config is fatal, an unreachable Arena
+// is not. onUnreachableTransition runs synchronously to capture the crash target; nil means no recovery.
 func newResolumeWiring(ctx context.Context, cfg config.Config, runner *collector.Runner, compositionStore *resolume.CompositionStore, logger *slog.Logger, onReachableTransition func(time.Time), onUnreachableTransition func(time.Time)) (resolumeWiring, error) {
 	if cfg.ResolumeURL == "" {
 		return resolumeWiring{status: resolumeCollectorStatusLister{configured: false}}, nil
@@ -350,15 +259,7 @@ func newResolumeWiring(ctx context.Context, cfg config.Config, runner *collector
 		Footprint:               footprint,
 		OnReachableTransition:   onReachableTransition,
 		OnUnreachableTransition: onUnreachableTransition,
-		// TransitionSurveySettle configures the collector's OWN
-		// transition-triggered survey (review finding B3) from the
-		// identical config value *resolume.Recovery's own confirming
-		// survey already uses (newResolumeRecoveryWiring's own
-		// cfg.ResolumeRecoverySettle argument, coordinator.go) — one
-		// number, read twice, rather than two settle durations that could
-		// drift apart. See [resolume.Options.TransitionSurveySettle]'s own
-		// doc comment for why each enforcement point still needs its own
-		// copy.
+		// The same settle value Recovery's confirming survey uses, so the two cannot drift.
 		TransitionSurveySettle: cfg.ResolumeRecoverySettle,
 	})
 	if err != nil {

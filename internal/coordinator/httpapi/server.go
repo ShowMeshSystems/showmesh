@@ -208,23 +208,8 @@ type versionResponse struct {
 // sibling to update, not several scattered ones.
 const notFoundAPIVersionHeaderValue = "1"
 
-// handleNotFound answers any request this server has no route for at all —
-// not /healthz, /readyz, /version, or anything under /api/ — with the same
-// RFC 9457 problem+json shape and ShowMesh-API-Version header every /api/v1
-// response carries, instead of net/http's bare "404 page not found" plain
-// text.
-//
-// Step 3 review finding 4.9: before this handler existed, GET /nope (or any
-// other path outside /api/) fell through to net/http's own default 404,
-// which is plain text, carries no version header, and is not
-// application/problem+json — a client that typos its base URL (a real
-// integration mistake, not a hypothetical one) got a response shape it had
-// no contract reason to expect, rather than the same structured error every
-// other unmatched path in this API already returns (a request under
-// /api/v1 that matches no route gets exactly this shape from
-// internal/coordinator/api's own resourceNotFoundProblem — this handler
-// only closes the gap for everything net/http routes to before ever
-// reaching that package's mux).
+// handleNotFound answers unrouted paths outside /api/ with the same problem+json shape and
+// ShowMesh-API-Version header as /api/v1, not net/http's plain-text 404.
 func (s *Server) handleNotFound(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("ShowMesh-API-Version", notFoundAPIVersionHeaderValue)
 	w.Header().Set("Content-Type", "application/problem+json")

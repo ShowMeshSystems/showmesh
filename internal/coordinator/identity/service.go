@@ -119,54 +119,18 @@ type Service interface {
 	RevokeSession(ctx context.Context, sessionID string) error
 	ListSessions(ctx context.Context, principalID string) ([]Session, error)
 
-	// HasAnyPrincipal reports first-run state (ADR-024 decision 9) as a
-	// PURE query: it never generates or rotates a bootstrap code as a
-	// side effect. It used to (see [EnsureBootstrap]'s doc comment for
-	// why that was a defect, not a convenience): every unauthenticated
-	// caller of GET /api/v1/session reached this method on every poll,
-	// which meant an expired bootstrap code was silently reissued on the
-	// very next anonymous request — decision 9's expiry bounding nothing
-	// in practice, "a window that stays open with rotating contents"
-	// rather than the bounded, host-triggered window the decision
-	// describes.
+	// HasAnyPrincipal is a pure query (ADR-024 decision 9) and never creates or rotates a
+	// bootstrap code: anonymous callers reach it, and could otherwise renew an expired code.
 	HasAnyPrincipal(ctx context.Context) (bool, error)
 
-	// EnsureBootstrap guarantees a valid, unclaimed, unexpired bootstrap
-	// code and file exist WHEN no principal currently exists, generating
-	// a fresh pair only when the stored one is missing, claimed, or
-	// expired — the code-generation half [HasAnyPrincipal] used to fold
-	// into itself. This is deliberately NOT called from any request
-	// handler: its only callers are the coordinator's own startup path
-	// and its periodic unclaimed-bootstrap warning loop
-	// (internal/coordinator/coordinator.go's watchUnclaimedBootstrap),
-	// neither of which is reachable or acceleratable by an unauthenticated
-	// network caller. Safe to call repeatedly and cheaply idempotent in
-	// the common case (an existing valid row short-circuits after one
-	// SELECT, with no file write).
+	// EnsureBootstrap creates a code and file when no principal exists and none is valid. It is
+	// idempotent, and only startup and the unclaimed-bootstrap warning loop call it, never a
+	// request handler, so a network caller cannot trigger it.
 	EnsureBootstrap(ctx context.Context) error
 
-	// ClaimBootstrap's deviceLabel, clientAddr, and form parameters (Step 7
-	// seam 0) are what let this method write its own "bootstrap.claim"
-	// audit entry atomically with the principal creation and the bootstrap
-	// row's claim (ADR-024 decision 11's same-transaction rule; see
-	// [Service.AuditedWrite]) — closing the live defect ADR-024 names by
-	// name: "an audit failure on a bootstrap claim leaves the first
-	// administrator existing with no record of its creation."
-	//
-	// form exists because ClaimBootstrap has two genuinely different
-	// callers with two genuinely different credentials, and decision 11
-	// requires the entry to record which one was used: the network path
-	// (POST /api/v1/bootstrap) verifies a password over HTTP and passes
-	// [FormPassword]; the host-shell path (cmd/showmesh-coordinator's
-	// `bootstrap` subcommand) verifies filesystem access to the data
-	// volume — ADR-024 decision 9's stronger authority — and passes
-	// [FormCLI]. A review finding caught an earlier version of this method
-	// hardcoding FormPassword regardless of caller, which made a host-shell
-	// claim and a network claim byte-identical in the audit log. deviceLabel
-	// is threaded the same way [Service.CreateSession] already threads its
-	// own deviceLabel: the caller has it in hand (the API request body's
-	// deviceLabel field, or the CLI's own -device-label flag), and losing
-	// it off this entry was the other half of that same review finding.
+	// ClaimBootstrap writes its "bootstrap.claim" audit entry atomically with the claim (ADR-024
+	// decision 11). form records which credential was used, [FormPassword] over the network or
+	// [FormCLI] on the host; deviceLabel is recorded too.
 	ClaimBootstrap(ctx context.Context, code, name, password, deviceLabel, clientAddr string, form CredentialForm, now time.Time) (Principal, error)
 
 	// AuditedWrite runs fn and appends the [AuditEntry] fn returns, both
@@ -561,14 +525,8 @@ func (s *svc) checkToken(ctx context.Context, token string, touch bool) (Authent
 	if principal.Disabled {
 		return Authenticated{}, ErrInvalidCredential
 	}
-	// ADR-024 decision 12's stale-scope bound, extended to tokens: a
-	// SetRole/SetDisabled(true)/RevokeAllSessions/InvalidateAllSessions
-	// bump on the owning principal must invalidate a token exactly the
-	// way it already invalidates a session (checkSession's identical
-	// comparison below) — see migrations.go's schemaV5 doc comment on
-	// principal_tokens.generation for the review finding this closes: an
-	// AuthenticateToken with no generation check meant a token-backed SSE
-	// connection never observed a role change or revocation at all.
+	// A generation bump on the principal invalidates tokens as it does sessions, so
+	// token-backed streams observe role changes and revocation (ADR-024 decision 12).
 	if rec.Generation < principal.Generation {
 		return Authenticated{}, ErrInvalidCredential
 	}
@@ -606,15 +564,8 @@ func (s *svc) RevalidateSession(ctx context.Context, sessionSecret string, now t
 	return s.checkSession(ctx, sessionSecret, now, false)
 }
 
-// checkSession is AuthenticateSession/RevalidateSession's shared
-// implementation. This package's own CLAUDE.md lesson (Step 5: "duplication
-// found the bug in the code that replaced it") is the reason this is one
-// function with a touch flag rather than two independent copies of the
-// same six checks: two implementations that both claim to enforce
-// decision 5's rules are exactly the shape that silently stops agreeing
-// the moment one of them changes. touch controls only the final
-// [store.Store.TouchSession] write; every verification step above it runs
-// unconditionally either way.
+// checkSession is shared by AuthenticateSession and RevalidateSession so their checks cannot
+// diverge; touch controls only the final [store.Store.TouchSession] write.
 func (s *svc) checkSession(ctx context.Context, sessionSecret string, now time.Time, touch bool) (Authenticated, error) {
 	digest := hashSessionSecret(sessionSecret)
 	rec, err := s.st.GetSessionByDigest(ctx, digest)
@@ -650,21 +601,9 @@ func (s *svc) checkSession(ctx context.Context, sessionSecret string, now time.T
 
 // --- sessions ---
 
-// CreateSession mints a new session for principalID, and — Step 7 seam
-// 0 — writes its own "session.create" [AuditAdmin] entry in the SAME
-// transaction as the session row via [Service.AuditedWrite] (ADR-024
-// decision 11's same-transaction rule). Before this, the caller (the API
-// layer) sequenced CreateSession and a separate WriteAudit call, and
-// session.go documented the resulting gap: "the session row itself now
-// exists, orphaned and unreferenced by anything the caller received" if
-// the audit write failed. That gap no longer exists — an audit-append
-// failure here rolls the session insert back too, and CreateSession
-// returns an error wrapping [ErrAuditWrite] rather than a secret for a
-// session nothing will ever be able to present, since the row never
-// commits.
-//
-// See [Service]'s doc comment for why the raw secret is this method's
-// second return value rather than [Session.ID].
+// CreateSession writes the session and its "session.create" audit entry in one transaction, so an
+// audit failure leaves no orphaned session and returns [ErrAuditWrite] (ADR-024 decision 11).
+// See [Service] for why the raw secret is a separate return value.
 func (s *svc) CreateSession(ctx context.Context, principalID, principalName, deviceLabel, clientAddr string, now time.Time) (Session, string, error) {
 	secret, err := generateSessionSecret()
 	if err != nil {
@@ -748,11 +687,7 @@ func (s *svc) InvalidateAllSessions(ctx context.Context) error {
 
 // --- bootstrap ---
 
-// HasAnyPrincipal implements [Service.HasAnyPrincipal]: a pure query, no
-// side effect. See [svc.EnsureBootstrap] for the code-generation half this
-// method used to fold into itself, and that interface method's doc comment
-// for why splitting them apart is the fix rather than a refactor of
-// convenience.
+// HasAnyPrincipal implements [Service.HasAnyPrincipal]: a pure query with no side effect.
 func (s *svc) HasAnyPrincipal(ctx context.Context) (bool, error) {
 	has, err := s.st.HasAnyPrincipal(ctx)
 	if err != nil {
@@ -761,13 +696,7 @@ func (s *svc) HasAnyPrincipal(ctx context.Context) (bool, error) {
 	return has, nil
 }
 
-// EnsureBootstrap implements [Service.EnsureBootstrap]. It is a no-op the
-// instant a principal already exists — the common case for the rest of
-// this coordinator's lifetime — and otherwise delegates to
-// [svc.ensureBootstrap], the actual generate-if-needed logic this method
-// used to run as GET /api/v1/session's own side effect before that was
-// found to make the bootstrap code's expiry meaningless (see this method's
-// interface doc comment).
+// EnsureBootstrap implements [Service.EnsureBootstrap]. It does nothing once any principal exists.
 func (s *svc) EnsureBootstrap(ctx context.Context) error {
 	has, err := s.st.HasAnyPrincipal(ctx)
 	if err != nil {
@@ -829,39 +758,9 @@ func (s *svc) ensureBootstrap(ctx context.Context) error {
 	return nil
 }
 
-// ClaimBootstrap validates code against the stored bootstrap digest and
-// expiry, and — only if valid — creates the first administrator principal
-// (always [KindHuman]/[RoleAdmin]: bootstrap exists specifically to
-// create "the first admin", per ADR-024 decision 9's own phrasing) with
-// name and password, atomically with invalidating the code AND with its
-// own "bootstrap.claim" audit entry (Step 7 seam 0, via
-// [Service.AuditedWrite] over [store.Tx.ClaimBootstrapAndCreatePrincipal])
-// — closing the live defect ADR-024 names by name: "an audit failure on a
-// bootstrap claim leaves the first administrator existing with no record
-// of its creation." Only once that transaction has committed does this
-// method delete the bootstrap file: a filesystem side effect, deliberately
-// OUTSIDE the transaction, because a database rollback cannot undo a file
-// deletion, so doing it first (or inside the transaction, which cannot
-// roll it back either) would risk deleting the operator's only copy of
-// the code out from under a claim that then failed for an unrelated
-// reason (e.g. the audit write).
-//
-// Returns [ErrBootstrapNotAvailable] if no bootstrap code has ever been
-// generated (should not happen once [HasAnyPrincipal] has been called at
-// least once with zero principals, but a caller invoking ClaimBootstrap
-// without ever having called HasAnyPrincipal is a real, if unusual,
-// calling pattern this method must not panic or misbehave under),
-// [ErrBootstrapClaimed] if the stored code has already been used (by this
-// call or a concurrent one — see [store.ErrBootstrapClaimedRace]),
-// [ErrBootstrapExpired] if now is past the stored expiry, and
-// [ErrInvalidCredential] if code itself does not match (compared in
-// constant time, matching [Service.AuthenticateToken]'s pattern, even
-// though a bootstrap code's single-use nature already limits a timing
-// side channel's usefulness far more than a reusable token's would be).
-// An audit-append failure inside the transaction is reported wrapped in
-// [ErrAuditWrite]; per the same-transaction rule, that also means no
-// principal was created and the bootstrap code was NOT consumed — the
-// operator may simply try again.
+// ClaimBootstrap creates the first admin, atomically with spending the code and writing its audit
+// entry, so an audit failure leaves the code unused. The bootstrap file is deleted only after commit,
+// since a rollback cannot restore it. A wrong code is [ErrInvalidCredential].
 func (s *svc) ClaimBootstrap(ctx context.Context, code, name, password, deviceLabel, clientAddr string, form CredentialForm, now time.Time) (Principal, error) {
 	if name == ReservedResolumeRecoveryPrincipalID {
 		return Principal{}, ErrReservedPrincipal

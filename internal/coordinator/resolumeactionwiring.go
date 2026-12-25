@@ -1,42 +1,8 @@
 package coordinator
 
-// This file closes Track D seam D-3's integration gap: D-3/A
-// (internal/coordinator/collector/resolume's ActionDispatcher, action.go/
-// action_dispatch.go) and D-3/B (internal/coordinator/api's
-// ResolumeActionDispatcher interface, resolumeaction_interfaces.go) were
-// built concurrently against a contract neither side could see the other's
-// real types for, and nothing ever joined them: Dependencies.ResolumeActions
-// was never assigned in coordinator.go, so every request fell back to
-// noResolumeActionDispatcher{} and no HTTP request to Resolume was ever
-// reachable through the API, however green every test in either package
-// was. This is Step 6's own lesson restated for Track D: a test suite
-// cannot tell you that nothing calls the function.
-//
-// This file is a thin adapter in the exact sense apiwiring.go's own doc
-// comment already establishes for this package: "nothing here is domain
-// logic; every type is a thin adapter that makes one already-built package
-// satisfy an interface another already-built package declared." Every
-// semantic decision — the seven actions' own resolve/baseline/dispatch/
-// confirm logic, the derived per-action deadline, the deck refusal, the
-// composition-identity gate, and the ADR-024 decision 11 safety class per
-// action — lives in resolume.ActionDispatcher and is READ here, never
-// reimplemented or reinterpreted. The one thing this file DOES decide is
-// pure translation: the wire "id" string <-> resolume.ObjectID (a numeric
-// string is Resolume's own object-id encoding, not a ShowMesh policy
-// choice).
-//
-// setLayerMaster's wire type was a SECOND translation here once: A modeled
-// Master as a continuous ParamRange value from the start (matching capture
-// section 7.3's own ParamRange bound), while B's independently-built wire
-// vocabulary fixed "master" as a boolean identical in shape to "bypassed"
-// — a boundary the two builders left disagreeing on because they were
-// built concurrently against no shared contract for it yet. Fixed 2026-08-15
-// (defect 3): a layer master that can only be 0 or 1 is not a master, and
-// nothing had shipped, so there was no compatibility obligation to the
-// boolean. The wire contract now carries A's own float64 straight through
-// — see resolumeActionParamVocabulary's setLayerMaster entry and
-// buildResolumeActionParams' identical case below, both of which do a
-// direct pass-through rather than a translation.
+// This file adapts resolume.ActionDispatcher to the api package's ResolumeActionDispatcher. All
+// action semantics, including the ADR-024 decision 11 safety class, live in resolume and are only
+// read here. The exception is fadeLayer, which this file validates and sends over OSC.
 
 import (
 	"context"
@@ -144,29 +110,8 @@ func newResolumeActionDispatcherAdapter(collector *resolume.Collector, osc *oscf
 
 var _ api.ResolumeActionDispatcher = (*resolumeActionDispatcherAdapter)(nil)
 
-// Actions translates A's actionRegistry (resolume.ActionDescriptor) into
-// B's wire-facing api.ResolumeActionDescriptor, one field at a time, with
-// no policy of its own:
-//
-//   - Name is a straight string conversion.
-//   - Params comes from resolumeActionParamVocabulary (this file's own doc
-//     comment explains why that table exists at all rather than being read
-//     off d).
-//   - AuditExempt is [mapActionSafetyClass] applied to d.SafetyClass — A's
-//     own ADR-024 decision 11 classification, read, never re-decided.
-//   - CoordinatorRequired is a literal string compare against
-//     [resolumeActionCoordinatorRequiredLabel] — see that constant's own
-//     doc comment.
-//
-// A translation failure here (an undeclared safety class) panics rather
-// than silently defaulting: resolume's own TestEveryActionDeclaresASafetyClass
-// already fails the build before a binary carrying an undeclared entry can
-// exist, so this is defense against that guarantee itself breaking, not a
-// runtime condition this seam expects to hit — matching
-// notYetPolledObservations' own "unreachable, so panic rather than degrade"
-// posture (apiwiring.go) for the identical reason: silently defaulting a
-// safety class is exactly the "doc comment claimed one thing, the code did
-// another" shape Step 8's own review finding already cost this project once.
+// Actions translates resolume.ActionDescriptor to api.ResolumeActionDescriptor with no policy of
+// its own. An undeclared safety class panics: it must never silently default.
 func (a *resolumeActionDispatcherAdapter) Actions() []api.ResolumeActionDescriptor {
 	return translateResolumeActionDescriptors(a.dispatcher.Actions())
 }
@@ -346,16 +291,8 @@ func (a *resolumeActionDispatcherAdapter) translateActionOutcome(outcome resolum
 	}, nil
 }
 
-// resolumeActionReasonURLMarker flags a reason string that leaked a URL —
-// which, for every endpoint this package's own Client calls, necessarily
-// carries BOTH Resolume's own host and a raw object id in its path
-// (ADR-029: neither may reach an operator-facing surface). Review fix 2
-// (2026-08-15), reproduced: a connection reset mid-response — the
-// documented signature of the Arena use-after-free this whole track is
-// engineered around (ADR-032, BUILD-LOG 2026-08-14) — has no entry in
-// ClassifyError's vocabulary (client.go), so it falls through to the bare
-// *url.Error text, whose own Error() method is ALWAYS
-// `"%s %q: %s", Op, URL, Err` (net/url), which is exactly this shape.
+// resolumeActionReasonURLMarker flags a reason that leaked a URL, which carries Resolume's host
+// and a raw object id (ADR-029). Unclassified transport errors fall through to *url.Error text.
 const resolumeActionReasonURLMarker = "://"
 
 // sanitizeResolumeActionReason is this file's own last line of defense —
@@ -377,19 +314,8 @@ func sanitizeResolumeActionReason(action resolume.ActionName, reason string) str
 		action)
 }
 
-// mapActionOutcomeState translates resolume.ActionOutcomeState (A's own
-// five-member outcome vocabulary) to api.ResolumeActionOutcome (B's own,
-// separately declared five-member vocabulary) by exhaustive switch. The
-// default branch is the load-bearing line in this file: an outcome state
-// this switch does not recognize returns an error instead of falling
-// through to a plausible-looking default, because a silently substituted
-// default is exactly ADR-029's own named defect ("an action whose effect
-// cannot be observed reports as unconfirmable, never as success") one layer
-// removed — a translation bug that turned an unrecognized value into
-// "confirmed" would be indistinguishable from success at every layer above
-// this one. Broken deliberately and restored, to confirm this branch
-// actually fires: see resolumeactionwiring_test.go's
-// TestMapActionOutcomeStateFailsLoudlyOnUnmappedValue.
+// mapActionOutcomeState is an exhaustive translation. An unrecognized state is an error, never a
+// default: a mistranslation into "confirmed" would look like success (ADR-029).
 func mapActionOutcomeState(s resolume.ActionOutcomeState) (api.ResolumeActionOutcome, error) {
 	switch s {
 	case resolume.ActionConfirmed:
@@ -558,13 +484,8 @@ func buildResolumeActionParams(name resolume.ActionName, params map[string]any, 
 		if !ok {
 			return resolume.ActionParams{}, "", fmt.Errorf(`setLayerMaster dispatched without a numeric "master" param (got %#v)`, params["master"])
 		}
-		// Direct pass-through since defect 3 (2026-08-15): the wire number
-		// IS A's own continuous [0, 1]-shaped domain — see this file's own
-		// top comment. Range validation against Arena's OWN declared bound
-		// for this specific parameter happens in
-		// resolume.ActionDispatcher.dispatchSetLayerMaster
-		// (action_dispatch.go), which is the only place in this codebase
-		// that has read it by the time a request reaches here.
+		// Direct pass-through of a continuous value. resolume.ActionDispatcher.dispatchSetLayerMaster
+		// checks it against Arena's declared range for this parameter.
 		return resolume.ActionParams{LayerID: id, Master: master}, "", nil
 
 	default:

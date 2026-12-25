@@ -43,14 +43,7 @@ func (s *svc) WriteAudit(ctx context.Context, entry AuditEntry) error {
 	}
 
 	_, err := s.st.AppendAuditEntry(ctx, store.AuditRecord{
-		// RecordedAt: entry.Timestamp, honored by store.AppendAuditEntry
-		// only when non-zero (falling back to the store's own clock
-		// otherwise) — see that field's doc comment. Every production
-		// caller in this codebase already sets AuditEntry.Timestamp (to
-		// h.now() or an equivalent request-scoped clock read), so this was
-		// previously a field callers set that had no effect: the store
-		// silently re-stamped its own "now" regardless. Step 7 seam A
-		// review defect 5.
+		// Honored by store.AppendAuditEntry when non-zero, else the store's clock is used.
 		RecordedAt:     entry.Timestamp,
 		PrincipalID:    entry.PrincipalID,
 		PrincipalName:  entry.PrincipalName,
@@ -74,22 +67,9 @@ func (s *svc) WriteAudit(ctx context.Context, entry AuditEntry) error {
 	return nil
 }
 
-// AuditedWrite implements [Service.AuditedWrite]: opens one transaction
-// via [store.Store.InTx], runs fn, and appends the [AuditEntry] fn returns
-// via [store.Tx.AppendAuditEntry] — both inside that same transaction, so
-// [store.Store.InTx] commits or rolls back the state change and the audit
-// row together. This is Step 7 seam 0's closure of ADR-024 decision 11's
-// same-transaction rule, which the record itself states was NOT achieved
-// as of Step 6 ("the API package cannot reach the transaction boundary,
-// which identity and store own").
-//
-// fn's own error is returned UNWRAPPED (a caller's errors.Is against its
-// own sentinel — e.g. store.ErrBootstrapClaimedRace — still works
-// unchanged); an audit-append failure is wrapped in [ErrAuditWrite]
-// instead, so the two failure modes stay distinguishable to every caller,
-// which is the entire reason AuditedWrite exists rather than a caller
-// composing store.Store.InTx and a raw store.Tx.AppendAuditEntry call
-// itself each time.
+// AuditedWrite runs fn and appends its [AuditEntry] in one transaction (ADR-024 decision 11).
+// fn's own error is returned unwrapped; an append failure is wrapped in [ErrAuditWrite], so callers
+// can tell the two apart.
 func (s *svc) AuditedWrite(ctx context.Context, fn func(ctx context.Context, tx *store.Tx) (AuditEntry, error)) error {
 	err := s.st.InTx(ctx, func(ctx context.Context, tx *store.Tx) error {
 		entry, ferr := fn(ctx, tx)
@@ -107,9 +87,7 @@ func (s *svc) AuditedWrite(ctx context.Context, fn func(ctx context.Context, tx 
 		}
 
 		if _, aerr := tx.AppendAuditEntry(ctx, store.AuditRecord{
-			// See WriteAudit's identical field above for why this is now
-			// passed through rather than dropped (Step 7 seam A review
-			// defect 5).
+			// Honored as in WriteAudit above.
 			RecordedAt:     entry.Timestamp,
 			PrincipalID:    entry.PrincipalID,
 			PrincipalName:  entry.PrincipalName,
@@ -133,34 +111,9 @@ func (s *svc) AuditedWrite(ctx context.Context, fn func(ctx context.Context, tx 
 	return s.classifyAuditedWriteResult(err)
 }
 
-// classifyAuditedWriteResult updates the [Service.AuditWriteStatus] latch
-// from AuditedWrite's own [store.Store.InTx] result and returns the error
-// AuditedWrite's caller sees. Two review findings on the same task fixed
-// together here:
-//
-//   - the latch used to flip to "usable" INSIDE the InTx closure, before
-//     COMMIT had actually run, so a commit failure left the latch
-//     claiming health at the exact moment the row was lost. It is set
-//     only from InTx's own return value now, which is not known until
-//     after COMMIT has actually been attempted.
-//   - a commit failure ([store.ErrCommitFailed], returned when the
-//     append above already succeeded inside the transaction but COMMIT
-//     itself then failed, e.g. a disk that fills between the last write
-//     and the fsync COMMIT performs) used to fall through to this
-//     package's generic error path, invisible to every caller's
-//     `errors.Is(err, identity.ErrAuditWrite)` check, so ADR-024
-//     decision 11's own callers (actioninvoke.go and friends) refused the
-//     action on this failure mode even after they stopped refusing on a
-//     plain append failure. A commit failure after a successful append
-//     is the SAME "could not be attributed" fact decision 11 already
-//     reasons about, just caught one step later, so it is now wrapped in
-//     ErrAuditWrite too.
-//
-// fn's own business error (anything that is neither of the two cases
-// above) never touches the latch: it never reached the append at all, so
-// it says nothing about whether the audit store itself is writable; see
-// [svc.recordAuditWriteOutcome]'s own doc comment for the identical
-// reasoning applied to its two call sites.
+// classifyAuditedWriteResult sets the audit-status latch only from InTx's result, known after
+// COMMIT. A commit failure after a successful append is wrapped in ErrAuditWrite (ADR-024
+// decision 11). fn's own errors say nothing about the audit store and leave the latch alone.
 func (s *svc) classifyAuditedWriteResult(err error) error {
 	switch {
 	case err == nil:
@@ -201,18 +154,8 @@ func (s *svc) recordAuditWriteOutcome(err error) {
 	s.auditWriteReason = ""
 }
 
-// AuditWriteStatus implements [Service.AuditWriteStatus]: a real probe
-// write against audit_log (store.Store.ProbeAuditWrite, always rolled
-// back), computed fresh on every call rather than read from
-// [svc.recordAuditWriteOutcome]'s own latch. A review finding on this
-// task's own change named the latch's failure mode directly: with no
-// real command traffic to update it, a store that fails between two
-// snapshot polls (the middle of the night, an idle coordinator) would
-// otherwise keep reporting the LAST latched value indefinitely, an
-// ADR-011 "stale evidence read as healthy" case in exactly the surface
-// meant to catch it. The probe's own result also updates the latch, so
-// [AuditedWrite]/[WriteAudit] callers checking immediately afterward see
-// the same answer this method would give right now.
+// AuditWriteStatus runs a rolled-back probe write on every call, so an idle coordinator does not
+// report a stale latched value as healthy (ADR-011). The probe result also updates the latch.
 func (s *svc) AuditWriteStatus(ctx context.Context) (state, reason string) {
 	err := s.st.ProbeAuditWrite(ctx)
 	s.recordAuditWriteOutcome(err)
