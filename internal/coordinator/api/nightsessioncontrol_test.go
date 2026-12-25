@@ -1207,7 +1207,7 @@ func runStartNightTxWithSkip(t *testing.T, h *handlers, st *store.Store, current
 	var problem *v1.Problem
 	err := st.InTx(context.Background(), func(ctx context.Context, tx *store.Tx) error {
 		var derr error
-		out, problem, derr = h.nightStartNightTx(ctx, tx, testNow, current, nil, false, skipEnterShowLead)
+		out, problem, derr = h.nightStartNightTx(ctx, tx, testNow, h.nightStops().askStart(), current, nil, false, skipEnterShowLead)
 		return derr
 	})
 	if err != nil {

@@ -2,9 +2,12 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -234,88 +237,237 @@ func TestStopStep_AClockSetBackDoesNotSkipTheHold(t *testing.T) {
 	}
 }
 
-// gatedIdentity holds a resume inside its write, before or after its change.
-type gatedIdentity struct {
-	identity.Service
-	before          bool
+// startGate holds a start at one point until a stop has been pressed.
+type startGate struct {
+	once            sync.Once
 	reached, resume chan struct{}
 }
 
-func (g *gatedIdentity) AuditedWrite(ctx context.Context, fn func(context.Context, *store.Tx) (identity.AuditEntry, error)) error {
-	wait := func() {
+func newStartGate() *startGate {
+	return &startGate{reached: make(chan struct{}), resume: make(chan struct{})}
+}
+
+func (g *startGate) wait() {
+	g.once.Do(func() {
 		close(g.reached)
 		<-g.resume
-	}
+	})
+}
+
+// gatedIdentity holds a night command at its first write, before or after its change.
+type gatedIdentity struct {
+	identity.Service
+	*startGate
+	before bool
+}
+
+func (g gatedIdentity) AuditedWrite(ctx context.Context, fn func(context.Context, *store.Tx) (identity.AuditEntry, error)) error {
 	if g.before {
-		wait()
+		g.wait()
 	}
 	return g.Service.AuditedWrite(ctx, func(ctx context.Context, tx *store.Tx) (identity.AuditEntry, error) {
 		e, err := fn(ctx, tx)
 		if !g.before {
-			wait()
+			g.wait()
 		}
 		return e, err
 	})
 }
 
-func TestStopStep_AStopPressedDuringAResumeKeepsItsHold(t *testing.T) {
+// gatedWeatherDelay holds a weather delay resume before it reads the delay.
+type gatedWeatherDelay struct {
+	WeatherDelayStore
+	*startGate
+}
+
+func (g gatedWeatherDelay) GetWeatherDelayState(ctx context.Context) (store.WeatherDelayStateRecord, error) {
+	g.wait()
+	return g.WeatherDelayStore.GetWeatherDelayState(ctx)
+}
+
+// stopDuring presses Stop while start is held at gate. With stopFirst the stop also
+// finishes before start goes on. The stop goes through r.api, which is not held.
+func (r *resumeHarness) stopDuring(gate *startGate, stopFirst bool, start http.HandlerFunc, req *http.Request) *httptest.ResponseRecorder {
+	r.t.Helper()
+	stopsBefore := r.api.h.nightStops().count.Load()
+	w := httptest.NewRecorder()
+	started, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(started)
+		start(w, req)
+	}()
+	select {
+	case <-gate.reached:
+	case <-started:
+		r.t.Fatalf("the start never reached the gate: %d %s", w.Code, w.Body)
+	}
+	go func() {
+		defer close(stopped)
+		req := httptest.NewRequest("POST", "/api/v1/emergency-stop/stop", strings.NewReader(`{"idempotencyKey":"stop-2"}`))
+		w := httptest.NewRecorder()
+		r.api.h.handleEmergencyStop(w, req)
+		if w.Code != 200 {
+			r.t.Errorf("stop: %d %s", w.Code, w.Body)
+		}
+	}()
+	for r.api.h.nightStops().count.Load() == stopsBefore {
+		time.Sleep(time.Millisecond)
+	}
+	if stopFirst {
+		<-stopped
+	}
+	close(gate.resume)
+	<-started
+	<-stopped
+	return w
+}
+
+func (r *resumeHarness) assertHeldAndNothingStarts() {
+	r.t.Helper()
+	if got := mustGetCurrentSession(r.t, r.st); got.StopHold == nil {
+		r.t.Error("the later stop does not hold the night")
+	}
+	r.tickIdle(3)
+	if starts := r.startPlaylistArgs(); len(starts) != 0 {
+		r.t.Errorf("Start Playlist sent after the stop: %v", starts)
+	}
+}
+
+func nightCommandRequest(cmd string) *http.Request {
+	req := httptest.NewRequest("POST", "/api/v1/night/commands/"+cmd, nil)
+	req.SetPathValue("command", cmd)
+	return req
+}
+
+// createPreshow leaves the session ready for Start night, with readiness run age ago.
+func (r *resumeHarness) createPreshow(age time.Duration) {
+	r.t.Helper()
+	r.createSession(store.NightSessionRecord{State: nightStatePreshow, StateEnteredAt: r.now.Add(-age), Cycle: 0, ReadinessID: "ready-1"})
+	at := r.now.Add(-age)
+	if err := r.st.CreateNightReadiness(context.Background(), store.NightReadinessRecord{ID: "ready-1", SessionID: "sess-1", EpochID: "sess-1",
+		Outcome: "ready", ChecksJSON: "[]", CompletedAt: at}); err != nil {
+		r.t.Fatalf("create readiness: %v", err)
+	}
+	r.h.nightReadinessMaxAge, r.api.h.nightReadinessMaxAge = time.Minute, time.Minute
+}
+
+func TestStopStep_AStopPressedDuringAStartKeepsItsHold(t *testing.T) {
+	live := func(r *resumeHarness) {
+		r.createLiveSession()
+		r.levelOneStop()
+	}
 	for _, tc := range []struct {
-		name       string
-		before     bool
-		resumeCode int
+		name   string
+		cmd    string
+		setup  func(*resumeHarness)
+		before bool
+		code   int
+		detail string
+		rerun  bool
 	}{
-		{"the resume commits first", false, 202},
-		{"the stop finds the old hold first", true, 409},
+		{"resume-show commits first", nightCommandResumeShow, live, false, 202, "", false},
+		{"the stop finds the old hold before resume-show", nightCommandResumeShow, live, true, 409, nightResumeShowStoppedDetail, false},
+		{"during start-night's readiness pass", nightCommandStartNight, func(r *resumeHarness) { r.createPreshow(time.Hour) }, true, 409, nightStartNightStoppedDetail, true},
+		{"before start-night's own write", nightCommandStartNight, func(r *resumeHarness) { r.createPreshow(0) }, true, 409, nightStartNightStoppedDetail, false},
+		{"start-night commits first", nightCommandStartNight, func(r *resumeHarness) { r.createPreshow(0) }, false, 202, "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newResumeHarness(t)
 			r.fastConfirm()
+			tc.setup(r)
+			identityBefore, gate := r.h.deps.Identity, newStartGate()
+			r.h.deps.Identity = gatedIdentity{Service: identityBefore, startGate: gate, before: tc.before}
+			w := r.stopDuring(gate, tc.before, r.h.handleNightCommand, nightCommandRequest(tc.cmd))
+			r.h.deps.Identity = identityBefore
+			if w.Code != tc.code || !strings.Contains(w.Body.String(), tc.detail) {
+				t.Errorf("%s = %d %s, want %d %q", tc.cmd, w.Code, w.Body, tc.code, tc.detail)
+			}
+			if got := mustGetCurrentSession(t, r.st); tc.cmd == nightCommandStartNight && tc.code == 409 && (got.State != nightStatePreshow || got.Cycle != 0) {
+				t.Errorf("session = %q cycle %d, want the refused start to leave preshow alone", got.State, got.Cycle)
+			}
+			if latest, err := r.st.GetLatestNightReadiness(context.Background(), "sess-1"); tc.rerun && (err != nil || latest.ID == "ready-1") {
+				t.Errorf("readiness = %+v (err %v), want the pass to have run", latest, err)
+			}
+			r.assertHeldAndNothingStarts()
+		})
+	}
+}
+
+func TestStopStep_AStopPressedDuringAWeatherDelayResumeKeepsItsHold(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		setup      func(*resumeHarness)
+		heldBefore bool
+	}{
+		{"live", (*resumeHarness).createLiveSession, false},
+		{"live and held before", (*resumeHarness).createLiveSession, true},
+		{"degraded and held before", func(r *resumeHarness) {
+			r.createSession(store.NightSessionRecord{State: nightStateLive, StateEnteredAt: r.now, Cycle: 3, Degraded: true, DegradedReason: "The coordinator restarted."})
+		}, true},
+		{"transition to resting and held before", func(r *resumeHarness) {
+			r.createSession(store.NightSessionRecord{State: nightStateTransitionToResting, StateEnteredAt: r.now, Cycle: 3})
+		}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newResumeHarness(t)
+			r.fastConfirm()
+			tc.setup(r)
+			setWeatherDelayActive(t, r.st)
+			if tc.heldBefore {
+				r.levelOneStop()
+			}
+			gate, events := newStartGate(), &recordingWeatherDelayEvents{}
+			r.h.deps.WeatherDelay = gatedWeatherDelay{WeatherDelayStore: r.st, startGate: gate}
+			r.h.deps.WeatherDelayEvents = events
+			w := r.stopDuring(gate, true, r.h.handleWeatherDelayResume,
+				httptest.NewRequest("POST", "/api/v1/weather-delay/resume", strings.NewReader(`{"idempotencyKey":"resume-1"}`)))
+			r.h.deps.WeatherDelay = r.st
+
+			var resp v1.WeatherDelayActionResponse
+			if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || w.Code != 200 || resp.Result.Message != weatherDelayResumeStoppedMessage {
+				t.Errorf("resume = %d %s, want 200 and the message that the show stays stopped", w.Code, w.Body)
+			}
+			if len(events.summaries) != 1 || events.summaries[0] != weatherDelayResumeStoppedMessage {
+				t.Errorf("Activity = %q, want the same sentence", events.summaries)
+			}
+			if wd, err := r.st.GetWeatherDelayState(context.Background()); err != nil || wd.Active {
+				t.Errorf("weather delay = %+v (err %v), want it ended", wd, err)
+			}
+			r.assertHeldAndNothingStarts()
+		})
+	}
+}
+
+func TestStopStep_AnOlderStopsLateHoldIsSkippedOnlyAfterAStart(t *testing.T) {
+	startNight := func(r *resumeHarness) {
+		if code, body := r.post("/api/v1/night/commands/start-night", ``); code != 202 {
+			r.t.Fatalf("start-night: %d %s", code, body)
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		setup func(*resumeHarness)
+		start func(*resumeHarness)
+		held  bool
+	}{
+		{"start-night", func(r *resumeHarness) { r.createPreshow(0) }, startNight, false},
+		{"start-night that changed nothing", (*resumeHarness).createLiveSession, startNight, true},
+		{"weather delay resume", func(r *resumeHarness) {
 			r.createLiveSession()
-			r.levelOneStop()
-			signal := r.api.h.nightStops()
-			stopsBefore := signal.count.Load()
-
-			gate := &gatedIdentity{Service: r.h.deps.Identity, before: tc.before, reached: make(chan struct{}), resume: make(chan struct{})}
-			r.h.deps.Identity = gate // The stop goes through r.api, which is not held.
-			resumed := make(chan int, 1)
-			go func() {
-				req := httptest.NewRequest("POST", "/api/v1/night/commands/resume-show", nil)
-				req.SetPathValue("command", nightCommandResumeShow)
-				w := httptest.NewRecorder()
-				r.h.handleNightCommand(w, req)
-				resumed <- w.Code
-			}()
-			<-gate.reached
-
-			stopped := make(chan struct{})
-			go func() {
-				defer close(stopped)
-				req := httptest.NewRequest("POST", "/api/v1/emergency-stop/stop", strings.NewReader(`{"idempotencyKey":"stop-2"}`))
-				w := httptest.NewRecorder()
-				r.api.h.handleEmergencyStop(w, req)
-				if w.Code != 200 {
-					t.Errorf("stop: %d %s", w.Code, w.Body)
-				}
-			}()
-			for signal.count.Load() == stopsBefore {
-				time.Sleep(time.Millisecond)
+			setWeatherDelayActive(r.t, r.st)
+		}, (*resumeHarness).resume, false},
+		{"resume with no weather delay", (*resumeHarness).createLiveSession, (*resumeHarness).resume, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newResumeHarness(t)
+			tc.setup(r)
+			pressed := r.api.h.nightStops().pressStop()
+			tc.start(r)
+			if out, _ := r.api.h.nightEmergencyStopHold(context.Background(), r.now, identity.AuditEntry{PrincipalName: "operator-1"}, pressed); out.Error != "" {
+				t.Fatalf("late hold: %+v", out)
 			}
-			if tc.before {
-				<-stopped
-			}
-			close(gate.resume)
-			if code := <-resumed; code != tc.resumeCode {
-				t.Errorf("resume-show = %d, want %d", code, tc.resumeCode)
-			}
-			<-stopped
-			r.h.deps.Identity = gate.Service
-
-			if got := mustGetCurrentSession(t, r.st); got.StopHold == nil {
-				t.Error("the stop pressed during the resume did not hold the night")
-			}
-			r.tickIdle(3)
-			if starts := r.startPlaylistArgs(); len(starts) != 0 {
-				t.Errorf("Start Playlist sent after the stop: %v", starts)
+			if got := mustGetCurrentSession(t, r.st); (got.StopHold != nil) != tc.held {
+				t.Fatalf("hold = %+v, want held %v", got.StopHold, tc.held)
 			}
 		})
 	}

@@ -29,10 +29,11 @@ const nightStopUnsavedError = "Night session hold failed and another show may st
 type nightStopSignal struct {
 	underway atomic.Int64
 	count    atomic.Int64
-	// seq numbers stops and resumes in the order they were asked for, without a clock.
-	seq         atomic.Int64
-	lastStop    atomic.Int64 // the latest stop's number
-	lastResumed atomic.Int64 // the highest number of a resume that succeeded
+	// seq numbers stops and starts in the order they were asked for, without a clock. A
+	// start is a Resume show, a Start night or a weather delay resume.
+	seq       atomic.Int64
+	lastStop  atomic.Int64 // the latest stop's number
+	lastStart atomic.Int64 // the highest number of a start that succeeded
 }
 
 // pressStop returns the number of a stop pressed now.
@@ -42,11 +43,14 @@ func (s *nightStopSignal) pressStop() int64 {
 	return n
 }
 
-// startResume returns the number of a resume whose request starts now.
-func (s *nightStopSignal) startResume() int64 { return s.seq.Add(1) }
+// askStart returns the number of a start whose request begins now.
+func (s *nightStopSignal) askStart() int64 { return s.seq.Add(1) }
 
-// resumed records that the resume numbered n succeeded.
-func (s *nightStopSignal) resumed(n int64) { raiseTo(&s.lastResumed, n) }
+// stoppedSince reports whether a stop was pressed after the start numbered n was asked for.
+func (s *nightStopSignal) stoppedSince(n int64) bool { return s.lastStop.Load() > n }
+
+// started records that the start numbered n succeeded, so an older stop's late hold is skipped.
+func (s *nightStopSignal) started(n int64) { raiseTo(&s.lastStart, n) }
 
 func raiseTo(v *atomic.Int64, n int64) {
 	for cur := v.Load(); cur < n && !v.CompareAndSwap(cur, n); cur = v.Load() {

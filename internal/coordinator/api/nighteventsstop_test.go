@@ -277,7 +277,7 @@ func TestWeatherDelayResume_AStopBetweenItsTwoRunsClosesNoCycle(t *testing.T) {
 		}
 	}}
 
-	r.h.weatherDelayResumeNightSession(context.Background(), r.now)
+	r.h.weatherDelayResumeNightSession(context.Background(), r.now, r.h.nightStops().askStart())
 	open, err := r.st.ListOpenNightCycleOutcomes(context.Background())
 	if err != nil || len(open) != 1 {
 		t.Fatalf("open cycles = %+v (err %v), want the cycle left for the stop to close", open, err)
