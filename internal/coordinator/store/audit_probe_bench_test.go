@@ -10,29 +10,9 @@ import (
 	"time"
 )
 
-// TestProbeAuditWriteFailsAgainstARealReadOnlyDatabaseFile is review round
-// 5's own named requirement, added on request after the round accepted
-// finding 2's fix: the closed-store test (auditstoreunreachable_test.go,
-// internal/coordinator/api) fails at BeginTx, earlier than the INSERT, so
-// it cannot tell a real write-probe apart from a degenerate one (a PRAGMA
-// check, a scratch table, a no-op transaction) that would pass every
-// other test in this PR while no longer detecting a full disk.
-//
-// Opens a SECOND connection to the same already-migrated database file
-// with SQLite's own mode=ro URI parameter, rather than chmod-ing the
-// file: CI runs this suite as root inside a container, where chmod's
-// 0444 is enforced against every OTHER uid and is a no-op against the
-// one actually running the test, so a chmod-based version of this test
-// passed locally and passed vacuously in CI, proving nothing there. This
-// version does not depend on OS permission bits or uid at all - mode=ro
-// is a connection-level restriction SQLite itself enforces
-// (SQLITE_OPEN_READONLY), so root refusing to be stopped by chmod is not
-// a way around it. The failure still lands exactly on the real INSERT
-// (confirmed locally: "attempt to write a readonly database"), so a
-// degenerate probe still fails this test the same way a chmod-based one
-// would have on a non-root platform. If mode=ro ever stops producing
-// that failure on some platform or SQLite build, the right response is
-// to say so here, not to force this test green some other way.
+// A probe must fail on the real INSERT, which the closed-store test cannot show because it fails at BeginTx.
+// Read-only comes from a second connection with mode=ro, not chmod, because root ignores file permissions.
+// If mode=ro stops failing the INSERT on some platform, say so here rather than forcing the test green.
 func TestProbeAuditWriteFailsAgainstARealReadOnlyDatabaseFile(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -80,19 +60,9 @@ func TestProbeAuditWriteFailsAgainstARealReadOnlyDatabaseFile(t *testing.T) {
 	}
 }
 
-// TestProbeAuditWriteDoesNotConsumeTheCountPruneTrigger is review round 5's
-// own named requirement (finding 2). appendAuditEntry's retention
-// bookkeeping (auditAppendCount, lastAuditPruneAtNanos) is process-wide,
-// in-memory state that ProbeAuditWrite's own rolled-back transaction
-// cannot undo: before this fix, the probe called Tx.AppendAuditEntry the
-// same as a real write, so it permanently advanced auditAppendCount and,
-// on hitting the count trigger, permanently advanced
-// lastAuditPruneAtNanos too, even though the prune's own DELETE (run
-// inside the probe's transaction) rolled back with it. A probe that lands
-// on the count trigger this way silently consumes it: the next real
-// write to actually reach that trigger point is 100 appends later than
-// it should be, and every dashboard open on GET /api/v1/snapshot polls
-// this probe every 30s, far more often than real audit traffic.
+// TestProbeAuditWriteDoesNotConsumeTheCountPruneTrigger proves a rolled-back probe leaves the prune counter and
+// timestamp alone. Probes run far more often than real audit writes, so a probe that advanced them would
+// consume prune triggers and delay real pruning.
 func TestProbeAuditWriteDoesNotConsumeTheCountPruneTrigger(t *testing.T) {
 	st := openTestStore(t, nil, WithMaxAuditRows(1), WithMaxAuditAge(0))
 	ctx := context.Background()
@@ -123,19 +93,8 @@ func TestProbeAuditWriteDoesNotConsumeTheCountPruneTrigger(t *testing.T) {
 	}
 }
 
-// BenchmarkProbeAuditWrite measures the marginal cost identity.svc.AuditWriteStatus
-// adds to every GET /api/v1/snapshot request: a real INSERT into audit_log
-// inside a transaction, always rolled back. Answers the question the
-// finding-5 redesign (a per-request probe replacing a passive latch) must
-// justify on a polled path.
-//
-// Review round 5 finding 3: this originally measured a probe against a
-// fresh, empty TempDir store, which never hits pruneAudit's 1-in-100
-// branch and so understated the real cost. See
-// BenchmarkProbeAuditWriteAgainstPopulatedTable below for the number
-// that actually matters, against a table shaped like production. This
-// benchmark is kept for the trivial-case number alone, not as the one to
-// cite in the PR.
+// BenchmarkProbeAuditWrite measures the probe's cost against an empty store, which understates production.
+// BenchmarkProbeAuditWriteAgainstPopulatedTable is the number that matters.
 func BenchmarkProbeAuditWrite(b *testing.B) {
 	ctx := context.Background()
 	dir := b.TempDir()
@@ -154,21 +113,9 @@ func BenchmarkProbeAuditWrite(b *testing.B) {
 	}
 }
 
-// BenchmarkProbeAuditWriteAgainstPopulatedTable is review round 5 finding
-// 3's own named requirement: benchmark the state the code will actually
-// meet, not an empty TempDir. Seeds 50,000 real rows first (the pool is
-// SetMaxOpenConns(1), so this seeding, and the probe calls below, both
-// hold the coordinator's one connection - every other database access
-// blocks for the duration, which is exactly why this number, not the
-// empty-store one, is the one that answers whether a per-request probe
-// belongs on a path this hot).
-//
-// With finding 2 fixed (ProbeAuditWrite calls insertAuditRow directly,
-// never appendAuditEntry), the probe never runs pruneAudit at all - it
-// has no prune-trigger bookkeeping to hit - so this should track plain
-// INSERT cost against a larger table, not the pre-fix reproduction's
-// runaway, never-converging scan (a rolled-back DELETE repeating on
-// every probe as the table kept growing).
+// BenchmarkProbeAuditWriteAgainstPopulatedTable measures the probe against 50,000 rows. The pool has one
+// connection, so every other database access waits for it. The probe never prunes, so its cost should track
+// a plain INSERT.
 func BenchmarkProbeAuditWriteAgainstPopulatedTable(b *testing.B) {
 	ctx := context.Background()
 	dir := b.TempDir()

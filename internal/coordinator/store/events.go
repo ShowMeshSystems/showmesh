@@ -241,40 +241,9 @@ func insertEvent(ctx context.Context, q querier, s *Store, ev EventRecord) (int6
 	return seq, nil
 }
 
-// AppendEvent validates ev, then records it as the next entry in the
-// event history, returning its assigned seq. ev.Seq and ev.RecordedAt are
-// ignored on input — see [EventRecord]'s doc comment — and the returned
-// EventRecord from [Store.ListEvents] carries the values this method
-// actually assigned instead.
-//
-// The insert and the amortized pruning pass it may trigger (see
-// [pruneEvents] in retention.go) share one transaction: either both
-// happen or neither does. This is a deliberate choice against the
-// alternative of pruning on a background goroutine — a goroutine would
-// need its own shutdown coordination (a stop channel, a WaitGroup) purely
-// to satisfy ADR-012's "start and stay up, leak nothing" bar for a
-// mechanism that a write-coupled design does not need at all: it runs on
-// the same goroutine, inside the same transaction, and simply does not run
-// when AppendEvent is not called.
-//
-// That coupling has a real, accepted cost, corrected here after Step 3
-// review finding 3.5 caught a previous version of this comment asserting
-// it away: a coordinator that appends NO events for a long stretch has, by
-// construction, nothing that can trigger a check in that stretch, so
-// already-stored events aging past maxEventAge during it are not pruned
-// until the next insert, whenever that happens. This is accepted, not
-// fixed, because there is genuinely nothing to prune-check for in that
-// specific window — no new row exists to justify running a write-coupled
-// pass with nothing driving it. What was actually wrong, and what Step 3
-// review finding 3.5 is about, is a DIFFERENT case this trigger logic used
-// to get wrong: a coordinator that DOES keep appending events, just too
-// infrequently for [pruneEveryNEvents] insertions to ever accumulate
-// between restarts, went just as unpruned as the "nothing at all" case
-// even though it had plenty of opportunities (every insert) to check. See
-// [pruneCheckInterval] in retention.go for the second trigger that closes
-// that gap: below, a prune pass now runs when EITHER pruneEveryNEvents
-// insertions have elapsed OR pruneCheckInterval of wall-clock time has,
-// whichever comes first.
+// AppendEvent validates ev and records it, assigning seq and RecordedAt (input values are ignored). Insert and
+// pruning share one transaction, with no background goroutine to shut down (ADR-012). Pruning runs on insert
+// count or elapsed time, so with no appends at all, aged events stay until the next one.
 func (s *Store) AppendEvent(ctx context.Context, ev EventRecord) (int64, error) {
 	guardNotInTx(ctx, "Store.AppendEvent")
 
@@ -297,20 +266,9 @@ func (s *Store) AppendEvent(ctx context.Context, ev EventRecord) (int64, error) 
 	return seq, nil
 }
 
-// AppendEvent is [Store.AppendEvent]'s [Tx] form (F10). Needed because a
-// configuration change and the change-stream event announcing it could
-// not previously land in one transaction: the only AppendEvent was the
-// *Store form, which always opens and commits its own transaction, and
-// calling ANY *Store method from inside an already-open [Store.InTx]
-// closure now panics ([guardNotInTx]) rather than silently nesting. An
-// event announcing a change that then rolls back is a lie on the change
-// stream — ADR-020 ("absent evidence is stated, never omitted", and more
-// broadly a client trusts what the stream tells it happened) and ADR-011
-// (evidence, never a fabricated state) both forbid exactly that in their
-// own terms — so a caller composing a coordinator-local write with its own
-// announcing event (via [Store.InTx] or [identity.Service.AuditedWrite])
-// needs this to keep the two atomic, the same way [Tx.AppendAuditEntry]
-// already lets a state change and its audit entry land together.
+// AppendEvent is [Store.AppendEvent]'s [Tx] form, so a change and the event announcing it commit or roll back
+// together: an event for a rolled-back change would be a false report (ADR-011, ADR-020). Calling the
+// *Store form inside [Store.InTx] panics.
 func (t *Tx) AppendEvent(ctx context.Context, ev EventRecord) (int64, error) {
 	return appendEvent(ctx, t.tx, t.s, ev, t)
 }

@@ -8,17 +8,9 @@ import (
 	"time"
 )
 
-// TestNightCueOutboxDuplicateIdentityFails is RESTING-MODE.md §7.1.1's own
-// proof requirement: "the UNIQUE constraint on the invocation identity is
-// the mechanism, not a nicety — write the test that proves a second insert
-// with the same identity fails." This test fails if
-// night_cue_outbox_identity's UNIQUE index is ever dropped or narrowed —
-// verified by temporarily removing the index from schemaV10 and confirming
-// this test then fails (the second insert succeeds). Phase is part of the
-// identity (review finding: enterShow and enterResting are separately
-// validated lists that may legitimately share a cue name, and a shared
-// name without phase in the key let one list silently resolve the other's
-// row) — the same-name-different-phase case below proves that half.
+// TestNightCueOutboxDuplicateIdentityFails proves the UNIQUE invocation identity is the mechanism
+// (RESTING-MODE.md §7.1.1). Phase is part of it: enterShow and enterResting may share a cue name, and
+// without phase one list would resolve the other's row.
 func TestNightCueOutboxDuplicateIdentityFails(t *testing.T) {
 	st := openTestStore(t, nil)
 	ctx := context.Background()
@@ -226,9 +218,8 @@ func TestNightSessionAttributionDegradedRoundTrips(t *testing.T) {
 	}
 }
 
-// TestNightSessionTxMethodsShareOneTransaction proves the [Tx] forms this
-// seam's review finding 2 depends on: a read, a decision, and a write
-// inside one [Store.InTx] call, using the SAME session id throughout.
+// TestNightSessionTxMethodsShareOneTransaction proves the [Tx] forms let a read, a decision and a write on one
+// session id happen inside one [Store.InTx] call.
 func TestNightSessionTxMethodsShareOneTransaction(t *testing.T) {
 	st := openTestStore(t, nil)
 	ctx := context.Background()

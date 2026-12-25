@@ -9,19 +9,8 @@ import (
 	"time"
 )
 
-// testMacroRun builds a minimal, valid two-step MacroRunRecord/
-// []MacroRunStepRecord pair for id/idempotencyKey/macroObjectID, so each
-// test below only has to state what actually varies for its own scenario.
-// SafetyClass/LocalFallbackClass are both required (createMacroRun rejects
-// an empty one: STEP-9-SPEC.md §5.3/§5.4's write-time requirement, applied
-// here to a run's pinned copy too), so this helper always supplies
-// realistic values from each field's own closed vocabulary rather than a
-// placeholder string, matching STEP-9-SPEC.md §2.5/§5.4's actual day-0
-// shape: a coordinator-required FPP step with no safety class of its own.
-// OutcomeState/OutcomeReason are set to [MacroRunStepOutcomeStatePending]/
-// [MacroRunStepOutcomeReasonPending] — createMacroRun requires both
-// non-empty since STEP-9-SPEC review finding 8, exactly the two fields a
-// step must never round-trip blank while unresolved.
+// testMacroRun builds a valid two-step run. SafetyClass, LocalFallbackClass, OutcomeState and OutcomeReason
+// are all required non-empty, so it supplies realistic values.
 func testMacroRun(id, idempotencyKey, macroObjectID string) (MacroRunRecord, []MacroRunStepRecord) {
 	run := MacroRunRecord{
 		ID: id, MacroObjectID: macroObjectID, MacroRevision: 1, Show: "halloween-2026",
@@ -94,18 +83,8 @@ func TestCreateMacroRunDuplicateIdempotencyKeyReturnsDuplicateError(t *testing.T
 	}
 }
 
-// TestCreateMacroRunReusedIDReturnsDuplicateIDErrorNotIdempotencyError is
-// STEP-9-SPEC review Minor finding 1: a reused macro_runs.id (the table's
-// PRIMARY KEY) with a DIFFERENT, otherwise-unused idempotency_key must be
-// reported as *DuplicateMacroRunIDError, never routed through the
-// idempotency-key machinery. Before this fix, isUniqueConstraintErr's
-// fallback branch treated ANY "UNIQUE constraint failed" on this INSERT as
-// an idempotency-key collision and unconditionally re-read the row by
-// idempotency_key — for this scenario, no row carries the SECOND
-// submission's idempotency key, so that re-read would have failed and
-// surfaced the misleading "idempotency key %q already exists but could not
-// be re-read: ... macro run not found", naming a key that was never
-// actually duplicated.
+// TestCreateMacroRunReusedIDReturnsDuplicateIDErrorNotIdempotencyError proves a reused run id with an unused
+// idempotency key returns *DuplicateMacroRunIDError, not an idempotency error naming a key never duplicated.
 func TestCreateMacroRunReusedIDReturnsDuplicateIDErrorNotIdempotencyError(t *testing.T) {
 	st := openTestStore(t, nil)
 	ctx := context.Background()
@@ -153,15 +132,8 @@ func TestCreateMacroRunReusedIDReturnsDuplicateIDErrorNotIdempotencyError(t *tes
 	}
 }
 
-// TestCreateMacroRunDoesNotMutateCallerStepsSlice is STEP-9-SPEC review
-// Minor finding 2: CreateMacroRun used to write run.ID and clear
-// DispatchedAt/ResolvedAt directly onto the caller's own steps slice — Go
-// slices share their backing array across a function call — so a caller
-// that kept its input slice around after a successful create observed this
-// package's own bookkeeping layered onto data it still thought it owned.
-// Proved by capturing the input slice's RunID BEFORE the call (still "",
-// since the caller never set it) and confirming it is STILL "" after,
-// while the RETURNED slice does carry the run id.
+// TestCreateMacroRunDoesNotMutateCallerStepsSlice proves CreateMacroRun leaves the caller's slice (which shares
+// its backing array) untouched while the returned slice carries the run id.
 func TestCreateMacroRunDoesNotMutateCallerStepsSlice(t *testing.T) {
 	st := openTestStore(t, nil)
 	ctx := context.Background()
@@ -817,17 +789,8 @@ func TestCreateMacroRunStepRequiresSafetyClassAndLocalFallbackClass(t *testing.T
 	}
 }
 
-// TestCreateMacroRunStepRequiresOutcomeStateAndOutcomeReason is
-// STEP-9-SPEC review finding 8's write-time requirement, proved the same
-// way its SafetyClass/LocalFallbackClass sibling above is: a step with an
-// empty OutcomeState or an empty OutcomeReason is rejected at creation, and
-// the rejected create leaves no run or step row behind. Before this fix,
-// createMacroRun validated every other required per-step field and left
-// these two to round-trip as "" — indistinguishable, on read, from a step
-// that resolved to a genuinely empty state — which is finding 8's own
-// "nothing enforced it" defect, and this test breaks that behavior by
-// deleting the validation clause and confirming the create then succeeds
-// with a step OutcomeState/OutcomeReason permanently blank.
+// TestCreateMacroRunStepRequiresOutcomeStateAndOutcomeReason proves a step with either one empty is rejected at
+// creation and leaves no run or step row behind, because a blank reads like a resolved empty result.
 func TestCreateMacroRunStepRequiresOutcomeStateAndOutcomeReason(t *testing.T) {
 	st := openTestStore(t, nil)
 	ctx := context.Background()
@@ -857,11 +820,8 @@ func TestCreateMacroRunStepRequiresOutcomeStateAndOutcomeReason(t *testing.T) {
 	}
 }
 
-// TestCreateMacroRunSameIdempotencyKeyDifferentMacroReturnsMacroMismatch is
-// STEP-9-SPEC.md §6.2's first NEW outcome, corrected 2026-08-14: before
-// this fix, this exact scenario returned a *DuplicateMacroRunError (a false
-// "replay"), silently handing the caller someone else's run for a
-// different macro instead of the distinct 409 §6.2 requires.
+// TestCreateMacroRunSameIdempotencyKeyDifferentMacroReturnsMacroMismatch proves this is a distinct conflict,
+// never a replay that hands the caller another macro's run (STEP-9-SPEC.md §6.2).
 func TestCreateMacroRunSameIdempotencyKeyDifferentMacroReturnsMacroMismatch(t *testing.T) {
 	st := openTestStore(t, nil)
 	ctx := context.Background()
@@ -1113,27 +1073,9 @@ func TestParseMacroRunCallerIntentRejectsNonMacroValues(t *testing.T) {
 	}
 }
 
-// TestListRunningMacroRunsThenFinishMatchesReconciliationShape proves the
-// THREE primitives ADR-031 decision 4's startup reconciler needs, this
-// package's own [Store.ListRunningMacroRuns] to find a run stranded by a
-// prior process, [Store.ResolveUnresolvedMacroRunSteps] to close out that
-// run's own still-unresolved STEPS, then [Store.FinishMacroRun] to close
-// the run itself completed:false with a reason, actually compose the way
-// STEP-9-SPEC.md §6.5 requires ("called at startup... per §2.4"), mirroring
-// [api.ReconcileStrandedFPPCommands]'s own ListUnresolvedCommands-then-
-// UpdateCommandOutcome shape one level up, at the run rather than the
-// command. The reconciler itself is Wave 2's (internal/coordinator/macro)
-// to write; this test only proves the storage half it will be built on.
-//
-// Extended 2026-08-14 per STEP-9-SPEC review finding 8: the version of this
-// test before the fix proved ONLY the run row reconciles correctly and
-// never read a single macro_run_steps row back — the test's own name
-// invokes "reconciliation shape" while asserting nothing about what that
-// shape actually has to reconcile. Before the fix, this test would have
-// passed even with steps 3/4/5 of a longer run permanently blank, which is
-// exactly finding 8's failure scenario; it does not pass that way now,
-// because a second step (index 1) is deliberately left unresolved past the
-// simulated restart and the assertions below fail if it stays blank.
+// TestListRunningMacroRunsThenFinishMatchesReconciliationShape proves list, resolve steps, then finish compose
+// as STEP-9-SPEC.md §6.5 requires. It reads the steps back, with one left unresolved across the simulated
+// restart, so a blank step fails the test.
 func TestListRunningMacroRunsThenFinishMatchesReconciliationShape(t *testing.T) {
 	st := openTestStore(t, nil)
 	ctx := context.Background()
@@ -1143,10 +1085,7 @@ func TestListRunningMacroRunsThenFinishMatchesReconciliationShape(t *testing.T) 
 		t.Fatalf("create macro run: %v", err)
 	}
 
-	// Step 0 resolved BEFORE the coordinator restarted; step 1 did not —
-	// this is finding 8's own failure scenario ("coordinator restarts at
-	// step 3 of 5... steps 3, 4 and 5 keep outcome='' forever"), scaled down
-	// to this test's two-step run: one step already resolved, one stranded.
+	// Step 0 resolved before the restart; step 1 is stranded.
 	resolvedAt := st.now()
 	confirmedOutcome, confirmedState := "confirmed", "current"
 	if err := st.UpdateMacroRunStepOutcome(ctx, "run-stranded", 0, MacroRunStepOutcomeUpdate{
@@ -1208,9 +1147,7 @@ func TestListRunningMacroRunsThenFinishMatchesReconciliationShape(t *testing.T) 
 		t.Errorf("Reason is empty, want the restart reason preserved")
 	}
 
-	// THE ASSERTION FINDING 8 SAYS WAS MISSING: read the steps back and
-	// prove neither one renders blank, which is what "reconciliation shape"
-	// actually has to mean for this table.
+	// Read the steps back: neither may render blank after reconciliation.
 	if len(gotSteps) != 2 {
 		t.Fatalf("len(gotSteps) = %d, want 2", len(gotSteps))
 	}
@@ -1283,11 +1220,8 @@ func TestResolveUnresolvedMacroRunStepsOnlyTouchesUnresolvedSteps(t *testing.T) 
 	}
 }
 
-// TestResolveUnresolvedMacroRunStepsRequiresAllFourFields proves the bulk
-// resolve rejects a blank state/outcome/outcomeState/outcomeReason rather
-// than silently writing one — a caller resolving a stranded step with a
-// blank outcome_state or outcome_reason would otherwise reopen finding 8
-// through this exact method.
+// TestResolveUnresolvedMacroRunStepsRequiresAllFourFields proves a blank state, outcome, outcomeState or
+// outcomeReason is rejected, so a stranded step can never be resolved to a blank.
 func TestResolveUnresolvedMacroRunStepsRequiresAllFourFields(t *testing.T) {
 	st := openTestStore(t, nil)
 	ctx := context.Background()

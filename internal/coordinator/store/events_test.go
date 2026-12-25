@@ -424,19 +424,8 @@ func TestOldestEventSeqReflectsPruning(t *testing.T) {
 	}
 }
 
-// TestAppendEventEnforcesAgeBoundAcrossSparseInserts is the regression
-// guard for Step 3 review finding 3.5: pruneEveryNEvents alone ties every
-// prune pass to insert volume, so a coordinator receiving only a handful
-// of events over a long stretch of wall-clock time — restarted between
-// shows, exactly the scenario the finding names — could go a very long
-// time before pruneEveryNEvents more inserts ever accumulated, during
-// which every event past DefaultMaxEventAge just sat there unpruned. This
-// proves the second, time-based trigger (pruneCheckInterval) actually
-// closes that gap: two inserts, far apart in wall-clock time and nowhere
-// near pruneEveryNEvents apart in count, and the second one must still
-// prune the first once it has aged past maxEventAge — the row-count
-// trigger can never fire here (there is only ever one more insert after
-// the first), so if anything prunes it, it can only be the time-based one.
+// TestAppendEventEnforcesAgeBoundAcrossSparseInserts proves the time-based trigger prunes by age when far fewer
+// than pruneEveryNEvents inserts have happened. Only that trigger can fire here.
 func TestAppendEventEnforcesAgeBoundAcrossSparseInserts(t *testing.T) {
 	clock := &fakeClock{t: mustTime(t, "2026-01-01T00:00:00Z")}
 	const maxAge = 30 * 24 * time.Hour
@@ -465,14 +454,8 @@ func TestAppendEventEnforcesAgeBoundAcrossSparseInserts(t *testing.T) {
 	}
 }
 
-// TestAppendEventTimeBasedPruneTriggerSurvivesRestart proves the
-// restart-forgets-lastPruneAtNanos behavior store.go's field doc comment
-// describes as safe actually is safe: re-opening a Store against the same
-// data directory (simulating a coordinator restart between shows) resets
-// lastPruneAtNanos to zero, and the very first AppendEvent call after such
-// a restart must still enforce the age bound immediately — not wait out a
-// fresh pruneCheckInterval measured from the new process's own start,
-// which would just reproduce the bug finding 3.5 describes one level down.
+// TestAppendEventTimeBasedPruneTriggerSurvivesRestart proves the first AppendEvent after a reopen enforces the age
+// bound at once, without waiting a fresh pruneCheckInterval from the new process's start.
 func TestAppendEventTimeBasedPruneTriggerSurvivesRestart(t *testing.T) {
 	dir := t.TempDir()
 	clock := &fakeClock{t: mustTime(t, "2026-01-01T00:00:00Z")}
@@ -554,14 +537,8 @@ func TestAppendEventAndPruneShareOneTransaction(t *testing.T) {
 	}
 }
 
-// TestTxAppendEventCommitsWithTheOuterTransaction is F10's addition
-// ("Add Tx.AppendEvent"): proves the Tx form runs inside a caller-supplied
-// transaction and is visible once that transaction commits — mirroring
-// TestConfigRevisionTxForm's pattern in config_test.go exactly, applied to
-// events instead of config revisions. This is what lets a config write and
-// the change-stream event announcing it land atomically, which the
-// *Store-only form could never do (it always opens and commits its own
-// transaction).
+// TestTxAppendEventCommitsWithTheOuterTransaction proves [Tx.AppendEvent] runs inside the caller's transaction
+// and is visible after commit, so a change and the event announcing it land atomically.
 func TestTxAppendEventCommitsWithTheOuterTransaction(t *testing.T) {
 	st := openTestStore(t, nil)
 	ctx := context.Background()

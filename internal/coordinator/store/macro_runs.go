@@ -60,39 +60,9 @@ type MacroRunRecord struct {
 	AttributionDegraded bool
 }
 
-// MacroRunStepRecord is one row of the macro_run_steps table: one step of
-// one run, at the ActionRevision pinned when the run was created.
-// DispatchedAt and ResolvedAt are nil until the step reaches that point in
-// its own lifecycle, matching [CommandRecord]'s identical nil-means-
-// "not yet" contract in commands.go. CommandID is nil for a step that has
-// not dispatched yet AND for an MQTT step, which never has one at all —
-// see migrations.go's schemaV7 doc comment for why that ambiguity is
-// deliberately left unresolved by this package (STEP-9-SPEC.md's §4 seam
-// and §7 waiter, Wave 1b/1c, are what actually dispatch a step and are the
-// only callers who know which case applies), and see
-// [Store.ResolveMacroRunStepCommand] for the SEPARATE ambiguity a non-nil
-// CommandID can still carry (a live command row versus one retention has
-// since pruned), which this record's shape alone cannot answer.
-//
-// SafetyClass and LocalFallbackClass are the step's action's own required
-// safetyClass (STEP-9-SPEC.md §5.3) and the step's own required
-// localFallback.class (§5.4), both resolved and pinned at ActionRevision
-// the moment [Store.CreateMacroRun] runs, never re-read later, for the
-// identical reason ActionRevision itself is pinned. This package does not
-// validate either against its documented enum (none/blackout/stop/powerOff
-// for the former, none/coordinator-required/silence for the latter),
-// matching Integration/State's existing "not validated by this package"
-// precedent: the config write path (owned by Wave 2's config kinds) is
-// where those enums are enforced, not storage.
-//
-// AttributionDegraded is this step's own half of ADR-031 decision 5,
-// corrected 2026-08-14: the audit exemption is decided PER STEP, not once
-// for the whole run, so a reader needs to know which step's dispatch
-// actually paid decision 5's cost, not only that [MacroRunRecord]'s own
-// AttributionDegraded was set somewhere in the run. Starts false; flipped
-// permanently by [Store.SetMacroRunStepAttributionDegraded]; see that
-// method's doc comment for why this is tracked independently of, not
-// derived from, the run-level column.
+// MacroRunStepRecord is one macro_run_steps row. Nil times mean "not yet"; CommandID is also nil for MQTT steps.
+// Revision, SafetyClass and LocalFallbackClass are pinned at creation and their enums are not validated here.
+// AttributionDegraded is per step, independent of the run's flag, and never cleared (ADR-031 decision 5).
 type MacroRunStepRecord struct {
 	RunID               string
 	StepIndex           int
@@ -105,39 +75,16 @@ type MacroRunStepRecord struct {
 	State               string
 	DispatchedAt        *time.Time
 	ResolvedAt          *time.Time
-	Outcome             string // "" | "confirmed" | "unconfirmed" | "unconfirmable" | "failed" | "skipped" — STEP-9-SPEC.md §6.4; not validated by this package. "" is this package's own internal sentinel for "not yet resolved" and is never the wire value: internal/coordinator/api's mapping renders it as JSON null (v1.MacroRunStep.Outcome is a pointer), per a review finding that a blank outcome on the wire reads as a premature "nothing happened" verdict rather than "not decided yet".
+	Outcome             string // "" | "confirmed" | "unconfirmed" | "unconfirmable" | "failed" | "skipped"; STEP-9-SPEC.md §6.4; not validated by this package. "" is this package's own internal sentinel for "not yet resolved" and is never the wire value: internal/coordinator/api's mapping renders it as JSON null (v1.MacroRunStep.Outcome is a pointer), because a blank outcome on the wire reads as "nothing happened" rather than "not decided yet".
 	OutcomeState        string
 	OutcomeReason       string
 	CommandID           *string
 	AttributionDegraded bool
 }
 
-// MacroRunStepOutcomeStatePending and MacroRunStepOutcomeReasonPending are
-// the OutcomeState/OutcomeReason value [Store.CreateMacroRun]/
-// [Tx.CreateMacroRun] require every step to be created with (see
-// createMacroRun's validation below) — the fix for STEP-9-SPEC review
-// finding 8, "reconciliation leaves every unresolved step permanently
-// blank." Before a step has ever been touched by
-// [Store.UpdateMacroRunStepOutcome] or [Store.ResolveUnresolvedMacroRunSteps],
-// this is what OutcomeState/OutcomeReason read as, so "" is never even the
-// as-created value and a step interrupted before either of those runs
-// still carries a stated state and a stated reason, never a blank that
-// renders as fine — see migrations.go's schemaV7 doc comment for the
-// defect this closes and [ReconcileStrandedFPPCommands]
-// (internal/coordinator/api/fppcommand_reconcile.go) for the shape this
-// mirrors one level up, at the command rather than the step.
-//
-// MacroRunStepOutcomeStatePending reuses [observation.StateNotCollected]
-// rather than inventing a parallel vocabulary for "nothing has happened to
-// this step yet": that state's own doc comment is "no attempt has been
-// made," which is exactly true of a freshly created step, and
-// fppcommand_reconcile.go already establishes the precedent of reusing it
-// for the identical "never dispatched" case one layer down (see that
-// file's DispatchedAt == nil branch). This package does not otherwise
-// validate OutcomeState's vocabulary (see [MacroRunStepRecord]'s doc
-// comment), so nothing stops a caller from writing a different value once
-// the step actually resolves; this constant is only the required starting
-// point, not an enforced invariant thereafter.
+// Every step must be created with a non-blank OutcomeState and OutcomeReason; these are the pending values, so
+// an interrupted step never renders blank. The state reuses [observation.StateNotCollected] ("no attempt has
+// been made"). Only the starting value is required; later writes are not validated.
 const (
 	MacroRunStepOutcomeStatePending  = string(observation.StateNotCollected)
 	MacroRunStepOutcomeReasonPending = "this step has not been sent or resolved yet"
@@ -154,41 +101,14 @@ var ErrMacroRunNotFound = errors.New("store: macro run not found")
 // (runID, stepIndex) names no row.
 var ErrMacroRunStepNotFound = errors.New("store: macro run step not found")
 
-// ErrMacroRunIdempotencyKeyExists is the [errors.Is] sentinel for a
-// duplicate macro_runs.idempotency_key that is a TRUE replay: same macro,
-// same pinned revision. See [DuplicateMacroRunError], which wraps it with
-// the pre-existing row. A key collision against a DIFFERENT macro or a
-// DIFFERENT pinned revision of the same macro is NOT this sentinel; see
-// [ErrMacroRunIdempotencyMacroMismatch] and
-// [ErrMacroRunIdempotencyRevisionMismatch], STEP-9-SPEC.md §6.2's other two
-// named outcomes, corrected 2026-08-14 into this package after the
-// specification review found the original version collapsed all three into
-// this one error. Mirrors [ErrCommandIdempotencyKeyExists] (commands.go)
-// for the "the UNIQUE constraint is the actual race-free source of truth,
-// never a SELECT-then-INSERT trusted alone" rule: [createMacroRun]'s
-// idempotency-key pre-check exists to return the RIGHT one of the three
-// outcomes economically in the common case, but the INSERT's own UNIQUE
-// constraint is what this package actually depends on for correctness
-// under real concurrency, and a violation reaching that constraint is
-// classified identically to the pre-check finding one; see
-// classifyMacroRunIdempotencyMatch, which both call sites share.
+// ErrMacroRunIdempotencyKeyExists matches only a true replay (same macro, same revision); see
+// [DuplicateMacroRunError]. The other two collisions have their own sentinels. The UNIQUE constraint is the
+// race-free guard, and classifyMacroRunIdempotencyMatch classifies both it and the pre-check.
 var ErrMacroRunIdempotencyKeyExists = errors.New("store: a macro run with this idempotency key already exists")
 
-// ErrMacroRunIDExists is the [errors.Is] sentinel for a reused
-// macro_runs.id PRIMARY KEY value, distinguished from
-// [ErrMacroRunIdempotencyKeyExists] (STEP-9-SPEC review, Minor finding 1).
-// Before this fix, createMacroRun's UNIQUE-constraint fallback treated ANY
-// "UNIQUE constraint failed" on the macro_runs INSERT as an idempotency-key
-// collision and unconditionally re-read the row by idempotency_key — id is
-// also the table's PRIMARY KEY, and SQLite reports a PRIMARY KEY violation
-// with the identical "UNIQUE constraint failed" text, so a caller that
-// reused a run id (a UUID collision, or a bug generating ids) got
-// re-queried by an idempotency_key that was never actually duplicated,
-// which either found nothing (surfacing the misleading "idempotency key
-// %q already exists but could not be re-read: ... macro run not found") or,
-// worse, found and returned an unrelated existing run that happened to
-// reuse that same key value by coincidence. See createMacroRun for how the
-// two cases are now told apart before either re-read is attempted.
+// ErrMacroRunIDExists is a reused macro_runs.id. SQLite reports PRIMARY KEY and idempotency_key violations with
+// the same "UNIQUE constraint failed" text, so they must be told apart before any re-read, or an unrelated
+// run could be returned. See createMacroRun.
 var ErrMacroRunIDExists = errors.New("store: a macro run with this id already exists")
 
 // DuplicateMacroRunIDError wraps [ErrMacroRunIDExists] with the id that was
@@ -231,15 +151,8 @@ func (e *DuplicateMacroRunError) Error() string {
 // condition does not have to type-assert.
 func (e *DuplicateMacroRunError) Unwrap() error { return ErrMacroRunIdempotencyKeyExists }
 
-// ErrMacroRunIdempotencyMacroMismatch is the [errors.Is] sentinel for
-// STEP-9-SPEC.md §6.2's three-way idempotency-key replay rule, corrected
-// 2026-08-14: the first version of this package treated ANY existing row
-// with a matching idempotency_key as a replay and wrapped it in
-// [DuplicateMacroRunError] regardless of what it actually named, which
-// silently returned someone else's run to a caller who submitted the SAME
-// key for a DIFFERENT macro. §6.2 requires that be a distinct, named
-// conflict rather than a false replay: "Same key, different macro id: 409,
-// a distinct problem type." See [MacroRunIdempotencyMacroMismatchError].
+// ErrMacroRunIdempotencyMacroMismatch means the key was used for a different macro. It is a distinct 409
+// conflict, never a replay, so a caller is not handed another macro's run.
 var ErrMacroRunIdempotencyMacroMismatch = errors.New("store: idempotency key already used for a different macro")
 
 // MacroRunIdempotencyMacroMismatchError wraps
@@ -505,12 +418,7 @@ func createMacroRun(ctx context.Context, q querier, s *Store, run MacroRunRecord
 		case st.State == "":
 			return MacroRunRecord{}, nil, fmt.Errorf("store: create macro run %q: step %d: State is empty", run.ID, i)
 		case st.OutcomeState == "":
-			// STEP-9-SPEC review finding 8: an unresolved step must carry an
-			// explicit "not yet resolved" state, not an empty string that
-			// renders identically to a genuinely blank column — see
-			// [MacroRunStepOutcomeStatePending], which a caller (Wave 1b/2)
-			// is expected to supply here, and migrations.go's schemaV7 doc
-			// comment for the defect this closes.
+			// An unresolved step must state so: a blank renders like a real empty result.
 			return MacroRunRecord{}, nil, fmt.Errorf("store: create macro run %q: step %d: OutcomeState is empty (use MacroRunStepOutcomeStatePending for a step that has not resolved yet)", run.ID, i)
 		case st.OutcomeReason == "":
 			// Same rule, applied to the reason half of the identical pair —
@@ -554,31 +462,8 @@ func createMacroRun(ctx context.Context, q querier, s *Store, run MacroRunRecord
 	)
 	if err != nil {
 		if isUniqueConstraintErr(err) {
-			// STEP-9-SPEC review, Minor finding 1: macro_runs has TWO unique
-			// constraints — id (PRIMARY KEY) and idempotency_key (UNIQUE) —
-			// and modernc.org/sqlite reports both kinds of violation with the
-			// identical "UNIQUE constraint failed" text (see
-			// [isUniqueConstraintErr]'s own doc comment on why this package
-			// checks the string at all). Before this fix, EVERY violation on
-			// this INSERT was treated as an idempotency-key collision and
-			// unconditionally re-read by run.IdempotencyKey, so a reused run
-			// id (a caller bug, or a UUID generator collision — the
-			// idempotency key itself may be perfectly unique) produced the
-			// misleading "idempotency key %q already exists but could not be
-			// re-read: ... macro run not found", since no row with THAT
-			// idempotency key actually exists to find.
-			//
-			// The driver's error text names the violated column
-			// ("UNIQUE constraint failed: macro_runs.idempotency_key" or
-			// "UNIQUE constraint failed: macro_runs.id"), so check for the
-			// idempotency_key column specifically — checking for a bare
-			// "macro_runs.id" substring instead would be wrong in the OTHER
-			// direction, since that string is itself a prefix of
-			// "macro_runs.idempotency_key" and would misclassify every real
-			// idempotency collision as an id collision. Only these two
-			// constraints exist on this INSERT (this statement touches no
-			// other unique-constrained column), so "not idempotency_key"
-			// safely means "id" without needing to positively match it.
+			// id and idempotency_key violations share one error text; only the column name differs. Match
+			// "idempotency_key", not "macro_runs.id"; this INSERT has no other unique column.
 			if !strings.Contains(err.Error(), "idempotency_key") {
 				return MacroRunRecord{}, nil, &DuplicateMacroRunIDError{ID: run.ID}
 			}
@@ -604,15 +489,7 @@ func createMacroRun(ctx context.Context, q querier, s *Store, run MacroRunRecord
 	run.Completed = nil
 	run.Confirmed = nil
 
-	// STEP-9-SPEC review, Minor finding 2: copy steps into a fresh slice
-	// before writing into it. steps[i].RunID/DispatchedAt/ResolvedAt used to
-	// be assigned directly onto the caller's own slice (Go slices share
-	// their backing array across a function call), so a caller reusing its
-	// input steps slice after a successful CreateMacroRun — or inspecting it
-	// to see what was submitted — observed this package's own bookkeeping
-	// mutations layered onto data it thought it still owned. recSteps is
-	// what this function returns and mutates from here on; steps itself is
-	// never written to again.
+	// Copy before writing: the caller's slice shares its backing array and must never be mutated.
 	recSteps := make([]MacroRunStepRecord, len(steps))
 	copy(recSteps, steps)
 
@@ -662,23 +539,9 @@ func createMacroRun(ctx context.Context, q querier, s *Store, run MacroRunRecord
 	return run, recSteps, nil
 }
 
-// CreateMacroRun records a new run and every one of its steps atomically:
-// either the run row and all step rows exist, or none of them do — never a
-// run with a partial step list, which would leave a reader unable to tell
-// "this macro genuinely has 3 steps" apart from "this run's insert was
-// interrupted after step 2." On a duplicate IdempotencyKey, returns a
-// *[DuplicateMacroRunError] (same macro, same pinned revision),
-// *[MacroRunIdempotencyMacroMismatchError] (different macro), or
-// *[MacroRunIdempotencyRevisionMismatchError] (same macro, different pinned
-// revision) — see [classifyMacroRunIdempotencyMatch]. On a reused run ID
-// that is NOT an idempotency-key collision, returns a
-// *[DuplicateMacroRunIDError] instead (STEP-9-SPEC review, Minor finding
-// 1) — this is a caller bug or an id-generator collision, never a
-// legitimate replay. On ADR-031 decision 6's overlap refusal, returns a
-// *[MacroRunAlreadyInFlightError] — see these types' doc comments for which
-// is checked first and why. The returned steps slice is this function's
-// own copy; the caller's input steps slice is never mutated (STEP-9-SPEC
-// review, Minor finding 2).
+// CreateMacroRun records a run and all its steps atomically and returns its own copy of steps, leaving the
+// input unmodified. It refuses with the duplicate-key, macro-mismatch, revision-mismatch, duplicate-ID (a
+// caller or generator bug, never a replay) or already-in-flight error types; see those for check order.
 func (s *Store) CreateMacroRun(ctx context.Context, run MacroRunRecord, steps []MacroRunStepRecord) (MacroRunRecord, []MacroRunStepRecord, error) {
 	guardNotInTx(ctx, "Store.CreateMacroRun")
 	sqlTx, err := s.db.BeginTx(ctx, nil)
@@ -1034,29 +897,9 @@ func (t *Tx) UpdateMacroRunStepOutcome(ctx context.Context, runID string, stepIn
 	return updateMacroRunStepOutcome(ctx, t.tx, runID, stepIndex, upd)
 }
 
-// This is STEP-9-SPEC review finding 8's fix, part 1: the store-level
-// affordance ADR-031 decision 4's startup reconciler (Wave 2,
-// internal/coordinator/macro, called alongside
-// [api.ReconcileStrandedFPPCommands] per STEP-9-SPEC.md §6.5) needs to
-// close out a run's steps, not just the run itself. [Store.FinishMacroRun]
-// closes the RUN; neither it nor anything else in this file, before this
-// fix, ever touched macro_run_steps for a run that was never resumed — see
-// migrations.go's schemaV7 doc comment for the failure that left
-// unreachable ("three blank rows") and [ReconcileStrandedFPPCommands]
-// (internal/coordinator/api/fppcommand_reconcile.go) for the
-// list-then-resolve shape this mirrors one level down, at the step rather
-// than the command.
-//
-// [Store.ListUnresolvedMacroRunSteps] is the read half (mirrors
-// [Store.ListUnresolvedCommands] exactly, scoped to one run rather than
-// global, since a caller here already has the run id from
-// [Store.ListRunningMacroRuns] and does not need a cross-run scan);
-// [Store.ResolveUnresolvedMacroRunSteps] is the write half (mirrors
-// [ReconcileStrandedFPPCommands]'s own "resolve rather than retry" shape:
-// one bulk UPDATE, not a per-step dispatch retry attempt, because a step
-// stranded by a dead process is exactly as unrecoverable as a command
-// stranded the same way — the process that would have carried it forward
-// no longer exists).
+// [Store.ListUnresolvedMacroRunSteps] and [Store.ResolveUnresolvedMacroRunSteps] let the startup reconciler
+// (ADR-031 decision 4) close a stranded run's steps, which [Store.FinishMacroRun] does not. Steps are resolved,
+// never retried: the process that would have carried them forward is gone.
 
 func listUnresolvedMacroRunSteps(ctx context.Context, q querier, runID string) ([]MacroRunStepRecord, error) {
 	rows, err := q.QueryContext(ctx, `SELECT`+macroRunStepColumns+`FROM macro_run_steps WHERE run_id = ? AND resolved_at IS NULL ORDER BY step_index`, runID)
@@ -1132,28 +975,9 @@ func resolveUnresolvedMacroRunSteps(ctx context.Context, q querier, runID string
 	return int(n), nil
 }
 
-// ResolveUnresolvedMacroRunSteps closes out every step of runID that has
-// not yet resolved (resolved_at IS NULL), setting state, outcome,
-// outcome_state and outcome_reason to the SAME caller-supplied values on
-// every affected row and resolved_at to resolvedAt. It never dispatches,
-// retries, or otherwise attempts to make further progress on a step —
-// matching [ReconcileStrandedFPPCommands]'s own "resolves rather than
-// retries" shape (that file's own doc comment: this is what "when the
-// system cannot know, it must not act as though it does" — ADR-011's
-// framing, applied here to a stranded step's confirmation state — actually
-// means in code).
-//
-// All four string arguments are required non-empty, matching
-// [createMacroRun]'s own validation of these same fields at creation: a
-// caller resolving a step with a blank outcome_state or outcome_reason
-// would silently reintroduce STEP-9-SPEC review finding 8 through this
-// exact method, which exists to close that finding, not leave a second
-// door open to it.
-//
-// Returns the number of steps actually resolved (0 if the run has none
-// left unresolved, which is the ordinary case for a run that finished
-// normally before this is ever called on it — calling this on an already-
-// fully-resolved run is a harmless no-op, not an error).
+// ResolveUnresolvedMacroRunSteps applies the same values to every unresolved step of runID, never dispatching
+// or retrying (ADR-011). All four strings must be non-empty so no step reads blank.
+// It returns the number resolved; zero is a harmless no-op.
 func (s *Store) ResolveUnresolvedMacroRunSteps(ctx context.Context, runID string, resolvedAt time.Time, state, outcome, outcomeState, outcomeReason string) (int, error) {
 	guardNotInTx(ctx, "Store.ResolveUnresolvedMacroRunSteps")
 	return resolveUnresolvedMacroRunSteps(ctx, s.db, runID, resolvedAt, state, outcome, outcomeState, outcomeReason)
@@ -1272,31 +1096,9 @@ func setMacroRunStepAttributionDegraded(ctx context.Context, q querier, runID st
 	return nil
 }
 
-// SetMacroRunStepAttributionDegraded flips THIS STEP's own
-// AttributionDegraded to true: the per-step half of ADR-031 decision 5,
-// corrected 2026-08-14 when STEP-9-SPEC.md §2.5 moved the audit exemption
-// from a per-run decision to a per-step one: a stop step dispatching with
-// degraded attribution while a start step elsewhere in the same run is
-// correctly refused (or vice versa) needs its OWN record of which step
-// actually paid decision 5's cost, not only [Store.SetMacroRunAttributionDegraded]'s
-// single run-wide flag, which cannot say which step earned it.
-//
-// This method sets ONLY the step's own column; it does not also call
-// [Store.SetMacroRunAttributionDegraded]/[Tx.SetMacroRunAttributionDegraded]
-// on the parent run, deliberately: ADR-031 decision 5's own text is
-// "recorded on the step and raised onto the run," two separate facts this
-// package stores independently rather than deriving one from the other (see
-// [MacroRunStepRecord]'s doc comment). The caller (the executor, Wave 2) is
-// the one that knows both need to happen together for a given step and
-// calls both, composed inside one [Store.InTx]/[Tx] closure with whatever
-// audit write is already degraded, so the two flags and that write commit
-// or roll back together.
-//
-// Deliberately idempotent (setting an already-true row is a no-op success)
-// and one-directional, exactly mirroring [Store.SetMacroRunAttributionDegraded]'s
-// own framing: once a step's attribution has been degraded, that is a
-// permanent fact about that step. Returns [ErrMacroRunStepNotFound] if
-// (runID, stepIndex) names no row.
+// SetMacroRunStepAttributionDegraded permanently marks this step only; setting it again succeeds. The caller
+// must also mark the run, in the same transaction as the degraded audit write (ADR-031 decision 5).
+// It returns [ErrMacroRunStepNotFound] if no such step exists.
 func (s *Store) SetMacroRunStepAttributionDegraded(ctx context.Context, runID string, stepIndex int) error {
 	guardNotInTx(ctx, "Store.SetMacroRunStepAttributionDegraded")
 	return setMacroRunStepAttributionDegraded(ctx, s.db, runID, stepIndex)

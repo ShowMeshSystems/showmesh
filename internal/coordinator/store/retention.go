@@ -97,40 +97,9 @@ const (
 	DefaultMaxDiscoveryRunRows int64 = 5_000
 )
 
-// DefaultMaxMacroRunAge and DefaultMaxMacroRunRows bound the macro_runs
-// table (schemaV7, Step 9 Wave 1a), following the identical amortized-
-// on-insert pattern every other table in this file uses.
-//
-// SHOWMESH HYPOTHESIS, NOT DERIVED FROM ANY MEASUREMENT — labeled exactly
-// as every other retention bound in this file is, for the identical
-// reason: nothing has measured a real season's macro-run rate. Age is
-// still sized like commands (180 days): a macro run is exactly the kind of
-// record [DefaultMaxCommandAge]'s doc comment already gives the reasoning
-// for — "an operator reaches for when something is disputed months later"
-// — and unlike a discovery run (triggered only by an operator explicitly
-// re-scanning inventory) a macro run can fire on every schedule entry in a
-// show, so its volume is structurally closer to commands' than to
-// discovery_runs'.
-//
-// The ROW bound is NOT sized like commands, and this is a correction
-// (STEP-9-SPEC review finding, Minor 3): a first version of this constant
-// copied commands' 200,000 without accounting for the one respect in which
-// this table is NOT like commands — pruning a macro_runs row cascades (ON
-// DELETE CASCADE, schemaV7) to up to 32 macro_run_steps rows (STEP-9-SPEC.md
-// §5.4's step cap), so 200,000 retained runs is a worst-case bound of
-// 200,000 x 32 = 6,400,000 macro_run_steps rows, not 200,000 rows the way
-// it reads at a glance. That arithmetic is exact; whether real macros
-// approach the 32-step cap in practice is NOT measured and this comment
-// makes no claim about it either way.
-//
-// DefaultMaxMacroRunRows is therefore lowered to 50,000 rather than left at
-// 200,000 or "justified" with an unmeasured claim about typical step
-// count: worst case that bounds macro_run_steps at 50,000 x 32 = 1,600,000
-// rows, the same order of magnitude as commands'/audit_log's own 200,000-row
-// bound rather than 32x it, while still keeping four times discovery_runs'
-// 5,000-row bound of run-level history, since a macro run remains closer to
-// commands' volume profile than to discovery_runs' for the reason given
-// above. RES-013 owns the real number for both dimensions of this table.
+// Bounds for macro_runs; SHOWMESH HYPOTHESES, unmeasured (RES-013). Age matches commands: runs get disputed months
+// later. Rows are 50,000, not commands' 200,000, because each run cascades to up to 32 step rows (worst case
+// 1,600,000), while staying well above discovery_runs since a schedule can fire a run on every entry.
 const (
 	DefaultMaxMacroRunAge        = 180 * 24 * time.Hour
 	DefaultMaxMacroRunRows int64 = 50_000
@@ -304,65 +273,18 @@ func WithClock(now func() time.Time) Option {
 	return func(c *storeConfig) { c.clock = now }
 }
 
-// pruneEveryNEvents is how many [Store.AppendEvent] calls elapse between
-// pruning passes triggered by insert volume. A SHOWMESH HYPOTHESIS, not a
-// measured value: it only trades off two costs neither of which has been
-// measured against a real show's event rate — pruning on every insert is
-// write amplification (two extra DELETE scans per event, per the Step 3
-// task spec's explicit "do not prune on every insert" instruction), while
-// pruning too rarely lets the table overshoot maxEventRows by up to this
-// many rows between passes. 100 was chosen only as "clearly more than 1,
-// clearly less than DefaultMaxEventRows" — RES-013 owns tuning this for
-// real, if amortized on-insert pruning is even the design that survives
-// contact with a real show (see AppendEvent's doc comment in events.go for
-// the alternative this rejected).
-//
-// This alone bounds row-count growth correctly (maxEventRows can only grow
-// via an insert, so checking every Nth insert is checking often enough),
-// but it does NOT, on its own, bound event AGE correctly: an events table
-// that receives only a few inserts a week could go years between
-// pruneEveryNEvents-triggered passes, during which every event more than
-// DefaultMaxEventAge old just sits there — the age bound is a promise about
-// wall-clock time, and nothing here was watching wall-clock time. See
-// [pruneCheckInterval] for the second, independent trigger that closes
-// that gap (Step 3 review finding 3.5).
+// pruneEveryNEvents is the insert-count prune trigger; a SHOWMESH HYPOTHESIS (RES-013), trading write
+// amplification against overshooting maxEventRows. It bounds row count only; [pruneCheckInterval] bounds
+// age, which a low insert rate would otherwise leave unchecked.
 const pruneEveryNEvents = 100
 
-// pruneCheckInterval is AppendEvent's second, independent prune trigger,
-// alongside pruneEveryNEvents: a prune pass also runs whenever at least
-// this much wall-clock time has passed since one last ran in this process
-// (or none has run yet this process — see [Store.lastPruneAtNanos]),
-// regardless of how many events have been appended in between. A
-// SHOWMESH HYPOTHESIS, chosen only as "short enough that a coordinator
-// appending a handful of events a week still enforces DefaultMaxEventAge
-// on a human timescale instead of a multi-year one." Because pruning stays
-// coupled to a write (see AppendEvent's own doc comment for why there is
-// deliberately no separate background goroutine), this trigger cannot
-// prune anything on its own between inserts — it only changes what the
-// VERY NEXT insert, whenever it happens, is checked against: a coordinator
-// that receives literally no events for a year still has nothing prune
-// until something is next appended, which is correct, since nothing new
-// exists to bound. What this fixes is the case Step 3 review finding 3.5
-// found: a coordinator that DOES keep receiving occasional events, just
-// too infrequently for pruneEveryNEvents to ever fire, previously never
-// re-checked the age bound at all.
+// pruneCheckInterval also prunes on the next insert once this long has passed (or none has run this process),
+// so the age bound holds at low insert rates. A SHOWMESH HYPOTHESIS. Pruning is write-coupled: with no
+// inserts nothing is pruned.
 const pruneCheckInterval = 1 * time.Hour
 
-// pruneEveryNCommands and pruneEveryNDiscoveryRuns mirror
-// [pruneEveryNEvents]/[pruneEveryNAuditEntries] applied to commands and
-// discovery_runs respectively; see those constants' doc comments for the
-// tradeoff they encode. Kept identical to the events/audit value
-// deliberately, for the identical reason: neither number is derived from
-// a measured write rate.
-//
-// (F7 review finding: this const block used to sit between pruneEvents's
-// own doc comment and its declaration below, which made godoc attach
-// three paragraphs about EVENT pruning to these two integer constants
-// instead — every statement in that misplaced comment was false when read
-// as documentation for pruneEveryNCommands/pruneEveryNDiscoveryRuns, and
-// pruneEvents itself had no documentation at all. Moved here, next to
-// pruneCheckInterval and ahead of pruneCommands/pruneDiscoveryRuns, which
-// actually use these two constants.)
+// pruneEveryNCommands and pruneEveryNDiscoveryRuns mirror [pruneEveryNEvents] for commands and
+// discovery_runs. Neither value is derived from a measured write rate.
 const (
 	pruneEveryNCommands      = 100
 	pruneEveryNDiscoveryRuns = 100

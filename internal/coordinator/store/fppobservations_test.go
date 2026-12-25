@@ -358,20 +358,9 @@ func TestFPPPlaylistEntryObservationTxAndStoreFormsAgree(t *testing.T) {
 	}
 }
 
-// TestFPPPlaylistEntryObservationConcurrentSameSequenceProducesExactlyOneWinner
-// is finding 4's own regression test, modeled on commands_test.go's
-// TestInsertCommandConcurrentDuplicateProducesExactlyOneRow: it proves the
-// step 9 sequence read and the step 10 write it gates share one
-// transaction, rather than merely being called from the same handler.
-// SetMaxOpenConns(1) (store.go's open()) currently serializes every writer
-// through the driver itself, which is why this cannot fail today even if
-// the read and write were split across two transactions - the point of
-// this test is to PIN that property so a future connection-pool change
-// cannot silently reopen the TOCTOU: N goroutines race a Put for the SAME
-// instance at the SAME sequence with different bodies, and exactly one may
-// win. Each goroutine's own returned error is captured, not just whether
-// the eventual stored row looks right, so this cannot pass by chance the
-// way asserting only the final row could.
+// TestFPPPlaylistEntryObservationConcurrentSameSequenceProducesExactlyOneWinner pins that the sequence read and
+// the write it gates share one transaction: racing puts at one sequence get exactly one winner. The
+// one-connection pool hides a split today, so this guards a pool change.
 func TestFPPPlaylistEntryObservationConcurrentSameSequenceProducesExactlyOneWinner(t *testing.T) {
 	st := openTestStore(t, nil)
 	ctx := context.Background()

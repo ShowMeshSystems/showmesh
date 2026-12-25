@@ -56,23 +56,9 @@ func TestInTxRollsBackOnError(t *testing.T) {
 	}
 }
 
-// TestInTxCommitFailureIsWrappedInErrCommitFailed proves the failure mode
-// a review finding on this task's own change named directly: every write
-// fn makes can succeed, and the transaction can still fail to become
-// durable at
-// COMMIT itself (e.g. a disk that fills between the last write and the
-// fsync COMMIT performs), a materially different failure from fn
-// returning its own error, and one the ADR-024 decision 11 audit-write
-// callers (identity.Service.AuditedWrite) must treat the same as an
-// append failure, not silently refuse on.
-//
-// Reproduced with a REAL SQLite failure, not a mock: PRAGMA
-// defer_foreign_keys=ON defers this transaction's own foreign-key
-// enforcement from each INSERT to COMMIT, so an INSERT into node_lwt
-// naming a node_id that does not exist in nodes succeeds inside fn, and
-// COMMIT itself then fails with a genuine FOREIGN KEY constraint
-// violation, exactly the "fn succeeded, COMMIT did not" shape a full
-// disk produces, without needing to actually fill one.
+// TestInTxCommitFailureIsWrappedInErrCommitFailed proves a COMMIT that fails after fn succeeded is reported as
+// ErrCommitFailed, which audit callers treat like an append failure (ADR-024 decision 11). It uses a real
+// failure: defer_foreign_keys=ON moves an FK violation from the INSERT to COMMIT.
 func TestInTxCommitFailureIsWrappedInErrCommitFailed(t *testing.T) {
 	st := openTestStore(t, nil)
 	ctx := context.Background()
@@ -172,20 +158,8 @@ func TestStoreMethodCalledInsideInTxPanics(t *testing.T) {
 	}
 }
 
-// TestNestedInTxPanicsRatherThanHanging is F1's HIGH finding, reproduced
-// directly: InTx itself used to be the one database entry point with no
-// guardNotInTx call, so a caller nesting a second InTx inside an
-// already-open one (the exact shape identity.Service.AuditedWrite's own
-// InTx call takes when something inside its fn calls another
-// Service method that itself opens a transaction) blocked forever on the
-// single-connection pool — confirmed by running this exact scenario before
-// the fix: a 4-second test timeout fired with no panic, no error, and no
-// log line. With guardNotInTx now called at the top of InTx, the same
-// scenario panics immediately instead. A context.WithTimeout bounds this
-// test so a regression back to the hanging behavior fails loudly and
-// quickly (not by exhausting `go test`'s own default 30s-per-package
-// timeout with no attribution) rather than needing to be diagnosed the way
-// the original defect was.
+// TestNestedInTxPanicsRatherThanHanging proves a nested InTx panics via guardNotInTx instead of blocking forever
+// on the single-connection pool. The context timeout makes a regression to hanging fail quickly.
 func TestNestedInTxPanicsRatherThanHanging(t *testing.T) {
 	st := openTestStore(t, nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)

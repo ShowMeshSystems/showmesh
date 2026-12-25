@@ -123,14 +123,8 @@ func TestReplaceNodeAssetInventoryIsDeleteThenInsert(t *testing.T) {
 	}
 }
 
-// TestReplaceNodeAssetInventoryIncompleteReportLeavesInventoryUntouched is
-// P4a: a node whose asset directory goes transiently unreadable publishes
-// complete:false with no items. That must NOT be read as "the node now
-// holds nothing" — before this fix, ReplaceNodeAssetInventory always ran
-// delete-then-insert regardless of Complete, so an incomplete report (agent
-// evidence of a READ failure) silently erased evidence of what the node
-// actually holds, and assetsync would then see nothing held and re-dispatch
-// every expected asset until the mount returned.
+// TestReplaceNodeAssetInventoryIncompleteReportLeavesInventoryUntouched proves complete:false is a failed read,
+// not "holds nothing": erasing inventory would make assetsync re-dispatch every expected asset.
 func TestReplaceNodeAssetInventoryIncompleteReportLeavesInventoryUntouched(t *testing.T) {
 	st := openTestStore(t, nil)
 	ctx := context.Background()
@@ -174,8 +168,7 @@ func TestReplaceNodeAssetInventoryIncompleteReportLeavesInventoryUntouched(t *te
 		t.Errorf("Reason = %q, want the incomplete report's own reason", got.Reason)
 	}
 
-	// A THIRD, complete report is still a normal wholesale replacement —
-	// this fix must not have disabled deletion permanently.
+	// A later complete report still replaces wholesale: an incomplete one must not disable deletion.
 	thirdItems := []NodeAssetInventoryRecord{
 		{ContentHash: "sha256:ccc", RuntimeFilename: "New.fseq", SizeBytes: 300, VerifiedAt: time.Now().UTC()},
 	}
