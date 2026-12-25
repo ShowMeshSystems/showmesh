@@ -30,6 +30,10 @@ const (
 
 	nightTrackLengthAnswerMaxAge = 12 * time.Hour
 
+	// nightTrackLengthLateMaxAge is how long Run readiness accepts a late
+	// answer, other than a known length, before it asks the node again.
+	nightTrackLengthLateMaxAge = 5 * time.Minute
+
 	// nightTrackLengthAskMaxAge bounds how long an unanswered question is
 	// repeated under its own command id, which the node runs only once.
 	nightTrackLengthAskMaxAge = 10 * time.Minute
@@ -53,7 +57,7 @@ const (
 	nightTrackLengthKnown
 	nightTrackLengthUnreadable
 	nightTrackLengthNotHeld
-	nightTrackLengthNotOpened
+	nightTrackLengthNotPlayable
 	nightTrackLengthNoTools
 	nightTrackLengthNotSupported
 )
@@ -93,7 +97,7 @@ func (f nightTrackFile) key(nodeID string) nightTrackLengthKey {
 }
 
 // toAsk returns the files that need a new answer from nodeID, and forgets what
-// it held for them. A known length stands, and so does a late answer that no
+// it held for them. A known length stands, and so does a recent late answer no
 // result has shown yet. Anything else is asked again, so a repair is seen.
 func (l *nightTrackLengths) toAsk(now time.Time, nodeID string, files []nightTrackFile) []nightTrackFile {
 	l.mu.Lock()
@@ -106,7 +110,8 @@ func (l *nightTrackLengths) toAsk(now time.Time, nodeID string, files []nightTra
 	var ask []nightTrackFile
 	for _, f := range files {
 		answer, held := l.answers[f.key(nodeID)]
-		if held && (answer.verdict == nightTrackLengthKnown || !answer.used) {
+		late := !answer.used && now.Sub(answer.at) <= nightTrackLengthLateMaxAge
+		if held && (answer.verdict == nightTrackLengthKnown || late) {
 			continue
 		}
 		delete(l.answers, f.key(nodeID))
@@ -164,8 +169,8 @@ func (l *nightTrackLengths) use(now time.Time, nodeID string, f nightTrackFile) 
 	return answer.verdict
 }
 
-// nightCheckBackgroundAudioTrackLengths warns about each node that cannot read
-// the length of a track it changes from. It never fails readiness. It must run
+// nightCheckBackgroundAudioTrackLengths warns about each node that cannot play
+// a track or read its length. It never fails readiness. It must run
 // outside any store transaction, because it can wait for nodes.
 func (h *handlers) nightCheckBackgroundAudioTrackLengths(ctx context.Context, show string, ba *config.NightSessionBackgroundAudio, nodeIDs, showAudioNodes []string, source nightTrackLengthSource) []nightReadinessCheck {
 	if h.deps.AssetManifests == nil {
@@ -242,10 +247,10 @@ func (h *handlers) nightTrackLengthCheck(nodeID string, files []nightTrackFile) 
 				"Node %s cannot read the length of %s. Upload the file again as a 16-bit WAV.", nodeID, f.filename))
 		case nightTrackLengthNotHeld:
 			unchecked = append(unchecked, fmt.Sprintf(
-				"Track lengths on node %s could not all be checked, because its files are not in sync. Resync the node's files.", nodeID))
-		case nightTrackLengthNotOpened:
-			unchecked = append(unchecked, fmt.Sprintf(
-				"Node %s could not open %s, so its length was not checked. Upload the file again as a 16-bit WAV.", nodeID, f.filename))
+				"Track lengths on node %s could not all be checked, because its files are not in sync.", nodeID))
+		case nightTrackLengthNotPlayable:
+			warnings = append(warnings, fmt.Sprintf(
+				"Node %s cannot play %s. Upload the file again as a 16-bit WAV.", nodeID, f.filename))
 		case nightTrackLengthNoTools:
 			unchecked = append(unchecked, fmt.Sprintf(
 				"Track lengths on node %s could not be checked without GStreamer. Install GStreamer on the node.", nodeID))
@@ -254,7 +259,7 @@ func (h *handlers) nightTrackLengthCheck(nodeID string, files []nightTrackFile) 
 				"Track lengths could not be checked, because node %s is too old. Update ShowMesh on the node.", nodeID))
 		default:
 			unchecked = append(unchecked, fmt.Sprintf(
-				"Node %s has not reported its track lengths. Check that it is online, then run readiness again.", nodeID))
+				"Node %s has not finished reading its tracks. Wait a minute, then run readiness again, and check the node if this repeats.", nodeID))
 		}
 	}
 	check := nightReadinessCheck{name: nightTrackLengthCheckPrefix + nodeID, health: nightHealthHealthy()}
@@ -407,7 +412,7 @@ func nightTrackLengthVerdicts(res mqttproto.ResultPayload, count int) ([]nightTr
 		case it.Fault == "missing", it.Fault == "hash_mismatch":
 			verdicts[it.Index] = nightTrackLengthNotHeld
 		case it.State == "fault":
-			verdicts[it.Index] = nightTrackLengthNotOpened
+			verdicts[it.Index] = nightTrackLengthNotPlayable
 		case it.State == "unknown":
 			verdicts[it.Index] = nightTrackLengthNoTools
 		}

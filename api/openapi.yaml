@@ -24052,13 +24052,13 @@ components:
 
         Each node that plays more than one background audio track gets
         `resting:background-audio-track-length:<node>`. It is
-        `degraded`, never `failed`, when the node cannot read the length
-        of a track, because the node then cannot prepare the change to
+        `degraded`, never `failed`, when the node cannot play a track,
+        or cannot read its length and so cannot prepare the change to
         the next one. `run-readiness` asks the nodes and waits a few
         seconds in total. The rerun inside `start-night` asks nothing
         and uses each node's last answer. It is `not_verifiable` when a
-        node has not answered, does not know the question, or could not
-        open the file.
+        node has not answered, does not know the question, does not hold
+        the file, or has no GStreamer to read it with.
 
         Each show playlist of this session's show gets
         `show:cue-audio-targets:<playlistId>`, the same audio routing

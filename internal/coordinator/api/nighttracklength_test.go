@@ -86,13 +86,15 @@ func TestNightReadinessTrackLength_Verdicts(t *testing.T) {
 		"old agent": {refusedProbeResult(), nightCheckStateNotVerifiable, "ready",
 			"Track lengths could not be checked, because node node-a is too old. Update ShowMesh on the node."},
 		"file missing": {probeResult(known, probeItem(1, "fault", "missing", false)), nightCheckStateNotVerifiable, "ready",
-			"Track lengths on node node-a could not all be checked, because its files are not in sync. Resync the node's files."},
-		"file does not open": {probeResult(known, probeItem(1, "fault", "undecodable", false)), nightCheckStateNotVerifiable, "ready",
-			"Node node-a could not open asset-2.mp3, so its length was not checked. Upload the file again as a 16-bit WAV."},
+			"Track lengths on node node-a could not all be checked, because its files are not in sync."},
+		"no playable audio": {probeResult(known, probeItem(1, "fault", "undecodable", false)), nightHealthDegraded(), "ready_with_warnings",
+			"Node node-a cannot play asset-2.mp3. Upload the file again as a 16-bit WAV."},
+		"unsupported format": {probeResult(known, probeItem(1, "fault", "unsupported_format", false)), nightHealthDegraded(), "ready_with_warnings",
+			"Node node-a cannot play asset-2.mp3. Upload the file again as a 16-bit WAV."},
 		"no GStreamer": {probeResult(known, probeItem(1, "unknown", "", false)), nightCheckStateNotVerifiable, "ready",
 			"Track lengths on node node-a could not be checked without GStreamer. Install GStreamer on the node."},
 		"a track left out of the answer": {probeResult(known), nightCheckStateNotVerifiable, "ready",
-			"Node node-a has not reported its track lengths. Check that it is online, then run readiness again."},
+			"Node node-a has not finished reading its tracks. Wait a minute, then run readiness again, and check the node if this repeats."},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h, _, pub, ba := trackLengthRig(t)
@@ -165,8 +167,8 @@ func TestNightReadinessTrackLength_NoAnswerIsNotAWarning(t *testing.T) {
 	h, _, pub, ba := trackLengthRig(t)
 	pub.awaitErr = errors.New("no response")
 	check := trackLengthChecks(h, ba, nightTrackLengthAsk)["node-a"]
-	if check.health != nightCheckStateNotVerifiable || !strings.Contains(check.reasons[0], "has not reported") {
-		t.Fatalf("check = %+v, want not_verifiable saying the node has not reported", check)
+	if check.health != nightCheckStateNotVerifiable || !strings.Contains(check.reasons[0], "has not finished") {
+		t.Fatalf("check = %+v, want not_verifiable saying the node has not finished", check)
 	}
 }
 
@@ -228,6 +230,24 @@ func TestNightReadinessTrackLength_AsksAgainOnlyForWhatWasNotKnown(t *testing.T)
 	trackLengthChecks(h, ba, nightTrackLengthAsk)
 	if got := len(probesSent(pub)); got != 2 {
 		t.Fatalf("probes = %d, want none once every length is known", got)
+	}
+}
+
+// A late answer from before a repair must not be shown as if it were current.
+func TestNightReadinessTrackLength_OldLateAnswerIsAskedAgain(t *testing.T) {
+	bad := nightTrackFile{contentHash: "sha256:a", filename: "a.mp3"}
+	good := nightTrackFile{contentHash: "sha256:b", filename: "b.mp3"}
+	files := []nightTrackFile{bad, good}
+	l := &nightTrackLengths{}
+	id := l.commandFor(testNow, "node-a", files)
+	l.record(testNow, "node-a", id, files, []nightTrackLengthVerdict{nightTrackLengthUnreadable, nightTrackLengthKnown})
+
+	if ask := l.toAsk(testNow.Add(nightTrackLengthLateMaxAge), "node-a", files); len(ask) != 0 {
+		t.Fatalf("asked %+v, want a recent late answer used", ask)
+	}
+	ask := l.toAsk(testNow.Add(nightTrackLengthLateMaxAge+time.Second), "node-a", files)
+	if len(ask) != 1 || ask[0] != bad {
+		t.Fatalf("asked %+v, want only the file whose length is not known", ask)
 	}
 }
 
