@@ -865,6 +865,7 @@ func Run() int {
 		// AssetManifests/Config/Assets/Commands/Discovery already are.
 		FallbackPrograms:      st,
 		CompanionReports:      st,
+		CompanionStatus:       st,
 		FallbackProgramNudger: fallbackReconcile,
 		FallbackHolds:         fallbackHolds,
 		// FPPReconciliation wraps the SAME *st: api.StoreFPPReconciliation

@@ -107,6 +107,8 @@ type Hub struct {
 	logger      *slog.Logger
 	fppPairings *fppPairingStore
 
+	companionStatus *companionStatusTracker
+
 	tickInterval      time.Duration
 	keepaliveInterval time.Duration
 	bufSize           int
@@ -281,6 +283,9 @@ type pendingFrame struct {
 	// can refetch GET /current-runs and treat this event as a replacement.
 	currentRuns *v1.CurrentRunsChangedEvent
 
+	// companionStatus is the complete companion list, a full replacement.
+	companionStatus *v1.CompanionStatusChangedEvent
+
 	// instanceID, changedObs, and removedSignals are set only for an
 	// "fpp.observations.changed" pendingFrame (ADR-023); every other kind
 	// leaves them at their zero value and materialize never reads them for
@@ -323,6 +328,11 @@ func (pf pendingFrame) materialize(seq uint64) (event string, payload any) {
 		ev.Seq = seq
 		ev.ServerTime = pf.serverTime
 		return "currentRuns.changed", ev
+	case "companionStatus.changed":
+		ev := *pf.companionStatus
+		ev.Seq = seq
+		ev.ServerTime = pf.serverTime
+		return "companionStatus.changed", ev
 	case "resolume.changed":
 		return "resolume.changed", v1.ResolumeChangedEvent{Seq: seq, ServerTime: pf.serverTime, Instance: *pf.resolumeInstance}
 	case "resolumeRecovery.changed":
@@ -745,6 +755,16 @@ func (h *Hub) render(ctx context.Context) {
 		h.evictRendered("fppobs:", present)
 	}
 
+	if entries, err := h.companionStatus.list(ctx); err != nil {
+		h.logger.Warn("stream hub: list companion status failed", "error", err)
+	} else if h.hasRendered("companion-status") || len(entries) > 0 {
+		show := resolveShowTimecode(ctx, h.deps.Config, h.logger)
+		ev := v1.CompanionStatusChangedEvent{ShowTimecode: show, Companions: mapCompanionStatuses(entries, show, now)}
+		if h.updateRendered("companion-status", companionStatusDiffProjection(ev)) {
+			pending = append(pending, pendingFrame{event: "companionStatus.changed", serverTime: formatTime(now), companionStatus: &ev})
+		}
+	}
+
 	pending = append(pending, h.renderNewEvents(ctx, now)...)
 
 	for _, pf := range pending {
@@ -1070,6 +1090,14 @@ func (h *Hub) evictRendered(prefix string, present map[string]struct{}) {
 			delete(h.lastObservationsBySignal, key)
 		}
 	}
+}
+
+// hasRendered reports whether anything was ever published under key.
+func (h *Hub) hasRendered(key string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	_, ok := h.lastRendered[key]
+	return ok
 }
 
 // updateRendered reports whether v's JSON rendering differs from what was

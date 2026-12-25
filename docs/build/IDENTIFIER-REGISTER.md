@@ -680,6 +680,7 @@ register entry comes from the code and never from a plan.
 | `node.enrollment.cancel` | reserved | ADR-055: an unused enrollment code was cancelled |
 | `node.enrollment.redeem` | reserved | ADR-055: a node redeemed an enrollment code and received its credentials, attributed to the principal who minted the code |
 | `companion.report.upload` | shipped | ADR-059: a companion uploaded a report, or re-sent one already stored |
+| `companion.status.register` | shipped | ADR-070: an account sent its first status for a companion |
 
 **Two naming conventions are in use and neither is being changed
 retroactively.** Most names are `<noun>.<verb>` with an underscore inside
@@ -1499,7 +1500,8 @@ The store schema version, bumped by migrations in
 | v48 | shipped | `fallback_player_states`: the latest fallback state an FPP plugin reported for its player, one row per FPP instance, with when the coordinator stopped waiting on it (ADR-048 decision 4) |
 | v49 | shipped | `companion_reports`: files ShowMesh Companions uploaded, newest 200 per companion (ADR-059) |
 | v50 | shipped | `display_brightness_ceiling`: the one brightness ceiling every FPP follows, one row, with when and by whom it was set (ADR-062) |
-| v51+ | unallocated | free |
+| v51 | shipped | `companion_status`: the last contact and last status of each ShowMesh Companion, one row per account and companion (ADR-070) |
+| v52+ | unallocated | free |
 
 **v23 was taken while v22 was still free, deliberately.** Lane 17a was
 holding v22 unregistered, so J1 took the next number rather than the lowest
@@ -1660,6 +1662,7 @@ anything failing loudly.
 | `nightSession.changed` | reserved | Track F seam F2 |
 | `fppPlaylistEntry.changed` | shipped | SM-150, Track H: latest accepted FPP playlist-entry observation |
 | `weatherDelay.changed` | shipped | ADR-053 weather delay: one kind for every change of the delay state and of any power group's confirmed-dark report |
+| `companionStatus.changed` | shipped | ADR-070: the complete companion list, sent when a companion's facts, the show's timecode rate or who is reporting changes |
 
 **Track F mints one kind, not one per lifecycle transition.** ADR-020 makes
 the stream non-resumable, so a client that misses frames re-fetches the
@@ -1750,6 +1753,8 @@ path on the node agent's inbound listener and one on the FPP plugin,
 [ADR-053](../decisions/ADR-053-weather-delay.md) decision 9 adds as the single
 exception to the paragraph above about that listener. That path accepts a
 signed start and nothing else, and stays out of `api/openapi.yaml`.
+
+**ADR-070 owns `/api/v1/companion-status`** (shipped), POST and GET.
 
 **ADR-055 owns every path under `/api/v1/node-enrollments`**, including the
 unauthenticated `POST /api/v1/node-enrollments/redeem`, and the `showmeshctl

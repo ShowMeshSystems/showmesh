@@ -942,6 +942,7 @@ export interface paths {
          *       | `weatherDelay.changed` | `WeatherDelayChangedEvent` | every connection |
          *       | `fppPlaylistEntry.changed` | `FPPPlaylistEntryChangedEvent` | every connection |
          *       | `currentRuns.changed` | `CurrentRunsChangedEvent` | every connection |
+         *       | `companionStatus.changed` | `CompanionStatusChangedEvent` | every connection |
          *       | `stream.reset` | `StreamReset` | every connection |
          *
          *     `data:` is always exactly one line of compact (no embedded newlines) JSON - never pretty-printed, never split across multiple `data:` lines. No other SSE field (`event:`, `data:`) is ever emitted for the event types in the table above, and no other event type is defined; a client encountering an `event:` name not in this table should ignore that frame rather than fail, in the same unknown-field-tolerant spirit as contract section 6.2's additive-only rule for JSON fields.
@@ -3781,6 +3782,30 @@ export interface paths {
          *     `400` when `assets.settings`' `contentBaseUrl` is not set: with sync disabled, dispatching an `asset.fetch` command would be accepted but never actually deliver anything, so this route refuses before accepting rather than promising a re-sync it cannot perform. `404` when `nodeId` does not name a declared node. `503` when the `asset.inventory.request` publish itself never reached the wire: a failed publish is a failure to the caller, never a `202` for a request nothing was actually asked to act on. The commands row this route always writes is still recorded `failed` in that case, and its id is named in the `503`'s `detail`.
          */
         post: operations["resyncNodeAssets"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/companion-status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Every companion that has reported, and whether it still is
+         * @description Behind `observation:read` when reads are closed. A companion is optional, so an empty list is not a fault and nothing here affects night readiness. `companionStatus.changed` on GET /stream carries the same list when it changes.
+         */
+        get: operations["listCompanionStatus"];
+        put?: never;
+        /**
+         * A ShowMesh Companion reports its own status
+         * @description Behind `companion:report`, which the `companion` role holds (ADR-070). The companion sends this every `reportIntervalSeconds` and soon after a change. The coordinator times the report by its own clock and keeps the latest one per account and `companionId`. Members and state words the coordinator does not know never cause a refusal. The answer carries the show's timecode rate.
+         */
+        post: operations["postCompanionStatus"];
         delete?: never;
         options?: never;
         head?: never;
@@ -9496,6 +9521,147 @@ export interface components {
             reason: "running-from-fallback" | "waiting-for-acknowledgement" | "coordinator-starting";
             /** @description One or two sentences for an operator, saying why the night waits and what ends the wait. */
             message: string;
+        };
+        /** @description The body of POST /companion-status, at most 16 KiB. Members not listed here are ignored. Longer text than stated is cut, except companionId and name, which are refused. */
+        CompanionStatusReportRequest: {
+            /**
+             * @description Raised only by a change an older coordinator would misread.
+             * @enum {integer}
+             */
+            schemaVersion: 1;
+            /** @description The same ID the companion uses for its companion reports. */
+            companionId: string;
+            name: string;
+            /** @description The companion app's version, cut to 64 characters. */
+            version?: string;
+            /** @description A longer list refuses the whole report with 400. */
+            capabilities?: components["schemas"]["CompanionCapability"][];
+            arming?: {
+                armed?: boolean | null;
+                /** @description Cut to 512 characters. */
+                reason?: string;
+            };
+            resolumeSupervision?: {
+                /** @description Known words are listed on CompanionFacts. Any other word is accepted and read back as `unknown`. */
+                state?: string;
+                /** @description Cut to 512 characters. */
+                reason?: string;
+            };
+            timecode?: {
+                /** @description Known words are listed on CompanionFacts. Any other word is accepted and read back as `unknown`. */
+                state?: string;
+                /** @description Cut to 512 characters. */
+                reason?: string;
+                /** @description A string: "24", "25", "29.97-df", "29.97-ndf" or "30", or null when no rate was detected. Any other string is accepted and read back as `unknown`. A JSON number refuses the whole report with 400. */
+                detectedFrameRate?: string | null;
+                /** @description How long before this report the last timecode frame was read, in whole milliseconds, or null when none was. A negative value counts as null. A fractional value refuses the whole report with 400. */
+                lastFrameAgeMs?: number | null;
+            };
+        };
+        CompanionCapability: {
+            /** @description At most 64 characters, such as process.supervise. */
+            id: string;
+            version: number;
+        };
+        /** @description The timecode rate saved in the show's audio settings. */
+        CompanionShowTimecode: {
+            /**
+             * @description `not_set` means nobody has saved audio settings. `unreadable` means the coordinator could not read them, and says nothing about the rate.
+             * @enum {string}
+             */
+            state: "set" | "not_set" | "unreadable";
+            /**
+             * @description Null unless state is `set`. The show's timecode is non-drop at every rate, so 29.97 corresponds to a detected 29.97-ndf.
+             * @enum {string|null}
+             */
+            frameRate: "24" | "25" | "29.97" | "30" | null;
+        };
+        CompanionStatusReportResponse: {
+            /** Format: date-time */
+            serverTime: string;
+            /** @description How often the companion should report. */
+            reportIntervalSeconds: number;
+            /** @description How long after its last report a companion counts as not reporting. */
+            notReportingAfterSeconds: number;
+            showTimecode: components["schemas"]["CompanionShowTimecode"];
+        };
+        /** @description What one report said. These are separate facts about the companion's computer. A running process does not show that Resolume works, and timecode there does not show that Resolume received it. */
+        CompanionFacts: {
+            /** @description Empty when the companion did not send one. */
+            version: string;
+            capabilities: components["schemas"]["CompanionCapability"][];
+            arming: {
+                /** @enum {string} */
+                state: "armed" | "disarmed" | "unknown";
+                /** @description The companion's own sentence, or empty. */
+                reason: string;
+            };
+            resolumeSupervision: {
+                /** @enum {string} */
+                state: "disabled" | "not-configured" | "path-missing" | "present" | "absent-disarmed" | "absent-armed" | "launching" | "launch-failed" | "backoff" | "unknown";
+                /** @description The companion's own word, or empty when it sent none. */
+                reportedState: string;
+                /** @description The companion's own sentence, or empty. */
+                reason: string;
+            };
+            timecode: {
+                /** @enum {string} */
+                state: "disabled" | "not-configured" | "not-started" | "device-unavailable" | "channel-unavailable" | "no-audio" | "no-lock" | "locked" | "decode-failed" | "unknown";
+                /** @description The companion's own word, or empty when it sent none. */
+                reportedState: string;
+                /** @description The companion's own sentence, or empty. */
+                reason: string;
+                /** @enum {string|null} */
+                detectedFrameRate: "24" | "25" | "29.97-df" | "29.97-ndf" | "30" | "unknown" | null;
+                /** @description The last frame's age when the report was sent, not now. */
+                lastFrameAgeMs: number | null;
+            };
+        };
+        /** @description One companion under one account. Two accounts using one companionId are two entries and never overwrite each other. */
+        CompanionStatus: {
+            companionId: string;
+            name: string;
+            /** @description The account the companion reports with. Unique together with companionId. */
+            principalId: string;
+            principalName: string;
+            /** @description False once notReportingAfterSeconds have passed since the last report, and after a coordinator restart until the next report. */
+            reporting: boolean;
+            /**
+             * Format: date-time
+             * @description When the coordinator received the last report. After a coordinator restart it can be up to 60 seconds too early.
+             */
+            lastReportAt: string;
+            /** @description One operator sentence or two about whether it is reporting. */
+            message: string;
+            /** @description Set while another account is also reporting under this companionId. */
+            nameConflict: string | null;
+            /** @description The detected rate against the show's. Missing timecode, an old frame, an unset show rate or a silent companion is `not_comparable`, never `mismatch`. */
+            rateComparison: {
+                /** @enum {string} */
+                result: "match" | "mismatch" | "not_comparable";
+                message: string;
+            };
+            /** @description The latest report, or null when the companion is not reporting. */
+            current: components["schemas"]["CompanionFacts"] | null;
+            /** @description Old values from before the companion stopped reporting. Null while it is reporting. Never show these as current. */
+            lastKnown: components["schemas"]["CompanionFacts"] | null;
+        };
+        CompanionStatusListResponse: {
+            /** Format: date-time */
+            serverTime: string;
+            reportIntervalSeconds: number;
+            notReportingAfterSeconds: number;
+            showTimecode: components["schemas"]["CompanionShowTimecode"];
+            companions: components["schemas"]["CompanionStatus"][];
+        };
+        /** @description The payload of a "companionStatus.changed" SSE event: the complete list, replacing the one a client holds. Sent when a fact, the show's rate or the reporting state changes. A repeated report that changes only ages, times or the numbers inside a reason sends nothing. */
+        CompanionStatusChangedEvent: {
+            /** @description Per-connection only; never a durable cursor. */
+            seq: number;
+            /** Format: date-time */
+            serverTime: string;
+            showTimecode: components["schemas"]["CompanionShowTimecode"];
+            companions: components["schemas"]["CompanionStatus"][];
         };
         /** @description The body of POST /companion-reports. */
         CompanionReportUploadRequest: {
@@ -17381,6 +17547,81 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+        };
+    };
+    listCompanionStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK. */
+            200: {
+                headers: {
+                    "ShowMesh-API-Version": components["headers"]["ShowMesh-API-Version"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompanionStatusListResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    postCompanionStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CompanionStatusReportRequest"];
+            };
+        };
+        responses: {
+            /** @description The status was received. */
+            200: {
+                headers: {
+                    "ShowMesh-API-Version": components["headers"]["ShowMesh-API-Version"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompanionStatusReportResponse"];
+                };
+            };
+            400: components["responses"]["InvalidParameter"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            /** @description This account already has 16 companions reporting (`conflict`). The status was not kept. */
+            409: {
+                headers: {
+                    "ShowMesh-API-Version": components["headers"]["ShowMesh-API-Version"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request body is over 16 KiB. The status was not kept. */
+            413: {
+                headers: {
+                    "ShowMesh-API-Version": components["headers"]["ShowMesh-API-Version"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            500: components["responses"]["InternalError"];
         };
     };
     listCompanionReports: {

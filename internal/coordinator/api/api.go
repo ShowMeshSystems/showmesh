@@ -368,6 +368,10 @@ type Dependencies struct {
 	// and refuses uploads.
 	CompanionReports *store.Store
 
+	// CompanionStatus remembers each companion's last status across a
+	// restart. nil lists no companion and refuses status reports.
+	CompanionStatus *store.Store
+
 	// FallbackHolds answers whether an FPP player's plugin is, or may be,
 	// running the show from its fallback program. nil holds no player.
 	FallbackHolds *fallbackhold.Service
@@ -1923,11 +1927,13 @@ func New(deps Dependencies, opts Options) *API {
 		nightReadinessMaxAge:      opts.NightReadinessMaxAge,
 		emergencyStopArms:         newEmergencyStopArmStore(),
 		fppPairings:               newFPPPairingStore(),
+		companionStatus:           newCompanionStatusTracker(deps.CompanionStatus, opts.Logger),
 		fppPairingClaims:          newFPPPairingClaimLimiter(),
 		redeemLimiter:             newRedeemLimiter(),
 	}
 	hub := newHub(deps, opts, opts.Logger)
 	hub.fppPairings = h.fppPairings
+	hub.companionStatus = h.companionStatus
 	// A write whose result is visible in a streamed resource has to say so
 	// here; nothing else connects a handler to the hub. Both wirings are
 	// live: they are the same rule reached two ways, and neither is
@@ -2597,6 +2603,11 @@ func New(deps Dependencies, opts Options) *API {
 	mux.HandleFunc("POST /api/v1/companion-reports", h.writeGuard(&scopeCompanionReport, h.handlePostCompanionReport))
 	mux.HandleFunc("GET /api/v1/companion-reports", h.readGuard(identity.ScopeObservationRead, h.handleListCompanionReports))
 	mux.HandleFunc("GET /api/v1/companion-reports/{reportId}", h.readGuard(identity.ScopeObservationRead, h.handleGetCompanionReport))
+
+	// Each companion's own status (ADR-070): the companion posts it every
+	// few seconds, and reading it back is an observation read.
+	mux.HandleFunc("POST /api/v1/companion-status", h.writeGuard(&scopeCompanionReport, h.handlePostCompanionStatus))
+	mux.HandleFunc("GET /api/v1/companion-status", h.readGuard(identity.ScopeObservationRead, h.handleListCompanionStatus))
 	// GET /api/v1/resolume/recovery (Track D seam D-3a): the open read —
 	// never gated, per ADR-024's reads-stay-open posture and the build
 	// contract §1.3's own "the dashboard renders with no session"

@@ -2791,6 +2791,7 @@ paths:
           | `weatherDelay.changed` | `WeatherDelayChangedEvent` | every connection |
           | `fppPlaylistEntry.changed` | `FPPPlaylistEntryChangedEvent` | every connection |
           | `currentRuns.changed` | `CurrentRunsChangedEvent` | every connection |
+          | `companionStatus.changed` | `CompanionStatusChangedEvent` | every connection |
           | `stream.reset` | `StreamReset` | every connection |
 
         `data:` is always exactly one line of compact (no embedded
@@ -11092,6 +11093,89 @@ paths:
             application/problem+json:
               schema:
                 $ref: "#/components/schemas/Problem"
+  /companion-status:
+    post:
+      operationId: postCompanionStatus
+      summary: A ShowMesh Companion reports its own status
+      description: >-
+        Behind `companion:report`, which the `companion` role holds
+        (ADR-070). The companion sends this every `reportIntervalSeconds`
+        and soon after a change. The coordinator times the report by its own
+        clock and keeps the latest one per account and `companionId`.
+        Members and state words the coordinator does not know never cause a
+        refusal. The answer carries the show's timecode rate.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CompanionStatusReportRequest"
+      responses:
+        "200":
+          description: The status was received.
+          headers:
+            ShowMesh-API-Version:
+              $ref: "#/components/headers/ShowMesh-API-Version"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CompanionStatusReportResponse"
+        "400":
+          $ref: "#/components/responses/InvalidParameter"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "409":
+          description: >-
+            This account already has 16 companions reporting (`conflict`).
+            The status was not kept.
+          headers:
+            ShowMesh-API-Version:
+              $ref: "#/components/headers/ShowMesh-API-Version"
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "413":
+          description: The request body is over 16 KiB. The status was not kept.
+          headers:
+            ShowMesh-API-Version:
+              $ref: "#/components/headers/ShowMesh-API-Version"
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    get:
+      operationId: listCompanionStatus
+      summary: Every companion that has reported, and whether it still is
+      description: >-
+        Behind `observation:read` when reads are closed. A companion is
+        optional, so an empty list is not a fault and nothing here affects
+        night readiness. `companionStatus.changed` on GET /stream carries the
+        same list when it changes.
+      responses:
+        "200":
+          description: OK.
+          headers:
+            ShowMesh-API-Version:
+              $ref: "#/components/headers/ShowMesh-API-Version"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CompanionStatusListResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "500":
+          $ref: "#/components/responses/InternalError"
   /companion-reports:
     post:
       operationId: postCompanionReport
@@ -26071,6 +26155,274 @@ components:
         message:
           type: string
           description: One or two sentences for an operator, saying why the night waits and what ends the wait.
+    CompanionStatusReportRequest:
+      type: object
+      description: >-
+        The body of POST /companion-status, at most 16 KiB. Members not
+        listed here are ignored. Longer text than stated is cut, except
+        companionId and name, which are refused.
+      required: [schemaVersion, companionId, name]
+      properties:
+        schemaVersion:
+          type: integer
+          enum: [1]
+          description: Raised only by a change an older coordinator would misread.
+        companionId:
+          type: string
+          pattern: "^[A-Za-z0-9._-]{1,64}$"
+          description: The same ID the companion uses for its companion reports.
+        name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        version:
+          type: string
+          description: The companion app's version, cut to 64 characters.
+        capabilities:
+          type: array
+          maxItems: 32
+          description: A longer list refuses the whole report with 400.
+          items:
+            $ref: "#/components/schemas/CompanionCapability"
+        arming:
+          type: object
+          properties:
+            armed:
+              type: [boolean, "null"]
+            reason:
+              type: string
+              description: Cut to 512 characters.
+        resolumeSupervision:
+          type: object
+          properties:
+            state:
+              type: string
+              description: >-
+                Known words are listed on CompanionFacts. Any other word is
+                accepted and read back as `unknown`.
+            reason:
+              type: string
+              description: Cut to 512 characters.
+        timecode:
+          type: object
+          properties:
+            state:
+              type: string
+              description: >-
+                Known words are listed on CompanionFacts. Any other word
+                is accepted and read back as `unknown`.
+            reason:
+              type: string
+              description: Cut to 512 characters.
+            detectedFrameRate:
+              type: [string, "null"]
+              description: >-
+                A string: "24", "25", "29.97-df", "29.97-ndf" or "30", or
+                null when no rate was detected. Any other string is accepted
+                and read back as `unknown`. A JSON number refuses the whole
+                report with 400.
+            lastFrameAgeMs:
+              type: [integer, "null"]
+              description: >-
+                How long before this report the last timecode frame was
+                read, in whole milliseconds, or null when none was. A
+                negative value counts as null. A fractional value refuses
+                the whole report with 400.
+    CompanionCapability:
+      type: object
+      required: [id, version]
+      properties:
+        id:
+          type: string
+          description: At most 64 characters, such as process.supervise.
+        version:
+          type: integer
+    CompanionShowTimecode:
+      type: object
+      description: The timecode rate saved in the show's audio settings.
+      required: [state, frameRate]
+      properties:
+        state:
+          type: string
+          enum: [set, not_set, unreadable]
+          description: >-
+            `not_set` means nobody has saved audio settings. `unreadable`
+            means the coordinator could not read them, and says nothing about
+            the rate.
+        frameRate:
+          type: [string, "null"]
+          enum: ["24", "25", "29.97", "30", null]
+          description: >-
+            Null unless state is `set`. The show's timecode is non-drop at
+            every rate, so 29.97 corresponds to a detected 29.97-ndf.
+    CompanionStatusReportResponse:
+      type: object
+      required: [serverTime, reportIntervalSeconds, notReportingAfterSeconds, showTimecode]
+      properties:
+        serverTime:
+          type: string
+          format: date-time
+        reportIntervalSeconds:
+          type: integer
+          description: How often the companion should report.
+        notReportingAfterSeconds:
+          type: integer
+          description: How long after its last report a companion counts as not reporting.
+        showTimecode:
+          $ref: "#/components/schemas/CompanionShowTimecode"
+    CompanionFacts:
+      type: object
+      description: >-
+        What one report said. These are separate facts about the companion's
+        computer. A running process does not show that Resolume works, and
+        timecode there does not show that Resolume received it.
+      required: [version, capabilities, arming, resolumeSupervision, timecode]
+      properties:
+        version:
+          type: string
+          description: Empty when the companion did not send one.
+        capabilities:
+          type: array
+          items:
+            $ref: "#/components/schemas/CompanionCapability"
+        arming:
+          type: object
+          required: [state, reason]
+          properties:
+            state:
+              type: string
+              enum: [armed, disarmed, unknown]
+            reason:
+              type: string
+              description: The companion's own sentence, or empty.
+        resolumeSupervision:
+          type: object
+          required: [state, reportedState, reason]
+          properties:
+            state:
+              type: string
+              enum: [disabled, not-configured, path-missing, present, absent-disarmed, absent-armed, launching, launch-failed, backoff, unknown]
+            reportedState:
+              type: string
+              description: The companion's own word, or empty when it sent none.
+            reason:
+              type: string
+              description: The companion's own sentence, or empty.
+        timecode:
+          type: object
+          required: [state, reportedState, reason, detectedFrameRate, lastFrameAgeMs]
+          properties:
+            state:
+              type: string
+              enum: [disabled, not-configured, not-started, device-unavailable, channel-unavailable, no-audio, no-lock, locked, decode-failed, unknown]
+            reportedState:
+              type: string
+              description: The companion's own word, or empty when it sent none.
+            reason:
+              type: string
+              description: The companion's own sentence, or empty.
+            detectedFrameRate:
+              type: [string, "null"]
+              enum: ["24", "25", "29.97-df", "29.97-ndf", "30", unknown, null]
+            lastFrameAgeMs:
+              type: [integer, "null"]
+              description: The last frame's age when the report was sent, not now.
+    CompanionStatus:
+      type: object
+      description: >-
+        One companion under one account. Two accounts using one companionId
+        are two entries and never overwrite each other.
+      required: [companionId, name, principalId, principalName, reporting, lastReportAt, message, nameConflict, rateComparison, current, lastKnown]
+      properties:
+        companionId:
+          type: string
+        name:
+          type: string
+        principalId:
+          type: string
+          description: The account the companion reports with. Unique together with companionId.
+        principalName:
+          type: string
+        reporting:
+          type: boolean
+          description: >-
+            False once notReportingAfterSeconds have passed since the last
+            report, and after a coordinator restart until the next report.
+        lastReportAt:
+          type: string
+          format: date-time
+          description: >-
+            When the coordinator received the last report. After a
+            coordinator restart it can be up to 60 seconds too early.
+        message:
+          type: string
+          description: One operator sentence or two about whether it is reporting.
+        nameConflict:
+          type: [string, "null"]
+          description: Set while another account is also reporting under this companionId.
+        rateComparison:
+          type: object
+          description: >-
+            The detected rate against the show's. Missing timecode, an old
+            frame, an unset show rate or a silent companion is
+            `not_comparable`, never `mismatch`.
+          required: [result, message]
+          properties:
+            result:
+              type: string
+              enum: [match, mismatch, not_comparable]
+            message:
+              type: string
+        current:
+          description: The latest report, or null when the companion is not reporting.
+          oneOf:
+            - $ref: "#/components/schemas/CompanionFacts"
+            - type: "null"
+        lastKnown:
+          description: >-
+            Old values from before the companion stopped reporting. Null while
+            it is reporting. Never show these as current.
+          oneOf:
+            - $ref: "#/components/schemas/CompanionFacts"
+            - type: "null"
+    CompanionStatusListResponse:
+      type: object
+      required: [serverTime, reportIntervalSeconds, notReportingAfterSeconds, showTimecode, companions]
+      properties:
+        serverTime:
+          type: string
+          format: date-time
+        reportIntervalSeconds:
+          type: integer
+        notReportingAfterSeconds:
+          type: integer
+        showTimecode:
+          $ref: "#/components/schemas/CompanionShowTimecode"
+        companions:
+          type: array
+          items:
+            $ref: "#/components/schemas/CompanionStatus"
+    CompanionStatusChangedEvent:
+      type: object
+      description: >-
+        The payload of a "companionStatus.changed" SSE event: the complete
+        list, replacing the one a client holds. Sent when a fact, the show's
+        rate or the reporting state changes. A repeated report that changes
+        only ages, times or the numbers inside a reason sends nothing.
+      required: [seq, serverTime, showTimecode, companions]
+      properties:
+        seq:
+          type: integer
+          description: Per-connection only; never a durable cursor.
+        serverTime:
+          type: string
+          format: date-time
+        showTimecode:
+          $ref: "#/components/schemas/CompanionShowTimecode"
+        companions:
+          type: array
+          items:
+            $ref: "#/components/schemas/CompanionStatus"
     CompanionReportUploadRequest:
       type: object
       description: The body of POST /companion-reports.

@@ -184,7 +184,9 @@ type handlers struct {
 	// client address may try to finish one. Both are in-memory and
 	// per-*handlers, for the reason discoveryRunInFlight above is
 	// (ADR-012, one coordinator process).
-	fppPairings      *fppPairingStore
+	fppPairings *fppPairingStore
+	// companionStatus holds each companion's latest status, shared with hub.
+	companionStatus  *companionStatusTracker
 	fppPairingClaims *fppPairingClaimLimiter
 
 	// principalAdminMu is held from an administrator lockout check through its

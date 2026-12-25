@@ -276,6 +276,9 @@ func (h *handlers) handleDeletePrincipal(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	h.fppPairings.forgetPrincipal(id)
+	if h.companionStatus.forgetPrincipal(id) {
+		h.notifyStreamHub()
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
