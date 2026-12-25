@@ -1145,7 +1145,7 @@ export interface paths {
         post?: never;
         /**
          * Delete a principal with its tokens and sessions
-         * @description Requires `principal:write` and a `{"confirm":true}` body. The principal's tokens and sessions are removed, and an open change stream using them is closed. Audit history keeps the principal's id and name. When the principal is an enrolled node's account, the node's built-in broker login is removed too, or the delete is refused with `503`. An external broker's shared node login is not changed. Open FPP pairings for the principal are dropped. The name can be used again by a new principal with a new id. Refused with `409` for the caller's own principal and for the last administrator who can sign in, and with `400` for the built-in recovery principal.
+         * @description Requires `principal:write` and a `{"confirm":true}` body. The principal's tokens and sessions are removed, and an open change stream using them is closed. Audit history keeps the principal's id and name. When the principal is an enrolled node's account, the node's built-in broker login is removed too, or the delete is refused with `503`. An external broker's shared node login is not changed. Open FPP pairings for the principal are dropped, and the status of every companion that reported with it is removed. The name can be used again by a new principal with a new id. Refused with `409` for the caller's own principal and for the last administrator who can sign in, and with `400` for the built-in recovery principal.
          */
         delete: operations["deletePrincipal"];
         options?: never;
