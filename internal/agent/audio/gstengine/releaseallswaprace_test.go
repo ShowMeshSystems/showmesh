@@ -14,20 +14,8 @@ import (
 	agentaudio "github.com/showmeshsystems/showmesh/internal/agent/audio"
 )
 
-// TestReleaseAllOvertakesAnInFlightSwap proves an emergency stop that
-// lands while a Resume's swap is still building its replacement still
-// ends with nothing live and nothing playing. Before the fix, ReleaseAll
-// never saw the replacement at all (tracked only in
-// inFlightReplacements, invisible through e.handles), and commitSwap
-// republished it unconditionally once the swap finished building,
-// undoing the stop that had already run.
-//
-// Several trials sweep a small staggered delay before calling ReleaseAll,
-// to land at least one of them inside the real (reported ~9ms) window a
-// Resume swap's own build takes on real GStreamer. The assertion holds
-// on every trial regardless of whether that particular one landed inside
-// the window: a ReleaseAll that lands clearly before or clearly after
-// the swap is the ordinary case this already handled correctly.
+// ReleaseAll during a Resume swap must leave nothing live: the replacement being built is not in e.handles
+// and must not be committed afterwards. Staggered delays aim some trials inside the build window.
 func TestReleaseAllOvertakesAnInFlightSwap(t *testing.T) {
 	// generateWAV's own pipeline needs the plugin registry gst.Init()
 	// builds; every other fixture-generating test in this package calls

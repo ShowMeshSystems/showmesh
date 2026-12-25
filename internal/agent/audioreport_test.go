@@ -118,12 +118,8 @@ func TestBuildAudioPayloadEngineOnlyDeviceUnavailableReason(t *testing.T) {
 	}
 }
 
-// TestBuildAudioPayloadEnumerationFailureIsUnknownNotAbsent proves finding
-// 4 at the payload boundary: when HardwareEnumerated is false, Device/
-// Program/LTC all report "we do not know", carrying the enumeration
-// failure's own reason — never the "no hardware card found" text a clean
-// empty enumeration would use, which would misrepresent an unknown as a
-// confirmed absence.
+// A failed hardware enumeration reports Device, Program and LTC as unknown with the failure's reason,
+// never as a confirmed absence.
 func TestBuildAudioPayloadEnumerationFailureIsUnknownNotAbsent(t *testing.T) {
 	d := audio.Discovery{
 		EngineUsable: true, HardwareEnumerated: false,
@@ -330,11 +326,8 @@ func TestRunAudioReportRebuildsLTCStateEveryTick(t *testing.T) {
 	}
 }
 
-// TestRunAudioReportProbesOnceAcrossMultipleTicks proves finding 1's core
-// rule: audioDiscoverer runs exactly once for the life of the loop, no
-// matter how many ticks arrive — a periodic re-probe would re-run this
-// package's throwaway audiotestsrc pipelines against real outputs on a
-// fixed cadence for as long as the agent runs.
+// audioDiscoverer runs once per loop: re-probing would run test pipelines against real outputs
+// on a fixed cadence.
 func TestRunAudioReportProbesOnceAcrossMultipleTicks(t *testing.T) {
 	orig := audioDiscoverer
 	var calls int
@@ -375,13 +368,8 @@ func TestRunAudioReportProbesOnceAcrossMultipleTicks(t *testing.T) {
 	}
 }
 
-// TestRunAudioReportObservedAtAdvancesWhileDiscoveredAtStaysPinned proves
-// finding 4 (the bug this file's ADR-011 lesson names): DiscoveredAt is the
-// one-shot startup probe time and must stay pinned across every tick, but
-// ObservedAt is per-tick live evidence and must actually advance — never
-// share DiscoveredAt's single startup reading, which is what previously
-// left every session and LTC generator signal marked stale after 45
-// seconds regardless of how fresh the underlying data was.
+// DiscoveredAt stays pinned to the startup probe while ObservedAt advances every tick, or live
+// evidence would be marked stale.
 func TestRunAudioReportObservedAtAdvancesWhileDiscoveredAtStaysPinned(t *testing.T) {
 	orig := audioDiscoverer
 	audioDiscoverer = func(ctx context.Context, enum audio.Enumerator) audio.Discovery {
@@ -529,12 +517,7 @@ func (s *stubSnapshotter) AlignmentSnapshot(context.Context) audio.AlignmentSnap
 	return s.alignment
 }
 
-// TestRunAudioReportRebuildsSessionsEveryTick proves the report's session half of
-// the report is NOT subject to finding 1's discovery cache: two ticks
-// against a snapshotter returning different session state must produce
-// two different published Sessions payloads, unlike the hardware
-// discovery evidence, which TestRunAudioReportProbesOnceAcrossMultipleTicks
-// proves stays identical across ticks.
+// Sessions are rebuilt on every tick; only hardware discovery is cached.
 func TestRunAudioReportRebuildsSessionsEveryTick(t *testing.T) {
 	orig := audioDiscoverer
 	audioDiscoverer = func(ctx context.Context, enum audio.Enumerator) audio.Discovery {
@@ -759,10 +742,7 @@ func (s *stubEngineGlitchCounts) GlitchCounts() (audio.GlitchCounts, bool) {
 	return s.counts, s.known
 }
 
-// TestRunAudioReportPublishesGlitchCountsWhenEngineCollectsThem proves an
-// engine that implements [engineGlitchCounts] has its counts land on the
-// published report: the operator-visible evidence a bus warning/QoS/xrun
-// message was previously discarded into.
+// An engine implementing [engineGlitchCounts] has its counts published.
 func TestRunAudioReportPublishesGlitchCountsWhenEngineCollectsThem(t *testing.T) {
 	orig := audioDiscoverer
 	audioDiscoverer = func(ctx context.Context, enum audio.Enumerator) audio.Discovery {
@@ -1104,19 +1084,8 @@ func (h *hangingEngineAvailability) Available() (bool, string) {
 	return true, ""
 }
 
-// TestRunAudioReportWedgedEngineAvailableFreezesTheTickInsteadOfPublishingFalseFreshness
-// is a wedged-engine interaction test: stamping engine.state/engine.reason
-// with the report tick's own live time (this fix) must never let a
-// genuinely wedged engine check publish a fresh-looking timestamp for
-// evidence it did not actually re-derive. applyEngineAvailability calls
-// Available() synchronously inside runAudioReport's tick loop, so a
-// wedged Available() call blocks the ENTIRE tick, including the publish
-// that would otherwise carry a new ObservedAt: no report reaches the
-// coordinator for that tick at all. The coordinator then ages the last
-// genuinely published report past DefaultValidFor and reports it stale
-// (see nodeaudio.TestPollEngineStateGoesStaleWhenTheNodeGenuinelyStopsReporting),
-// exactly the PR #83 last-known-evidence-plus-stale behavior, never a
-// fabricated current reading.
+// A wedged Available() blocks the whole tick, so no report is published and the coordinator ages the
+// last one to stale. A fresh ObservedAt must never cover evidence that was not re-derived.
 func TestRunAudioReportWedgedEngineAvailableFreezesTheTickInsteadOfPublishingFalseFreshness(t *testing.T) {
 	orig := audioDiscoverer
 	audioDiscoverer = func(ctx context.Context, enum audio.Enumerator) audio.Discovery {

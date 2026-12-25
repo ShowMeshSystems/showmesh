@@ -10,15 +10,8 @@ import (
 	"github.com/showmeshsystems/showmesh/pkg/multisync"
 )
 
-// TestRunMultiSyncListenerBindFailureSetsStatus is finding 7's second-half
-// regression test: before status existed, a bind failure was ONLY a log
-// line, so a node's render report could carry PipelineState=="running" and
-// climbing FramesWritten while the timeline sat frozen at StateUnknown all
-// night. Occupies a fixed local UDP address first so multisync.NewListener's
-// own bind is guaranteed to fail (AllowPortSharing is never true here — see
-// runMultiSyncListener's doc comment), then asserts status reflects that
-// failure with a real reason. Revert the status.set(false, reason) call in
-// multisync.go's bind-failure branch to see this fail.
+// A bind failure must reach status with a reason, not only the log, or the render report looks healthy.
+// The occupied UDP address makes the listener's bind fail.
 func TestRunMultiSyncListenerBindFailureSetsStatus(t *testing.T) {
 	occupied, err := net.ListenPacket("udp4", "127.0.0.1:0")
 	if err != nil {
@@ -52,9 +45,7 @@ func TestRunMultiSyncListenerBindFailureSetsStatus(t *testing.T) {
 	if !strings.Contains(reason, addr) {
 		t.Fatalf("reason = %q, want it to name the address that failed to bind (%q) — a generic or default reason means status.set was never called with the real bind error", reason, addr)
 	}
-	// observedAt must be a real, recent timestamp (finding 7's coordinator
-	// half reads this as the node-reported evidence time), never the zero
-	// value newMultiSyncStatus's own default carries before any set call.
+	// observedAt is the node-reported evidence time, so it must be set, never zero.
 	if observedAt.IsZero() {
 		t.Fatalf("observedAt is zero after a real bind attempt, want a real timestamp")
 	}

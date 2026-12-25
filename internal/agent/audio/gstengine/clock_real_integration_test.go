@@ -238,11 +238,8 @@ func TestClockSourceReportsUnreadableAfterInstall(t *testing.T) {
 	}
 }
 
-// TestClockSourceRestoresPHCAfterTransientFailure proves a single transient
-// read failure does not pin ClockSource to clockSourceDefault forever
-// (re-review finding B, PR #454): the pipeline's UseClock is never undone,
-// so once the configured clock is readable again the report must say PHC
-// again, not stay stuck on a failure that already recovered.
+// A transient read failure must not pin ClockSource to clockSourceDefault: the pipeline keeps the
+// clock, so a readable clock reports PHC again.
 func TestClockSourceRestoresPHCAfterTransientFailure(t *testing.T) {
 	reader := &fakeClockReader{base: time.Now(), failAfter: -1}
 	cfg := testConfig(resolveByRuntimeFilename)

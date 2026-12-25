@@ -26,14 +26,8 @@ func decodeRenderReport(t *testing.T, payload []byte) mqttproto.RenderPayload {
 	return p
 }
 
-// TestToRenderFPPConnectHeldFileBoundsEveryStringField is review round 6
-// finding 5's own regression test: only Name was bounded (review round 5
-// finding 6), but RegistrationReason can embed a colliding competitor's
-// own raw Name verbatim (fppconnectregister.go's attemptRegister), up to
-// the identical 16 KiB Upload-Name-header bound, and RegistrationAssetID
-// is coordinator-supplied with no local bound of its own; neither was
-// capped before reaching the wire. This proves every string field is now
-// bounded to fppConnectMaxEventStringBytes, truncation marked, not silent.
+// Every string field of a held file is bounded to fppConnectMaxEventStringBytes, with truncation marked.
+// RegistrationReason can embed a competitor's raw Name, and RegistrationAssetID has no local bound.
 func TestToRenderFPPConnectHeldFileBoundsEveryStringField(t *testing.T) {
 	long := strings.Repeat("x", fppConnectMaxEventStringBytes*2)
 	rec := fppConnectHeldRecord{
@@ -77,18 +71,8 @@ func TestToRenderFPPConnectHeldFileBoundsEveryStringField(t *testing.T) {
 	}
 }
 
-// TestFPPConnectRegisterCollidingSlugsBoundsOwnerNameInReason is review
-// round 6 finding 5's own regression test for attemptRegister's own side:
-// the competitor's raw Name is bounded (fppConnectBoundEventString)
-// before it is ever written into RegistrationReason, not only where a
-// held record is later read for the wire, since RegistrationReason is
-// also persisted to disk and must never carry an unbounded competitor
-// name into that file either. The winning competitor's record is seeded
-// directly (bypassing a real upload, which a real filesystem's own
-// filename-length limit would refuse long before Upload-Name's own much
-// larger 16 KiB bound is ever reached): CollidingRecord only ever reads
-// this held record from memory, never its bytes on disk, so this is a
-// faithful stand-in for a Name this long, however it got there.
+// A colliding competitor's Name is bounded before it enters RegistrationReason, which is also persisted.
+// The winner is seeded in memory because a filesystem refuses filenames as long as Upload-Name allows.
 func TestFPPConnectRegisterCollidingSlugsBoundsOwnerNameInReason(t *testing.T) {
 	held, _ := newTestHeldStore(t)
 
@@ -126,17 +110,8 @@ func TestFPPConnectRegisterCollidingSlugsBoundsOwnerNameInReason(t *testing.T) {
 	}
 }
 
-// TestTruncateHeldFilesForWirePartitionsUnboundFirstEvenUnderCap is review
-// round 5 finding 4's regression test: before this fix,
-// truncateHeldFilesForWire only partitioned records unbound-first inside
-// its len(records) > maxEntries branch, so a records slice at or under the
-// count cap came back in its original dir-then-name order, untouched.
-// shrinkRenderPayloadToFitEnvelope's own tail-drop assumes unbound-first
-// ordering to drop bound records before unbound ones once the byte budget,
-// not the count cap, is what forces a cut, so a report under the count cap
-// but still over budget could drop an unbound (operator-actionable) record
-// before a bound (already-resolved) one. This proves the reordering
-// happens regardless of whether the count cap ever fires.
+// Held files are ordered unbound-first even under the count cap: the byte-budget shrink drops from the
+// tail and must drop bound (resolved) records before unbound (operator-actionable) ones.
 func TestTruncateHeldFilesForWirePartitionsUnboundFirstEvenUnderCap(t *testing.T) {
 	records := []fppConnectHeldRecord{
 		{Dir: "sequences", Name: "A.fseq", Bound: true},
@@ -157,13 +132,7 @@ func TestTruncateHeldFilesForWirePartitionsUnboundFirstEvenUnderCap(t *testing.T
 	}
 }
 
-// TestToRenderSurfaceReportCarriesRealFrameCounters is a direct regression
-// test for a defect this seam's review found: toRenderSurfaceReport
-// hardcoded FramesWritten/FramesLate/FramesDropped to 0 behind a stale
-// "B2a has no frame writer; B3 populates this" comment, so every frame
-// counter this system ever published was a zero regardless of what the
-// frame writer actually counted. FramesRate (ADR-040) must round-trip
-// too, including staying nil when unmeasured — never a fabricated zero.
+// The frame counters and FramesRate (ADR-040) round-trip, and an unmeasured rate stays nil, never zero.
 func TestToRenderSurfaceReportCarriesRealFrameCounters(t *testing.T) {
 	rate := 39.4
 	framesAt := time.Date(2026, 8, 17, 12, 0, 45, 0, time.UTC)
@@ -211,14 +180,8 @@ func TestToRenderSurfaceReportCarriesRealFrameCounters(t *testing.T) {
 	}
 }
 
-// TestApplyContentIdentityStampsContentObservedAtFromTheReadTimeNotAppliedAt
-// is this issue's agent-side regression test. The rejected fix (using
-// Assignment.AppliedAt) ages exactly like the defect it's meant to fix: a
-// one-shot stamp written when the writer was swapped, which a surface
-// rendering steadily for ten minutes would still be stuck behind. The
-// correct fix stamps ContentObservedAt from the caller's own read time
-// (now(), passed in), which is deliberately far LATER than AppliedAt here —
-// proving the two are not conflated.
+// ContentObservedAt is stamped from the caller's read time, not Assignment.AppliedAt, which would
+// age while a surface renders steadily.
 func TestApplyContentIdentityStampsContentObservedAtFromTheReadTimeNotAppliedAt(t *testing.T) {
 	appliedAt := time.Date(2026, 8, 17, 12, 0, 0, 0, time.UTC)
 	readAt := appliedAt.Add(10 * time.Minute) // a steady render, read fresh on a later report tick
@@ -262,18 +225,8 @@ func TestApplyContentIdentityLeavesContentObservedAtZeroWhenNoContent(t *testing
 	}
 }
 
-// TestApplyContentIdentityWithholdsIdentityForAnEmptyHash is this issue's
-// unit-level regression test: the apply path (renderops.go) always
-// persists a non-empty fseqContentHash alongside a non-empty fseqFilename,
-// so this shape (filename set, hash empty) only reaches assignments.json
-// by hand-editing or predating the content-identity contract. Before this
-// fix, applyContentIdentity copied the empty hash through unconditionally,
-// which RenderPayload.Validate's both-empty-or-both-set invariant rejects
-// once this surface reaches a real envelope build — see
-// TestRunRenderReportPublishesRemainingSurfacesWhenOneAssignmentHasAnEmptyHash
-// for that failure's full blast radius. This proves the malformed pair is
-// withheld (both fields left "", satisfying Validate) with a stated
-// reason, rather than publishing an unverified filename with no hash.
+// A persisted filename with no hash (hand-edited or legacy assignments.json) is withheld with a reason,
+// because RenderPayload.Validate requires both fields empty or both set.
 func TestApplyContentIdentityWithholdsIdentityForAnEmptyHash(t *testing.T) {
 	a := pipeline.Assignment{
 		SurfaceID: "wall-1",
@@ -308,26 +261,8 @@ func TestApplyContentIdentityWithholdsIdentityForAnEmptyHash(t *testing.T) {
 	}
 }
 
-// TestRunRenderReportPublishesRemainingSurfacesWhenOneAssignmentHasAnEmptyHash
-// is this issue's own reproduction. One persisted assignment carrying a
-// fseqFilename with no fseqContentHash (unreachable via the current apply
-// path, but reachable by a hand-edited or pre-content-identity-contract
-// assignments.json) must never silence this node's ENTIRE render report.
-// Against the unmodified tree, applyContentIdentity copies the empty hash
-// through, RenderPayload.Validate rejects the resulting surface, and
-// publishOneRenderReport's "log and return" on a failed envelope build
-// drops the healthy surface's report too — this test times out waiting for
-// any publish at all. After the fix, the healthy surface's content
-// identity survives intact and the malformed surface is named with a
-// reason, in the same published report.
-// TestApplyContentIdentityWithholdsIdentityForAnEmptyHashLogsAWarning proves
-// the operator-visible half of TestApplyContentIdentityWithholdsIdentityForAnEmptyHash's
-// case: a persisted assignment carrying a filename with no hash is not just
-// silently withheld from the wire, it is also logged at Warn with the
-// surface id, so this failure mode shows up in the node's own logs without
-// waiting for a coordinator round trip. Deleting the logger.Warn call in
-// applyContentIdentity (keeping everything else) must fail this test even
-// though the wire-level withholding test above stays green.
+// An empty-hash assignment must not silence the node's whole render report, and is logged at Warn
+// with its surface id so the node's own logs show it.
 func TestApplyContentIdentityWithholdsIdentityForAnEmptyHashLogsAWarning(t *testing.T) {
 	a := pipeline.Assignment{
 		SurfaceID: "wall-1",
@@ -524,13 +459,8 @@ func TestRunRenderReportPublishesOnTick(t *testing.T) {
 	}
 }
 
-// TestRunRenderReportIncludesHeldFilesAndEvents is review round 1 finding
-// 1's regression test: before this fix, fppConnectHeldStore's Held() and
-// Events() had no non-test caller at all, so ADR-044 decision 8's
-// "reported as an unbound held file the operator can claim" had no place
-// to actually reach an operator, since xLights never inspects the
-// playlist POST's status. A completed-but-unbound held file and an
-// unknown-playlist evidence event must both appear in a published report.
+// A completed-but-unbound held file and an unknown-playlist event both reach the published report,
+// the only place an operator sees them (ADR-044 decision 8); xLights ignores the POST status.
 func TestRunRenderReportIncludesHeldFilesAndEvents(t *testing.T) {
 	clock := newTestClock()
 	sup := pipeline.NewSupervisor(clock.now, nil, discardLogger())
@@ -618,18 +548,8 @@ func TestRunRenderReportIncludesHeldFilesAndEvents(t *testing.T) {
 	}
 }
 
-// TestRunRenderReportSetsFPPConnectHeldEventsTotalWhenEventsAreDroppedForSize
-// is review round 8 finding 2's own regression test: shrinkRenderPayloadToFitEnvelope
-// drops events (and then held records) to fit the envelope's size budget
-// with nothing on the wire saying so; a consumer reading only
-// len(FPPConnectHeldEvents) could never tell "this node genuinely has
-// exactly this many events" from "some were cut to fit." Many held
-// records, each carrying several near-maximum bounded string fields, push
-// this report well past its size budget on their own, so
-// shrinkRenderPayloadToFitEnvelope's event-drop branch (checked first)
-// has to give up at least one of the held events to make room. This
-// proves FPPConnectHeldEventsTotal still reports the true total,
-// independent of how many of those events survive onto the wire.
+// FPPConnectHeldEventsTotal reports the true total even when events are dropped to fit the envelope,
+// so a consumer can tell a short list from a cut one.
 func TestRunRenderReportSetsFPPConnectHeldEventsTotalWhenEventsAreDroppedForSize(t *testing.T) {
 	clock := newTestClock()
 	sup := pipeline.NewSupervisor(clock.now, nil, discardLogger())
@@ -701,20 +621,8 @@ func TestRunRenderReportSetsFPPConnectHeldEventsTotalWhenEventsAreDroppedForSize
 	}
 }
 
-// TestRunRenderReportStaysUnderEnvelopeLimitWithAnOversizedPlaylistPost is
-// review round 3 finding 2's regression test: one unauthenticated
-// POST /api/playlist/{name} can name tens of thousands of distinct
-// sequenceName/mediaName values in a single 1 MiB body. Before this fix,
-// every one of them rode the resulting event onto every subsequent render
-// report, with no cap anywhere between the store and this report's own
-// size budget. NewRenderEnvelope's Validate call would not have caught
-// this: it never checks the payload's total serialized size, only field
-// counts (review round 5 finding 3). Left unbounded, this would have
-// built and published successfully, then been rejected by the
-// coordinator's DecodeEnvelope once the oversized bytes actually arrived,
-// a report skipped forever, not degraded once, for as long as the event
-// kept riding every publish. This proves the publish still succeeds and
-// the resulting bytes still decode under the wire envelope limit.
+// An unauthenticated playlist POST can name tens of thousands of entries. The report must stay under the
+// envelope size limit, which Validate does not check and the coordinator's DecodeEnvelope enforces.
 func TestRunRenderReportStaysUnderEnvelopeLimitWithAnOversizedPlaylistPost(t *testing.T) {
 	clock := newTestClock()
 	sup := pipeline.NewSupervisor(clock.now, nil, discardLogger())
@@ -791,13 +699,8 @@ func TestRunRenderReportStaysUnderEnvelopeLimitWithAnOversizedPlaylistPost(t *te
 	}
 }
 
-// TestRunRenderReportStaysUnderEnvelopeLimitWithASingleOversizedEntry is
-// review round 4 finding 1's regression test for its first case: a
-// single ~900 KiB sequenceName in an otherwise tiny playlist body defeats
-// fppConnectMaxEventEntries entirely (that cap bounds how MANY entries an
-// event carries, not how large any one of them is), so before this fix
-// this one outsized entry alone could already carry the resulting event,
-// and so the whole report, past the envelope limit.
+// fppConnectMaxEventEntries bounds how many entries an event carries, not their size, so one
+// oversized sequenceName must still leave the report under the envelope limit.
 func TestRunRenderReportStaysUnderEnvelopeLimitWithASingleOversizedEntry(t *testing.T) {
 	clock := newTestClock()
 	sup := pipeline.NewSupervisor(clock.now, nil, discardLogger())
@@ -864,14 +767,8 @@ func TestRunRenderReportStaysUnderEnvelopeLimitWithASingleOversizedEntry(t *test
 	}
 }
 
-// TestRunRenderReportStaysUnderEnvelopeLimitWithManyBadNameRefusals is
-// review round 4 finding 1's regression test for its second case: an
-// Upload-Name header can carry up to fppConnectMaxHeaderBytes (16 KiB),
-// and a bad-name refusal's Reason echoes that name straight back inside a
-// formatted sentence, so before this fix 50 such refusals alone (well
-// under fppConnectMaxEvents, so none of them would ever be evicted by the
-// log's own length cap) could already carry the report past the envelope
-// limit on Name and Reason bulk alone.
+// A bad-name refusal's Reason echoes an Upload-Name of up to fppConnectMaxHeaderBytes, so a full
+// set of refusals below fppConnectMaxEvents must still leave the report under the envelope limit.
 func TestRunRenderReportStaysUnderEnvelopeLimitWithManyBadNameRefusals(t *testing.T) {
 	clock := newTestClock()
 	sup := pipeline.NewSupervisor(clock.now, nil, discardLogger())
@@ -996,13 +893,8 @@ func TestRunRenderReportPublishesOnTrigger(t *testing.T) {
 	}
 }
 
-// TestRunRenderReportStartingStateDecodes is a regression test for F8: a
-// report published while a surface is StateStarting must round-trip through
-// DecodeRenderPayload, exactly as the publisher's own decoder would see it
-// on the wire. Before the fix, StateStarting carried an empty Reason, which
-// RenderPayload.Validate refuses for any non-running state — so a tick
-// landing during startup produced a message the coordinator's own decoder
-// would discard whole.
+// A report published while a surface is StateStarting must decode: RenderPayload.Validate refuses
+// an empty Reason on any non-running state.
 func TestRunRenderReportStartingStateDecodes(t *testing.T) {
 	clock := newTestClock()
 	fs := &blockingRenderStarter{}

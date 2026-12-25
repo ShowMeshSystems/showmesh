@@ -17,11 +17,8 @@ import (
 	"github.com/showmeshsystems/showmesh/pkg/mqttproto"
 )
 
-// advertiseTimeout bounds the on-connect hello + LWT-online publish pair so
-// a hung publish cannot leak the goroutine newMQTTConn's OnConnectionUp
-// callback spawns for it. Since review finding 14, real capability
-// detection never runs inside this budget — see capabilityDetectionTimeout
-// and scheduleCapabilityDetection.
+// advertiseTimeout bounds the on-connect hello and LWT-online publish pair so a hung publish cannot
+// leak its goroutine. Capability detection never runs inside this budget (see scheduleCapabilityDetection).
 const advertiseTimeout = 10 * time.Second
 
 // capabilityDetectionTimeout bounds one background detection run
@@ -134,15 +131,9 @@ func resolveInboundListener(cfg config.Config, status *fppConnectHTTPStatus, log
 	return net.JoinHostPort(ip, port)
 }
 
-// publishHello publishes cfg's identity and caps, this node's capability
-// set, to the retained hello topic, and returns how many capabilities were
-// published. Since review finding 14, publishHello performs no detection
-// of its own — it only builds and publishes an envelope from whatever caps
-// its caller already resolved, so it can never be the thing that makes a
-// hello publish late. See capabilitiesForImmediateHello and
-// scheduleCapabilityDetection for how a caller resolves caps. inboundListener
-// is [mqttproto.HelloPayload.InboundListener] (see resolveInboundListener);
-// empty when this node runs no inbound listener.
+// publishHello publishes cfg's identity and the given caps to the retained hello topic and returns their
+// count. It never detects, so detection cannot delay a hello. inboundListener is
+// [mqttproto.HelloPayload.InboundListener], empty when this node runs no inbound listener.
 func publishHello(ctx context.Context, pub Publisher, cfg config.Config, bootID string, startedAt time.Time, caps capability.Set, inboundListener string) (int, error) {
 	topic, err := mqttproto.HelloTopic(cfg.NodeID)
 	if err != nil {
@@ -210,14 +201,8 @@ func publishOffline(ctx context.Context, pub Publisher, nodeID, reason string) e
 	return publishLWT(ctx, pub, nodeID, false, reason)
 }
 
-// capabilitiesForImmediateHello resolves the capability set publishAdvertisement
-// publishes without waiting on any probing: cfg.Capabilities verbatim when
-// SHOWMESH_NODE_CAPABILITIES set it (an explicit operator override always
-// wins outright and is never probed for), otherwise whatever
-// detectedCapabilityCache last stored — empty, honestly, on this process's
-// first-ever connect, before any detection run has completed. This is
-// exactly review finding 14's fix: nothing that can block or hang is on
-// this path.
+// capabilitiesForImmediateHello never probes, so nothing that can block is on this path. An operator
+// override in cfg.Capabilities wins; otherwise it is the last detected set, empty before the first run.
 func capabilitiesForImmediateHello(cfg config.Config) capability.Set {
 	if len(cfg.Capabilities) != 0 {
 		return cfg.Capabilities
@@ -226,32 +211,9 @@ func capabilitiesForImmediateHello(cfg config.Config) capability.Set {
 	return cached
 }
 
-// scheduleCapabilityDetection arranges for real capability detection to
-// run (outside advertiseTimeout's budget) and republish hello with the
-// result: the other half of review finding 14's fix. It is a no-op when
-// cfg.Capabilities holds an operator override, matching
-// capabilitiesForImmediateHello: an override is never probed for, so there
-// is nothing to detect and nothing to republish.
-//
-// Every call is a trigger on [capabilityGate], not a direct run: this
-// function is called both once per successful connect (same as
-// publishAdvertisement) and once per real audio-engine availability
-// transition (agent.go's rebuild hook), so two triggers close enough
-// together must never run concurrently or let the slower one's stale
-// result overwrite the faster one's current one. See
-// [capabilityDetectionGate]'s own doc comment for the single-flight and
-// generation-stamping this relies on. Calling this once per connect
-// (including every reconnect) means a capability that becomes available
-// later (e.g. the NDI runtime gets installed) is still picked up with no
-// agent restart.
-//
-// ctx is expected to be the agent's own lifetime context (not a
-// connection-scoped one, see mqtt.go's OnConnectionUp, which passes the
-// same ctx to publishAdvertisement, and agent.go's rebuild hook, which
-// passes sigCtx), so the detection goroutine survives past
-// advertiseTimeout and past whichever connect or rebuild spawned it; a
-// hung probe only ever costs capabilityDetectionTimeout, never the
-// agent's ability to have published a hello.
+// scheduleCapabilityDetection triggers detection through [capabilityGate], never concurrently or with a stale
+// result winning, then republishes hello. It does nothing under an operator override. ctx must be the
+// agent's lifetime context, so detection outlives advertiseTimeout and the connect or rebuild that asked.
 func scheduleCapabilityDetection(ctx context.Context, pub Publisher, cfg config.Config, bootID string, startedAt time.Time, status *fppConnectHTTPStatus, logger *slog.Logger) {
 	if len(cfg.Capabilities) != 0 {
 		return
@@ -289,22 +251,9 @@ func runCapabilityDetection(ctx context.Context, pub Publisher, cfg config.Confi
 	}
 }
 
-// publishAdvertisement publishes the retained hello, then the retained
-// "online: true" LWT payload, in that order, per the Task D spec. It runs
-// once per successful connect (including every reconnect: a broker that
-// lost its persistence file has no retained state, and a node that only
-// advertised once would be invisible forever after). Both publishes are
-// individually best-effort: a failure on either is logged, not treated as
-// fatal, since newMQTTConn's caller has no synchronous way to react to an
-// OnConnectionUp-triggered publish failing anyway (see its "must not
-// block" contract).
-//
-// The hello publish here always uses capabilitiesForImmediateHello — never
-// a live probe — so this whole function is bounded by advertiseTimeout
-// with no possibility of a hung gst-launch-1.0 subprocess costing this
-// node its hello (review finding 14). Real detection, when applicable, is
-// kicked off separately by scheduleCapabilityDetection and republishes
-// hello on its own schedule once it finishes.
+// publishAdvertisement publishes the retained hello, then retained "online: true", on every connect.
+// Each is best-effort and only logged: OnConnectionUp must not block. It never probes, so a hung
+// gst-launch-1.0 cannot cost the node its hello.
 func publishAdvertisement(ctx context.Context, pub Publisher, cfg config.Config, bootID string, startedAt time.Time, status *fppConnectHTTPStatus, logger *slog.Logger) {
 	pubCtx, cancel := context.WithTimeout(ctx, advertiseTimeout)
 	defer cancel()

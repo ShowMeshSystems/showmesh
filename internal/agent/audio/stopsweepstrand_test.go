@@ -9,17 +9,8 @@ import (
 	pkgaudio "github.com/showmeshsystems/showmesh/pkg/audio"
 )
 
-// TestWatchTickResolvesAStopSweptOutFromUnderAFailedStop proves a session
-// left in StateStopping by a Stop failure that is NOT ErrHandleNotLoaded
-// (so [Manager.stopExecLocked] never resolved it itself) still recovers
-// once the handle it is stuck behind stops existing at all: SilenceAll's
-// own unconditional final sweep releases that handle from the engine
-// regardless of the failed per-session Stop, and a later watch tick's
-// Observe on it now returns ErrHandleNotLoaded. Before the fix,
-// [Session.checkStopCompletionLocked] returned on any Observe error and
-// left the session stuck reporting StateStopping forever, so the next
-// Start refused against a handle no later Observe could ever confirm
-// again.
+// A session left StateStopping by a failed Stop recovers once SilenceAll's final sweep releases its
+// handle: Observe returns ErrHandleNotLoaded, or the next Start would be refused forever.
 func TestWatchTickResolvesAStopSweptOutFromUnderAFailedStop(t *testing.T) {
 	c := newClock(time.Now())
 	dir := t.TempDir()
@@ -137,14 +128,8 @@ func TestWatchTickResolvesAPendingFadeSweptOutFromUnderIt(t *testing.T) {
 	}
 }
 
-// TestRestoreOneReleasesThePreviousInMemorySessionsStagedHandle proves a
-// re-restore (a second startup after a crash mid-restore, or a hot
-// reload finding an already in-memory session for id) releases the
-// PREVIOUS session's staged successor handle, not only its currently
-// loaded one: before the fix, restoreOne called
-// previous.releaseEngineLocked but never previous.discardStageLocked, so
-// a staged handle survived as a permanent orphan in the engine, live but
-// unreachable through any session.
+// A re-restore releases the previous in-memory session's staged handle as well as its loaded one, or
+// the staged handle is orphaned in the engine.
 func TestRestoreOneReleasesThePreviousInMemorySessionsStagedHandle(t *testing.T) {
 	c := newClock(time.Now())
 	m := newTestManager(t, c)

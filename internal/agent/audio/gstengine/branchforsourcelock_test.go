@@ -9,18 +9,8 @@ import (
 	"testing"
 )
 
-// TestBranchForSourceNeverHoldsTheLockAcrossGetParent guards
-// branchForSource against re-acquiring e.mu for the whole walk: obj.GetParent
-// is a cgo call that can walk arbitrary depth into decodebin's internal
-// decoder chain, and holding e.mu across it would block every other
-// handle-addressed engine call (Start, Seek, Observe, ...) behind that
-// walk. A live-timing test of this property is not reachable on this
-// environment: building a synthetic deep GStreamer object chain to force
-// a slow walk crashed the test binary rather than producing a measurable
-// one (see the LTC feeder finding write-up for why cgo-level timing
-// experiments were abandoned here), so the invariant is checked at the
-// source level: branchForSource must never contain a defer to e.mu.Unlock,
-// the pattern that held it for the loop's entire lifetime before the fix.
+// branchForSource must not hold e.mu across obj.GetParent, a cgo walk of any depth that would block other
+// engine calls. Checked in source (no deferred Unlock): a slow-walk test crashes the test binary.
 func TestBranchForSourceNeverHoldsTheLockAcrossGetParent(t *testing.T) {
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, "engine_cgo.go", nil, 0)

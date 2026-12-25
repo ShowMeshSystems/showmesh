@@ -87,25 +87,8 @@ func captureLTCTail(capture *ltcLagCapture, stop <-chan struct{}) (snapshot func
 	}
 }
 
-// TestLTCStopDoesNotClaimStoppedWhileAudible is the core reproduction and
-// regression guard for the stop observation defect: it samples ObserveLTC
-// repeatedly through the tail window after a real Stop, then afterward
-// locates -- from the captured LTC channel itself -- the wall-clock
-// instant real, non-silent LTC content actually stopped reaching the
-// wire. Before the fix, the very first sample (StopLTC's own return
-// value) already claims LTCStopped with no known timecode despite audio
-// still playing; after it, every sample taken before the wire actually
-// goes quiet reports evidence consistent with that, never a confident
-// false stop. This is loopback and appsink evidence only, nothing
-// audible, no hardware.
-//
-// The same samples also cover the guard's upper edge -- every
-// sample taken after the captured channel actually went silent must not
-// still claim LTCRunning. ltcTransitionGuardDuration used to be a fixed
-// 2x lead (400ms) against a measured real tail of about 290ms, so for
-// roughly 110ms after the wire actually went quiet, observe() kept
-// reporting the outgoing run as running with an extrapolated timecode;
-// this loop is what catches that.
+// While captured LTC is still audible after Stop, ObserveLTC must not claim LTCStopped; once the wire is
+// quiet it must not claim LTCRunning. Loopback and appsink evidence only, no hardware.
 func TestLTCStopDoesNotClaimStoppedWhileAudible(t *testing.T) {
 	e, capture := newLTCLagEngine(t)
 	ctx, cancel := context.WithTimeout(context.Background(), ltcOpTimeout)

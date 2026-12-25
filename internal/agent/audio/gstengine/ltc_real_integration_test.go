@@ -96,17 +96,8 @@ func TestLTCStartReachesRunningWithAdvancingTimecode(t *testing.T) {
 	t.Fatalf("LTC timecode never advanced past the first observed value %q", first.Timecode)
 }
 
-// TestLTCStopReturnsToStoppedAndHalts covers StopLTC's own returned
-// observation and the state ObserveLTC eventually settles to. It does not
-// require either to claim LTCStopped immediately: StopLTC does not flush
-// the appsrc (see ltcAppSrcLeadDuration's doc comment), so up to that much
-// of the outgoing run's audio is genuinely still on the wire right after
-// this call returns, and claiming stopped with an unknown timecode during
-// that window is the defect, not the fix. See
-// TestLTCStopDoesNotClaimStoppedWhileAudible for the appsink-level proof.
-// This test only requires the eventual settle: LTC must reach LTCStopped,
-// with no known timecode, well within the transition guard plus
-// scheduling margin, and never report LTCRunning again afterward.
+// StopLTC does not flush the appsrc (see ltcAppSrcLeadDuration), so LTC may stay audible after it returns
+// and need not report LTCStopped yet. It must settle to LTCStopped, unknown timecode, and not report LTCRunning again.
 func TestLTCStopReturnsToStoppedAndHalts(t *testing.T) {
 	e := newLTCTestEngine(t)
 	ctx, cancel := context.WithTimeout(context.Background(), ltcOpTimeout)
@@ -499,11 +490,8 @@ func processCPUTime() time.Duration {
 	return toDuration(ru.Utime) + toDuration(ru.Stime)
 }
 
-// TestLTCFeederDoesNotBusySpinAfterDownstreamStops proves the feeder does
-// not free-run once appsrc stops accepting pushes. Before the fix, PushBuffer
-// returning anything but FlowOK was the loop's only exit condition, so a
-// downstream EOS turned it into an unbounded spin holding ch.mu on every
-// iteration.
+// The feeder must not busy-spin holding ch.mu once appsrc stops accepting pushes, as after a
+// downstream EOS.
 func TestLTCFeederDoesNotBusySpinAfterDownstreamStops(t *testing.T) {
 	e := newLTCTestEngine(t)
 	ctx, cancel := context.WithTimeout(context.Background(), ltcOpTimeout)

@@ -253,12 +253,8 @@ func TestNonClearCommandsStillEnforceRevisionOrdering(t *testing.T) {
 	}
 }
 
-// TestStartReprepresIdentityChangedBetweenPrepareAndStart proves finding
-// 7: preparing item A, then Applying a change to item B, then Start must
-// play B, never A. Before the fix, Start only checked s.handleLoaded and
-// skipped repreparing whenever a handle was already loaded for any
-// reason, so a media change landed by Apply after Prepare was silently
-// ignored and the stale handle for A was started instead.
+// Prepare item A, Apply a change to item B, then Start must play B: a loaded handle does not mean it
+// holds the current media.
 func TestStartRepreparesIdentityChangedBetweenPrepareAndStart(t *testing.T) {
 	c := newClock(time.Now())
 	m := newTestManager(t, c)
@@ -551,11 +547,7 @@ func TestStartRefusesNegativeBookmarkPosition(t *testing.T) {
 	}
 }
 
-// TestStartRefusesStalePlaylistBookmark proves the other half of finding
-// 16: a bookmark pinned to a playlist revision that no longer matches the
-// session's current desired playlist must be refused via
-// [pkgaudio.Bookmark.Resolve], never silently used as if it still
-// applied to the new playlist.
+// A bookmark pinned to a different playlist revision is refused via [pkgaudio.Bookmark.Resolve].
 func TestStartRefusesStalePlaylistBookmark(t *testing.T) {
 	c := newClock(time.Now())
 	m := newTestManager(t, c)
