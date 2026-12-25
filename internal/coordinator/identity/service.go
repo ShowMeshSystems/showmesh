@@ -576,8 +576,8 @@ func (s *svc) checkToken(ctx context.Context, token string, touch bool) (Authent
 // checks the owning principal's disabled flag and current generation
 // (ADR-024 decision 5: "reject a session whose generation is below the
 // principal's current generation"), applies the 90-day sliding-idle rule
-// ([SessionMaxIdle]) against now, and — only once every check has passed
-// — slides LastUsedAt to now, best effort and at most once per
+// ([SessionMaxIdle]) against now, and, only once every check has passed,
+// slides LastUsedAt to now, best effort and at most once per
 // [lastUsedInterval]. now is caller-supplied (not s.now()) so a
 // single incoming request's multiple checks (and the eventual
 // [store.Store.TouchSession] write) all agree on exactly one instant,
