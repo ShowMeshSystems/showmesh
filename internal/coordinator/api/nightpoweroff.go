@@ -127,7 +127,7 @@ func nightPowerDownWaiting(rec store.NightSessionRecord) bool {
 	return rec.State == nightStateStopped && rec.ShutdownIntent == "power-down" && rec.PowerPhase == nightPowerPhaseConfiguredNotDispatched
 }
 
-// nightAskPowerDownAgainTx makes an operator's request run a power down that has
+// nightAskPowerDownAgainTx makes an explicit power down request run one that has
 // not begun. The new state-entered time tells the loop that this process was
 // asked, so it does not hold it as one left from before a restart.
 func nightAskPowerDownAgainTx(ctx context.Context, tx *store.Tx, now time.Time, rec store.NightSessionRecord) (store.NightSessionRecord, bool, error) {

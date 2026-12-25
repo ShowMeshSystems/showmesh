@@ -15,7 +15,7 @@ import (
 )
 
 // A power down that a restart left waiting runs only when an operator asks for
-// it after that restart.
+// power down after that restart.
 
 const parkedPowerDownActions = `"siteActions": {"powerDown": {"additionalSequences": [{"id": "fm", "label": "FM transmitter", "steps": [
 	{"action": "lights-cue", "powerDomain": "presentation", "domainProvenance": "operator-declared"}, {"delayMs": 10000}]}]}}, `
@@ -102,7 +102,6 @@ func TestParkedPowerDown_AnOperatorRequestRunsIt(t *testing.T) {
 		"forced power down": func(n *lightsNight) {
 			n.mustCommandOutcome(nightCommandPowerDownPresentation, `{"force":true}`, nightOutcomeApplied)
 		},
-		"end session": func(n *lightsNight) { n.mustCommandOutcome(nightCommandEndSession, `{}`, nightOutcomeApplied) },
 		"stop and power down": func(n *lightsNight) {
 			if got := n.emergencyLevel("stop-power-down", "stop-1").ShutdownSequences; !reflect.DeepEqual(got, []string{"fm"}) {
 				n.t.Fatalf("shutdownSequences = %v, want fm", got)
@@ -125,6 +124,35 @@ func TestParkedPowerDown_AnOperatorRequestRunsIt(t *testing.T) {
 			}
 		})
 	}
+}
+
+// End session is the first step of recovering a degraded night, so it never
+// cuts power as a side effect.
+func TestParkedPowerDown_EndSessionLeavesItParkedAndRecoverable(t *testing.T) {
+	n := newParkedPowerDown(t)
+	old := n.session()
+	n.mustCommandOutcome(nightCommandEndSession, `{}`, nightOutcomeIdempotentNoOp)
+	n.mustStayParked()
+	if rows, err := n.st.ListNightCueOutboxRowsForPhase(context.Background(), old.ID, nightPhaseShutdownStep); err != nil || len(rows) != 0 {
+		t.Fatalf("power steps = %+v, err %v; want none", rows, err)
+	}
+
+	n.mustCommandOutcome(nightCommandPrepareSite, `{}`, nightOutcomeApplied)
+	n.runFor(5*time.Second, n.host.setIdle)
+	if rec := n.session(); rec.ID == old.ID || rec.State != nightStatePreparing || rec.Degraded || rec.ShutdownIntent != "" {
+		t.Fatalf("session = %+v, want a new, healthy night being prepared", rec)
+	}
+	if rows, err := n.st.ListNightCueOutboxRowsForPhase(context.Background(), old.ID, nightPhaseShutdownStep); err != nil || len(rows) != 0 {
+		t.Fatalf("power steps after Prepare site = %+v, err %v; want none", rows, err)
+	}
+}
+
+func TestParkedPowerDown_EndSessionThenPowerDownRunsIt(t *testing.T) {
+	n := newParkedPowerDown(t)
+	n.mustCommandOutcome(nightCommandEndSession, `{}`, nightOutcomeIdempotentNoOp)
+	n.mustStayParked()
+	n.mustCommandOutcome(nightCommandPowerDownPresentation, `{}`, nightOutcomeApplied)
+	n.mustFinishPowerDown()
 }
 
 func TestParkedPowerDown_LevelOneStopLeavesItParked(t *testing.T) {

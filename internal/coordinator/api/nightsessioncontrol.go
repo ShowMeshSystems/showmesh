@@ -359,15 +359,7 @@ func (h *handlers) handleNightCommand(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case cmd == nightCommandEndSession:
 		out, problem, opErr = h.nightRunExempt(ctx, now, cmd, issuer, &attributionDegraded, nightRecordApplied, func(ctx context.Context, tx *store.Tx, current *store.NightSessionRecord) (nightCommandOutcome, *v1.Problem, error) {
-			out := h.nightEndSessionResolvePowerPhase(ctx, tx, current, h.nightEndSessionDecide(now, current))
-			if out.outcome != nightOutcomeIdempotentNoOp {
-				return out, nil, nil
-			}
-			next, again, err := nightAskPowerDownAgainTx(ctx, tx, now, out.result)
-			if again {
-				out.result, out.outcome, out.persist = next, nightOutcomeApplied, "update"
-			}
-			return out, nil, err
+			return h.nightEndSessionResolvePowerPhase(ctx, tx, current, h.nightEndSessionDecide(now, current)), nil, nil
 		})
 		// end-session must leave no background audio playing, independent
 		// of the tick loop's own Degraded guard - see
