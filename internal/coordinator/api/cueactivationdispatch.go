@@ -123,8 +123,8 @@ type cueActivationDispatchOutcome struct {
 	// never just the bare outcome string.
 	AuthorizeReason string
 
-	// HeldReason is set only when an emergency stop fired before this
-	// activation was sent. Nothing was published for this node.
+	// HeldReason is set only when an emergency stop or a weather delay came
+	// before this activation was sent. Nothing was published for this node.
 	HeldReason string
 
 	// RefusedCueOutputs is [cueactivate.Authorize]'s own resolved
@@ -439,13 +439,13 @@ func (h *handlers) dispatchOneCueActivation(ctx context.Context, now time.Time, 
 		return cueActivationDispatchOutcome{NodeID: nodeID, Err: fmt.Errorf("marshal cmd envelope for node %q: %w", nodeID, err)}
 	}
 
-	if h.cueStopped(ctx) {
-		return h.holdCueNodeStart(ctx, now, nodeID, commandID, act, issuer)
+	if reason := h.cueNodeStartHeld(ctx); reason != "" {
+		return h.holdCueNodeStart(ctx, now, nodeID, commandID, act, issuer, reason)
 	}
 	h.writeCueActivationDispatchAudit(ctx, now, nodeID, act, issuer, inserted.ID)
 	// Checked again because the audit write can be slow.
-	if h.cueStopped(ctx) {
-		return h.holdCueNodeStart(ctx, now, nodeID, commandID, act, issuer)
+	if reason := h.cueNodeStartHeld(ctx); reason != "" {
+		return h.holdCueNodeStart(ctx, now, nodeID, commandID, act, issuer, reason)
 	}
 
 	dispatchedAt := now

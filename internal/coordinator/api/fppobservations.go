@@ -131,6 +131,7 @@ func (h *handlers) handlePostFPPPlaylistEntryObservation(w http.ResponseWriter, 
 	now := h.now()
 	ctx := r.Context()
 	ac := authFromContext(ctx)
+	stops := h.nightStops().count.Load()
 
 	// Step 3: bound the body before it is parsed.
 	r.Body = http.MaxBytesReader(w, r.Body, maxFPPObservationRequestBodyBytes)
@@ -401,6 +402,10 @@ func (h *handlers) handlePostFPPPlaylistEntryObservation(w http.ResponseWriter, 
 			} else {
 				rec.EntryOccurrenceSequence = existing.EntryOccurrenceSequence
 			}
+		}
+		if rec.EntryOccurrenceSequence == rec.Sequence {
+			// Before the write, so no pass can read the entry without it.
+			h.cueEntryArrivals().note(rec.InstanceUUID, rec.EntryOccurrenceSequence, stops)
 		}
 		return tx.PutFPPPlaylistEntryObservation(ctx, rec)
 	})

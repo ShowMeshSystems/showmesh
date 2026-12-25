@@ -322,6 +322,10 @@ func (h *handlers) cueActivationTick(ctx context.Context, now time.Time, pin *cu
 }
 
 func (h *handlers) cueActivationTickOne(ctx context.Context, now time.Time, obs store.FPPPlaylistEntryObservationRecord, pin *cueactivate.ShowPin, held *cueHeldTracker) {
+	ctx, ok := h.withCueEntryStopCount(ctx, obs)
+	if !ok {
+		return
+	}
 	// ADR-048 decision 4: while the player's plugin runs the show from its
 	// fallback program, what the coordinator last started is no longer
 	// known, and nothing is started, stopped or cleared for that player.

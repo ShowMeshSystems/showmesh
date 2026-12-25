@@ -246,7 +246,7 @@ func (h *handlers) handleActivateCue(w http.ResponseWriter, r *http.Request) {
 //     any node result could ever exist - "failed".
 //   - AuthorizeOutcome != "": THIS coordinator's own pre-dispatch refusal
 //     (cueactivate.Authorize) - nothing was ever published - "refused".
-//   - HeldReason != "": an emergency stop fired first, so nothing was sent -
+//   - HeldReason != "": a stop or weather delay came first, nothing was sent -
 //     "refused".
 //   - Dispatched && Confirmed: the node's own result reported the
 //     activation authorized and applied - "confirmed".

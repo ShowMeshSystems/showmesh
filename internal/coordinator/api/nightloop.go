@@ -139,6 +139,8 @@ func (h *handlers) resolveFPPEndpoint(ctx context.Context, instanceID string) (e
 }
 
 func (h *handlers) nightTick(ctx context.Context, now time.Time) {
+	// Marked before the hold checks, so no stop falls between the two.
+	ctx = h.withCueStopCount(ctx)
 	// The session does not show this stop yet, so nothing may act on it.
 	if h.nightStops().active() {
 		return
