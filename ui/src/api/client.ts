@@ -224,6 +224,10 @@ export const AUDIO_COMMAND_REQUEST_TIMEOUT_MS =
 export const MIN_AUDIO_COMMAND_CLIENT_TIMEOUT_MS =
   SERVER_AUDIO_COMMAND_WRITE_DEADLINE_MS + CLIENT_TIMEOUT_MARGIN_MS
 
+/** An audio test play waits for up to four node commands, a resume for two (nodeaudiotest.go). */
+export const NODE_AUDIO_TEST_PLAY_REQUEST_TIMEOUT_MS = 70_000 + RENDER_COMMAND_CLIENT_MARGIN_MS
+export const NODE_AUDIO_TEST_RESUME_REQUEST_TIMEOUT_MS = 40_000 + RENDER_COMMAND_CLIENT_MARGIN_MS
+
 /**
  * The request budget for `POST /actions/{id}/invocations` — the
  * coordinator's own write deadline

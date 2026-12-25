@@ -60,6 +60,8 @@ import {
   ACTION_INVOKE_REQUEST_TIMEOUT_MS,
   ApiClient,
   AUDIO_COMMAND_REQUEST_TIMEOUT_MS,
+  NODE_AUDIO_TEST_PLAY_REQUEST_TIMEOUT_MS,
+  NODE_AUDIO_TEST_RESUME_REQUEST_TIMEOUT_MS,
   FPP_COMMAND_REQUEST_TIMEOUT_MS,
   NIGHT_PREPARE_SITE_STOP_REQUEST_TIMEOUT_MS,
   NIGHT_READINESS_REQUEST_TIMEOUT_MS,
@@ -196,6 +198,8 @@ type SchemaRenderApplyRequest = components['schemas']['RenderApplyRequest']
 type SchemaRenderSurfaceRequest = components['schemas']['RenderSurfaceRequest']
 // First audio-dispatch slice: pause/resume/stop/output.mute/output.unmute.
 type SchemaAudioSessionCommandResponse = components['schemas']['AudioSessionCommandResponse']
+type SchemaNodeAudioTestResponse = components['schemas']['NodeAudioTestResponse']
+type SchemaAudioNodeSilenceResponse = components['schemas']['AudioNodeSilenceResponse']
 type SchemaAudioSessionNoParams = components['schemas']['AudioSessionNoParamsRequest']['params']
 // Keyed by path so one command's params cannot be sent to another. scheduledAtNs stays bigint to keep every digit.
 type AudioSessionParamsByPath = {
@@ -2106,6 +2110,68 @@ export class ApiStore {
       const resp = await this.client.postJson<SchemaAudioSessionCommandResponse>(
         `/nodes/${encodeURIComponent(nodeId)}/audio/sessions/${encodeURIComponent(sessionId)}/${path}`,
         body,
+        controller.signal,
+        AUDIO_COMMAND_REQUEST_TIMEOUT_MS,
+      )
+      return resp.command
+    } finally {
+      this.endSideCall(controller)
+    }
+  }
+
+  /** `GET /nodes/{nodeId}/audio/test`. Requires audio:command. */
+  async getNodeAudioTest(nodeId: string): Promise<SchemaNodeAudioTestResponse> {
+    const controller = this.beginSideCall()
+    try {
+      return await this.client.getJson<SchemaNodeAudioTestResponse>(`/nodes/${encodeURIComponent(nodeId)}/audio/test`, controller.signal)
+    } finally {
+      this.endSideCall(controller)
+    }
+  }
+
+  private async dispatchNodeAudioTest(
+    nodeId: string,
+    verb: 'play' | 'pause' | 'resume' | 'stop',
+    body: object,
+    timeoutMs: number,
+  ): Promise<AudioSessionCommandResult> {
+    const controller = this.beginSideCall()
+    try {
+      const resp = await this.client.postJson<SchemaAudioSessionCommandResponse>(
+        `/nodes/${encodeURIComponent(nodeId)}/audio/test/${verb}`,
+        body,
+        controller.signal,
+        timeoutMs,
+      )
+      return resp.command
+    } finally {
+      this.endSideCall(controller)
+    }
+  }
+
+  async playNodeAudioTest(nodeId: string, contentHash: string): Promise<AudioSessionCommandResult> {
+    return this.dispatchNodeAudioTest(nodeId, 'play', { contentHash }, NODE_AUDIO_TEST_PLAY_REQUEST_TIMEOUT_MS)
+  }
+
+  async pauseNodeAudioTest(nodeId: string): Promise<AudioSessionCommandResult> {
+    return this.dispatchNodeAudioTest(nodeId, 'pause', {}, AUDIO_COMMAND_REQUEST_TIMEOUT_MS)
+  }
+
+  async resumeNodeAudioTest(nodeId: string): Promise<AudioSessionCommandResult> {
+    return this.dispatchNodeAudioTest(nodeId, 'resume', {}, NODE_AUDIO_TEST_RESUME_REQUEST_TIMEOUT_MS)
+  }
+
+  async stopNodeAudioTest(nodeId: string): Promise<AudioSessionCommandResult> {
+    return this.dispatchNodeAudioTest(nodeId, 'stop', {}, AUDIO_COMMAND_REQUEST_TIMEOUT_MS)
+  }
+
+  /** `POST /nodes/{nodeId}/audio/silence`: stops every audio session on the node. Requires audio:command. */
+  async silenceAudioNode(nodeId: string): Promise<SchemaAudioNodeSilenceResponse['command']> {
+    const controller = this.beginSideCall()
+    try {
+      const resp = await this.client.postJson<SchemaAudioNodeSilenceResponse>(
+        `/nodes/${encodeURIComponent(nodeId)}/audio/silence`,
+        { idempotencyKey: randomUUIDv4() },
         controller.signal,
         AUDIO_COMMAND_REQUEST_TIMEOUT_MS,
       )

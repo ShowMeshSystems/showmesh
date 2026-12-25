@@ -126,6 +126,23 @@ describe('Monitor · Fleet', () => {
     ])
   })
 
+  it('lists a node whose audio test stop was not confirmed, with Stop and Silence', () => {
+    const event = {
+      seq: BigInt(1),
+      occurredAt: '2026-08-28T21:00:00Z',
+      recordedAt: '2026-08-28T21:00:00Z',
+      category: 'audio.test.stop_unconfirmed',
+      resource: { kind: 'node', id: 'media-garage' },
+    } as unknown as Event
+    renderScreen({ nodes: [node('media-garage', 'online')], events: [event] })
+    const section = screen.getByRole('region', { name: 'Needs an operator' })
+
+    expect(within(section).getByText(/may still be playing an audio test/)).toHaveTextContent('Node media-garage may still be playing an audio test')
+    expect(within(section).getByRole('button', { name: 'Stop' })).toBeInTheDocument()
+    expect(within(section).getByRole('button', { name: 'Silence' })).toBeInTheDocument()
+    expect(within(section).queryByText('Nothing has asked for an operator.')).not.toBeInTheDocument()
+  })
+
   it('sorts a participating node above a non-participating node whose tone would otherwise put it first', () => {
     renderScreen({
       nodes: [

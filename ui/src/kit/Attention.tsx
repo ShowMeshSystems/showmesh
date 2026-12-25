@@ -12,16 +12,19 @@ type AttentionProps = {
   /** The consequence, then the action, at helper size. */
   detail?: ReactNode
   appearance?: 'chip' | 'word'
+  /** Controls that act on this item, under its detail. */
+  actions?: ReactNode
 }
 
 /** One thing asking for an operator. The state word carries the colour. */
-export function AttentionRow({ tone, state, fact, detail, appearance = 'chip' }: AttentionProps) {
+export function AttentionRow({ tone, state, fact, detail, appearance = 'chip', actions }: AttentionProps) {
   return (
     <div className="sm-attn">
       <StatusPair tone={tone} label={state} appearance={appearance} />
       <div>
         <p className="sm-attn__fact">{fact}</p>
         {detail !== undefined && <p className="sm-attn__detail">{detail}</p>}
+        {actions}
       </div>
     </div>
   )

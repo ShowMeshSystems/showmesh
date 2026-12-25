@@ -44,6 +44,9 @@ import {
 import { useModelContext } from '../app/ModelContext'
 import { describeApiError, evaluateScope } from '../domain/session'
 import { ageMs, effectiveServerTimeIso, formatClock, formatDateClock, formatDuration, parseIsoMs } from '../domain/time'
+import { AudioTestStopWarning } from './AudioTestStopWarning'
+import { NodeAudioTest } from './NodeAudioTest'
+import { nodesWithUnconfirmedTestStop } from './nodeAudioTestModel'
 import { nodeSignalGroups, signalRows, signalSummary } from './monitorModel'
 import { nodePlaybackStatus, type FreshReading, type SessionPlaybackRow } from './nodePlaybackModel'
 import { nodeSyncStatus, type SignalFact } from './nodeSyncModel'
@@ -785,6 +788,7 @@ export function NodeDetail() {
   const hasAudioCapability = node.capabilities.some((capability) => capability.id.startsWith('audio.'))
   const countNotNamesCapability = node.capabilities.find(reportsCountNotNames)
   const missingRoutes = missingRouteNames(node)
+  const testStopUnconfirmed = nodesWithUnconfirmedTestStop(model).some((candidate) => candidate.nodeId === node.nodeId)
 
   const saveLabel = () => {
     setSavingLabel(true)
@@ -890,6 +894,8 @@ export function NodeDetail() {
         />
       )}
 
+      {testStopUnconfirmed && <AudioTestStopWarning key={`stop-${node.nodeId}`} node={node} gate={audioGate} link={false} />}
+
       <Section id="nd-ident" title="Identity">
         <DefinitionStrip
           items={[
@@ -980,6 +986,8 @@ export function NodeDetail() {
       </Section>
 
       {hasAudioCapability && <PlaybackSection node={node} nowMs={nowMs} />}
+
+      {hasAudioCapability && <NodeAudioTest key={`test-${node.nodeId}`} node={node} model={model} nowMs={nowMs} gate={audioGate} />}
 
       {hasAudioCapability && <SyncStatusSection node={node} />}
 

@@ -2,6 +2,7 @@ import type { FPPInstance, Model, Node, NightSessionState, ResolumeInstance } fr
 import type { Tone } from '../kit'
 import { countSignals, signalGroups, type SignalCounts } from '../domain/evidence'
 import { ageMs, formatClock, formatDuration } from '../domain/time'
+import { nodesWithUnconfirmedTestStop } from './nodeAudioTestModel'
 import { DEGRADED_WITHOUT_REASON, READINESS_NOT_RUN } from './showNightModel'
 
 /**
@@ -20,6 +21,8 @@ export type AttentionItem = {
   to: string
   detail: string
   participation: ParticipationState
+  /** Set when this row is a test stop the node did not confirm, so a screen can offer its controls. */
+  audioTestNodeId?: string
   /** Only an FPP or Resolume attention row can be hidden by the unselected-instance filter. */
   hideable: boolean
 }
@@ -152,8 +155,23 @@ function participationRank(participation: ParticipationState): number {
  * participates in tonight's show sorts above the rest; tone stays the
  * secondary key, so it still orders both the participants and everyone else.
  */
+function audioTestAttention(model: Model): AttentionItem[] {
+  return nodesWithUnconfirmedTestStop(model).map((node) => ({
+    key: `audio-test:${node.nodeId}`,
+    tone: 'warn',
+    state: 'Check audio',
+    subject: `Node ${node.label ?? node.nodeId}`,
+    fact: 'may still be playing an audio test',
+    to: `/monitor/fleet/node/${node.nodeId}`,
+    detail: 'It did not confirm that the test stopped.',
+    participation: participationOf(node.showParticipation),
+    hideable: false,
+    audioTestNodeId: node.nodeId,
+  }))
+}
+
 export function attentionItems(model: Model, nowIso: string | null): AttentionItem[] {
-  return [...nodeAttention(model.nodes, nowIso), ...fppAttention(model.fpp), ...resolumeAttention(model.resolume)].sort(
+  return [...audioTestAttention(model), ...nodeAttention(model.nodes, nowIso), ...fppAttention(model.fpp), ...resolumeAttention(model.resolume)].sort(
     (a, b) => participationRank(a.participation) - participationRank(b.participation) || TONE_ORDER[a.tone] - TONE_ORDER[b.tone],
   )
 }

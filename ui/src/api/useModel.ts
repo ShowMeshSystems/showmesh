@@ -722,6 +722,30 @@ export function stopAudioSession(nodeId: string, sessionId: string, revision: bi
   return store.stopAudioSession(nodeId, sessionId, revision)
 }
 
+export function getNodeAudioTest(nodeId: string): Promise<components['schemas']['NodeAudioTestResponse']> {
+  return store.getNodeAudioTest(nodeId)
+}
+
+export function playNodeAudioTest(nodeId: string, contentHash: string): Promise<AudioSessionCommandResult> {
+  return store.playNodeAudioTest(nodeId, contentHash)
+}
+
+export function pauseNodeAudioTest(nodeId: string): Promise<AudioSessionCommandResult> {
+  return store.pauseNodeAudioTest(nodeId)
+}
+
+export function resumeNodeAudioTest(nodeId: string): Promise<AudioSessionCommandResult> {
+  return store.resumeNodeAudioTest(nodeId)
+}
+
+export function stopNodeAudioTest(nodeId: string): Promise<AudioSessionCommandResult> {
+  return store.stopNodeAudioTest(nodeId)
+}
+
+export function silenceAudioNode(nodeId: string): Promise<components['schemas']['AudioNodeSilenceResponse']['command']> {
+  return store.silenceAudioNode(nodeId)
+}
+
 export function muteAudioSessionOutput(
   nodeId: string,
   sessionId: string,

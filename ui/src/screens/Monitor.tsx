@@ -34,6 +34,7 @@ import {
   type Model,
 } from '../api'
 import { describeApiError, evaluateScope } from '../domain/session'
+import { AudioTestStopWarning } from './AudioTestStopWarning'
 import { attentionItems, fleetCounts, fppDetail, nodesDetail, resolumeDetail, type ParticipationState } from './dashboardModel'
 
 /** The operator-facing sentence for each participation state but "absent", which says nothing. */
@@ -122,6 +123,7 @@ export function Monitor() {
   const resourceParam = searchParams.get('resource')
   const { nodeId: routeNodeId } = useParams<{ nodeId?: string }>()
 
+  const audioGate = evaluateScope(model.session, model.sessionFetchFailed, 'audio:command')
   const counts = fleetCounts(model)
   const rows = fleetRows(model, nowIso)
   const shown = kind === 'all' ? rows : rows.filter((row) => row.kind === kind)
@@ -187,6 +189,10 @@ export function Monitor() {
               />
             ) : (
               items.map((item) => {
+                const testNode = model.nodes.find((n) => n.nodeId === item.audioTestNodeId)
+                if (testNode !== undefined) {
+                  return <AudioTestStopWarning key={item.key} node={testNode} gate={audioGate} link />
+                }
                 const participationSentence =
                   item.participation === 'absent' ? null : PARTICIPATION_SENTENCE[item.participation]
                 return (
