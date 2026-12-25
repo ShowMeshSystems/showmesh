@@ -881,6 +881,19 @@ func TestCreatePrincipalRejectsUnknownRole(t *testing.T) {
 	})
 }
 
+// The node role is left out on purpose: enrolling a node creates its account.
+func TestCreatePrincipalNamesEveryRoleAPersonCanCreate(t *testing.T) {
+	deps, _, stderr, _, _ := newTestDeps(t)
+	if exit := runCreatePrincipalSubcommandWithDeps(deps, []string{"-name=x", "-role=bogus", "-kind=machine"}); exit != 2 {
+		t.Errorf("exit = %d, want 2", exit)
+	}
+	for _, role := range identity.Roles() {
+		if role != identity.RoleNode && !strings.Contains(stderr.String(), string(role)) {
+			t.Errorf("stderr = %q, want it to name the %s role", stderr.String(), role)
+		}
+	}
+}
+
 func TestCreatePrincipalRejectsUnknownKind(t *testing.T) {
 	deps, _, stderr, _, _ := newTestDeps(t)
 	exit := runCreatePrincipalSubcommandWithDeps(withStdin(deps, ""), []string{"-name=x", "-role=viewer", "-kind=robot"})

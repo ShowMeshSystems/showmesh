@@ -230,6 +230,20 @@ function WeatherDelayShellBanner({ model, authenticated }: { model: Model; authe
   const questionBanner = <WeatherDelayQuestionShellBanner model={model} decideGate={decideGate} deliveringActive={shown?.active === true} />
 
   if (readFailure !== null && (shown === null || (!shown.active && heldPlayers.length === 0))) {
+    if (weatherDelay.state.kind === 'failed' && weatherDelay.state.forbidden) {
+      return (
+        <>
+          {questionBanner}
+          <WeatherDelayBanner
+            unknown
+            kindLabel="Weather delay state not shown"
+            elapsedLabel={`This account is not allowed to read the weather delay state${
+              invokeGate.allowed ? ', but Start and Cancel night still work' : ''
+            }. Ask an administrator for an account that can read it.`}
+          />
+        </>
+      )
+    }
     return (
       <>
         {questionBanner}

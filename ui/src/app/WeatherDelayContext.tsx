@@ -17,7 +17,8 @@ import { useModelContext } from './ModelContext'
 type LoadState =
   | { kind: 'loading' }
   | { kind: 'loaded'; response: WeatherDelayStateResponse }
-  | { kind: 'failed'; reason: string; lastKnown: WeatherDelayStateResponse | null }
+  /** `forbidden`: this account may not read the state; the coordinator itself answered. */
+  | { kind: 'failed'; reason: string; forbidden: boolean; lastKnown: WeatherDelayStateResponse | null }
 
 type WeatherDelayActionName = 'start' | 'cancelNight' | 'resume'
 
@@ -91,6 +92,7 @@ export function WeatherDelayProvider({ children }: { children: ReactNode }) {
         setState((prev) => ({
           kind: 'failed',
           reason: describeApiError(err),
+          forbidden: err instanceof ApiError && err.status === 403,
           lastKnown: prev.kind === 'loaded' ? prev.response : prev.kind === 'failed' ? prev.lastKnown : null,
         }))
       })

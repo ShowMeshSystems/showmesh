@@ -5746,7 +5746,7 @@ export interface components {
             /** @enum {string} */
             kind: "human" | "machine";
             /** @enum {string} */
-            role: "viewer" | "operator" | "admin" | "scheduler" | "weather";
+            role: "viewer" | "operator" | "admin" | "scheduler" | "recovery" | "node" | "companion" | "weather";
         };
         /** @description The session that authenticated this request, present only when that credential was the session cookie. id is the session's non-secret row identifier - never the cookie value. */
         SessionInfo: {

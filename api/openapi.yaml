@@ -16307,7 +16307,7 @@ components:
           enum: [human, machine]
         role:
           type: string
-          enum: [viewer, operator, admin, scheduler, weather]
+          enum: [viewer, operator, admin, scheduler, recovery, node, companion, weather]
     SessionInfo:
       type: object
       description: >-
