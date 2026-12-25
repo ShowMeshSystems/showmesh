@@ -14,7 +14,9 @@ import (
 	"github.com/google/uuid"
 
 	v1 "github.com/showmeshsystems/showmesh/internal/coordinator/api/v1"
+	"github.com/showmeshsystems/showmesh/internal/coordinator/assetsync"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/config"
+	"github.com/showmeshsystems/showmesh/internal/coordinator/fppreconcile"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/identity"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/store"
 	"github.com/showmeshsystems/showmesh/pkg/observation"
@@ -1894,6 +1896,7 @@ func (h *handlers) nightComputeReadinessChecks(ctx context.Context, now time.Tim
 	checks = append(checks, h.nightCheckShowCueAudioTargets(ctx, payload.Show)...)
 	checks = append(checks, h.nightCheckShowCueStartTriggers(ctx, payload.Show)...)
 	checks = append(checks, h.nightCheckRestingRender(ctx, payload)...)
+	checks = append(checks, h.nightCheckSequenceTestFiles(ctx, payload.Show)...)
 	checks = append(checks, h.nightCheckShowInstanceParticipation(ctx, now, payload.Show)...)
 	checks = append(checks, h.nightCheckFirstOutwardCueConfirmable(ctx, payload.EnterShow.Cues))
 	checks = append(checks, nightCheckBrightnessComposition("enterShow", payload.EnterShow.Cues))
@@ -2047,6 +2050,31 @@ func (h *handlers) nightCheckFPPPluginReportsRefused(ctx context.Context, instan
 		return nightReadinessCheck{name: name, health: nightHealthHealthy()}
 	}
 	return nightReadinessCheck{name: name, health: nightHealthFailed(), reasons: reasons}
+}
+
+// nightCheckSequenceTestFiles is sequence-test-file-claimed (ADR-067). It
+// warns and never fails; a show with no saved test list gets no check.
+func (h *handlers) nightCheckSequenceTestFiles(ctx context.Context, show string) []nightReadinessCheck {
+	if h.deps.AssetManifests == nil {
+		return nil
+	}
+	name := string(fppreconcile.ReadinessSequenceTestFileClaimed)
+	mappings, err := assetsync.SequenceTestMappings(ctx, h.deps.AssetManifests, show)
+	if err == nil && len(mappings) == 0 {
+		return nil
+	}
+	var warnings []string
+	if err == nil {
+		warnings, err = assetsync.SequenceTestClaimWarnings(ctx, h.deps.AssetManifests, show)
+	}
+	switch {
+	case err != nil:
+		return []nightReadinessCheck{{name: name, health: nightHealthUnknown(), cause: err,
+			reason: "The coordinator could not check the test sequence files. Run readiness again."}}
+	case len(warnings) > 0:
+		return []nightReadinessCheck{{name: name, health: nightHealthDegraded(), reasons: warnings}}
+	}
+	return []nightReadinessCheck{{name: name, health: nightHealthHealthy()}}
 }
 
 // getPinnedNightSessionPayloadTx is [handlers.getPinnedNightSessionPayload]

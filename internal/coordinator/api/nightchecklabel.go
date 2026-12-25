@@ -24,6 +24,7 @@ var nightCheckLabels = map[string]string{
 	"lights:fade-in":                               "Lights fade in",
 	"lights:fade-length":                           "Lights fade length",
 	"fpp-plugin-reports-refused":                   "FPP reports",
+	"sequence-test-file-claimed":                   "Test sequence files",
 	nightCatalogCurrentCheckPrefix:                 "Cue list on nodes",
 	nightParticipationCheckPrefix:                  "FPP and Resolume in this show",
 	nightShowMatchCheckName:                        "Night session for the selected show",

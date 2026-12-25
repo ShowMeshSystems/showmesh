@@ -18235,7 +18235,7 @@ components:
     SequenceTestConfigResponse:
       type: object
       additionalProperties: false
-      required: [serverTime, kind, id, revision, payload, running, updatedAt, createdByPrincipalId, createdByPrincipalName, source]
+      required: [serverTime, kind, id, revision, payload, running, warnings, updatedAt, createdByPrincipalId, createdByPrincipalName, source]
       properties:
         serverTime:
           type: string
@@ -18255,6 +18255,14 @@ components:
         notRunningReason:
           type: string
           description: Why the list does not run now. Absent when running is true.
+        warnings:
+          type: array
+          items:
+            type: string
+          description: >-
+            One operator message per saved file that another cue now plays or
+            renders, the playlist readiness condition
+            `sequence-test-file-claimed`. Empty when the list is clean.
         updatedAt:
           type: string
           format: date-time
@@ -24136,6 +24144,11 @@ components:
         threshold, and `not_verifiable` whenever this coordinator holds no
         current measurement for that node. A drifting show still runs;
         this is a warning, never a reason `outcome` blocks `start-night`.
+
+        A show with a saved sequence test list also gets
+        `sequence-test-file-claimed`, which warns, never fails, with one
+        item of `reasons` per saved file another cue now plays or renders.
+        The playlist readiness `warnings` carry the same messages.
 
         It also checks `fpp-plugin-reports-refused`: one fleet-wide check,
         not one per instance, that fails when any FPP instance this

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/showmeshsystems/showmesh/internal/coordinator/config"
@@ -183,6 +184,32 @@ func RenderSequenceFilenameClaims(ctx context.Context, st *store.Store, showID s
 	for filename, cues := range out {
 		slices.Sort(cues)
 		out[filename] = slices.Compact(cues)
+	}
+	return out, nil
+}
+
+// SequenceTestClaimWarnings returns one operator message per file in showID's
+// saved test list that another Cue now plays or renders.
+func SequenceTestClaimWarnings(ctx context.Context, st *store.Store, showID string) ([]string, error) {
+	mappings, err := SequenceTestMappings(ctx, st, showID)
+	if err != nil || len(mappings) == 0 {
+		return nil, err
+	}
+	playlist, err := PlaylistSequenceFilenameClaims(ctx, st, showID)
+	if err != nil {
+		return nil, err
+	}
+	render, err := RenderSequenceFilenameClaims(ctx, st, showID, slices.Collect(maps.Values(mappings)))
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, filename := range slices.Sorted(maps.Keys(mappings)) {
+		if other, claimed := config.SequenceTestOtherCue(playlist, filename, mappings[filename]); claimed {
+			out = append(out, fmt.Sprintf("A playlist of this show plays %s for cue %s. Change or remove its row on the Sequence testing page.", filename, other))
+		} else if other, claimed := config.SequenceTestOtherCue(render, filename, mappings[filename]); claimed {
+			out = append(out, fmt.Sprintf("Cue %s renders %s. Change or remove its row on the Sequence testing page.", other, filename))
+		}
 	}
 	return out, nil
 }

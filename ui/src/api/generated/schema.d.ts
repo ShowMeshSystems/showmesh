@@ -6591,6 +6591,8 @@ export interface components {
             running: boolean;
             /** @description Why the list does not run now. Absent when running is true. */
             notRunningReason?: string;
+            /** @description One operator message per saved file that another cue now plays or renders, the playlist readiness condition `sequence-test-file-claimed`. Empty when the list is clean. */
+            warnings: string[];
             /** Format: date-time */
             updatedAt: string;
             createdByPrincipalId: string | null;
@@ -8724,6 +8726,7 @@ export interface components {
          *     Each show playlist of this session's show gets `show:cue-audio-targets:<playlistId>`, the same audio routing rule as the playlist readiness conditions `audio-target-unbound`, `audio-target-unresolved` and `audio-ltc-emitter-ambiguous`, and `show:cue-start-triggers:<playlistId>`, which warns, never fails, when a cue's audio has no FPP sequence to start on, the playlist readiness condition `cue-multisync-trigger-missing`. `catalog:node-catalog-stale:<node>` also fails when a node's resolved cue list gives a cue timecode without its audio, since the node refuses every such activation.
          *     Every configured `audio.node` also gets `audio:clock:<nodeId>`, which fails when the node plays through PipeWire (`node.audio.engine.sink_backend` is `pipewiresink`) on GStreamer's default clock (`node.audio.engine.clock_source` is `default`). That node stalls the whole PipeWire graph and plays nothing while its engine still reports usable. It is `not_verifiable` while the node has not reported both signals.
          *     It also checks every configured `audio.node` object's measured program-to-LTC alignment against `audio.settings`' `driftIgnoreThresholdMs` (`audio:alignment:<nodeId>`): `degraded` (never `failed`) once the measured offset exceeds the threshold, naming both numbers in `reasons`, `healthy` once it is within the threshold, and `not_verifiable` whenever this coordinator holds no current measurement for that node. A drifting show still runs; this is a warning, never a reason `outcome` blocks `start-night`.
+         *     A show with a saved sequence test list also gets `sequence-test-file-claimed`, which warns, never fails, with one item of `reasons` per saved file another cue now plays or renders. The playlist readiness `warnings` carry the same messages.
          *     It also checks `fpp-plugin-reports-refused`: one fleet-wide check, not one per instance, that fails when any FPP instance this session binds is currently refusing the plugin's playlist-entry reports (a sequence regression, most often a plugin reinstall or a wiped state directory), one item of `reasons` per FPP. Cleared by the referenced instance's next accepted report or by DELETE .../playlist-entry-observations/{instanceUuid}.
          *     It also checks `night-session-show`: the active night session and the night session this night was prepared with must both play the show `show.active` selects. It fails otherwise, and Prepare site, Start preshow and Start night refuse for the same reason. No `interlockOverrides` entry covers it. With no show selected it passes. When exactly one night session plays the selected show, `nightSessionCandidate` names it.
          */
