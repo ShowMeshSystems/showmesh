@@ -364,9 +364,9 @@ func (h *handlers) handlePostFPPPlaylistEntryObservation(w http.ResponseWriter, 
 				}
 				return store.ErrFPPPlaylistEntryObservationSequenceConflict
 			}
-			// A fresh occurrence begins on any of four signals, and each
+			// A fresh occurrence begins on any of five signals, and each
 			// covers a case the others cannot (contract §1.8, plus owner
-			// ruling 2026-09-18 follow-the-player for the fourth):
+			// ruling 2026-09-18 follow-the-player for signal 4):
 			//
 			//   1. action "start", FPP entering an entry. Fires on FPP 9.
 			//      FPP 10 never sends it at all, so it is dead there, but it
@@ -387,6 +387,9 @@ func (h *handlers) handlePostFPPPlaylistEntryObservation(w http.ResponseWriter, 
 			//      that stays away and comes back still reporting forward
 			//      time, however long the gap, is signal 4's own negative
 			//      case: nothing here says its playback ever stopped.
+			//   5. "playing" after an accepted "stop": the run ended and
+			//      another began. FPP 10 restarts an entry this way, with
+			//      the same EntryKey and pass and no "start".
 			//
 			// Anything else, an ordinary "playing" tick, "stop",
 			// "query_next", or "unknown" for the SAME entry on the SAME
@@ -397,6 +400,7 @@ func (h *handlers) handlePostFPPPlaylistEntryObservation(w http.ResponseWriter, 
 			if action == fppidentity.ActionStart ||
 				rec.EntryKey != existing.EntryKey ||
 				playlistLoopChanged(rec.PlaylistLoop, existing.PlaylistLoop) ||
+				(action == fppidentity.ActionPlaying && existing.Action == string(fppidentity.ActionStop)) ||
 				(rec.EntryKey == existing.EntryKey && observedAtRegressed(rec.ObservedAt, existing.ObservedAt)) {
 				rec.EntryOccurrenceSequence = rec.Sequence
 			} else {

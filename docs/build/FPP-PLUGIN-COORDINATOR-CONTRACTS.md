@@ -486,7 +486,10 @@ not an input to either hash in §1.3, so an entry's key is unchanged by it.
 
 The coordinator begins a new occurrence when the action is `start`, OR the
 entry key differs from the last accepted one, OR `playlistLoop` differs from
-the last accepted one. Any of the three is sufficient.
+the last accepted one. Any of the three is sufficient. A `playing` report also
+begins a new occurrence when the last accepted report's action was `stop`, even
+with the same entry key and `playlistLoop`, because FPP 10 restarts an entry
+that way without a `start`.
 
 Three properties of that rule are load bearing:
 

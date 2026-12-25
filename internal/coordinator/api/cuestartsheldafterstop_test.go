@@ -3,43 +3,62 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/showmeshsystems/showmesh/internal/coordinator/config"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/identity"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/store"
 	"github.com/showmeshsystems/showmesh/internal/copycheck"
 	"github.com/showmeshsystems/showmesh/pkg/fppidentity"
 )
 
-// reportEntry posts player's entry the way its plugin does. An empty
-// playlist name is the report FPP sends once it is idle.
-func (r *cueNodeStopRig) reportEntry(token, player string, sequence int64, playing bool) {
+// reportEntry posts player's entry the way its plugin does. The report that
+// ends a run is action "stop" and names the same entry as the ones before it.
+func (r *cueNodeStopRig) reportEntry(token, player string, sequence int64, action string) {
 	r.t.Helper()
-	body := map[string]any{
-		"schemaVersion": 1, "instanceUuid": player, "action": "playing", "sequence": sequence,
-		"observedAtMillis": testNow.UnixMilli(), "coalescedSincePreviousAcknowledged": 0,
+	r.reportEntryOnPass(token, player, sequence, action, 0)
+}
+
+func (r *cueNodeStopRig) reportEntryOnPass(token, player string, sequence int64, action string, pass int) {
+	r.t.Helper()
+	id := fppidentity.EntryIdentity{InstanceUUID: player, PlaylistName: "Main-" + player, PlaylistHash: hash64ForTest("a1"), Section: "mainPlaylist"}
+	key, err := fppidentity.DeriveEntryKey(id)
+	if err != nil {
+		r.t.Fatalf("derive entry key: %v", err)
 	}
-	if playing {
-		id := fppidentity.EntryIdentity{InstanceUUID: player, PlaylistName: "Main-" + player, PlaylistHash: hash64ForTest("a1"), Section: "mainPlaylist"}
-		key, err := fppidentity.DeriveEntryKey(id)
-		if err != nil {
-			r.t.Fatalf("derive entry key: %v", err)
-		}
-		body["playlistName"], body["playlistHash"], body["section"] = id.PlaylistName, id.PlaylistHash, id.Section
-		body["position"], body["entryKey"] = 0, key
-	} else {
-		body["action"], body["unavailable"] = "stop", string(fppidentity.UnavailableMissingPlaylistName)
-	}
-	raw, err := json.Marshal(body)
+	raw, err := json.Marshal(map[string]any{
+		"schemaVersion": 1, "instanceUuid": player, "action": action, "sequence": sequence,
+		"observedAtMillis": testNow.UnixMilli() + sequence, "coalescedSincePreviousAcknowledged": 0,
+		"playlistName": id.PlaylistName, "playlistHash": id.PlaylistHash, "section": id.Section,
+		"position": 0, "entryKey": key, "playlistLoop": pass,
+	})
 	if err != nil {
 		r.t.Fatalf("encode observation: %v", err)
 	}
 	if resp, got := doRawRequest(r.t, r.api.Handler, newFPPObservationRequest(r.t, string(raw), token)); resp.StatusCode != http.StatusOK {
 		r.t.Fatalf("report entry: status %d, body %s", resp.StatusCode, got)
+	}
+}
+
+func (r *cueNodeStopRig) assertCueStarts(when string, want int) {
+	r.t.Helper()
+	if cues, _ := r.sentToNode(); len(cues) != want {
+		r.t.Fatalf("%s: cues started on the node = %v, want %d", when, cues, want)
+	}
+	launches := 0
+	for _, a := range resolumeCallActions(&r.resolume.fakeResolumeActionDispatcher) {
+		if a == "launchColumn" {
+			launches++
+		}
+	}
+	if launches != want {
+		r.t.Fatalf("%s: the cue's action was sent %d times, want %d", when, launches, want)
 	}
 }
 
@@ -63,8 +82,8 @@ func TestLoopEntryReportedBeforeAStopStartsNothingAfterIt(t *testing.T) {
 				openNightForCueStop(t, r.setup.st)
 			}
 			plugin := r.pluginToken()
-			r.reportEntry(plugin, "player-a", 9, false)
-			r.reportEntry(plugin, "player-a", 10, true)
+			r.reportEntry(plugin, "player-a", 9, "stop")
+			r.reportEntry(plugin, "player-a", 10, "playing")
 			r.stopped.Store(true)
 			postEmergencyStop(t, r.api, r.token, tc.route)
 			r.tick()
@@ -77,9 +96,9 @@ func TestLoopEntryReportedBeforeAStopStartsNothingAfterIt(t *testing.T) {
 				t.Fatalf("held node starts audited = %d, want 1", n)
 			}
 
-			r.reportEntry(plugin, "player-a", 11, false)
+			r.reportEntry(plugin, "player-a", 11, "stop")
 			r.tick()
-			r.reportEntry(plugin, "player-a", 12, true)
+			r.reportEntry(plugin, "player-a", 12, "playing")
 			r.tick()
 			if cues, _ := r.sentToNode(); len(cues) != 1 {
 				t.Fatalf("cues started on the node = %v, want the one started again after the stop", cues)
@@ -91,13 +110,94 @@ func TestLoopEntryReportedBeforeAStopStartsNothingAfterIt(t *testing.T) {
 	}
 }
 
+func TestLoopCueThatRanBeforeAStopStartsOnceOnTheRestart(t *testing.T) {
+	r := newCueNodeStopRig(t, []string{"song-one-column"}, "player-a")
+	plugin := r.pluginToken()
+	r.reportEntry(plugin, "player-a", 10, "playing")
+	r.tick()
+	r.assertCueStarts("first run", 1)
+	postEmergencyStop(t, r.api, r.token, "stop")
+	r.reportEntry(plugin, "player-a", 11, "stop")
+	r.tick()
+	r.assertCueStarts("after the stop", 1)
+	for sequence := int64(12); sequence < 15; sequence++ {
+		r.reportEntry(plugin, "player-a", sequence, "playing")
+		r.tick()
+		r.assertCueStarts("restarted", 2)
+	}
+}
+
+func TestLoopFirstEntryStartsAfterStopAndResumeShow(t *testing.T) {
+	for _, ranBefore := range []bool{true, false} {
+		t.Run(map[bool]string{true: "cue ran before the stop", false: "cue only reported before the stop"}[ranBefore], func(t *testing.T) {
+			r := newCueNodeStopRig(t, []string{"song-one-column"}, "player-a")
+			putConfigForTest(t, r.setup.st, config.NightSessionConfigKind, "halloween-main", "{}")
+			openNightForCueStop(t, r.setup.st)
+			plugin := r.pluginToken()
+			r.reportEntry(plugin, "player-a", 10, "playing")
+			started := 0
+			if ranBefore {
+				r.tick()
+				started = 1
+			}
+			r.assertCueStarts("before the stop", started)
+			postEmergencyStop(t, r.api, r.token, "stop")
+			r.reportEntry(plugin, "player-a", 11, "stop")
+			r.tick()
+			auth := map[string]string{"Authorization": "Bearer " + r.token}
+			if resp, body := doRawRequest(t, r.api.Handler, newJSONRequest(t, http.MethodPost, "/api/v1/night/commands/resume-show", "", auth)); resp.StatusCode != http.StatusAccepted {
+				t.Fatalf("resume-show: %d %s, want 202", resp.StatusCode, body)
+			}
+			r.tick()
+			r.assertCueStarts("resumed, player not started yet", started)
+			r.reportEntry(plugin, "player-a", 12, "playing")
+			r.tick()
+			r.tick()
+			r.assertCueStarts("first entry playing again", started+1)
+		})
+	}
+}
+
+func TestLoopSingleEntryStartsItsCueOncePerRun(t *testing.T) {
+	r := newCueNodeStopRig(t, []string{"song-one-column"}, "player-a")
+	plugin := r.pluginToken()
+	for i, step := range []struct {
+		action string
+		pass   int
+		starts int
+	}{
+		{"playing", 0, 1}, {"playing", 0, 1}, {"query_next", 0, 1}, {"playing", 1, 2}, {"playing", 1, 2}, {"stop", 1, 2},
+		{"playing", 0, 3}, {"playing", 0, 3}, {"stop", 0, 3}, {"stop", 0, 3},
+		{"playing", 0, 4}, {"playing", 0, 4},
+	} {
+		r.reportEntryOnPass(plugin, "player-a", int64(10+i), step.action, step.pass)
+		r.tick()
+		r.assertCueStarts(fmt.Sprintf("report %d, %s on pass %d", i, step.action, step.pass), step.starts)
+	}
+}
+
+func TestLoopEntryAnnouncedWithStartStartsItsCueOncePerRun(t *testing.T) {
+	r := newCueNodeStopRig(t, []string{"song-one-column"}, "player-a")
+	plugin := r.pluginToken()
+	for i, step := range []struct {
+		action string
+		starts int
+	}{
+		{"start", 1}, {"playing", 1}, {"playing", 1}, {"stop", 1}, {"start", 2}, {"playing", 2}, {"playing", 2},
+	} {
+		r.reportEntry(plugin, "player-a", int64(10+i), step.action)
+		r.tick()
+		r.assertCueStarts(fmt.Sprintf("report %d, %s", i, step.action), step.starts)
+	}
+}
+
 func TestLoopEntryReportedAfterAStopWaitsForThePassAfterIt(t *testing.T) {
 	r := newCueNodeStopRig(t, nil, "player-a")
 	plugin := r.pluginToken()
-	r.reportEntry(plugin, "player-a", 9, false)
+	r.reportEntry(plugin, "player-a", 9, "stop")
 	pass := r.loop.h.withCueStopCount(context.Background())
 	r.stopNow()
-	r.reportEntry(plugin, "player-a", 10, true)
+	r.reportEntry(plugin, "player-a", 10, "playing")
 	r.loop.h.cueActivationTick(pass, testNow, nil, &r.loop.held)
 	if n := r.heldNodeStarts(); n != 0 {
 		t.Fatalf("held node starts audited = %d, want none for an entry that began after the stop", n)
@@ -122,6 +222,8 @@ func TestLoopCueStartedBeforeAWeatherDelayStartsNoNode(t *testing.T) {
 	for _, during := range []string{"actions", "send"} {
 		t.Run(during, func(t *testing.T) {
 			r := newCueNodeStopRig(t, []string{"song-one-column"}, "player-a")
+			plugin := r.pluginToken()
+			r.reportEntry(plugin, "player-a", 10, "playing")
 			delay := func() { r.setWeatherDelay(true, 1) }
 			if during == "actions" {
 				r.resolume.onDispatch = delay
@@ -139,13 +241,53 @@ func TestLoopCueStartedBeforeAWeatherDelayStartsNoNode(t *testing.T) {
 			r.resolume.onDispatch = nil
 			r.loop.h.deps.Identity = r.setup.svc
 			r.setWeatherDelay(false, 2)
-			r.playEntry("player-a", 2)
+			r.reportEntry(plugin, "player-a", 11, "stop")
+			r.reportEntry(plugin, "player-a", 12, "playing")
 			r.tick()
 			if cues, _ := r.sentToNode(); len(cues) != 1 {
 				t.Fatalf("cues started on the node = %v, want the one that began after the weather delay", cues)
 			}
 		})
 	}
+}
+
+// breakableWeatherDelay fails every read once broken is set.
+type breakableWeatherDelay struct {
+	WeatherDelayStore
+	broken atomic.Bool
+}
+
+func (b *breakableWeatherDelay) GetWeatherDelayState(ctx context.Context) (store.WeatherDelayStateRecord, error) {
+	if b.broken.Load() {
+		return unreadableWeatherDelayStore{}.GetWeatherDelayState(ctx)
+	}
+	return b.WeatherDelayStore.GetWeatherDelayState(ctx)
+}
+
+func TestLoopCueStartsItsNodeWhenTheWeatherDelayCannotBeRead(t *testing.T) {
+	r := newCueNodeStopRig(t, []string{"song-one-column", "blackout-now"}, "player-a")
+	weather := &breakableWeatherDelay{WeatherDelayStore: r.setup.st}
+	r.loop.h.deps.WeatherDelay = weather
+	r.resolume.onDispatch = func() { weather.broken.Store(true) }
+	r.tick()
+	if cues, _ := r.sentToNode(); len(cues) != 1 {
+		t.Fatalf("cues started on the node = %v, want the cue started when the weather delay cannot be read", cues)
+	}
+	if got := resolumeCallActions(&r.resolume.fakeResolumeActionDispatcher); len(got) != 1 {
+		t.Fatalf("resolume calls = %v, want the second action still held", got)
+	}
+}
+
+func TestLoopCueStoppedWhileTheWeatherDelayCannotBeReadStartsNoNode(t *testing.T) {
+	r := newCueNodeStopRig(t, []string{"song-one-column"}, "player-a")
+	weather := &breakableWeatherDelay{WeatherDelayStore: r.setup.st}
+	r.loop.h.deps.WeatherDelay = weather
+	r.resolume.onDispatch = func() {
+		weather.broken.Store(true)
+		r.stopNow()
+	}
+	r.tick()
+	r.assertNoNodeStart()
 }
 
 // restingRenderNight is an open night whose player is seen playing the
@@ -240,6 +382,12 @@ func TestNightRestingAudioStoppedWhileItsStartIsTimedStartsNoNode(t *testing.T) 
 	if latest.State != nightCueStateResolved || latest.Outcome != nightCueOutcomeRefused || !strings.Contains(latest.OutcomeReason, audioStartStoppedReason) {
 		t.Fatalf("held start = %+v, want it resolved as refused so no later tick sends it", latest)
 	}
+	if !strings.Contains(latest.OutcomeReason, nightReasonNoteSeparator) {
+		t.Fatalf("stored reason = %q, want the start's schedule note after it", latest.OutcomeReason)
+	}
+	if got := nightOperatorReason(latest.OutcomeReason); got != audioStartStoppedReason {
+		t.Fatalf("reason shown to the operator = %q, want %q", got, audioStartStoppedReason)
+	}
 }
 
 func TestNightRestingAudioBegunAfterAStopStartsItsNodes(t *testing.T) {
@@ -250,6 +398,10 @@ func TestNightRestingAudioBegunAfterAStopStartsItsNodes(t *testing.T) {
 }
 
 func TestAudioStartStoppedReasonMeetsTheCopyStandard(t *testing.T) {
+	const want = "The show was stopped before this audio started. Start it again if it is still wanted."
+	if audioStartStoppedReason != want {
+		t.Errorf("reason = %q, want %q", audioStartStoppedReason, want)
+	}
 	if v := copycheck.Check(audioStartStoppedReason); len(v) != 0 {
 		t.Errorf("%q breaks the copy standard: %+v", audioStartStoppedReason, v)
 	}

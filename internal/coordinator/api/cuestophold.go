@@ -13,7 +13,7 @@ import (
 
 const (
 	cueNodeStartStoppedReason = "The show was stopped before this cue's audio and video started. Start the cue again if it is still wanted."
-	audioStartStoppedReason   = "The show was stopped before this audio started."
+	audioStartStoppedReason   = "The show was stopped before this audio started. Start it again if it is still wanted."
 )
 
 type cueStopCountKey struct{}
@@ -38,17 +38,22 @@ func (h *handlers) cueStopped(ctx context.Context) bool {
 	return h.nightStops().count.Load() != h.cueStopCount(ctx)
 }
 
-// cueNodeStartHeld returns the refusal reason when the cue's own actions
-// would be held now, and "" when the node may start.
+// cueNodeStartHeld returns the refusal reason after an emergency stop or in a
+// weather delay, and "" otherwise. A failed read does not hold the node: the
+// refusal is replayed for the whole entry, so one bad read would silence it.
 func (h *handlers) cueNodeStartHeld(ctx context.Context) string {
-	switch h.cueActionsStopped(ctx, h.cueStopCount(ctx)) {
-	case "":
-		return ""
-	case cueActionWeatherDelayReason:
-		return cueActionWeatherDelayReason
-	default:
+	if h.cueStopped(ctx) {
 		return cueNodeStartStoppedReason
 	}
+	delayed, err := h.weatherDelayActive(ctx)
+	if err != nil {
+		h.logWarn("cue activation dispatch: failed to read weather delay state; starting this node's cue anyway", "error", err)
+		return ""
+	}
+	if delayed {
+		return cueActionWeatherDelayReason
+	}
+	return ""
 }
 
 // audioStartHeld reports whether action would start sound under work an
