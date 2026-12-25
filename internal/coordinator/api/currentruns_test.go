@@ -330,7 +330,7 @@ func TestCurrentRunsFPPRunReportsOperatorInstructionForMismatch(t *testing.T) {
 	if run.Reconciliation.State != "stale-import" {
 		t.Fatalf("reconciliation.state = %q, want stale-import", run.Reconciliation.State)
 	}
-	const wantInstruction = "Restart FPP, or re-import the playlist so the coordinator's binding and FPP agree."
+	const wantInstruction = "Press Update from FPP on this playlist in ShowMesh."
 	if run.Reconciliation.OperatorInstruction != wantInstruction {
 		t.Fatalf("reconciliation.operatorInstruction = %q, want %q", run.Reconciliation.OperatorInstruction, wantInstruction)
 	}
@@ -395,7 +395,7 @@ func TestCurrentRunsFPPRunOmitsOperatorInstructionWhenResolved(t *testing.T) {
 // (audioSessionReconciliation) independently reports State = "stale-import"
 // for its own, unrelated playlist-revision check, sharing only the string
 // with fppreconcile.OutcomeStaleImport. That run must never carry
-// operatorInstruction: "restart FPP" would be fabricated advice for a
+// operatorInstruction: advice about FPP would be fabricated for a
 // showmesh-audio session.
 func TestCurrentRunsAudioRunOmitsOperatorInstructionWhenItsOwnStaleImportIsUnrelatedToFPP(t *testing.T) {
 	at := testNow.Add(-2 * time.Second)

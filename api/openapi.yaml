@@ -15550,11 +15550,10 @@ components:
             other run. `state` alone does not decide this: a
             showmesh-audio run's own, unrelated playlist-revision check can
             independently report `state` = `stale-import`, and that run
-            never carries this field, since "restart FPP" would be
-            fabricated advice for it. A one-sentence, operator-facing
-            notice naming both remedies (restart FPP, or re-import the
-            playlist so the coordinator's binding and FPP agree) when
-            present. Reported additively, the collapsed form of
+            never carries this field, since advice about FPP would be
+            fabricated for it. A one-sentence, operator-facing
+            notice saying what to do about this outcome when present.
+            Reported additively, the collapsed form of
             FPPPlaylistEntryReconciliationResponse's own
             `operatorInstruction`. A notice only: it never changes the
             configured mismatch policy's own dispatch effect.
@@ -21951,9 +21950,8 @@ components:
           description: >-
             Absent unless `outcome` is one of `stale-import`,
             `unknown-entry`, `evidence-mismatch`, or `cross-show`; a
-            one-sentence, operator-facing notice naming both remedies
-            (restart FPP, or re-import the playlist so the coordinator's
-            binding and FPP agree) otherwise. Reported additively
+            one-sentence, operator-facing notice saying what to do about
+            this outcome otherwise. Reported additively
             alongside outcome/reason, following `evidenceBrokenAt`'s own
             precedent above: a notice only, never a change to which
             mismatch policy applies or what that policy dispatches. GET

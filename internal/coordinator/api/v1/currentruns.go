@@ -61,8 +61,8 @@ type CurrentReconciliation struct {
 	// other run -- including a showmesh-audio run, whose own State can
 	// independently read "stale-import" for an unrelated playlist-revision
 	// check (currentruns.go's audioSessionReconciliation) that carries no
-	// FPP-specific remedy and must never be told to "restart FPP". A
-	// one-sentence, operator-facing notice naming both remedies when
+	// FPP-specific remedy and must never be given FPP advice. A
+	// one-sentence, operator-facing notice saying what to do when
 	// present. Reported ADDITIVELY, the collapsed form of
 	// FPPPlaylistEntryReconciliationResponse.OperatorInstruction
 	// (fppreconciliation.go), matching that field's own EvidenceBrokenAt

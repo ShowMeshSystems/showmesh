@@ -340,8 +340,8 @@ func TestGetFPPPlaylistEntryReconciliationRendersResolved(t *testing.T) {
 // TestGetFPPPlaylistEntryReconciliationRendersOperatorInstructionForMismatch
 // is the coordinator half of the mismatch-notice ruling: a stale-import
 // outcome (one of the four contradicting outcomes H0.2 collapses into an
-// operator-visible mismatch) must carry operatorInstruction, naming both
-// remedies, on the wire. This is a notice only -- it asserts nothing about
+// operator-visible mismatch) must carry operatorInstruction, saying what
+// to do, on the wire. This is a notice only -- it asserts nothing about
 // dispatch, which cueactivate.Decide's own mismatch-policy tests already
 // cover unchanged.
 func TestGetFPPPlaylistEntryReconciliationRendersOperatorInstructionForMismatch(t *testing.T) {
@@ -395,7 +395,7 @@ func TestGetFPPPlaylistEntryReconciliationRendersOperatorInstructionForMismatch(
 	if outcome, _ := body["outcome"].(string); outcome != "stale-import" {
 		t.Fatalf("outcome = %q, want %q; body: %v", outcome, "stale-import", body)
 	}
-	const wantInstruction = "Restart FPP, or re-import the playlist so the coordinator's binding and FPP agree."
+	const wantInstruction = "Press Update from FPP on this playlist in ShowMesh."
 	instruction, present := body["operatorInstruction"]
 	if !present {
 		t.Fatalf("operatorInstruction absent for a mismatched (stale-import) outcome; body: %v", body)
