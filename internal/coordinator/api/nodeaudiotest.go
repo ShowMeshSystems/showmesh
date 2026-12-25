@@ -64,8 +64,8 @@ const (
 )
 
 const (
-	eventCategoryNodeAudioTestStopUnconfirmed = "audio_test.stop.unconfirmed"
-	eventCategoryNodeAudioTestStopped         = "audio_test.stopped"
+	eventCategoryNodeAudioTestStopUnconfirmed = "audio.test.stop_unconfirmed"
+	eventCategoryNodeAudioTestStopped         = "audio.test.stopped"
 
 	// nodeAudioTestStoppedDesired replaces the stored state of a test the
 	// node confirmed is over. Any later command stores more than this.
@@ -172,7 +172,7 @@ func nodeAudioTestOtherAudioReason(obs []observation.Observation, now time.Time,
 		return fmt.Sprintf("Node %s cannot say whether audio session %s is playing. Stop that session or silence the node, then try again.", nodeID, unknown)
 	}
 	if nodeAudioTestReportFull(obs) {
-		return fmt.Sprintf("Node %s has more audio sessions than it can report, so other audio may be playing. Clear the sessions you no longer need, then try again.", nodeID)
+		return fmt.Sprintf("Node %s lists as many audio sessions as it can, so ShowMesh cannot tell if other audio is playing. Clear unneeded sessions, then try again.", nodeID)
 	}
 	return ""
 }

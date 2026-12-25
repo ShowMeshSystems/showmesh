@@ -860,7 +860,7 @@ export interface paths {
         put?: never;
         /**
          * Stop the node's audio test
-         * @description Behind `audio:command`. Takes no body. Never refused for the show mode or an open night. The coordinator also stops a running test itself when a night opens or show mode turns on. If a node does not confirm that stop, a warning event with category `audio_test.stop.unconfirmed` is recorded, and the stop is sent again when the node reconnects. Read `command.outcome` for what the node answered.
+         * @description Behind `audio:command`. Takes no body. Never refused for the show mode or an open night. The coordinator also stops a running test itself when a night opens or show mode turns on. If a node does not confirm that stop, a warning event with category `audio.test.stop_unconfirmed` is recorded, and the stop is sent again when the node reconnects. Read `command.outcome` for what the node answered.
          */
         post: operations["stopNodeAudioTest"];
         delete?: never;

@@ -294,7 +294,7 @@ func TestNodeAudioTestClosedStates(t *testing.T) {
 		{name: "other audio state old", setup: otherSession("stopped", time.Hour), want: "cannot say whether audio session night-bed"},
 		{name: "full report", setup: func(_ *testing.T, f *nodeAudioTestFixture) {
 			f.audio.setObservations("node-a", fullReport("stopped"))
-		}, want: "more audio sessions than it can report"},
+		}, want: "lists as many audio sessions as it can, so ShowMesh cannot tell if other audio is playing. Clear unneeded sessions"},
 		{name: "no report", setup: func(_ *testing.T, f *nodeAudioTestFixture) { f.audio.setObservations("node-a", nil) }, want: "no recent audio report"},
 		{name: "old report", setup: func(_ *testing.T, f *nodeAudioTestFixture) {
 			f.audio.setObservations("node-a", []observation.Observation{engineObservation(testNow.Add(-time.Hour))})
@@ -563,7 +563,7 @@ func TestNodeAudioTestIsStoppedWhenAnUnreachableNodeReturns(t *testing.T) {
 	nodeAudioTestStopRetryDelay = time.Millisecond
 	t.Cleanup(func() { nodeAudioTestStopRetryDelay = old })
 	f := newNodeAudioTestFixture(t, nil)
-	const failed, stopped = "warning audio_test.stop.unconfirmed", "informational audio_test.stopped"
+	const failed, stopped = "warning audio.test.stop_unconfirmed", "informational audio.test.stopped"
 
 	f.command(t, "play", playSong)
 	f.hello(t)
