@@ -631,6 +631,22 @@ describe('LifecycleCommands', () => {
     expect(screen.queryByText('Abandons the session.')).not.toBeInTheDocument()
   })
 
+  it('disables a withheld command and shows the words as text in the dense form', () => {
+    render(
+      <LifecycleCommands
+        dense
+        groups={[
+          {
+            id: 'flat',
+            commands: [{ command: 'start-preshow', label: 'Start preshow', detail: 'Enters preshow.', withheldReason: 'Run Prepare site first.', onRun: vi.fn() }],
+          },
+        ]}
+      />,
+    )
+    expect(screen.getByRole('button', { name: 'Start preshow' })).toBeDisabled()
+    expect(screen.getByText('Run Prepare site first.')).toBeInTheDocument()
+  })
+
   it('renders a command’s options inside its own cell, under the consequence line, not beside the button', () => {
     render(
       <LifecycleCommands

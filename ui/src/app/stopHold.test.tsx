@@ -1,7 +1,8 @@
-import { act, cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, render, renderHook, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Model } from '../api'
 import { initialModel } from '../api/domain'
+import { useCurrentNightSession } from './stopHold'
 import { StopHoldShellBanner } from './StopHoldShellBanner'
 
 const getCurrentNightSession = vi.hoisted(() => vi.fn((): Promise<{ session: unknown }> => new Promise(() => {})))
@@ -54,5 +55,72 @@ describe('StopHoldShellBanner', () => {
 
     await act(async () => answer({ session: cleared }))
     expect(screen.queryByText(BANNER)).not.toBeInTheDocument()
+  })
+})
+
+describe('useCurrentNightSession before the stream reports a session', () => {
+  afterEach(() => {
+    cleanup()
+    vi.useRealTimers()
+  })
+
+  const answer = (reason: string) => ({ session: { state: 'inactive', withheldCommands: [{ command: 'prepare-site', withheldReason: reason }] } })
+  const live = { ...initialModel(), connection: { kind: 'live', connectedAt: 0 } as const }
+
+  it('starts no second read while one is in flight', async () => {
+    vi.useFakeTimers()
+    getCurrentNightSession.mockReset()
+    getCurrentNightSession.mockReturnValue(new Promise(() => {}))
+    renderHook(() => useCurrentNightSession(initialModel()))
+    await act(() => vi.advanceTimersByTimeAsync(15000))
+    expect(getCurrentNightSession).toHaveBeenCalledTimes(1)
+  })
+
+  it('ignores a slow reply from before a reconnect', async () => {
+    getCurrentNightSession.mockReset()
+    let old: (value: { session: unknown }) => void = () => {}
+    getCurrentNightSession.mockReturnValueOnce(new Promise((resolve) => (old = resolve))).mockResolvedValueOnce(answer('new'))
+    const view = renderHook((model: Model) => useCurrentNightSession(model), { initialProps: initialModel() })
+    view.rerender(live)
+    await act(async () => {})
+    await act(async () => old(answer('old')))
+    expect(view.result.current?.withheldCommands?.[0]?.withheldReason).toBe('new')
+  })
+
+  it('stops reading once the stream reports a session, and on unmount', async () => {
+    vi.useFakeTimers()
+    getCurrentNightSession.mockReset()
+    getCurrentNightSession.mockResolvedValue(answer('No.'))
+    const view = renderHook((model: Model) => useCurrentNightSession(model), { initialProps: live as Model })
+    await act(async () => {})
+    view.rerender({ ...live, nightSession: { state: 'preparing' } as never })
+    await act(() => vi.advanceTimersByTimeAsync(20000))
+    expect(getCurrentNightSession).toHaveBeenCalledTimes(1)
+    view.unmount()
+
+    const second = renderHook(() => useCurrentNightSession(live))
+    second.unmount()
+    await act(() => vi.advanceTimersByTimeAsync(20000))
+    expect(getCurrentNightSession).toHaveBeenCalledTimes(2)
+  })
+
+  it('reads again, and drops the reasons when a read fails', async () => {
+    vi.useFakeTimers()
+    const listed = { state: 'inactive', withheldCommands: [{ command: 'prepare-site', withheldReason: 'No.' }] }
+    getCurrentNightSession.mockReset()
+    getCurrentNightSession
+      .mockResolvedValueOnce({ session: listed })
+      .mockResolvedValueOnce({ session: { state: 'inactive', withheldCommands: [] } })
+      .mockResolvedValueOnce({ session: listed })
+      .mockRejectedValue(new Error('gone'))
+    const view = renderHook(() => useCurrentNightSession(initialModel()))
+    await act(async () => {})
+    expect(view.result.current?.withheldCommands).toHaveLength(1)
+    await act(() => vi.advanceTimersByTimeAsync(5000))
+    expect(view.result.current?.withheldCommands).toHaveLength(0)
+    await act(() => vi.advanceTimersByTimeAsync(5000))
+    expect(view.result.current?.withheldCommands).toHaveLength(1)
+    await act(() => vi.advanceTimersByTimeAsync(5000))
+    expect(view.result.current?.withheldCommands).toHaveLength(0)
   })
 })
