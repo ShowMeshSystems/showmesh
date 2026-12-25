@@ -311,6 +311,17 @@ func unauthorizedProblem(detail string) v1.Problem {
 	}
 }
 
+// signInNotCheckedProblem answers a request whose credential could not be
+// looked up. It must never read as signed out, so it is not a 401.
+func signInNotCheckedProblem() v1.Problem {
+	return v1.Problem{
+		Type:   ProblemTypeInternalError,
+		Title:  "Sign-in not checked",
+		Status: http.StatusServiceUnavailable,
+		Detail: "The coordinator could not check your sign-in because its database did not answer. Try again in a moment.",
+	}
+}
+
 // forbiddenProblem is ADR-024 decision 4's 403: authenticated, but scope
 // does not name a scope the requesting principal holds. detail names the
 // missing scope by value — decision 4 requires this explicitly ("its RFC

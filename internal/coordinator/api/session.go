@@ -27,10 +27,15 @@ const maxSessionRequestBodyBytes = 8 * 1024
 // handleGetSession serves GET /api/v1/session (ADR-024 decisions 5 and
 // 12). Always reachable with no credential at all — see
 // [v1.SessionResponse]'s doc comment for why "signed out" must be a
-// readable state here, never a 401 this endpoint itself produces.
+// readable state here, never a 401 this endpoint itself produces. A
+// credential that could not be checked is a 503, never "signed out".
 func (h *handlers) handleGetSession(w http.ResponseWriter, r *http.Request) {
 	now := h.now()
 	ac := authFromContext(r.Context())
+	if ac.notChecked != nil {
+		writeProblem(w, h.logger, now, signInNotCheckedProblem())
+		return
+	}
 	jsonWrite(w, h.sessionResponse(r, ac, now, nil))
 }
 

@@ -38,6 +38,8 @@ const SessionMaxIdle = 90 * 24 * time.Hour
 //     idle-expired session).
 //   - [ErrDisabled]: the credential is otherwise structurally valid, but
 //     the principal it names has been administratively disabled.
+//   - [ErrCredentialNotChecked]: the store could not be read, so a token or
+//     session was neither accepted nor found invalid.
 //   - [ErrBootstrapClaimed] / [ErrBootstrapExpired] /
 //     [ErrBootstrapNotAvailable]: [ClaimBootstrap]-specific, see that
 //     method.
@@ -492,6 +494,12 @@ func (s *svc) RevalidateToken(ctx context.Context, token string) (Authenticated,
 	return s.checkToken(ctx, token, false)
 }
 
+// notChecked marks a store read failure as [ErrCredentialNotChecked]. Only an
+// error the store returned may go through it.
+func notChecked(doing string, err error) error {
+	return fmt.Errorf("%w: %s: %w", ErrCredentialNotChecked, doing, err)
+}
+
 // checkToken is AuthenticateToken/RevalidateToken's shared implementation,
 // duplicated nowhere else — see [svc.checkSession]'s doc comment for why
 // that matters, applied here identically. touch controls only the final
@@ -504,7 +512,7 @@ func (s *svc) checkToken(ctx context.Context, token string, touch bool) (Authent
 		return Authenticated{}, ErrInvalidCredential
 	}
 	if err != nil {
-		return Authenticated{}, fmt.Errorf("identity: authenticate token: %w", err)
+		return Authenticated{}, notChecked("authenticate token", err)
 	}
 	if !tokensEqualConstantTime(rec.Digest, digest) {
 		return Authenticated{}, ErrInvalidCredential
@@ -520,7 +528,7 @@ func (s *svc) checkToken(ctx context.Context, token string, touch bool) (Authent
 		return Authenticated{}, ErrInvalidCredential
 	}
 	if err != nil {
-		return Authenticated{}, fmt.Errorf("identity: authenticate token: load principal: %w", err)
+		return Authenticated{}, notChecked("authenticate token: load principal", err)
 	}
 	if principal.Disabled {
 		return Authenticated{}, ErrInvalidCredential
@@ -573,7 +581,7 @@ func (s *svc) checkSession(ctx context.Context, sessionSecret string, now time.T
 		return Authenticated{}, ErrInvalidCredential
 	}
 	if err != nil {
-		return Authenticated{}, fmt.Errorf("identity: authenticate session: %w", err)
+		return Authenticated{}, notChecked("authenticate session", err)
 	}
 
 	principal, err := s.st.GetPrincipal(ctx, rec.PrincipalID)
@@ -581,7 +589,7 @@ func (s *svc) checkSession(ctx context.Context, sessionSecret string, now time.T
 		return Authenticated{}, ErrInvalidCredential
 	}
 	if err != nil {
-		return Authenticated{}, fmt.Errorf("identity: authenticate session: load principal: %w", err)
+		return Authenticated{}, notChecked("authenticate session: load principal", err)
 	}
 	if principal.Disabled {
 		return Authenticated{}, ErrDisabled

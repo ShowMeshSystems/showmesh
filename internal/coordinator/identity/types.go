@@ -475,6 +475,10 @@ var (
 	ErrDisabled          = errors.New("identity: principal is disabled")
 	ErrBootstrapClaimed  = errors.New("identity: bootstrap code already used")
 
+	// ErrCredentialNotChecked means a store read failed before a token or
+	// session was judged. It never means valid, and never means invalid.
+	ErrCredentialNotChecked = errors.New("identity: credential could not be checked")
+
 	// ErrBootstrapExpired and ErrBootstrapNotAvailable extend the seam
 	// contract's sentinel set: ADR-024 decision 9 requires the code to
 	// "carry an expiry" and describes a state where no principal exists
