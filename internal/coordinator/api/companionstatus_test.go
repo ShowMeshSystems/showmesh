@@ -3,13 +3,17 @@ package api
 import (
 	"bufio"
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -32,18 +36,20 @@ type companionStatusHarness struct {
 	now      func() time.Time
 	advance  func(time.Duration)
 	auth     map[string]map[string]string
+	ids      map[string]string
 }
 
 func newCompanionStatusHarness(t *testing.T) *companionStatusHarness {
 	t.Helper()
 	advance, now := mutableClock(testNow)
 	svc, st, storeDir := newTestIdentityServiceWithStore(t, now)
-	h := &companionStatusHarness{t: t, st: st, svc: svc, storeDir: storeDir, now: now, advance: advance, auth: map[string]map[string]string{}}
+	h := &companionStatusHarness{t: t, st: st, svc: svc, storeDir: storeDir, now: now, advance: advance, auth: map[string]map[string]string{}, ids: map[string]string{}}
 	for name, role := range map[string]identity.Role{
 		"mac-1": identity.RoleCompanion, "mac-2": identity.RoleCompanion,
 		"operator-1": identity.RoleOperator, "admin-1": identity.RoleAdmin,
 	} {
 		p := mustCreatePrincipal(t, svc, name, role)
+		h.ids[name] = p.ID
 		h.auth[name] = map[string]string{"Authorization": "Bearer " + mustIssueToken(t, svc, p.ID)}
 	}
 	h.restart()
@@ -202,22 +208,25 @@ func TestCompanionStatusAuditsOnlyTheFirstReport(t *testing.T) {
 	}
 	h.restart()
 	h.mustPost("mac-1", companionStatusBody())
+	entries := h.registrations()
+	if len(entries) != 1 || entries[0].PrincipalName != "mac-1" || entries[0].Target != "booth" {
+		t.Fatalf("audit entries for six reports = %+v, want one", entries)
+	}
+}
+
+func (h *companionStatusHarness) registrations() []identity.AuditEntry {
+	h.t.Helper()
 	entries, err := h.svc.ListAudit(context.Background(), 0, 1000)
 	if err != nil {
-		t.Fatal(err)
+		h.t.Fatal(err)
 	}
-	count := 0
+	var out []identity.AuditEntry
 	for _, e := range entries {
 		if e.Action == auditActionCompanionStatusRegister {
-			count++
-			if e.PrincipalName != "mac-1" || e.Target != "booth" {
-				t.Errorf("audit entry = %+v", e)
-			}
+			out = append(out, e)
 		}
 	}
-	if count != 1 {
-		t.Fatalf("%d audit entries for six reports, want 1", count)
-	}
+	return out
 }
 
 func TestCompanionStatusSurvivesAFailedSave(t *testing.T) {
@@ -227,6 +236,184 @@ func TestCompanionStatusSurvivesAFailedSave(t *testing.T) {
 	h.mustPost("mac-1", companionStatusBody())
 	if got := h.only(); !got.Reporting || got.Current == nil {
 		t.Fatalf("companion after a failed save = %+v, want the received status", got)
+	}
+	removeFailAuditTrigger(t, h.storeDir)
+	h.advance(5 * time.Second)
+	h.mustPost("mac-1", companionStatusBody())
+	recs, err := h.st.ListCompanionStatuses(context.Background())
+	if err != nil || len(recs) != 1 || !recs[0].LastReportAt.Equal(h.now()) || len(h.registrations()) != 1 {
+		t.Fatalf("after an unchanged report with saving restored: stored %+v err %v, %d audit entries; want one of each", recs, err, len(h.registrations()))
+	}
+}
+
+func removeFailAuditTrigger(t *testing.T, storeDir string) {
+	t.Helper()
+	raw, err := sql.Open("sqlite", "file:"+filepath.Join(storeDir, "showmesh.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = raw.Close() }()
+	if _, err := raw.ExecContext(context.Background(), `DROP TRIGGER fail_audit`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func companionNamed(id string) string {
+	return strings.Replace(companionStatusBody(), `"booth"`, `"`+id+`"`, 1)
+}
+
+func (h *companionStatusHarness) storedIDs() []string {
+	h.t.Helper()
+	recs, err := h.st.ListCompanionStatuses(context.Background())
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	out := []string{}
+	for _, rec := range recs {
+		out = append(out, rec.CompanionID)
+	}
+	return out
+}
+
+func (h *companionStatusHarness) listedIDs() []string {
+	h.t.Helper()
+	out := []string{}
+	for _, c := range h.list().Companions {
+		out = append(out, c.CompanionID)
+	}
+	return out
+}
+
+// fillAccount registers the limit of companions, old-00 the longest silent,
+// and leaves all of them not reporting.
+func (h *companionStatusHarness) fillAccount() {
+	h.t.Helper()
+	for i := range maxCompanionsPerAccount {
+		h.mustPost("mac-1", companionNamed(fmt.Sprintf("old-%02d", i)))
+		h.advance(time.Millisecond)
+	}
+	h.advance(companionStatusNotReporting)
+}
+
+func TestCompanionStatusEvictionSurvivesFailedSaves(t *testing.T) {
+	h := newCompanionStatusHarness(t)
+	h.fillAccount()
+	installFailAuditTrigger(t, h.storeDir)
+	fresh := func(i int) string { return companionNamed(fmt.Sprintf("new-%02d", i)) }
+	for i := range 6 {
+		h.mustPost("mac-1", fresh(i))
+	}
+	if got := h.listedIDs(); len(got) != maxCompanionsPerAccount {
+		t.Fatalf("listed while saves fail = %v", got)
+	}
+	removeFailAuditTrigger(t, h.storeDir)
+	for i := range 6 {
+		h.mustPost("mac-1", fresh(i))
+	}
+	listed := h.listedIDs()
+	if got := h.storedIDs(); len(got) != maxCompanionsPerAccount || !slices.Equal(got, listed) {
+		t.Fatalf("stored %v, listed %v; want the same %d", got, listed, maxCompanionsPerAccount)
+	}
+	removed := map[any]bool{}
+	for _, e := range h.registrations() {
+		if id, ok := e.Params["removedCompanionId"]; ok {
+			removed[id] = true
+		}
+	}
+	for i := range 6 {
+		if !removed[fmt.Sprintf("old-%02d", i)] {
+			t.Errorf("no audit entry says old-%02d was removed: %v", i, removed)
+		}
+	}
+	h.restart()
+	if got := h.listedIDs(); !slices.Equal(got, listed) {
+		t.Fatalf("after a restart = %v, want %v", got, listed)
+	}
+}
+
+func TestCompanionStatusEvictedCompanionReturnsBeforeItsRemovalWasSaved(t *testing.T) {
+	h := newCompanionStatusHarness(t)
+	h.fillAccount()
+	installFailAuditTrigger(t, h.storeDir)
+	h.mustPost("mac-1", companionNamed("new-00"))
+	h.mustPost("mac-1", companionNamed("old-00"))
+	removeFailAuditTrigger(t, h.storeDir)
+	h.mustPost("mac-1", companionNamed("old-00"))
+	h.mustPost("mac-1", companionNamed("new-00"))
+	stored := h.storedIDs()
+	if len(stored) != maxCompanionsPerAccount || !slices.Contains(stored, "old-00") || !slices.Contains(stored, "new-00") || slices.Contains(stored, "old-01") {
+		t.Fatalf("stored = %v, want old-00 and new-00 kept and old-01 removed", stored)
+	}
+}
+
+func TestCompanionStatusEvictingAnUnsavedCompanionStillRemovesTheStoredOne(t *testing.T) {
+	h := newCompanionStatusHarness(t)
+	h.fillAccount()
+	installFailAuditTrigger(t, h.storeDir)
+	h.mustPost("mac-1", companionNamed("new-00"))
+	h.advance(companionStatusNotReporting)
+	for i := 1; i < maxCompanionsPerAccount; i++ {
+		h.mustPost("mac-1", companionNamed(fmt.Sprintf("old-%02d", i)))
+	}
+	h.mustPost("mac-1", companionNamed("new-01"))
+	removeFailAuditTrigger(t, h.storeDir)
+	h.mustPost("mac-1", companionNamed("new-01"))
+	stored := h.storedIDs()
+	if len(stored) != maxCompanionsPerAccount || !slices.Contains(stored, "new-01") || slices.Contains(stored, "old-00") {
+		t.Fatalf("stored = %v, want new-01 in place of old-00", stored)
+	}
+}
+
+func TestDeletingAnAccountRemovesItsCompanions(t *testing.T) {
+	h := newCompanionStatusHarness(t)
+	sub := func() *subscriber { _, s := h.api.Hub.subscribe(false, nil); return s }()
+	ctx := context.Background()
+	lastFrame := func() *v1.CompanionStatusChangedEvent {
+		h.api.Hub.render(ctx)
+		var last *v1.CompanionStatusChangedEvent
+		for {
+			select {
+			case pf := <-sub.frames:
+				if pf.event == "companionStatus.changed" {
+					last = pf.companionStatus
+				}
+			default:
+				return last
+			}
+		}
+	}
+	h.mustPost("mac-1", companionStatusBody())
+	if ev := lastFrame(); ev == nil || len(ev.Companions) != 1 {
+		t.Fatalf("frame before the delete = %+v", ev)
+	}
+	select {
+	case <-h.api.Hub.notifyCh:
+	default:
+	}
+	if status, body := deletePrincipalRequest(t, h.api.Handler, h.ids["mac-1"], `{"confirm":true}`, h.auth["admin-1"]); status != http.StatusNoContent {
+		t.Fatalf("delete status = %d; body: %s", status, body)
+	}
+	if got := h.listedIDs(); len(got) != 0 {
+		t.Fatalf("listed after the delete = %v", got)
+	}
+	select {
+	case <-h.api.Hub.notifyCh:
+	default:
+		t.Error("the stream was not told about the delete")
+	}
+	if ev := lastFrame(); ev == nil || len(ev.Companions) != 0 {
+		t.Fatalf("frame after the delete = %+v, want an empty list", ev)
+	}
+	if ev := lastFrame(); ev != nil {
+		t.Fatalf("the empty list was sent twice: %+v", ev)
+	}
+	if _, err := h.api.Hub.companionStatus.record(ctx, store.CompanionStatusRecord{PrincipalID: h.ids["mac-1"], CompanionID: "booth", LastReportAt: h.now()},
+		v1.CompanionFacts{}, nil); !errors.Is(err, errCompanionAccountDeleted) {
+		t.Errorf("a report already past sign-in: err = %v, want errCompanionAccountDeleted", err)
+	}
+	h.restart()
+	if got := h.listedIDs(); len(got) != 0 {
+		t.Fatalf("listed after a restart = %v", got)
 	}
 }
 
@@ -311,17 +498,23 @@ func TestCompanionStatusBoundsEveryText(t *testing.T) {
 func TestCompanionStatusRefusesBadInput(t *testing.T) {
 	h := newCompanionStatusHarness(t)
 	replace := func(from, to string) string { return strings.Replace(companionStatusBody(), from, to, 1) }
+	capabilities := func(n int) string {
+		return replace(`[{"id":"process.supervise","version":1}]`, "["+strings.TrimSuffix(strings.Repeat("{},", n), ",")+"]")
+	}
 	cases := map[string]struct {
 		body string
 		want int
 	}{
-		"not json":      {"{", http.StatusBadRequest},
-		"trailing json": {companionStatusBody() + "{}", http.StatusBadRequest},
-		"other schema":  {replace(`"schemaVersion":1`, `"schemaVersion":2`), http.StatusBadRequest},
-		"bad id":        {replace(`"booth"`, `"booth mac"`), http.StatusBadRequest},
-		"blank name":    {replace(`"Booth Mac"`, `" \n "`), http.StatusBadRequest},
-		"long name":     {replace(`"Booth Mac"`, `"`+strings.Repeat("a", 129)+`"`), http.StatusBadRequest},
-		"too large":     {replace("0.3.0", strings.Repeat("a", maxCompanionStatusRequestBodyBytes)), http.StatusRequestEntityTooLarge},
+		"33 capabilities": {capabilities(33), http.StatusBadRequest},
+		"fractional age":  {replace(`"lastFrameAgeMs":40`, `"lastFrameAgeMs":40.5`), http.StatusBadRequest},
+		"numeric rate":    {replace(`"detectedFrameRate":"30"`, `"detectedFrameRate":30`), http.StatusBadRequest},
+		"not json":        {"{", http.StatusBadRequest},
+		"trailing json":   {companionStatusBody() + "{}", http.StatusBadRequest},
+		"other schema":    {replace(`"schemaVersion":1`, `"schemaVersion":2`), http.StatusBadRequest},
+		"bad id":          {replace(`"booth"`, `"booth mac"`), http.StatusBadRequest},
+		"blank name":      {replace(`"Booth Mac"`, `" \n "`), http.StatusBadRequest},
+		"long name":       {replace(`"Booth Mac"`, `"`+strings.Repeat("a", 129)+`"`), http.StatusBadRequest},
+		"too large":       {replace("0.3.0", strings.Repeat("a", maxCompanionStatusRequestBodyBytes)), http.StatusRequestEntityTooLarge},
 	}
 	for name, tc := range cases {
 		if status, body := h.post("mac-1", tc.body); status != tc.want {
@@ -331,6 +524,7 @@ func TestCompanionStatusRefusesBadInput(t *testing.T) {
 	if got := h.list().Companions; len(got) != 0 {
 		t.Errorf("a refused report was kept: %+v", got)
 	}
+	h.mustPost("mac-1", capabilities(32))
 }
 
 func TestCompanionStatusKeepsTwoAccountsWithOneNameApart(t *testing.T) {

@@ -38,6 +38,7 @@ const (
 	maxCompanionStatusWordLength       = 64
 	maxCompanionStatusReasonLength     = 512
 	maxCompanionsPerAccount            = 16
+	maxCompanionCapabilities           = 32
 
 	auditActionCompanionStatusRegister = "companion.status.register"
 
@@ -63,6 +64,7 @@ var (
 
 	errCompanionStatusNotWired = errors.New("companion status storage is not wired")
 	errTooManyCompanions       = errors.New("too many companions reporting under one account")
+	errCompanionAccountDeleted = errors.New("the companion's account was deleted")
 )
 
 type companionStatusKey struct{ principalID, companionID string }
@@ -75,6 +77,9 @@ type companionStatusEntry struct {
 	live    bool
 	savedAt time.Time
 	stored  bool
+	// replaces is the stored companion this one displaced. It is removed
+	// from the store when this one is first saved.
+	replaces *store.CompanionStatusRecord
 }
 
 func (e companionStatusEntry) reporting(now time.Time) bool {
@@ -90,10 +95,13 @@ type companionStatusTracker struct {
 	mu      sync.Mutex
 	loaded  bool
 	entries map[companionStatusKey]companionStatusEntry
+	// deleted holds accounts deleted by this process, so a report already
+	// past sign-in cannot bring its companion back.
+	deleted map[string]struct{}
 }
 
 func newCompanionStatusTracker(st *store.Store, logger *slog.Logger) *companionStatusTracker {
-	return &companionStatusTracker{st: st, logger: logger, entries: map[companionStatusKey]companionStatusEntry{}}
+	return &companionStatusTracker{st: st, logger: logger, entries: map[companionStatusKey]companionStatusEntry{}, deleted: map[string]struct{}{}}
 }
 
 func (t *companionStatusTracker) loadLocked(ctx context.Context) error {
@@ -119,6 +127,25 @@ func (t *companionStatusTracker) loadLocked(ctx context.Context) error {
 	}
 	t.loaded = true
 	return nil
+}
+
+// forgetPrincipal drops every companion of a deleted account and reports
+// whether there was one. The store drops its rows with the account.
+func (t *companionStatusTracker) forgetPrincipal(principalID string) bool {
+	if t == nil || t.st == nil {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.deleted[principalID] = struct{}{}
+	removed := false
+	for key := range t.entries {
+		if key.principalID == principalID {
+			delete(t.entries, key)
+			removed = true
+		}
+	}
+	return removed
 }
 
 // list returns every entry, ordered by companion then account.
@@ -161,24 +188,27 @@ func (t *companionStatusTracker) record(ctx context.Context, rec store.Companion
 
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if _, gone := t.deleted[rec.PrincipalID]; gone {
+		return false, errCompanionAccountDeleted
+	}
 	if err := t.loadLocked(ctx); err != nil {
 		return false, err
 	}
 	key := companionStatusKey{rec.PrincipalID, rec.CompanionID}
 	prior, known := t.entries[key]
-	var replaced *store.CompanionStatusRecord
+	replaces := prior.replaces
 	if !known {
-		if replaced, err = t.makeRoomLocked(rec.PrincipalID, now); err != nil {
+		if replaces, err = t.makeRoomLocked(key, now); err != nil {
 			return false, err
 		}
 	}
 	changed = !known || !prior.reporting(now) || prior.facts == nil ||
 		prior.rec.Name != rec.Name || prior.rec.PrincipalName != rec.PrincipalName ||
 		!reflect.DeepEqual(maskCompanionFacts(*prior.facts), maskCompanionFacts(facts))
-	entry := companionStatusEntry{rec: rec, facts: &facts, live: true, savedAt: prior.savedAt, stored: prior.stored}
+	entry := companionStatusEntry{rec: rec, facts: &facts, live: true, savedAt: prior.savedAt, stored: prior.stored, replaces: replaces}
 
 	if !prior.stored {
-		err = register(ctx, rec, replaced)
+		err = register(ctx, rec, replaces)
 	} else if changed || now.Sub(prior.savedAt) >= companionStatusSaveInterval {
 		err = t.st.PutCompanionStatus(ctx, rec)
 	} else {
@@ -189,7 +219,7 @@ func (t *companionStatusTracker) record(ctx context.Context, rec store.Companion
 		t.logger.Warn("companion status was not saved; the next report tries again", "companion", rec.CompanionID, "error", err)
 		entry.savedAt = time.Time{}
 	} else {
-		entry.savedAt, entry.stored = now, true
+		entry.savedAt, entry.stored, entry.replaces = now, true, nil
 	}
 	t.entries[key] = entry
 	return changed, nil
@@ -197,11 +227,12 @@ func (t *companionStatusTracker) record(ctx context.Context, rec store.Companion
 
 // makeRoomLocked drops the account's longest silent companion when the
 // account is at its limit, and refuses when every one is still reporting.
-func (t *companionStatusTracker) makeRoomLocked(principalID string, now time.Time) (*store.CompanionStatusRecord, error) {
+// It returns the stored companion that incoming must remove once saved.
+func (t *companionStatusTracker) makeRoomLocked(incoming companionStatusKey, now time.Time) (*store.CompanionStatusRecord, error) {
 	count := 0
 	var oldest *companionStatusEntry
 	for key, e := range t.entries {
-		if key.principalID != principalID {
+		if key.principalID != incoming.principalID {
 			continue
 		}
 		count++
@@ -216,7 +247,23 @@ func (t *companionStatusTracker) makeRoomLocked(principalID string, now time.Tim
 		return nil, errTooManyCompanions
 	}
 	delete(t.entries, companionStatusKey{oldest.rec.PrincipalID, oldest.rec.CompanionID})
-	return &oldest.rec, nil
+	replaces := oldest.replaces
+	if oldest.stored {
+		replaces = &oldest.rec
+	}
+	if replaces != nil && replaces.CompanionID == incoming.companionID {
+		return nil, nil
+	}
+	// incoming may be back before its own removal was saved. Its row stays,
+	// and the companion that displaced it removes this one instead.
+	for key, e := range t.entries {
+		if key.principalID == incoming.principalID && e.replaces != nil && e.replaces.CompanionID == incoming.companionID {
+			e.replaces = replaces
+			t.entries[key] = e
+			return nil, nil
+		}
+	}
+	return replaces, nil
 }
 
 // maskCompanionFacts clears what moves on every report: the last frame's
@@ -428,6 +475,8 @@ func decodeCompanionStatusReport(w http.ResponseWriter, r *http.Request) (v1.Com
 		return fail(invalidParameterProblem("The companion ID must be 1 to 64 letters, digits, dots, dashes or underscores. Rename the companion and send again."))
 	case req.Name == "" || tooLong:
 		return fail(invalidParameterProblem(fmt.Sprintf("The companion name must be 1 to %d characters. Rename the companion and send again.", maxCompanionStatusNameLength)))
+	case len(req.Capabilities) > maxCompanionCapabilities:
+		return fail(invalidParameterProblem(fmt.Sprintf("The status lists more than %d capabilities. Update the companion and send again.", maxCompanionCapabilities)))
 	}
 	return req, nil
 }
@@ -470,6 +519,10 @@ func (h *handlers) handlePostCompanionStatus(w http.ResponseWriter, r *http.Requ
 			Type: ProblemTypeConflict, Title: "Too many companions on one account", Status: http.StatusConflict,
 			Detail: fmt.Sprintf("This account already has %d companions reporting. Create a separate account for this companion.", maxCompanionsPerAccount),
 		})
+		return
+	}
+	if errors.Is(err, errCompanionAccountDeleted) {
+		writeProblem(w, h.logger, now, unauthorizedProblem("This account was deleted. Create a new account for this companion."))
 		return
 	}
 	if err != nil {

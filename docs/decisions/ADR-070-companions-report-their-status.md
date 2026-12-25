@@ -27,8 +27,8 @@ companion must not hold that.
    Resolume supervision and timecode. A running process is not a working
    Resolume, and timecode at that computer is not proof that Resolume received
    it. Unknown members are ignored, and an unknown state word reads back as
-   `unknown` beside the word sent. Every text is bounded, and the body is
-   limited to 16 KiB. `schemaVersion` changes only for a change that an older
+   `unknown` beside the word sent. Every text is bounded, the
+   capability list to 32 entries and the body to 16 KiB. `schemaVersion` changes only for a change that an older
    coordinator would misread; any other version is refused.
 
 3. **The coordinator's receipt time decides who is reporting.** A companion
@@ -82,8 +82,9 @@ companion must not hold that.
 - Two computers that share one token and one companion ID cannot be told
   apart, and their reports replace each other. Each companion needs its own
   account.
-- A renamed or retired companion stays listed as not reporting until its
-  account reaches the limit. There is no way to remove it by hand.
+- Deleting an account removes its companions. A renamed companion on an
+  account that stays in use remains listed under its old ID as not reporting,
+  until that account reaches the limit. It cannot be removed by hand.
 
 ## Alternatives
 
@@ -91,5 +92,7 @@ companion must not hold that.
   is open and has no account, so anyone could forge a status.
 - **Giving the companion a read scope for `audio.settings`.** Rejected: it
   needs one value, and the answer to its own report can carry it.
-- **Writing every report to disk.** Rejected: it would be a write every 5
-  seconds per companion for values that are not current after a restart.
+- **Saving every status to disk.** Rejected: signing in with a token already
+  writes the token's last use on every request, which is harmless at this
+  interval. Saving the status too would double those writes for values that
+  are not current after a restart.

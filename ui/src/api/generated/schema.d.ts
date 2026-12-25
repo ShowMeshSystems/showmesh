@@ -9531,6 +9531,7 @@ export interface components {
             name: string;
             /** @description The companion app's version, cut to 64 characters. */
             version?: string;
+            /** @description A longer list refuses the whole report with 400. */
             capabilities?: components["schemas"]["CompanionCapability"][];
             arming?: {
                 armed?: boolean | null;
@@ -9548,9 +9549,9 @@ export interface components {
                 state?: string;
                 /** @description Cut to 512 characters. */
                 reason?: string;
-                /** @description 24, 25, 29.97-df, 29.97-ndf or 30, or null when no rate was detected. Any other word is accepted and read back as `unknown`. */
+                /** @description A string: "24", "25", "29.97-df", "29.97-ndf" or "30", or null when no rate was detected. Any other string is accepted and read back as `unknown`. A JSON number refuses the whole report with 400. */
                 detectedFrameRate?: string | null;
-                /** @description How long before this report the last timecode frame was read, or null when none was. A negative value counts as null. */
+                /** @description How long before this report the last timecode frame was read, in whole milliseconds, or null when none was. A negative value counts as null. A fractional value refuses the whole report with 400. */
                 lastFrameAgeMs?: number | null;
             };
         };

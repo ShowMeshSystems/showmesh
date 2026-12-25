@@ -757,7 +757,7 @@ func (h *Hub) render(ctx context.Context) {
 
 	if entries, err := h.companionStatus.list(ctx); err != nil {
 		h.logger.Warn("stream hub: list companion status failed", "error", err)
-	} else if len(entries) > 0 {
+	} else if h.hasRendered("companion-status") || len(entries) > 0 {
 		show := resolveShowTimecode(ctx, h.deps.Config, h.logger)
 		ev := v1.CompanionStatusChangedEvent{ShowTimecode: show, Companions: mapCompanionStatuses(entries, show, now)}
 		if h.updateRendered("companion-status", companionStatusDiffProjection(ev)) {
@@ -1090,6 +1090,14 @@ func (h *Hub) evictRendered(prefix string, present map[string]struct{}) {
 			delete(h.lastObservationsBySignal, key)
 		}
 	}
+}
+
+// hasRendered reports whether anything was ever published under key.
+func (h *Hub) hasRendered(key string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	_, ok := h.lastRendered[key]
+	return ok
 }
 
 // updateRendered reports whether v's JSON rendering differs from what was

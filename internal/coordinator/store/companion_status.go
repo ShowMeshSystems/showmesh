@@ -8,10 +8,10 @@ import (
 
 // schemaV51 adds companion_status: one row per account and companion with
 // the last contact and the last status it sent. The status is history, not
-// evidence that the companion is still running.
+// evidence that the companion is still running. Rows go with their account.
 const schemaV51 = `
 CREATE TABLE IF NOT EXISTS companion_status (
-    principal_id   TEXT NOT NULL,
+    principal_id   TEXT NOT NULL REFERENCES principals(id) ON DELETE CASCADE,
     companion_id   TEXT NOT NULL,
     principal_name TEXT NOT NULL,
     name           TEXT NOT NULL,

@@ -26154,6 +26154,8 @@ components:
           description: The companion app's version, cut to 64 characters.
         capabilities:
           type: array
+          maxItems: 32
+          description: A longer list refuses the whole report with 400.
           items:
             $ref: "#/components/schemas/CompanionCapability"
         arming:
@@ -26189,14 +26191,17 @@ components:
             detectedFrameRate:
               type: [string, "null"]
               description: >-
-                24, 25, 29.97-df, 29.97-ndf or 30, or null when no rate was
-                detected. Any other word is accepted and read back as
-                `unknown`.
+                A string: "24", "25", "29.97-df", "29.97-ndf" or "30", or
+                null when no rate was detected. Any other string is accepted
+                and read back as `unknown`. A JSON number refuses the whole
+                report with 400.
             lastFrameAgeMs:
               type: [integer, "null"]
               description: >-
                 How long before this report the last timecode frame was
-                read, or null when none was. A negative value counts as null.
+                read, in whole milliseconds, or null when none was. A
+                negative value counts as null. A fractional value refuses
+                the whole report with 400.
     CompanionCapability:
       type: object
       required: [id, version]
