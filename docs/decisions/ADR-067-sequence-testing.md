@@ -58,8 +58,10 @@ that only Cues a show playlist references reach a node's catalog, and
    references, that declares an announcement, or that the list itself maps,
    because nodes start the Cue that renders the file while the coordinator
    would activate the mapped one. A draft Cue reaches no node and does not
-   count. The same Cue named twice is accepted. The list is checked at save time
-   only, and a readiness warning for later conflicts is separate work.
+   count. The same Cue named twice is accepted. A save refuses such
+   a list. When a later change creates the conflict, the Sequence testing page,
+   playlist readiness and night readiness warn with
+   `sequence-test-file-claimed`, and nothing is blocked.
 
 The gate reads the night session, which the operator starts explicitly. It is
 not a playback-derived "is a show running" flag, which

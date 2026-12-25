@@ -200,6 +200,8 @@ var migrations = []migration{
 	// v50 (ADR-062): adds display_brightness_ceiling. No existing table is
 	// touched.
 	{version: 50, sql: schemaV50},
+	// v51 (ADR-070): adds companion_status. No existing table is touched.
+	{version: 51, sql: schemaV51},
 }
 
 // schemaV1 creates the three tables the Step 2 round 2 store task

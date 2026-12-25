@@ -247,7 +247,7 @@ func TestGetResolumeInstancesConfigDeferredMigrationStatesItRatherThanReportingN
 		t.Fatalf("status = %d, want 404; body: %s", resp.StatusCode, body)
 	}
 	detail := fmt.Sprint(decodeMap(t, body)["detail"])
-	if strings.Contains(detail, "has been created yet") {
+	if strings.Contains(detail, "set up yet") {
 		t.Errorf("detail = %q, must not report a coordinator nothing has ever configured: one IS in effect", detail)
 	}
 	for _, want := range []string{"keep the existing environment setting", "cannot be written"} {

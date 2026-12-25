@@ -299,6 +299,24 @@ func (t *Tx) UpdateNightSession(ctx context.Context, rec NightSessionRecord, now
 	return updateNightSession(ctx, t.tx, rec, now)
 }
 
+// MarkNightSessionAttributionDegraded sets only the attribution flag of session
+// id, so it cannot undo a change another writer made to the same row.
+func (s *Store) MarkNightSessionAttributionDegraded(ctx context.Context, id string) error {
+	guardNotInTx(ctx, "Store.MarkNightSessionAttributionDegraded")
+	res, err := s.db.ExecContext(ctx, `UPDATE night_sessions SET attribution_degraded = 1 WHERE id = ?`, id)
+	if err != nil {
+		return fmt.Errorf("store: mark night session %q attribution degraded: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("store: mark night session %q attribution degraded: rows affected: %w", id, err)
+	}
+	if n == 0 {
+		return ErrNightSessionNotFound
+	}
+	return nil
+}
+
 // NightReadinessRecord is one row of night_readiness_results — never
 // updated once inserted; a rerun of run-readiness inserts a new row.
 type NightReadinessRecord struct {

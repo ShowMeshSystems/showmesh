@@ -102,6 +102,8 @@ func run(args []string, stdout, stderr io.Writer, clock func() time.Time) int {
 		return cmdCueCatalog(rest, stdout, stderr, clock)
 	case "fallback":
 		return cmdFallback(rest, stdout, stderr, clock)
+	case "companion":
+		return cmdCompanion(rest, stdout, stderr, clock)
 	case "companion-reports":
 		return cmdCompanionReports(rest, stdout, stderr, clock)
 	case "principal":
@@ -190,6 +192,8 @@ Commands:
   fpp acknowledge-instance-uuid-change --confirm <id>
                                        clear a pending, unacknowledged FPP instance uuid change
                                        (write, requires config:write)
+  fpp remove --confirm <id>            delete one saved FPP connection; refused while something
+                                       stored still uses it (write, requires config:write)
   fpp set-transition-gain <id> <percent 0-100>
                                        write the brightness transition gain, a multiplier over FPP's
                                        own scheduled ceiling (write, requires fpp:command)
@@ -384,8 +388,9 @@ Commands:
                                        (requires config:write)
   resolume instance set --id --url     write a new resolume.instances revision naming exactly
                                        one instance (write, requires config:write)
-  resolume instance remove             write a new resolume.instances revision naming zero
-                                       instances (write, requires config:write)
+  resolume instance remove [id]        delete the saved Resolume connection; refused while
+                                       something stored still uses it (write, requires
+                                       config:write)
   resolume recovery status             the auto-restore toggle, recovery record, and last
                                        restore report (read)
   resolume recovery enable             turn Arena crash-recovery auto-restore on (write,
@@ -436,6 +441,9 @@ Commands:
   fallback clear --confirm <fpp-instance-uuid>
                                         forget one player's stored fallback state (write,
                                         requires fpp:command)
+  companion list                       every ShowMesh Companion, whether it is reporting, and
+                                        what it says about its own computer
+  companion show <companion-id>        one companion in full
   companion-reports list               files companions uploaded, such as Resolume crash
                                         reports, newest first
   companion-reports get <report-id>    print one uploaded report's content
@@ -509,6 +517,13 @@ Commands:
   audio silence <nodeId>
                                         dispatch audio.node.silence: the unconditional
                                         per-node emergency stop (write, requires audio:command)
+  audio test list <nodeId>              list the audio files a node holds and whether a test is
+                                        allowed now (requires audio:command)
+  audio test play <nodeId> <file>       play one held file on the node as a test
+                                        (write, requires audio:command)
+  audio test pause <nodeId>             pause the node's test (write, requires audio:command)
+  audio test resume <nodeId>            resume the node's test (write, requires audio:command)
+  audio test stop <nodeId>              stop the node's test (write, requires audio:command)
   audio alignment-run start --node <id>
                                         start a long-run program-to-LTC drift recording
                                         (write, requires audio:command)

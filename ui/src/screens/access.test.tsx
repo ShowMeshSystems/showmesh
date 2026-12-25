@@ -171,7 +171,12 @@ describe('Access', () => {
 
   it('never renders a token value from a list read, and shows the issue response’s value once, gone after dismissal', async () => {
     stubs.listPrincipals = () => Promise.resolve({ serverTime: '2026-08-30T21:07:00Z', principals: [principal()] })
-    stubs.listPrincipalTokens = () => Promise.resolve({ serverTime: '2026-08-30T21:07:00Z', tokens: [token()] })
+    let tokensCall = 0
+    stubs.listPrincipalTokens = () => {
+      tokensCall += 1
+      const tokens = tokensCall === 1 ? [token()] : [token(), token({ id: 'cred-9001', hint: 'sk...9001' })]
+      return Promise.resolve({ serverTime: '2026-08-30T21:07:00Z', tokens })
+    }
     stubs.getCurrentNightSession = () => Promise.resolve({ serverTime: '2026-08-30T21:07:00Z', session: null })
     stubs.issuePrincipalToken = () =>
       Promise.resolve({
@@ -189,6 +194,8 @@ describe('Access', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
     expect(screen.queryByText('sk-live-secret-value-shown-once')).not.toBeInTheDocument()
+    // Let the reload the issue started finish, so it cannot read the next test's stubs.
+    expect(await screen.findByText('cred-9001', { exact: false })).toBeInTheDocument()
   })
 
   it('keeps the issued value visible through the reload it triggers, even while the reload is still pending', async () => {
@@ -378,7 +385,8 @@ describe('Access', () => {
     stubs.listPrincipalTokens = () => Promise.resolve({ serverTime: '2026-08-30T21:07:00Z', tokens: [] })
     stubs.getCurrentNightSession = () => Promise.resolve({ serverTime: '2026-08-30T21:07:00Z', session: nightSession({ attributionDegraded: false }) })
     renderScreen()
-    await waitFor(() => expect(screen.getByText('Audit store')).toBeInTheDocument())
+    await screen.findByRole('row', { name: 'View credentials for erbartos' })
+    await act(async () => {})
     expect(screen.queryByText(/no user recorded/)).not.toBeInTheDocument()
   })
 
@@ -445,6 +453,8 @@ describe('Access', () => {
     }
     renderScreen()
     await waitFor(() => expect(screen.getByText('Administration')).toBeInTheDocument())
+    // The panel resets its role draft in a mount effect; run it before choosing a role.
+    await act(async () => {})
 
     fireEvent.click(screen.getByRole('button', { name: 'operator' }))
     fireEvent.click(screen.getByRole('button', { name: 'Apply' }))

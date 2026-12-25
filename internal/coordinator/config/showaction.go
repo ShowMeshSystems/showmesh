@@ -1259,6 +1259,12 @@ func decodeAudioTarget(targetFields map[string]json.RawMessage, declaredSafetyCl
 	if verr != nil {
 		return ShowActionTarget{}, verr
 	}
+	if sessionID == string(audio.NodeTestSessionID) {
+		return ShowActionTarget{}, &ValidationError{
+			Code: ValidationCodeFieldInvalid, Field: "target.audioSessionId",
+			Detail: fmt.Sprintf("The session name %s is reserved for audio tests. Use another name.", sessionID),
+		}
+	}
 	action, verr := decodeRequiredString(targetFields, "audioAction", "target.audioAction")
 	if verr != nil {
 		return ShowActionTarget{}, verr

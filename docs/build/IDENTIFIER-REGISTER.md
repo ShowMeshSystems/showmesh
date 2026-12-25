@@ -570,7 +570,7 @@ after shipping a breaking change to stored history.
 | `audio.output.mute` | reserved | Track C seam C4 |
 | `audio.output.unmute` | reserved | Track C seam C4 |
 | `audio.device.probe` | shipped | Track C seam C1a |
-| `audio.media.probe` | reserved | Track C seam C2 |
+| `audio.media.probe` | shipped | Track C seam C2 on the agent; the coordinator sends it from Run readiness to check that a node can play each background audio track and read its length |
 | `audio.node.configure` | shipped | Track C seam C5 |
 | `audio.settings.configure` | shipped | Track C seam C5 |
 | `audio.node.silence` | shipped | SM-494: the installation-wide emergency stop's node-scoped, unconditional per-node audio silence, no sessionId, no revision |
@@ -680,6 +680,7 @@ register entry comes from the code and never from a plan.
 | `node.enrollment.cancel` | reserved | ADR-055: an unused enrollment code was cancelled |
 | `node.enrollment.redeem` | reserved | ADR-055: a node redeemed an enrollment code and received its credentials, attributed to the principal who minted the code |
 | `companion.report.upload` | shipped | ADR-059: a companion uploaded a report, or re-sent one already stored |
+| `companion.status.register` | shipped | ADR-070: an account sent its first status for a companion |
 
 **Two naming conventions are in use and neither is being changed
 retroactively.** Most names are `<noun>.<verb>` with an underscore inside
@@ -1296,6 +1297,7 @@ renamed value is a wrong branch taken silently, exactly like an exit code.
 | `audio-target-unresolved` | shipped | Lane 20.1, SM-314 |
 | `cue-multisync-trigger-missing` | shipped | ADR-051 decision 2 — reported only as `warning`, never `failingCondition`; see this file's own note below |
 | `fpp-multisync-disabled` | shipped | ADR-051 decision 4 — reported only as `warning`, never `failingCondition`; see this file's own note below |
+| `sequence-test-file-claimed` | shipped | ADR-067: the show's saved sequence test list maps a file another cue plays or renders; warning only, never `failingCondition`. Also the night readiness check name |
 | `audio-node-not-multisync-remote` | shipped | ADR-051 decision 4 — reported only as `warning`, never `failingCondition`; see this file's own note below |
 | `audio-nodes-defaulted` | shipped | ADR-049 decision 10 — reported only in `warnings`, never `failingCondition`; the same condition name is used at the night readiness layer for the background bed and announcements, which report through `nightReadinessCheck`, not this file's own `ReadinessCondition` |
 | `version-mismatch` | shipped | a node or FPP plugin runs a version the coordinator's compatibility rule does not accept; warning only, never `failingCondition` |
@@ -1305,8 +1307,8 @@ renamed value is a wrong branch taken silently, exactly like an exit code.
 
 **`cue-multisync-trigger-missing`, `fpp-multisync-disabled`,
 `audio-node-not-multisync-remote`, `audio-nodes-defaulted`, `version-mismatch`,
-`audio-ltc-separate-local-clock`, `audio-ltc-capable-unconfigured` and
-`audio-route-missing` are warning-only, not a `failingCondition`.** Every condition above the
+`audio-ltc-separate-local-clock`, `audio-ltc-capable-unconfigured`,
+`audio-route-missing` and `sequence-test-file-claimed` are warning-only, not a `failingCondition`.** Every condition above the
 `cue-multisync-trigger-missing` row can make `ready` false; these never do (ADR-051 decisions 2 and 4: a Cue with an
 audio output and no trigger, an FPP instance with MultiSync turned off, or
 a target audio node absent from that instance's own MultiSync systems
@@ -1499,7 +1501,8 @@ The store schema version, bumped by migrations in
 | v48 | shipped | `fallback_player_states`: the latest fallback state an FPP plugin reported for its player, one row per FPP instance, with when the coordinator stopped waiting on it (ADR-048 decision 4) |
 | v49 | shipped | `companion_reports`: files ShowMesh Companions uploaded, newest 200 per companion (ADR-059) |
 | v50 | shipped | `display_brightness_ceiling`: the one brightness ceiling every FPP follows, one row, with when and by whom it was set (ADR-062) |
-| v51+ | unallocated | free |
+| v51 | shipped | `companion_status`: the last contact and last status of each ShowMesh Companion, one row per account and companion (ADR-070) |
+| v52+ | unallocated | free |
 
 **v23 was taken while v22 was still free, deliberately.** Lane 17a was
 holding v22 unregistered, so J1 took the next number rather than the lowest
@@ -1660,6 +1663,7 @@ anything failing loudly.
 | `nightSession.changed` | reserved | Track F seam F2 |
 | `fppPlaylistEntry.changed` | shipped | SM-150, Track H: latest accepted FPP playlist-entry observation |
 | `weatherDelay.changed` | shipped | ADR-053 weather delay: one kind for every change of the delay state and of any power group's confirmed-dark report |
+| `companionStatus.changed` | shipped | ADR-070: the complete companion list, sent when a companion's facts, the show's timecode rate or who is reporting changes |
 
 **Track F mints one kind, not one per lifecycle transition.** ADR-020 makes
 the stream non-resumable, so a client that misses frames re-fetches the
@@ -1678,6 +1682,8 @@ categories predate this section and are not yet listed.
 | `night.command.refused` | shipped | ADR-068: a night command was refused; the reason the operator saw |
 | `night.command.applied` | shipped | ADR-068: a night command was applied |
 | `night.readiness.completed` | shipped | ADR-068: Run readiness finished; outcome and failing checks |
+| `audio.test.stop_unconfirmed` | shipped | Node audio test: a node did not confirm that its test stopped, so it may still be playing |
+| `audio.test.stopped` | shipped | Node audio test: a node confirmed the stop after an earlier one went unconfirmed |
 
 ## Research record numbers
 
@@ -1750,6 +1756,8 @@ path on the node agent's inbound listener and one on the FPP plugin,
 [ADR-053](../decisions/ADR-053-weather-delay.md) decision 9 adds as the single
 exception to the paragraph above about that listener. That path accepts a
 signed start and nothing else, and stays out of `api/openapi.yaml`.
+
+**ADR-070 owns `/api/v1/companion-status`** (shipped), POST and GET.
 
 **ADR-055 owns every path under `/api/v1/node-enrollments`**, including the
 unauthenticated `POST /api/v1/node-enrollments/redeem`, and the `showmeshctl

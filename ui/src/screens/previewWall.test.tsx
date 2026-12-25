@@ -82,6 +82,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   cleanup()
   vi.unstubAllGlobals()
   vi.clearAllMocks()
@@ -145,6 +146,7 @@ describe('PreviewWall', () => {
     )
     renderWall()
     await screen.findByRole('heading', { level: 3, name: 'Driveway' })
+    await act(async () => {})
     expect(screen.getByText('Not found')).toBeInTheDocument()
     expect(screen.getByText(MSG_NDI_GONE)).toBeInTheDocument()
     expect(screen.queryByRole('heading', { level: 3, name: 'Porch' })).toBeNull()
@@ -199,11 +201,11 @@ describe('PreviewWall', () => {
     await screen.findByRole('heading', { level: 3, name: 'A' })
     fireEvent.click(screen.getByRole('button', { name: 'Hide A' }))
     await waitFor(() => expect(screen.queryByRole('heading', { level: 3, name: 'A' })).toBeNull())
-    expect(stubs.putDashboardLayout).toHaveBeenLastCalledWith({ previews: { order: ['camera:a', 'camera:b'], hidden: ['camera:a'] } }, 3)
+    await waitFor(() => expect(stubs.putDashboardLayout).toHaveBeenLastCalledWith({ previews: { order: ['camera:a', 'camera:b'], hidden: ['camera:a'] } }, 3))
     fireEvent.click(screen.getByRole('button', { name: 'Hidden tiles (1)' }))
     fireEvent.click(screen.getByRole('button', { name: 'Show A' }))
     await screen.findByRole('heading', { level: 3, name: 'A' })
-    expect(stubs.putDashboardLayout).toHaveBeenLastCalledWith({ previews: { order: ['camera:a', 'camera:b'], hidden: [] } }, 4)
+    await waitFor(() => expect(stubs.putDashboardLayout).toHaveBeenLastCalledWith({ previews: { order: ['camera:a', 'camera:b'], hidden: [] } }, 4))
   })
 
   it('puts the tiles back and says so when the layout save fails', async () => {
@@ -230,7 +232,6 @@ describe('PreviewWall', () => {
     expect(labels()).toEqual(['B', 'A'])
     await act(async () => resolvers[0]!(response([tile('camera:a', 'A'), tile('camera:b', 'B')])))
     expect(labels()).toEqual(['B', 'A'])
-    vi.useRealTimers()
   })
 
   it('sends layout saves one at a time and only the latest queued order', async () => {
@@ -370,24 +371,27 @@ describe('PreviewWall', () => {
     stubs.getPreviews.mockResolvedValue(response([tile('camera:a', 'A', { state: 'disabled' })]))
     renderWall()
     await screen.findByRole('heading', { level: 3, name: 'A' })
+    await act(async () => {})
     expect(stubs.startFeed).not.toHaveBeenCalled()
   })
 
   it('closes a tile\'s connection when it leaves the screen and reconnects when it returns', async () => {
     let notify: (entries: Array<{ isIntersecting: boolean }>) => void = () => {}
+    const observe = vi.fn()
     vi.stubGlobal(
       'IntersectionObserver',
       class {
         constructor(callback: typeof notify) {
           notify = callback
         }
-        observe() {}
+        observe = observe
         disconnect() {}
       },
     )
     stubs.getPreviews.mockResolvedValue(response([tile('camera:a', 'A')]))
     renderWall()
     await screen.findByRole('heading', { level: 3, name: 'A' })
+    await waitFor(() => expect(observe).toHaveBeenCalled())
     expect(stubs.startFeed).not.toHaveBeenCalled()
     act(() => notify([{ isIntersecting: true }]))
     expect(stubs.startFeed).toHaveBeenCalledTimes(1)
@@ -427,7 +431,6 @@ describe('PreviewWall', () => {
     expect(screen.queryByText('Live')).toBeNull()
     act(() => handlers.onFrame(Date.now()))
     expect(screen.getByText('Live')).toBeInTheDocument()
-    vi.useRealTimers()
   })
 
   it('drops the picture and closes the feed when the source is no longer found', async () => {
@@ -448,6 +451,5 @@ describe('PreviewWall', () => {
     expect(screen.queryByRole('img', { name: 'A latest frame' })).toBeNull()
     expect(screen.getByText('No picture')).toBeInTheDocument()
     expect(stubs.stopFeed).toHaveBeenCalledTimes(1)
-    vi.useRealTimers()
   })
 })

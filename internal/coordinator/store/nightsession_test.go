@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -290,5 +291,36 @@ func TestNightSessionTxRollsBackOnError(t *testing.T) {
 
 	if _, ok, err := st.GetCurrentNightSession(ctx); err != nil || ok {
 		t.Fatalf("session created inside a ROLLED-BACK transaction is still visible: ok=%v err=%v", ok, err)
+	}
+}
+
+func TestMarkNightSessionAttributionDegradedChangesNothingElse(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t, nil)
+	now := time.Now().UTC()
+	rec := NightSessionRecord{
+		ID: "sess-1", ConfigObjectID: "halloween-main", ConfigRevision: 1,
+		State: "preparing", StateEnteredAt: now, PowerPhase: "not_configured",
+	}
+	if err := s.CreateNightSession(ctx, rec, now); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	want, err := s.GetNightSession(ctx, rec.ID)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if err := s.MarkNightSessionAttributionDegraded(ctx, rec.ID); err != nil {
+		t.Fatalf("mark: %v", err)
+	}
+	got, err := s.GetNightSession(ctx, rec.ID)
+	if err != nil {
+		t.Fatalf("get after mark: %v", err)
+	}
+	want.AttributionDegraded = true
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("session = %+v, want %+v", got, want)
+	}
+	if err := s.MarkNightSessionAttributionDegraded(ctx, "missing"); !errors.Is(err, ErrNightSessionNotFound) {
+		t.Fatalf("mark a missing session: error = %v, want ErrNightSessionNotFound", err)
 	}
 }

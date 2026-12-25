@@ -16,12 +16,11 @@ function renderAt(path: string) {
 }
 
 describe('NotFound · shape matches the mock, not a hatched plate', () => {
-  it('renders an eyebrow, a fixed h1, the path, and the explanation sentence', () => {
+  it('renders an eyebrow, a fixed h1 and the path', () => {
     renderAt('/observations/barn-player')
     expect(screen.getByText('Not found')).toBeInTheDocument()
     expect(screen.getByRole('heading', { level: 1, name: 'No page at this address' })).toBeInTheDocument()
     expect(screen.getByText('/observations/barn-player')).toBeInTheDocument()
-    expect(screen.getByText(/Check the address or use the navigation menu/)).toBeInTheDocument()
   })
 
   it('carries no hatched plate: BlankingPlate is gone', () => {

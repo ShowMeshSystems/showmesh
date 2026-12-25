@@ -37,6 +37,14 @@ func TestDecodeShowActionPayloadAudioValid(t *testing.T) {
 	}
 }
 
+func TestDecodeShowActionPayloadAudioRefusesReservedTestSession(t *testing.T) {
+	raw := strings.Replace(validAudioActionJSON(), "resting-bg", "node-test", 1)
+	_, verr := DecodeShowActionPayload(raw, testEndpoints(), testBrokers(), newFakeFPPPrimitiveRegistry(), newFakeResolumeReferenceResolver(), alwaysTrueShowExists, nil)
+	if verr == nil || verr.Field != "target.audioSessionId" || !strings.Contains(verr.Detail, "reserved for audio tests") {
+		t.Fatalf("error = %+v, want the reserved session name refused", verr)
+	}
+}
+
 // TestDecodeShowActionPayloadAudioAcceptsNodeIDArray proves the
 // widening: target.audioNodeId as a JSON array of strings decodes to the
 // same AudioNodeIDs list a caller (the night controller) fans out to.

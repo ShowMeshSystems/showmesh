@@ -86,11 +86,20 @@ func DecodeSequenceTestPayload(raw, showID string, showExists func(string) bool,
 			return SequenceTestPayload{}, &ValidationError{Code: ValidationCodeSequenceTestFilenameClaimed, Field: field + ".sequenceFilename", Detail: fmt.Sprintf("%s already plays cue %s in another row. Map each sequence file to one cue.", e.SequenceFilename, prev)}
 		}
 		mapped[e.SequenceFilename] = e.Cue
-		for _, other := range claimedBy[e.SequenceFilename] {
-			if other != e.Cue {
-				return SequenceTestPayload{}, &ValidationError{Code: ValidationCodeSequenceTestFilenameClaimed, Field: field + ".sequenceFilename", Detail: fmt.Sprintf("%s already plays cue %s from a playlist of this show. Pick a different sequence file or map it to %s.", e.SequenceFilename, other, other)}
-			}
+		if other, claimed := SequenceTestOtherCue(claimedBy, e.SequenceFilename, e.Cue); claimed {
+			return SequenceTestPayload{}, &ValidationError{Code: ValidationCodeSequenceTestFilenameClaimed, Field: field + ".sequenceFilename", Detail: fmt.Sprintf("%s already plays cue %s from a playlist of this show. Pick a different sequence file or map it to %s.", e.SequenceFilename, other, other)}
 		}
 	}
 	return p, nil
+}
+
+// SequenceTestOtherCue returns a Cue other than cue that claims filename.
+// Saving a test list and readiness both decide with it.
+func SequenceTestOtherCue(claims map[string][]string, filename, cue string) (string, bool) {
+	for _, other := range claims[filename] {
+		if other != cue {
+			return other, true
+		}
+	}
+	return "", false
 }

@@ -27,6 +27,12 @@ var unwiredDependencyExemptions = map[string]string{
 		"correct. It is wired with the behavior that writes the state.",
 }
 
+// silentDefaultDependencies are fields whose nil-safe default refuses nothing,
+// so leaving one unwired would only report absence. The scan cannot find them.
+var silentDefaultDependencies = map[string]string{
+	"FPPMQTTSecret": "the default reports that no broker password is stored",
+}
+
 // dependencyRefusalVarPattern matches this package's naming convention for
 // a sentinel "dependency not wired in" error: a package-level
 // errors.New/fmt.Errorf-initialized var in internal/coordinator/api whose
@@ -41,8 +47,7 @@ var dependencyRefusalVarPattern = regexp.MustCompile(`(?i)^err[A-Za-z0-9]*NotCon
 // dependencyRefusalInlinePattern is the second, narrower shape a few no-op
 // defaults use instead of a named sentinel var: an inline
 // errors.New(...)/fmt.Errorf(...) call whose message contains "wired",
-// for example noFPPObservationStore's "api: fpp observation store not wired in"
-// and noFPPMQTTSecretStore's "api: no fpp.mqtt secret store wired in".
+// for example noFPPObservationStore's "api: fpp observation store not wired in".
 var dependencyRefusalInlinePattern = regexp.MustCompile(`(?i)wired`)
 
 // apiPackageDir is internal/coordinator/api, relative to this package's
@@ -387,7 +392,7 @@ func collectPostLiteralFieldAssignments(f *ast.File, varName string) map[string]
 // Derivation confidence and what would make it drift silently: this
 // depends on internal/coordinator/api continuing to name every "dependency
 // not wired in" sentinel error with the "...NotConfigured" suffix (or, for
-// the two inline exceptions, a message containing "wired"), which is
+// the inline exceptions, a message containing "wired"), which is
 // checked by hand today (see this test's own doc comment above) but not
 // enforced by any other test. A future no-op default that refuses through
 // a differently-named or differently-worded error would silently NOT be
@@ -444,6 +449,15 @@ func TestEveryRefusingDependencyIsWired(t *testing.T) {
 	for name, reason := range unwiredDependencyExemptions {
 		if reason == "" {
 			t.Errorf("unwiredDependencyExemptions[%q] has no stated reason", name)
+		}
+	}
+
+	for field, effect := range silentDefaultDependencies {
+		if _, ok := fieldTypes[field]; !ok {
+			t.Errorf("silentDefaultDependencies names %s, which Dependencies.withDefaults does not default", field)
+		}
+		if !literalAssigned[field] && !postAssigned[field] {
+			t.Errorf("coordinator.go never assigns Dependencies.%s, and %s", field, effect)
 		}
 	}
 

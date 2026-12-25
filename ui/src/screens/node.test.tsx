@@ -19,6 +19,7 @@ const stubs = vi.hoisted(() => ({
   deleteNodeDeclaration: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
   runDiscovery: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
   applyRenderSurface: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
+  listAssets: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
   clearRenderSurface: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
   restartRenderPipeline: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
   probeRenderTransport: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
@@ -46,6 +47,7 @@ vi.mock('../api', async () => {
     deleteNodeDeclaration: (...args: never[]) => stubs.deleteNodeDeclaration(...args),
     runDiscovery: (...args: never[]) => stubs.runDiscovery(...args),
     applyRenderSurface: (...args: never[]) => stubs.applyRenderSurface(...args),
+    listAssets: (...args: never[]) => stubs.listAssets(...args),
     clearRenderSurface: (...args: never[]) => stubs.clearRenderSurface(...args),
     restartRenderPipeline: (...args: never[]) => stubs.restartRenderPipeline(...args),
     probeRenderTransport: (...args: never[]) => stubs.probeRenderTransport(...args),
@@ -154,7 +156,11 @@ function manifest(overrides: Partial<NodeAssetManifest> = {}): NodeAssetManifest
 }
 
 function renderScreen(nodes: Node[], model: Partial<Model> = {}) {
-  return render(
+  return render(screenTree(nodes, model))
+}
+
+function screenTree(nodes: Node[], model: Partial<Model> = {}) {
+  return (
     <ModelContext.Provider
       value={{
         ...initialModel(),
@@ -170,7 +176,7 @@ function renderScreen(nodes: Node[], model: Partial<Model> = {}) {
           <Route path="/monitor/fleet/node/:nodeId" element={<NodeDetail />} />
         </Routes>
       </MemoryRouter>
-    </ModelContext.Provider>,
+    </ModelContext.Provider>
   )
 }
 
@@ -189,6 +195,7 @@ describe('Node detail', () => {
     stubs.deleteNodeDeclaration = () => new Promise(() => {})
     stubs.runDiscovery = () => new Promise(() => {})
     stubs.applyRenderSurface = () => new Promise(() => {})
+    stubs.listAssets = () => new Promise(() => {})
     stubs.clearRenderSurface = () => new Promise(() => {})
     stubs.restartRenderPipeline = () => new Promise(() => {})
     stubs.probeRenderTransport = () => new Promise(() => {})
@@ -310,7 +317,6 @@ describe('Node detail', () => {
     await waitFor(() => expect(screen.getByText('rooftop-finale.fseq')).toBeInTheDocument())
     expect(screen.getByText('carol-of-the-bells')).toBeInTheDocument()
     expect(screen.getByText('stray.fseq')).toBeInTheDocument()
-    expect(screen.getAllByText(/never a basis for deletion/).length).toBeGreaterThan(0)
     expect(screen.queryByText(/matches/i)).not.toBeInTheDocument()
   })
 
@@ -647,6 +653,98 @@ describe('Node detail', () => {
     })
   })
 
+  const activeShow = (show: string | null) =>
+    ({ serverTime: '2026-08-30T21:07:00Z', activeShow: show === null ? { configured: false } : { configured: true, show }, runs: [] }) as never
+
+  const fseq = (sequence: string, overrides: Record<string, unknown> = {}) => ({
+    id: `asset-${sequence}`, show: 'winter-ridge-2026', sequence, targetKind: 'node', target: 'media-garage', mediaType: 'fseq', current: true, ...overrides,
+  })
+
+  function renderSequences(assets: unknown[] | Error, model: Partial<Model> = {}) {
+    stubs.listShowSurfacesForNode = () => Promise.resolve({ serverTime: '2026-08-30T21:07:00Z', kind: 'show.surface', objects: [surfaceSummary()] })
+    stubs.getShowSurface = () => Promise.resolve(surfaceResponse())
+    stubs.listAssets = vi.fn(() => (assets instanceof Error ? Promise.reject(assets) : Promise.resolve({ serverTime: '', assets })))
+    stubs.applyRenderSurface = vi.fn().mockResolvedValue({ outcome: 'confirmed', outcomeReason: 'ok', pipelineFailed: false })
+    return renderScreen([node()], { session: signedIn(['config:write', 'render:command']), currentRuns: activeShow('winter-ridge-2026'), ...model })
+  }
+
+  const optionTexts = (element: HTMLElement) => Array.from((element as HTMLSelectElement).options).map((option) => option.textContent)
+
+  it('offers only the active show sequences with exactly one current FSEQ for this node', async () => {
+    renderSequences([
+      fseq('preshow-loop'),
+      fseq('barn', { targetKind: 'show', target: '' }),
+      fseq('twice'),
+      fseq('twice', { targetKind: 'show', target: '' }),
+      fseq('elsewhere', { target: 'other-node' }),
+      fseq('old', { current: false }),
+      fseq('song', { mediaType: 'audio' }),
+    ])
+    await screen.findByRole('option', { name: 'preshow-loop' })
+    expect(optionTexts(screen.getByLabelText('Sequence id'))).toEqual(['Select a sequence…', 'barn', 'preshow-loop'])
+    expect(stubs.listAssets).toHaveBeenCalledWith({ show: 'winter-ridge-2026' })
+    expect(screen.getByRole('button', { name: 'Apply' })).toBeDisabled()
+    fireEvent.change(screen.getByLabelText('Sequence id'), { target: { value: 'barn' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+    await waitFor(() => expect(stubs.applyRenderSurface).toHaveBeenCalledWith('media-garage', 'garage-door', 'barn'))
+  })
+
+  it('keeps typing available when the sequences cannot be read', async () => {
+    renderSequences(new Error('no route to host'))
+    expect(await screen.findByText("The show's sequences could not be read. Type the sequence id.")).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('Sequence id'), { target: { value: ' typed-one ' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+    await waitFor(() => expect(stubs.applyRenderSurface).toHaveBeenCalledWith('media-garage', 'garage-door', 'typed-one'))
+  })
+
+  it('picks up a sequence uploaded while the screen is open, keeping the chosen one', async () => {
+    renderSequences([fseq('preshow-loop')])
+    await screen.findByRole('option', { name: 'preshow-loop' })
+    fireEvent.change(screen.getByLabelText('Sequence id'), { target: { value: 'preshow-loop' } })
+    let finish: (value: unknown) => void = () => {}
+    stubs.listAssets = () => new Promise((resolve) => { finish = resolve })
+    fireEvent.click(screen.getByRole('button', { name: 'Reload sequences' }))
+    expect(screen.getByRole('button', { name: 'Reading…' })).toBeDisabled()
+    expect(screen.getByLabelText('Sequence id')).toHaveValue('preshow-loop')
+    finish({ serverTime: '', assets: [fseq('preshow-loop'), fseq('uploaded')] })
+    await screen.findByRole('option', { name: 'uploaded' })
+    expect(screen.getByLabelText('Sequence id')).toHaveValue('preshow-loop')
+  })
+
+  it('offers the reload when the list is empty, and typing when the reload fails', async () => {
+    renderSequences([])
+    await screen.findByText(/No sequence has exactly one FSEQ file/)
+    stubs.listAssets = () => Promise.reject(new Error('no route to host'))
+    fireEvent.click(screen.getByRole('button', { name: 'Reload sequences' }))
+    expect(await screen.findByText("The show's sequences could not be read. Type the sequence id.")).toBeInTheDocument()
+    expect(screen.getByLabelText('Sequence id').tagName).toBe('INPUT')
+  })
+
+  it('keeps typing available when the active show cannot be read', async () => {
+    renderSequences([], { currentRuns: null, currentRunsFetchFailed: true })
+    expect(await screen.findByText('The active show could not be read. Type the sequence id.')).toBeInTheDocument()
+    expect(screen.getByLabelText('Sequence id').tagName).toBe('INPUT')
+  })
+
+  it.each([
+    ['no sequence qualifies', {}, 'No sequence has exactly one FSEQ file for this node. Upload the FSEQ, or remove the extras.'],
+    ['no show is active', { currentRuns: activeShow(null) }, 'No show is active. Activate a show first.'],
+    ['another show is active', { currentRuns: activeShow('other-show') }, 'This surface belongs to show winter-ridge-2026, which is not active. Activate that show first.'],
+  ])('says what is needed when %s', async (_name, model, text) => {
+    renderSequences([], model)
+    expect(await screen.findByText(text)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Apply' })).toBeDisabled()
+  })
+
+  it('keeps a chosen sequence visible and marked once it is no longer offered', async () => {
+    const view = renderSequences([fseq('preshow-loop')])
+    await screen.findByRole('option', { name: 'preshow-loop' })
+    fireEvent.change(screen.getByLabelText('Sequence id'), { target: { value: 'preshow-loop' } })
+    view.rerender(screenTree([node()], { session: signedIn(['config:write', 'render:command']), currentRuns: activeShow('other-show') }))
+    expect(screen.getByLabelText('Sequence id')).toHaveValue('preshow-loop')
+    expect(screen.getByRole('option', { name: 'preshow-loop, not found' })).toBeInTheDocument()
+  })
+
   it('dispatches the four render controls against the surface assigned to this node', async () => {
     stubs.listShowSurfacesForNode = () => Promise.resolve({ serverTime: '2026-08-30T21:07:00Z', kind: 'show.surface', objects: [surfaceSummary()] })
     stubs.getShowSurface = () => Promise.resolve(surfaceResponse())
@@ -656,16 +754,21 @@ describe('Node detail', () => {
     stubs.clearRenderSurface = vi.fn().mockResolvedValue(result)
     stubs.restartRenderPipeline = vi.fn().mockResolvedValue(result)
     stubs.probeRenderTransport = vi.fn().mockResolvedValue(result)
-    renderScreen([node()], { session: signedIn(['config:write', 'render:command']) })
+    stubs.listAssets = () => Promise.resolve({ serverTime: '', assets: [fseq('preshow-loop')] })
+    renderScreen([node()], { session: signedIn(['config:write', 'render:command']), currentRuns: activeShow('winter-ridge-2026') })
 
-    await waitFor(() => expect(screen.getByLabelText('Sequence id')).toBeInTheDocument())
+    await screen.findByRole('option', { name: 'preshow-loop' })
     fireEvent.change(screen.getByLabelText('Sequence id'), { target: { value: 'preshow-loop' } })
     fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
     await waitFor(() => expect(stubs.applyRenderSurface).toHaveBeenCalledWith('media-garage', 'garage-door', 'preshow-loop'))
+    // Every control is disabled until the previous command answers.
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Clear' })).toBeEnabled())
     fireEvent.click(screen.getByRole('button', { name: 'Clear' }))
     await waitFor(() => expect(stubs.clearRenderSurface).toHaveBeenCalledWith('media-garage', 'garage-door'))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Restart pipeline' })).toBeEnabled())
     fireEvent.click(screen.getByRole('button', { name: 'Restart pipeline' }))
     await waitFor(() => expect(stubs.restartRenderPipeline).toHaveBeenCalledWith('media-garage', 'garage-door'))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Probe transport' })).toBeEnabled())
     fireEvent.click(screen.getByRole('button', { name: 'Probe transport' }))
     await waitFor(() => expect(stubs.probeRenderTransport).toHaveBeenCalledWith('media-garage', 'garage-door'))
   })
@@ -676,9 +779,10 @@ describe('Node detail', () => {
     stubs.getNodeAssetManifest = () => Promise.resolve({ serverTime: '2026-08-30T21:07:00Z', manifest: manifest() })
     const reason = 'render.surface.apply: starting frame writer: fseq: requested channel range is not covered by this file'
     stubs.applyRenderSurface = vi.fn().mockResolvedValue({ outcome: 'unconfirmed', outcomeState: 'current', outcomeReason: reason, pipelineFailed: false })
-    renderScreen([node()], { session: signedIn(['config:write', 'render:command']) })
+    stubs.listAssets = () => Promise.resolve({ serverTime: '', assets: [fseq('preshow-loop')] })
+    renderScreen([node()], { session: signedIn(['config:write', 'render:command']), currentRuns: activeShow('winter-ridge-2026') })
 
-    await waitFor(() => expect(screen.getByLabelText('Sequence id')).toBeInTheDocument())
+    await screen.findByRole('option', { name: 'preshow-loop' })
     fireEvent.change(screen.getByLabelText('Sequence id'), { target: { value: 'preshow-loop' } })
     fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
     await waitFor(() => expect(screen.getByText(reason)).toBeInTheDocument())
@@ -816,8 +920,7 @@ describe('Node detail · Drift recording', () => {
 
     renderScreen([audioNode()], withAudioCommand)
 
-    await waitFor(() => expect(screen.getByRole('heading', { level: 2, name: 'Drift recording' })).toBeInTheDocument())
-    expect(screen.getByRole('button', { name: 'Start drift recording' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Start drift recording' })).toBeInTheDocument()
     expect(screen.getByText('No completed drift recording exists for this node.')).toBeInTheDocument()
   })
 
@@ -863,18 +966,19 @@ describe('Node detail · Drift recording', () => {
     await waitFor(() => expect(started).toBe(true))
     await waitFor(() => expect(screen.getByRole('button', { name: 'Stop' })).toBeInTheDocument())
     expect(screen.getByText(/Started/)).toBeInTheDocument()
-    expect(screen.getByText(/120 samples/)).toBeInTheDocument()
+    expect(await screen.findByText(/120 samples/)).toBeInTheDocument()
   })
 
-  it('refuses a start already active with a 409, leaving the run started earlier in place', async () => {
-    stubs.listAudioAlignmentRuns = () => Promise.resolve({ serverTime: '2026-08-30T21:07:00Z', runs: [run({ id: 'run-1', stoppedAt: null, stoppedBy: null, stoppedByPrincipalId: null })] })
-    stubs.getAudioAlignmentRun = () => Promise.resolve(detail({ id: 'run-1', stoppedAt: null, stoppedBy: null, stoppedByPrincipalId: null }))
-    stubs.startAudioAlignmentRun = () => Promise.reject(new ApiError('this node already has an active audio alignment run', 409, 'https://showmesh.dev/problems/conflict'))
+  it('shows the coordinator’s refusal when a start is refused with a 409', async () => {
+    stubs.listAudioAlignmentRuns = () => Promise.resolve({ serverTime: '2026-08-30T21:07:00Z', runs: [] })
+    const start = vi.fn().mockRejectedValue(new ApiError('this node already has an active audio alignment run', 409, 'https://showmesh.dev/problems/conflict'))
+    stubs.startAudioAlignmentRun = start
 
     renderScreen([audioNode()], withAudioCommand)
 
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Stop' })).toBeInTheDocument())
-    expect(screen.queryByRole('button', { name: 'Start drift recording' })).not.toBeInTheDocument()
+    fireEvent.click(await screen.findByRole('button', { name: 'Start drift recording' }))
+    expect(await screen.findByText('this node already has an active audio alignment run')).toBeInTheDocument()
+    expect(start).toHaveBeenCalledWith('media-garage')
   })
 
   it('stop dispatches against the active run', async () => {
@@ -919,9 +1023,10 @@ describe('Node detail · Drift recording', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Stop' })).toBeInTheDocument())
     fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
 
-    expect(await screen.findByText('Stop failed')).toBeInTheDocument()
-    await waitFor(() => expect(listCalls).toBeGreaterThan(1))
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Start drift recording' })).toBeInTheDocument())
+    // The section reloads after the refusal, so read the strip once the new list is in.
+    expect(await screen.findByRole('button', { name: 'Start drift recording' })).toBeInTheDocument()
+    expect(screen.getByText('Stop failed')).toBeInTheDocument()
+    expect(listCalls).toBeGreaterThan(1)
   })
 
   it('reports a run list read failure honestly', async () => {
@@ -1239,7 +1344,8 @@ describe('Node detail · Cue catalog override', () => {
       currentRuns: { activeShow: { configured: true, show } } as unknown as Model['currentRuns'],
     })
 
-    expect(await screen.findByText('It was cleared.')).toBeInTheDocument()
+    const row = await screen.findByRole('row', { name: 'Edit Garage door' })
+    expect(within(row).getByText('It was cleared.')).toBeInTheDocument()
     expect(screen.queryAllByRole('button', { name: 'Redeploy cue catalog' })).toHaveLength(offered ? 1 : 0)
   })
 
@@ -1250,7 +1356,10 @@ describe('Node detail · Cue catalog override', () => {
     stubs.getNodeCueCatalog = () => Promise.resolve({ ...catalogResponse(), configured: false })
     renderScreen([node()], { session: signedIn(['config:write', 'render:command']) })
 
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Redeploy cue catalog' })).toBeDisabled())
+    const redeploy = await screen.findByRole('button', { name: 'Redeploy cue catalog' })
+    // It is also disabled while the catalog loads, so wait for the reason.
+    await waitFor(() => expect(redeploy).toHaveAttribute('title', 'No active-show cue catalog is configured.'))
+    expect(redeploy).toBeDisabled()
   })
 
   it('offers Deploy anyway from the missing-assignment redeploy after a claim conflict', async () => {
