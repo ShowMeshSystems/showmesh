@@ -10,25 +10,9 @@ import (
 	"github.com/showmeshsystems/showmesh/pkg/capability"
 )
 
-// timeLayout is the on-disk representation for every timestamp column;
-// see schemaV1's doc comment for why this package owns the format itself
-// rather than relying on the driver's time.Time conversion.
-//
-// Fixed at nine fraction digits, never trimmed, unlike time.RFC3339Nano
-// (schemaV1's original choice): a plain string ORDER BY on the column
-// must sort in true chronological order, and RFC3339Nano's trimmed
-// fraction breaks that the moment two rows land in the same second with
-// fractions that trim to different lengths: ".122" (from .122000000)
-// sorts AFTER ".122183" under a byte-wise compare, because "Z" is 0x5A,
-// which sorts after every digit, so the shorter, EARLIER value compares
-// greater than the longer, LATER one. A fixed width removes the
-// dependence on length entirely: every stored value compares byte-for-
-// byte in the same order as the time it represents.
-// migrateV31FixedWidthTimestamps (migration_v31.go) rewrites every row
-// written under the old trimmed format to this one.
-//
-// A new timestamp column must be TEXT, written with timeToDB, and named
-// ending in "_at". checkTimestampColumnNames reports one left in a test store.
+// timeLayout has a fixed nine-digit fraction so string ORDER BY is time order; trimmed fractions sort
+// wrong. A new timestamp column must be TEXT, written with timeToDB, and named ending in "_at";
+// checkTimestampColumnNames reports one left in a test store.
 const timeLayout = "2006-01-02T15:04:05.000000000Z07:00"
 
 func timeToDB(t time.Time) string {
@@ -202,43 +186,9 @@ func (s *Store) refreshHealthObservedAt(ctx context.Context, tx *sql.Tx, nodeID 
 	return nil
 }
 
-// RecordHealth applies the boot ID/sequence acceptance rule from the Step
-// 2 round 2 shared contract atomically with the write — the read (current
-// stored boot ID and sequence) and the conditional write happen in one
-// transaction, which is exactly what Store.SetMaxOpenConns(1) in open()
-// exists to make safe against a second concurrent RecordHealth call for
-// the same node:
-//
-//   - No existing row, or a different boot ID: accept unconditionally (a
-//     new agent session, or the first evidence ever for this node) and
-//     store h as the new evidence.
-//   - Same boot ID, sequence <= the currently stored sequence: a duplicate
-//     or reordered delivery. QoS 1 makes redelivery normal, so the content
-//     (boot ID, sequence, agent state, uptime) is silently ignored
-//     (accepted=false, err=nil), never logged as an anomaly by this method
-//     — a caller that wants to log it may use the returned accepted value
-//     to decide that for itself, at whatever level it judges appropriate.
-//     If h is a LIVE delivery (h.Retained == false), observed_at is still
-//     advanced to h.ObservedAt before returning, without touching boot_id
-//     or sequence: a RETAIN=0 delivery only reaches this process because
-//     the node is currently connected and publishing, which is genuine
-//     proof of life regardless of whether its sequence number happens to
-//     be old news. Without this, a single forged or otherwise pinned
-//     maximum sequence for a boot ID would permanently deny every later
-//     genuine heartbeat from that boot session the chance to ever count as
-//     fresh, degrading a live node to unknown after the staleness window
-//     and leaving it there until the agent restarts with a new boot ID —
-//     see the Step 2 round 2 review's forged-health-sequence finding. A
-//     RETAINED duplicate/reorder gets no such treatment: its age is
-//     unknown by definition (see classify in
-//     internal/coordinator/inventory), so it is not proof of anything
-//     happening now and is ignored exactly as before.
-//   - Same boot ID, sequence > the currently stored sequence: accept and
-//     store h.
-//
-// RecordHealth returns (false, nil) for an ignored duplicate/reorder
-// (whether or not observed_at was refreshed), (true, nil) on a genuine
-// write of new boot ID/sequence content, and (false, err) on any error.
+// RecordHealth atomically accepts a new boot ID or higher sequence (true). Otherwise it returns false and
+// keeps the content, but a live delivery still advances observed_at, so a pinned or forged maximum
+// sequence cannot make a live node look unknown. A retained one changes nothing: its age is unknown.
 func (s *Store) RecordHealth(ctx context.Context, nodeID string, h HealthRecord) (accepted bool, err error) {
 	guardNotInTx(ctx, "Store.RecordHealth")
 	tx, err := s.db.BeginTx(ctx, nil)

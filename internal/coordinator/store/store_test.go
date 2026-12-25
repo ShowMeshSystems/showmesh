@@ -78,18 +78,8 @@ func TestOpenPinsMaxOpenConnsToOne(t *testing.T) {
 	}
 }
 
-// TestOpenAppliesPragmas asserts the pragmas open's DSN requests actually
-// took effect, rather than trusting that they did because the DSN string
-// looks right. open builds the DSN using modernc.org/sqlite's
-// mattn/go-sqlite3-compatible shorthand (_journal_mode, _foreign_keys,
-// _busy_timeout as URL query parameters) — a compatibility surface layered
-// on top of the driver's own native pragma names, not the driver's native
-// form. Nothing before this test proved that shorthand actually reaches the
-// driver: a version bump that dropped the aliases would silently leave the
-// database in SQLite's default rollback-journal mode with foreign keys off,
-// and every other test in this package would still pass, since none of them
-// depend on WAL concurrency or FK enforcement to fail loudly (SQLite simply
-// ignores an FK violation when foreign_keys is off, rather than erroring).
+// The DSN uses the driver's mattn-compatible parameter names. A driver that dropped them would leave
+// rollback-journal mode and foreign keys off without failing other tests, so read the pragmas back.
 func TestOpenAppliesPragmas(t *testing.T) {
 	st := openTestStore(t, nil)
 
@@ -156,12 +146,6 @@ func TestOpenAppliesMigrationsFromEmpty(t *testing.T) {
 		}
 	}
 }
-
-// TestFreshDatabaseStampsMaximumMigrationVersionNotCount is a literal,
-// hardcoded companion to TestOpenAppliesMigrationsFromEmpty's own
-// maxMigrationVersion()-derived assertion, added at the owner's explicit
-// request (Track F seam F2 gap-numbering review): on THIS branch,
-// [migrations] holds nine entries (versions 1..8, then 10 — schemaV10's
 
 // TestFreshDatabaseStampsMaximumMigrationVersionNotCount pins that a
 // fresh database is stamped with the maximum migration version. It reads
@@ -474,33 +458,8 @@ func TestMigrateRefusesNewerSchemaVersion(t *testing.T) {
 	}
 }
 
-// TestMigrationV6AddsSixTablesAndPreservesEveryV5Row is acceptance
-// criterion 4's first half: "a v5 database migrates to v6 with every
-// existing row preserved."
-//
-// A previous version of this test built its "v5 database" by opening it
-// through the normal [open] path and writing one principal through it —
-// which does not test a migration at all: [open] always brings a database
-// to maxMigrationVersion(), so that "v5" database was already at v6 before the
-// principal row was ever written, and the "reopen" this test performed was
-// a v6-to-v6 no-op. Confirmed by mutation, not by reading: appending
-// `DELETE FROM principals; DELETE FROM audit_log;` to schemaV6 left the
-// entire repository test suite green, this test included — see this
-// task's report for that mutation run. It also seeded one row into one
-// pre-existing table, not "every existing row" the acceptance criterion
-// actually asks for.
-//
-// Fixed the honest way this package already established for schemaV5, in
-// identity_test.go's TestMigrationV5AddsIdentityTablesAndPreservesV4Data,
-// whose own doc comment warns about exactly this trap: build every
-// schemaV1-V5 table directly (bypassing open/migrate entirely, which is
-// the only way to get a database that is genuinely at v5 and nothing
-// newer), seed one row into EVERY pre-existing table — not just one — set
-// PRAGMA user_version = 5, then reopen through the real [open]/[migrate]
-// path and prove both that every one of those rows is still there and
-// that schemaV6 actually created six new tables, not five (this test's
-// own former name undercounted them too; config_objects and
-// config_revisions are two separate tables sharing one file, config.go).
+// Migrating v5 to v6 keeps every row. open always migrates to the newest version, so build the v5
+// tables directly, seed every one, set user_version = 5, then open. Schema v6 adds six tables.
 func TestMigrationV6AddsSixTablesAndPreservesEveryV5Row(t *testing.T) {
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, dbFileName)
@@ -743,26 +702,8 @@ func TestMigrationV6IsNoOpOnSecondOpen(t *testing.T) {
 	}
 }
 
-// TestMigrateRefusesV6DatabaseFromABinaryThatOnlyKnowsV5 is acceptance
-// criterion 4's third half, proven literally rather than only by the
-// generic "any newer version is refused" shape [TestMigrateRefusesNewerSchemaVersion]
-// already covers: this test simulates "a binary that only knows v5" by
-// temporarily truncating the package-level migrations slice to its first
-// five entries, opening (and thereby stamping user_version=5), restoring
-// the full (v6-aware) slice, bumping the on-disk version to 6 by applying
-// schemaV6 directly, then reopening with the TRUNCATED slice again and
-// checking that a v5-only binary refuses it.
-//
-// F12 nit: mutating the package-level `migrations` var is safe ONLY
-// because no test in this package's suite currently calls t.Parallel() —
-// two tests racing a write to a shared package variable is a data race
-// `go test -race` would (correctly) flag, and nothing here stops a future
-// contributor from adding t.Parallel() to some other test in this file
-// without realizing this one depends on nothing else touching `migrations`
-// concurrently. Recorded here rather than fixed (this test's own
-// t.Cleanup already restores the original value on the ordinary,
-// non-parallel path) so the next person adding t.Parallel() anywhere in
-// this package finds out from this comment, not from a flake.
+// A binary that knows only v5 refuses a v6 database. This mutates the package-level migrations
+// slice, so no test in this package may run in parallel with it.
 func TestMigrateRefusesV6DatabaseFromABinaryThatOnlyKnowsV5(t *testing.T) {
 	dir := t.TempDir()
 	fullMigrations := migrations
@@ -917,11 +858,8 @@ func TestRetainedHelloHasNilObservedAt(t *testing.T) {
 	}
 }
 
-// TestRetainedLWTHasNilObservedAt is the store-level half of the LWT
-// retained-freshness fix: a retained LWT delivery must round-trip with
-// ObservedAt nil and Provenance ProvenanceRetainedBrokerState, exactly like
-// [TestRetainedHelloHasNilObservedAt] for hello, never with some receipt
-// time a coordinator restart would falsely stamp as "just observed".
+// A retained LWT round-trips with ObservedAt nil and ProvenanceRetainedBrokerState, so a coordinator
+// restart cannot present it as just observed.
 func TestRetainedLWTHasNilObservedAt(t *testing.T) {
 	st := openTestStore(t, nil)
 
@@ -951,12 +889,8 @@ func TestRetainedLWTHasNilObservedAt(t *testing.T) {
 	}
 }
 
-// TestLiveLWTHasObservedAtAndAgentReportProvenance is
-// [TestRetainedLWTHasNilObservedAt]'s counterpart: a live delivery must
-// store the given ObservedAt and ProvenanceAgentReport, not the previous
-// hardcoded ProvenanceBrokerLastWill (which mislabeled an agent's own live
-// "online: true" report — see model.go's ProvenanceBrokerLastWill doc
-// comment).
+// A live LWT delivery stores the given ObservedAt and ProvenanceAgentReport, because it can be the
+// agent's own "online: true" report.
 func TestLiveLWTHasObservedAtAndAgentReportProvenance(t *testing.T) {
 	st := openTestStore(t, nil)
 	observedAt := mustTime(t, "2026-08-10T12:00:00Z")
@@ -1058,12 +992,8 @@ func TestRecordHealthIgnoresDuplicateSequenceSameBoot(t *testing.T) {
 	}
 }
 
-// TestRecordHealthLiveDuplicateAdvancesObservedAtWithoutTouchingSequence is
-// the regression test for the denial-of-liveness half of the Step 2 round 2
-// review's forged-health-sequence finding: a node whose stored sequence has
-// been pinned at (or forged to) a maximum value must still be able to prove
-// it is alive via later LIVE (non-retained) heartbeats, even though those
-// heartbeats' own sequence numbers can never again count as new content.
+// A node whose stored sequence is pinned at the maximum must still prove it is alive: a live
+// duplicate advances ObservedAt without changing the sequence.
 func TestRecordHealthLiveDuplicateAdvancesObservedAtWithoutTouchingSequence(t *testing.T) {
 	clock := &fakeClock{t: mustTime(t, "2026-08-10T12:00:00Z")}
 	st := openTestStore(t, clock)
@@ -1107,11 +1037,7 @@ func TestRecordHealthLiveDuplicateAdvancesObservedAtWithoutTouchingSequence(t *t
 	}
 }
 
-// TestRecordHealthRetainedDuplicateDoesNotAdvanceObservedAt is
-// [TestRecordHealthLiveDuplicateAdvancesObservedAtWithoutTouchingSequence]'s
-// counterpart: a RETAINED duplicate/reorder must be ignored exactly as
-// before, with no observed_at refresh, since a retained delivery's age is
-// unknown and is not proof of anything happening right now.
+// A retained duplicate or reorder does not refresh observed_at: its age is unknown.
 func TestRecordHealthRetainedDuplicateDoesNotAdvanceObservedAt(t *testing.T) {
 	clock := &fakeClock{t: mustTime(t, "2026-08-10T12:00:00Z")}
 	st := openTestStore(t, clock)

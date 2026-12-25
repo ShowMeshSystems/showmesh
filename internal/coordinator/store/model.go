@@ -6,10 +6,8 @@ import (
 	"github.com/showmeshsystems/showmesh/pkg/capability"
 )
 
-// Provenance records where one stored observation's evidence came from,
-// per ADR-011 (every observation carries provenance) and the Step 2 round
-// 2 shared contract's three-way split between a live agent publish, a
-// broker-delivered Last Will, and a retained-store replay.
+// Provenance records where one stored observation's evidence came from (ADR-011): a live agent
+// publish, a retained-store replay, or the legacy last-will label.
 type Provenance string
 
 const (
@@ -18,22 +16,9 @@ const (
 	// life at ObservedAt.
 	ProvenanceAgentReport Provenance = "agent_report"
 
-	// ProvenanceBrokerLastWill previously labeled every LWT topic delivery,
-	// regardless of retained/live. It is no longer produced by this
-	// codebase: on review, that uniform labeling was itself a bug (an
-	// agent's own live "online: true" report was mislabeled as a broker
-	// last will — see the Step 2 round 2 fix notes), and there is in any
-	// case no wire-level way for a subscriber to distinguish "the broker
-	// fired this client's registered Will" from "the client published this
-	// itself" — both arrive as an ordinary PUBLISH on the same topic. The
-	// LWT topic now goes through the same classify(retained) path as hello
-	// and health (see internal/coordinator/inventory.Manager.classify),
-	// producing [ProvenanceAgentReport] for a live delivery and
-	// [ProvenanceRetainedBrokerState] for a retained replay, exactly like
-	// every other topic. This constant is kept only so a database written
-	// by an older binary, which may still contain the string
-	// "broker_last_will" in node_lwt.provenance, remains interpretable;
-	// nothing in this codebase writes it anymore.
+	// ProvenanceBrokerLastWill is never written; it keeps stored "broker_last_will" rows readable. A
+	// subscriber cannot tell a broker-fired Will from a client's own publish on the LWT topic, so that
+	// topic is classified live or retained like any other.
 	ProvenanceBrokerLastWill Provenance = "broker_last_will"
 
 	// ProvenanceRetainedBrokerState is a retained-store replay (MQTT
@@ -67,30 +52,9 @@ type HelloRecord struct {
 	Retained   bool
 }
 
-// LWTRecord is a node's last observed last-will/online-state evidence.
-//
-// ObservedAt and Provenance follow exactly the same retained-freshness rule
-// as [HelloRecord] and [HealthRecord] (see [HelloRecord.ObservedAt]'s doc
-// comment): nil/[ProvenanceRetainedBrokerState] for a retained delivery
-// (unknown age — this is a coordinator restart replaying whatever the
-// broker last held, possibly hours old), non-nil/[ProvenanceAgentReport]
-// for a live one. This LWTRecord previously special-cased the LWT topic to
-// always stamp the coordinator's own receipt time and a constant
-// [ProvenanceBrokerLastWill] provenance regardless of Retained, on the
-// reasoning that an offline declaration on this topic is trustworthy
-// "in both directions" so there was supposedly no freshness claim to
-// protect. That reasoning does not survive contact with what the field
-// actually gets read for: deriveLiveness never reads LWT.ObservedAt (the
-// offline branch is unconditional on freshness, by design — see
-// liveness.go), but [internal/coordinator/inventory.NodeView] and any
-// future consumer of it (e.g. Step 3's read API) can, and a coordinator
-// restarting at 03:00 that replays a retained "online: true" published at
-// 21:00 the previous evening must not be able to stamp that as "observed at
-// 03:00" — that is precisely the false-freshness failure ADR-011 exists to
-// prevent, just for the LWT topic instead of health. See
-// internal/coordinator/inventory.Manager.classify, the one place this rule
-// is actually implemented, for both this type and [HelloRecord]/
-// [HealthRecord].
+// LWTRecord is a node's last-will evidence. A retained delivery has unknown age, so ObservedAt is
+// nil with [ProvenanceRetainedBrokerState]; stamping receipt time would present old state as fresh.
+// A live one has ObservedAt and [ProvenanceAgentReport].
 type LWTRecord struct {
 	Online     bool
 	Reason     string

@@ -70,17 +70,8 @@ func TestGetDiscoveryRunNotFound(t *testing.T) {
 	}
 }
 
-// TestPruneDiscoveryRunsByRowCount is F8's fix: nothing referenced
-// WithMaxDiscoveryRunRows/WithMaxDiscoveryRunAge/pruneDiscoveryRuns before
-// this test, so neither DELETE statement in pruneDiscoveryRuns had ever
-// executed against a populated discovery_runs table in any test. Mirrors
-// [TestPruneCommandsByRowCount]'s identical two-trigger interaction
-// (commands_test.go, this same package): pruneEveryNDiscoveryRuns is 100,
-// far more than the 3 runs this test starts, so the row-count trigger
-// alone would never fire the prune pass on insert-count grounds within
-// this test — advancing the clock past pruneCheckInterval between runs is
-// what makes the AGE trigger fire and actually run pruneDiscoveryRuns,
-// which then enforces maxDiscoveryRunRows.
+// The row-count bound prunes discovery runs. Three runs are below pruneEveryNDiscoveryRuns, so the
+// clock advances past pruneCheckInterval to make the age trigger start the prune pass.
 func TestPruneDiscoveryRunsByRowCount(t *testing.T) {
 	clock := &fakeClock{t: mustTime(t, "2026-01-01T00:00:00Z")}
 	st := openTestStore(t, clock, WithMaxDiscoveryRunRows(2), WithMaxDiscoveryRunAge(0))
