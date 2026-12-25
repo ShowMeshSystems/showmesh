@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/showmeshsystems/showmesh/internal/agent/receipt"
 	"github.com/showmeshsystems/showmesh/pkg/coordsig"
 	"github.com/showmeshsystems/showmesh/pkg/cueactivation"
 	"github.com/showmeshsystems/showmesh/pkg/cueauth"
@@ -344,6 +345,7 @@ func (g *fallbackIngress) handleFallbackActivation(w http.ResponseWriter, r *htt
 // Only a request that passes every one reaches the Cue activation.
 func (g *fallbackIngress) decideActivation(ctx context.Context, r *http.Request) fallbackAnswer {
 	now := g.now()
+	ctx = receipt.With(ctx, now)
 	if !g.activations.allow(fallbackClientAddr(r), now) {
 		return g.answer(fallbackactivation.OutcomeRateLimited)
 	}

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/showmeshsystems/showmesh/internal/agent/audio"
+	"github.com/showmeshsystems/showmesh/internal/agent/receipt"
 	pkgaudio "github.com/showmeshsystems/showmesh/pkg/audio"
 	"github.com/showmeshsystems/showmesh/pkg/cueactivation"
 	"github.com/showmeshsystems/showmesh/pkg/cuecatalog"
@@ -205,6 +206,11 @@ func activateAudio(ctx context.Context, mgr *audio.Manager, assetDir string, act
 	var sizeBytes int64
 	if info, err := os.Stat(filepath.Join(assetDir, out.Filename)); err == nil {
 		sizeBytes = info.Size()
+	}
+
+	// A stopped start must not cut a bed that began after the stop.
+	if mgr.StoppedSinceReceived(ctx) {
+		return "", nil, operatorErrorf("%s", receipt.StoppedReason)
 	}
 
 	// A resting or preshow bed must never keep playing once any show

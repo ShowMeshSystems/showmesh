@@ -13,6 +13,7 @@ import (
 
 	"github.com/showmeshsystems/showmesh/internal/agent/audio"
 	"github.com/showmeshsystems/showmesh/internal/agent/heldcatalog"
+	"github.com/showmeshsystems/showmesh/internal/agent/receipt"
 	pkgaudio "github.com/showmeshsystems/showmesh/pkg/audio"
 	"github.com/showmeshsystems/showmesh/pkg/mqttproto"
 )
@@ -555,6 +556,7 @@ const actionFPPConnectConfigure = "fppconnect.configure"
 // arrive here in wire order: "fppconnect.configure" pushes are handled in
 // that order, each after the last, and every other command starts at once.
 func (h *CommandHandler) receive(ctx context.Context, publisher Publisher, topic string, payload []byte) {
+	ctx = receipt.With(ctx, h.now())
 	if !isFPPConnectPush(payload) {
 		go h.HandleMessage(ctx, publisher, topic, payload)
 		return

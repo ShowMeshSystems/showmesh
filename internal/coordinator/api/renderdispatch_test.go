@@ -140,10 +140,11 @@ func renderBlackoutResultMessage(t *testing.T, nodeID string, running bool) brok
 }
 
 type renderDispatchTestSetup struct {
-	st  *store.Store
-	svc identity.Service
-	obs *dynamicObservationLister
-	pub *fakeRenderPublisher
+	storeDir string
+	st       *store.Store
+	svc      identity.Service
+	obs      *dynamicObservationLister
+	pub      *fakeRenderPublisher
 }
 
 func newRenderDispatchTestSetup(t *testing.T, now func() time.Time) *renderDispatchTestSetup {
@@ -155,7 +156,7 @@ func newRenderDispatchTestSetup(t *testing.T, now func() time.Time) *renderDispa
 	}
 	t.Cleanup(func() { _ = st.Close() })
 	svc := identity.NewService(st, now, filepath.Join(dir, "data"), identity.WithLogger(testLogger()))
-	return &renderDispatchTestSetup{st: st, svc: svc, obs: &dynamicObservationLister{}, pub: &fakeRenderPublisher{}}
+	return &renderDispatchTestSetup{storeDir: filepath.Join(dir, "db"), st: st, svc: svc, obs: &dynamicObservationLister{}, pub: &fakeRenderPublisher{}}
 }
 
 func (s *renderDispatchTestSetup) deps() Dependencies {

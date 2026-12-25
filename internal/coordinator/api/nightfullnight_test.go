@@ -72,8 +72,7 @@ func (f *fakeFPPHost) setIdle() {
 }
 
 func TestFullNight_StartsCyclesAndEndsWithFPPObservablyStopped(t *testing.T) {
-	now := testNow
-	clock := func() time.Time { return now }
+	advance, clock := mutableClock(testNow)
 
 	obs := &fakeObservationLister{}
 	host := &fakeFPPHost{obs: obs, now: clock}
@@ -134,8 +133,7 @@ func TestFullNight_StartsCyclesAndEndsWithFPPObservablyStopped(t *testing.T) {
 	mustPutNightSession(t, api, adminToken, "halloween-main", nightFullNightBody)
 	mustActivateNightSession(t, api, adminToken, "halloween-main")
 
-	tick := func() { h.nightTick(context.Background(), now) }
-	advance := func(d time.Duration) { now = now.Add(d) }
+	tick := func() { h.nightTick(context.Background(), clock()) }
 	state := func() store.NightSessionRecord { return mustGetCurrentSession(t, st) }
 	mustState := func(step, want string) {
 		t.Helper()
@@ -187,7 +185,7 @@ func TestFullNight_StartsCyclesAndEndsWithFPPObservablyStopped(t *testing.T) {
 
 	// --- the cycle: the boundary drives the second show ---
 	expectedE := *b.ExpectedAt
-	advance(expectedE.Sub(now))
+	advance(expectedE.Sub(clock()))
 	host.setPlaying("halloween-resting", 0)
 	tick()
 	mustState("boundary reached", nightStateTransitionToShow)
@@ -261,7 +259,7 @@ func TestFullNight_StartsCyclesAndEndsWithFPPObservablyStopped(t *testing.T) {
 	assertNightSummaries(t, st, eventCategoryNightRecovered, nil)
 
 	// And FPP is observably idle at the end, not merely asserted stopped.
-	final := nightObservePlayback(context.Background(), obs, "player-01", time.Time{}, now)
+	final := nightObservePlayback(context.Background(), obs, "player-01", time.Time{}, clock())
 	if !final.Current || final.Status != fppStatusValueIdle || !final.PlaylistCurrent || final.Playlist != "" {
 		t.Fatalf("FPP is not observably idle at the end of the night: %+v", final)
 	}

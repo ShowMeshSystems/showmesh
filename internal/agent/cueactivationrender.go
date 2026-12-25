@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	"github.com/showmeshsystems/showmesh/internal/agent/pipeline"
+	"github.com/showmeshsystems/showmesh/internal/agent/receipt"
 	"github.com/showmeshsystems/showmesh/pkg/cueactivation"
 	"github.com/showmeshsystems/showmesh/pkg/cuecatalog"
 	"github.com/showmeshsystems/showmesh/pkg/fseq"
@@ -16,7 +18,7 @@ import (
 // activateRender (TRACK-H H4) switches every assigned surface to the Cue's resolved FSEQ, never one picked by
 // timeline filename (ADR-043 decision 6). It is stop-then-start, with a deliberate brief visible gap;
 // a planned change avoids the gap by queuing the next sequence (rendernextsequence.go).
-func (o *renderOperations) activateRender(act cueactivation.Activation, out cuecatalog.RenderOutput, now func() time.Time) error {
+func (o *renderOperations) activateRender(ctx context.Context, act cueactivation.Activation, out cuecatalog.RenderOutput, now func() time.Time) error {
 	assignments, err := o.store.Load()
 	if err != nil {
 		return fmt.Errorf("could not load this node's surface assignments: %w", err)
@@ -35,7 +37,7 @@ func (o *renderOperations) activateRender(act cueactivation.Activation, out cuec
 	var errs []string
 	var pending []pendingSwap
 	for _, a := range assignments {
-		p, err := o.prepareSurfaceRender(a, act, out, now)
+		p, err := o.prepareSurfaceRender(ctx, a, act, out, now)
 		if err != nil {
 			o.logger.Warn("cue.activate (render): surface could not take the new sequence", "surface_id", a.SurfaceID, "error", err)
 			errs = append(errs, surfaceSwitchReason(a.SurfaceID, err))
@@ -58,7 +60,7 @@ func (o *renderOperations) activateRender(act cueactivation.Activation, out cuec
 	newStepMS := pending[0].file.StepTimeMS()
 	swapped := make(map[string]bool, len(pending))
 	for _, p := range pending {
-		if err := o.swapSurfaceRender(p, act, now); err != nil {
+		if err := o.swapSurfaceRender(ctx, p, act, now); err != nil {
 			o.logger.Warn("cue.activate (render): surface could not switch to the new sequence", "surface_id", p.assignment.SurfaceID, "error", err)
 			errs = append(errs, surfaceSwitchReason(p.assignment.SurfaceID, err))
 			continue
@@ -178,7 +180,7 @@ func firstAssetHash(hashes []string) string {
 // prepareSurfaceRender is phase 1 for one surface: it settles a surface that
 // already plays the Cue's sequence (nil result) or opens and validates the
 // new file. It changes nothing about the surface's running content.
-func (o *renderOperations) prepareSurfaceRender(a pipeline.Assignment, act cueactivation.Activation, out cuecatalog.RenderOutput, now func() time.Time) (*pendingSwap, error) {
+func (o *renderOperations) prepareSurfaceRender(ctx context.Context, a pipeline.Assignment, act cueactivation.Activation, out cuecatalog.RenderOutput, now func() time.Time) (*pendingSwap, error) {
 	const action = "cue.activate (render)"
 
 	if out.Filename == "" {
@@ -211,7 +213,7 @@ func (o *renderOperations) prepareSurfaceRender(a pipeline.Assignment, act cueac
 	// whose store already names the right file must still be repaired.
 	ahead, staleAhead := o.settleQueuedRender(a.SurfaceID, act, out)
 	if ahead {
-		return nil, o.confirmAheadSwitch(a, act, out, now)
+		return nil, o.confirmAheadSwitch(ctx, a, act, out, now)
 	}
 
 	if surfaceAlreadyActivated(a, act, out, o.hasRunningFrameWriter(a.SurfaceID) && !staleAhead) {
@@ -226,7 +228,9 @@ func (o *renderOperations) prepareSurfaceRender(a pipeline.Assignment, act cueac
 		// logged, never returned: the activation itself already succeeded
 		// by this point, and refusing it over a held-black bookkeeping
 		// write would turn a working activation into a reported failure.
-		if err := o.clearHeldBlack(a.SurfaceID); err != nil {
+		if stopped, err := o.lightForStart(ctx, a.SurfaceID); stopped {
+			return nil, operatorErrorf("%s", receipt.StoppedReason)
+		} else if err != nil {
 			o.logger.Warn("cue.activate (render): failed to clear held-black flag", "surface_id", a.SurfaceID, "error", err)
 		}
 		// surfaceAlreadyActivated deliberately ignores CatalogRevision, so
@@ -272,8 +276,14 @@ func (o *renderOperations) prepareSurfaceRender(a pipeline.Assignment, act cueac
 // swapSurfaceRender is phase 2 for one surface: it persists the new
 // assignment and replaces the frame writer. The surface's step time is
 // already reserved; a failure releases it and closes the file.
-func (o *renderOperations) swapSurfaceRender(p pendingSwap, act cueactivation.Activation, now func() time.Time) error {
+func (o *renderOperations) swapSurfaceRender(ctx context.Context, p pendingSwap, act cueactivation.Activation, now func() time.Time) error {
 	a, params, f, parsedA := p.assignment, p.params, p.file, p.parsed
+
+	if o.blackedOutSinceReceived(ctx, a.SurfaceID) {
+		o.releaseStepReservation(a.SurfaceID)
+		_ = f.Close()
+		return operatorErrorf("%s", receipt.StoppedReason)
+	}
 
 	rawParams, err := json.Marshal(params)
 	if err != nil {
@@ -315,7 +325,9 @@ func (o *renderOperations) swapSurfaceRender(p pendingSwap, act cueactivation.Ac
 	// held black still black and the flag still set. A failure to persist
 	// the clear is logged, never returned, matching the already-activated
 	// branch's identical reasoning above.
-	if err := o.clearHeldBlack(a.SurfaceID); err != nil {
+	if stopped, err := o.lightForStart(ctx, a.SurfaceID); stopped {
+		return operatorErrorf("%s", receipt.StoppedReason)
+	} else if err != nil {
 		o.logger.Warn("cue.activate (render): failed to clear held-black flag", "surface_id", a.SurfaceID, "error", err)
 	}
 	return nil
@@ -361,7 +373,7 @@ func (o *renderOperations) refreshAssignmentAuth(a pipeline.Assignment, act cuea
 // writer already switched to act's verified sequence as the timeline
 // started it, so the activation neither re-opens the file nor restarts the
 // writer.
-func (o *renderOperations) confirmAheadSwitch(a pipeline.Assignment, act cueactivation.Activation, out cuecatalog.RenderOutput, now func() time.Time) error {
+func (o *renderOperations) confirmAheadSwitch(ctx context.Context, a pipeline.Assignment, act cueactivation.Activation, out cuecatalog.RenderOutput, now func() time.Time) error {
 	var params map[string]any
 	if err := json.Unmarshal(a.RawParams, &params); err != nil {
 		return fmt.Errorf("surface %q: could not read its saved assignment: %w", a.SurfaceID, err)
@@ -382,7 +394,9 @@ func (o *renderOperations) confirmAheadSwitch(a pipeline.Assignment, act cueacti
 	}); err != nil {
 		return fmt.Errorf("surface %q: could not save its updated assignment: %w", a.SurfaceID, err)
 	}
-	if err := o.clearHeldBlack(a.SurfaceID); err != nil {
+	if stopped, err := o.lightForStart(ctx, a.SurfaceID); stopped {
+		return operatorErrorf("%s", receipt.StoppedReason)
+	} else if err != nil {
 		o.logger.Warn("cue.activate (render): failed to clear held-black flag", "surface_id", a.SurfaceID, "error", err)
 	}
 	return nil

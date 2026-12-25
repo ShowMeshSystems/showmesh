@@ -49,6 +49,7 @@ type SessionSilenceOutcome struct {
 // A timecode test is not a session, so it is stopped here as well. One that
 // would not stop is reported through the third return.
 func (m *Manager) SilenceAll(ctx context.Context) ([]SessionSilenceOutcome, int, string) {
+	m.noteSilenceReceived(ctx)
 	outcomes := m.silenceSessions(ctx, m.liveSessionsExcept())
 	testErr := m.endLTCTest(ctx, 0)
 	released, sweepReason := m.releaseEveryEngineBranchExcept(ctx)

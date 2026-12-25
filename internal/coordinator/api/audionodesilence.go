@@ -155,15 +155,9 @@ type audioNodeSilenceResultPayload struct {
 	Sessions      []v1.AudioNodeSilenceSessionResult `json:"sessions"`
 }
 
-// sendAudioNodeSilence records the command and its ADR-024
-// dispatch audit entry atomically, publishes it to the node's cmd topic,
-// and awaits the command's own result on its result topic - the same
-// shape as sendAudioSessionCommand (audiodispatch.go), narrowed to
-// this action's own node scope: no SessionID, no Revision, no
-// persistAudioSessionDesiredState call (audio.node.silence carries no
-// desired state of its own to persist). A nil error with a non-nil
-// problem means "the request was refused"; a non-nil error means an
-// internal failure this coordinator cannot attribute to the caller.
+// sendAudioNodeSilence publishes the silence, then records it while it waits for
+// the node's result (ADR-024 decision 11). A nil error with a non-nil problem means
+// the request was refused.
 func (h *handlers) sendAudioNodeSilence(ctx context.Context, now time.Time, in AudioNodeSilenceDispatchInput) (v1.AudioNodeSilenceResult, *v1.Problem, error) {
 	if h.deps.Commands == nil {
 		return v1.AudioNodeSilenceResult{}, nil, errors.New("no command store is configured")
@@ -173,6 +167,11 @@ func (h *handlers) sendAudioNodeSilence(ctx context.Context, now time.Time, in A
 	paramsJSON, err := json.Marshal(params)
 	if err != nil {
 		return v1.AudioNodeSilenceResult{}, nil, fmt.Errorf("encode params: %w", err)
+	}
+
+	if existing := h.earlierStop(ctx, in.IdempotencyKey); existing != nil {
+		result, problem := resolveAudioNodeSilenceReplay(*existing, in.NodeID, string(paramsJSON))
+		return result, problem, nil
 	}
 
 	commandID := uuid.NewString()
@@ -187,42 +186,6 @@ func (h *handlers) sendAudioNodeSilence(ctx context.Context, now time.Time, in A
 		Form: in.IssuerForm, CredentialID: in.IssuerCredentialID, ClientAddr: in.ClientAddr,
 		Action: audioNodeSilenceAction, Target: in.NodeID, IdempotencyKey: in.IdempotencyKey,
 		Kind: identity.AuditDispatch, CommandID: commandID,
-	}
-
-	auditErr := h.deps.Identity.AuditedWrite(ctx, func(ctx context.Context, tx *store.Tx) (identity.AuditEntry, error) {
-		if _, err := tx.InsertCommand(ctx, rec); err != nil {
-			return identity.AuditEntry{}, err
-		}
-		return dispatchEntry, nil
-	})
-
-	var dispatchDegraded bool
-	var dup *store.DuplicateCommandError
-	switch {
-	case errors.As(auditErr, &dup):
-		result, problem := resolveAudioNodeSilenceReplay(dup.Existing, in.NodeID, string(paramsJSON))
-		return result, problem, nil
-	case errors.Is(auditErr, identity.ErrAuditWrite):
-		// ADR-024 decision 11, amended 2026-08-26 (owner ruling): an
-		// audit-store outage never blocks this dispatch. audio.node.silence
-		// is a member of audioSafetyExemptActions (audiodispatch.go), so the
-		// degraded reason reported is the safety-class one, not the generic
-		// audit-never-blocks one.
-		if _, err := h.deps.Commands.InsertCommand(ctx, rec); err != nil {
-			if errors.As(err, &dup) {
-				result, problem := resolveAudioNodeSilenceReplay(dup.Existing, in.NodeID, string(paramsJSON))
-				return result, problem, nil
-			}
-			return v1.AudioNodeSilenceResult{}, nil, fmt.Errorf("insert audio command: %w", err)
-		}
-		degradedReason := degradedAttributionReasonAuditNeverBlocks
-		if audioSafetyExemptActions[audioNodeSilenceAction] {
-			degradedReason = degradedAttributionReasonSafetyClassExemption
-		}
-		h.reportDegradedAttribution(now, dispatchEntry, auditErr, degradedReason)
-		dispatchDegraded = true
-	case auditErr != nil:
-		return v1.AudioNodeSilenceResult{}, nil, fmt.Errorf("insert audio command: %w", auditErr)
 	}
 
 	cmdTopic, err := mqttproto.CmdTopic(in.NodeID)
@@ -253,34 +216,42 @@ func (h *handlers) sendAudioNodeSilence(ctx context.Context, now time.Time, in A
 		return v1.AudioNodeSilenceResult{}, nil, fmt.Errorf("marshal cmd envelope: %w", err)
 	}
 
-	// From here on, every write is on bgCtx, matching
-	// executeAudioSessionDispatch's identical bgCtx cutover reasoning.
+	// A caller that leaves must not stop the send or the writes after it.
 	bgCtx := context.WithoutCancel(ctx)
 
 	dispatchedAt := now
+	var (
+		replay           *store.CommandRecord
+		recorded         bool
+		dispatchDegraded bool
+	)
+	updateOutcome := func(upd store.CommandOutcomeUpdate) {
+		if !recorded {
+			return
+		}
+		if err := h.updateStopOutcome(bgCtx, commandID, upd); err != nil {
+			h.logWarn("failed to record audio command outcome", "commandId", commandID, "error", err)
+		}
+	}
 	markDispatched := func(state, outcomeState, outcomeReason string, resultJSON string) {
 		s, os_, or := state, outcomeState, outcomeReason
 		rj := resultJSON
-		if err := h.updateCommandOutcomeBounded(bgCtx, commandID, store.CommandOutcomeUpdate{
+		updateOutcome(store.CommandOutcomeUpdate{
 			DispatchedAt: &dispatchedAt, ResolvedAt: &dispatchedAt,
 			State: &s, ResultJSON: &rj, OutcomeState: &os_, OutcomeReason: &or,
-		}); err != nil {
-			h.logWarn("failed to record audio command outcome", "commandId", commandID, "error", err)
-		}
+		})
 	}
 	markUndispatched := func(state, outcomeState, outcomeReason string, resultJSON string) {
 		s, os_, or := state, outcomeState, outcomeReason
 		rj := resultJSON
 		resolvedAt := h.now()
-		if err := h.updateCommandOutcomeBounded(bgCtx, commandID, store.CommandOutcomeUpdate{
+		updateOutcome(store.CommandOutcomeUpdate{
 			ResolvedAt: &resolvedAt,
 			State:      &s, ResultJSON: &rj, OutcomeState: &os_, OutcomeReason: &or,
-		}); err != nil {
-			h.logWarn("failed to record audio command outcome", "commandId", commandID, "error", err)
-		}
+		})
 	}
 
-	msg, err := h.deps.AudioPublisher.AwaitResponse(bgCtx, broker.ResponseRequest{
+	request := broker.ResponseRequest{
 		PublishTopic: cmdTopic, PublishPayload: rawEnv,
 		PublishQoS: mqttproto.CmdDeliveryPolicy.QoS, PublishRetain: mqttproto.CmdDeliveryPolicy.Retain,
 		ResponseTopic: resultTopic, ResponseQoS: mqttproto.ResultDeliveryPolicy.QoS,
@@ -288,7 +259,19 @@ func (h *handlers) sendAudioNodeSilence(ctx context.Context, now time.Time, in A
 		Match: func(m broker.Message) bool {
 			return audioResultCorrelates(m.Payload, in.NodeID, commandID, in.IdempotencyKey, audioNodeSilenceAction)
 		},
+	}
+	msg, err := sendStopThenRecord(bgCtx, func(ctx context.Context) (broker.Message, error) {
+		return h.deps.AudioPublisher.AwaitResponse(ctx, request)
+	}, func(unsent error) {
+		if unsent == nil {
+			rec.DispatchedAt = &dispatchedAt
+		}
+		replay, recorded, dispatchDegraded = h.recordSentStop(bgCtx, now, rec, dispatchEntry, nil)
 	})
+	if replay != nil {
+		result, problem := resolveAudioNodeSilenceReplay(h.latestStop(bgCtx, *replay), in.NodeID, string(paramsJSON))
+		return result, problem, nil
+	}
 	if err != nil {
 		reason := err.Error()
 		if errors.Is(err, broker.ErrResponseFailedBeforePublish) {
@@ -304,7 +287,7 @@ func (h *handlers) sendAudioNodeSilence(ctx context.Context, now time.Time, in A
 				Sessions:     []v1.AudioNodeSilenceSessionResult{},
 				DispatchedAt: formatTime(dispatchedAt),
 			}
-			outcomeDegraded := h.writeBestEffortAuditBounded(bgCtx, now, degradedAttributionReasonPostDispatch, identity.AuditEntry{
+			outcomeDegraded := !h.writeStopAudit(bgCtx, now, identity.AuditEntry{
 				Timestamp: now, PrincipalID: in.IssuerID, PrincipalName: in.IssuerName,
 				Form: in.IssuerForm, CredentialID: in.IssuerCredentialID, ClientAddr: in.ClientAddr,
 				Action: audioNodeSilenceAction, Target: in.NodeID, IdempotencyKey: in.IdempotencyKey,
@@ -341,14 +324,12 @@ func (h *handlers) sendAudioNodeSilence(ctx context.Context, now time.Time, in A
 	state := "resolved"
 	outcomeState := "current"
 	outcomeReason := res.Reason
-	if err := h.updateCommandOutcomeBounded(bgCtx, commandID, store.CommandOutcomeUpdate{
+	updateOutcome(store.CommandOutcomeUpdate{
 		DispatchedAt: &dispatchedAt, ResolvedAt: &resolvedAt,
 		State: &state, ResultJSON: strPtr(string(resultJSON)), OutcomeState: &outcomeState, OutcomeReason: &outcomeReason,
-	}); err != nil {
-		h.logWarn("failed to record audio command outcome", "commandId", commandID, "error", err)
-	}
+	})
 
-	outcomeDegraded := h.writeBestEffortAuditBounded(bgCtx, resolvedAt, degradedAttributionReasonPostDispatch, identity.AuditEntry{
+	outcomeDegraded := !h.writeStopAudit(bgCtx, resolvedAt, identity.AuditEntry{
 		Timestamp: resolvedAt, PrincipalID: in.IssuerID, PrincipalName: in.IssuerName,
 		Form: in.IssuerForm, CredentialID: in.IssuerCredentialID, ClientAddr: in.ClientAddr,
 		Action: audioNodeSilenceAction, Target: in.NodeID, IdempotencyKey: in.IdempotencyKey,

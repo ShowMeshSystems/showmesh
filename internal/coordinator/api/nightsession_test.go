@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -11,14 +12,22 @@ import (
 	"github.com/showmeshsystems/showmesh/internal/coordinator/store"
 )
 
-// mutableClock returns an advance function and a clock function sharing
-// one mutable instant, for a test that needs two writes to land at
-// genuinely different times — fixedClock's single frozen value can never
-// produce that, which is exactly why the review found a bug this
-// package's fixed-clock harness could not have caught.
+// mutableClock returns an advance function and a clock function sharing one
+// instant. Both are safe to call from any goroutine.
 func mutableClock(start time.Time) (advance func(time.Duration), now func() time.Time) {
+	var mu sync.Mutex
 	cur := start
-	return func(d time.Duration) { cur = cur.Add(d) }, func() time.Time { return cur }
+	advance = func(d time.Duration) {
+		mu.Lock()
+		defer mu.Unlock()
+		cur = cur.Add(d)
+	}
+	now = func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return cur
+	}
+	return advance, now
 }
 
 // This file is Track F seam F1's own test suite for night.session and
