@@ -143,16 +143,19 @@ func cmdDeclare(args []string, stdout, stderr io.Writer, clock func() time.Time)
 	return exitOK
 }
 
-func cmdUndeclare(args []string, stdout, stderr io.Writer, _ func() time.Time) int {
+// cmdUndeclare lists what deleting a node changes and, with --confirm,
+// deletes it.
+func cmdUndeclare(args []string, stdout, stderr io.Writer, clock func() time.Time) int {
 	fs, g := newFlagSet("showmeshctl undeclare", stderr)
 	var confirm bool
-	fs.BoolVar(&confirm, "confirm", false, "required: confirms removal of this node's declaration")
+	fs.BoolVar(&confirm, "confirm", false, "delete the node; without it the list is printed and nothing changes")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(stderr, "usage: showmeshctl undeclare --confirm <node-id>")
-		_, _ = fmt.Fprintln(stderr, "\nRemove a node's declaration (DELETE /api/v1/nodes/{nodeId}/declaration).")
-		_, _ = fmt.Fprintln(stderr, "Requires config:write and --confirm, a mis-issued")
-		_, _ = fmt.Fprintln(stderr, "call cannot quietly remove inventory. This is the ONLY path that removes a")
-		_, _ = fmt.Fprintln(stderr, "declaration: a discovery run never deletes one.")
+		_, _ = fmt.Fprintln(stderr, "usage: showmeshctl undeclare [--confirm] <node-id>")
+		_, _ = fmt.Fprintln(stderr, "\nDelete a node with its audio settings, clock settings and surfaces, and take")
+		_, _ = fmt.Fprintln(stderr, "it out of everything that names it (DELETE /api/v1/nodes/{nodeId}/declaration).")
+		_, _ = fmt.Fprintln(stderr, "Without --confirm this prints what would change and changes nothing. With")
+		_, _ = fmt.Fprintln(stderr, "--confirm it prints the same list, then deletes. Refused while a night is")
+		_, _ = fmt.Fprintln(stderr, "open or a weather delay is active. Requires config:write.")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
@@ -168,11 +171,6 @@ func cmdUndeclare(args []string, stdout, stderr io.Writer, _ func() time.Time) i
 	}
 	nodeID := rest[0]
 
-	if !confirm {
-		_, _ = fmt.Fprintln(stderr, "showmeshctl undeclare: refusing to remove the declaration for "+nodeID+" without --confirm")
-		return exitUsage
-	}
-
 	c, err := newRequestClient(g)
 	if err != nil {
 		return reportError(stderr, "undeclare", err)
@@ -181,11 +179,24 @@ func cmdUndeclare(args []string, stdout, stderr io.Writer, _ func() time.Time) i
 	ctx, cancel := context.WithTimeout(context.Background(), g.timeout)
 	defer cancel()
 
-	body := deleteNodeDeclarationRequest{Confirm: true}
+	var preview nodeDeletePreviewResponse
+	if err := c.getJSON(ctx, "/api/v1/nodes/"+url.PathEscape(nodeID)+"/declaration/delete-preview", nil, &preview); err != nil {
+		return reportError(stderr, "undeclare", err)
+	}
+	printClockSkew(stderr, preview.ServerTime, clock())
+	if err := printNodeDeletePreview(stdout, g.output, preview, confirm); err != nil {
+		return reportError(stderr, "undeclare", err)
+	}
+	if !confirm {
+		return exitOK
+	}
+
+	body := deleteNodeDeclarationRequest{Confirm: true, PreviewFingerprint: preview.Fingerprint}
 	if err := c.deleteJSON(ctx, "/api/v1/nodes/"+url.PathEscape(nodeID)+"/declaration", body, nil); err != nil {
 		return reportError(stderr, "undeclare", err)
 	}
-
-	_, _ = fmt.Fprintf(stdout, "declaration removed for %s\n", nodeID)
+	if g.output != outputJSON {
+		_, _ = fmt.Fprintf(stdout, "\nNode %s deleted.\n", nodeID)
+	}
 	return exitOK
 }

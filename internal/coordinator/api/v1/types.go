@@ -436,10 +436,13 @@ type NodeDeclarationResponse struct {
 // of, any confirmation dialog a UI client shows.
 type DeleteNodeDeclarationRequest struct {
 	Confirm bool `json:"confirm"`
+	// PreviewFingerprint, when set, refuses the delete unless it would do
+	// exactly what the preview with this fingerprint listed.
+	PreviewFingerprint string `json:"previewFingerprint,omitempty"`
 }
 
 // ConfigObjectDeleteRequest is the required body of DELETE on a per-object
-// configuration kind's path (audio.node, show, show.surface, show.action,
+// configuration kind's path (show, show.surface, show.action,
 // show.macro, show.cue, show.playlist, night.session). Confirm must be
 // true, mirroring DeleteNodeDeclarationRequest's own rule immediately
 // above: a missing or false Confirm is rejected with 400 before anything

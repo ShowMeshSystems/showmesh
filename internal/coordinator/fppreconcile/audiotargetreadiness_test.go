@@ -417,3 +417,30 @@ func TestAudioTargetReadinessExcludeNodesNarrowsShowAudioNodes(t *testing.T) {
 		t.Fatalf("condition = %q (%s), want ready: excludeNodes only narrows the show's own list", cond, reason)
 	}
 }
+
+func TestAudioTargetReadinessRefusesAnOutputOnceEveryAudioNodeIsDeleted(t *testing.T) {
+	st := openTestStore(t)
+	putShow(t, st, "show-1", "Show One")
+	putCueWithOutputs(t, st, "cue-1", "show-1", config.ShowCueOutputs{Audio: &config.ShowCueAudioOutput{Asset: "a"}})
+	condition := func() ReadinessCondition {
+		t.Helper()
+		cond, _, _, err := audioTargetReadiness(context.Background(), st, nil, playlistWithCue("show-1", "cue-1"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cond
+	}
+	if cond := condition(); cond != "" {
+		t.Errorf("with no audio node ever set up, condition = %q, want none", cond)
+	}
+	putAudioNode(t, st, "m4")
+	if err := st.InTx(context.Background(), func(ctx context.Context, tx *store.Tx) error {
+		_, err := tx.TombstoneConfigObject(ctx, config.AudioNodeConfigKind, "m4")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if cond := condition(); cond != ReadinessAudioTargetUnresolved {
+		t.Errorf("condition = %q, want %q", cond, ReadinessAudioTargetUnresolved)
+	}
+}

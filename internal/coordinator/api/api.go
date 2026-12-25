@@ -2213,6 +2213,7 @@ func New(deps Dependencies, opts Options) *API {
 	mux.HandleFunc("POST /api/v1/discovery/runs", h.writeGuard(&scopeConfigWrite, h.handleStartDiscoveryRun))
 	mux.HandleFunc("POST /api/v1/nodes/{nodeId}/declaration", h.writeGuard(&scopeConfigWrite, h.handlePromoteNode))
 	mux.HandleFunc("DELETE /api/v1/nodes/{nodeId}/declaration", h.writeGuard(&scopeConfigWrite, h.handleDeleteNodeDeclaration))
+	mux.HandleFunc("GET /api/v1/nodes/{nodeId}/declaration/delete-preview", h.requireScope(identity.ScopeConfigWrite, h.handlePreviewNodeDelete))
 
 	// Step 9 wave 2: show.action and show.macro, four routes each
 	// (STEP-9-SPEC.md section 5.5). Unlike fpp.endpoints, READS here go
@@ -2681,6 +2682,7 @@ func New(deps Dependencies, opts Options) *API {
 	mux.HandleFunc("PUT /api/v1/config/audio.node/{id}", h.writeGuard(&scopeConfigWrite, h.handlePutAudioNode))
 	mux.HandleFunc("GET /api/v1/config/audio.node/{id}/revisions", h.requireScope(identity.ScopeConfigWrite, h.handleGetAudioNodeRevisions))
 	mux.HandleFunc("DELETE /api/v1/config/audio.node/{id}", h.writeGuard(&scopeConfigWrite, h.handleDeleteAudioNode))
+	mux.HandleFunc("GET /api/v1/config/audio.node/{id}/delete-preview", h.requireScope(identity.ScopeConfigWrite, h.handlePreviewAudioNodeDelete))
 	mux.HandleFunc("GET /api/v1/nodes/{nodeId}/audio/routing-choices", h.requireScope(identity.ScopeConfigWrite, h.handleGetAudioRoutingChoices))
 
 	// GET/PUT /api/v1/config/fppconnect.settings (Track E phase 2 seam

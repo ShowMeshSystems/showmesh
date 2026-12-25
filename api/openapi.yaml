@@ -389,10 +389,22 @@ paths:
           $ref: "#/components/responses/InternalError"
     delete:
       operationId: deleteNodeDeclaration
-      summary: Remove a node's declaration (RES-008 D6, BUILD-PLAN Step 7 seam B)
+      summary: Delete a node and take it out of everything that names it
       description: >-
         A coordinator-local state change behind `config:write`, audited the
-        same atomic way as `POST` above. Requires an explicit
+        same atomic way as `POST` above. In one transaction it deletes the
+        node's declaration, audio settings, clock settings and surfaces, and
+        writes a new revision of every current show, cue, action, media
+        playlist, night session and weather delay setting that names the
+        node; either all of it happens or none. `GET
+        /nodes/{nodeId}/declaration/delete-preview` lists exactly what will
+        change. Uploaded files, earlier revisions and deleted objects are
+        left alone, and the node itself is sent nothing. A reference never
+        refuses the delete. Unless only the declaration would go, it is
+        refused with `409` while a night is open, because an open night runs
+        on the definition it started with, and while a weather delay is
+        active. It is also refused with `409` when `previewFingerprint` is
+        sent and no longer matches. Requires an explicit
         `{"confirm":true}` body, so a mis-issued call cannot quietly remove
         inventory - a UI client's own confirmation dialog is in addition to
         this, never instead of it. This is the ONLY path that removes a
@@ -433,6 +445,46 @@ paths:
           $ref: "#/components/responses/ResourceNotFound"
         "405":
           $ref: "#/components/responses/MethodNotAllowed"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /nodes/{nodeId}/declaration/delete-preview:
+    get:
+      operationId: getNodeDeletePreview
+      summary: List what deleting a node would change
+      description: >-
+        Read-only; requires `config:write`, as the delete does. Computed by
+        the same code as `DELETE /nodes/{nodeId}/declaration`. 404 when the
+        node is not declared.
+      parameters:
+        - name: nodeId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          headers:
+            ShowMesh-API-Version:
+              $ref: "#/components/headers/ShowMesh-API-Version"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NodeDeletePreviewResponse"
+        "400":
+          $ref: "#/components/responses/InvalidParameter"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/ResourceNotFound"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "409":
+          $ref: "#/components/responses/Conflict"
         "500":
           $ref: "#/components/responses/InternalError"
   /discovery/runs:
@@ -5708,8 +5760,13 @@ paths:
         revision this object ever held still reads back through
         GET /config/audio.node/{id}/revisions after the delete. The object
         is immediately excluded from GET/list and from every resolution
-        path built on it, including the ADR-029 action-binding check for a
-        show.action whose target names this node. Re-creating this id with
+        path built on it. In the same transaction the node is taken out of
+        every current show, cue, action, media playlist, night session and
+        weather alert that plays audio on it; its surfaces, clock settings
+        and declaration stay. `GET /config/audio.node/{id}/delete-preview`
+        lists exactly what will change. Refused with `409` while a night is
+        open or a weather delay is active, and when `previewFingerprint` is
+        sent and no longer matches. Re-creating this id with
         a later PUT clears the tombstone and continues revision numbering
         from this object's true history; it never resets to 1 and never
         collides with a revision already used. Optionally carries
@@ -5727,13 +5784,51 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/ConfigObjectDeleteRequest"
+              $ref: "#/components/schemas/AudioNodeDeleteRequest"
       responses:
         "204":
           description: The object was tombstoned.
           headers:
             ShowMesh-API-Version:
               $ref: "#/components/headers/ShowMesh-API-Version"
+        "400":
+          $ref: "#/components/responses/InvalidParameter"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/ResourceNotFound"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /config/audio.node/{id}/delete-preview:
+    get:
+      operationId: getAudioNodeDeletePreview
+      summary: List what deleting a node's audio settings would change
+      description: >-
+        Read-only; requires `config:write`, as the delete does. Computed by
+        the same code as `DELETE /config/audio.node/{id}`. 404 when the node
+        has no audio settings.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          headers:
+            ShowMesh-API-Version:
+              $ref: "#/components/headers/ShowMesh-API-Version"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NodeDeletePreviewResponse"
         "400":
           $ref: "#/components/responses/InvalidParameter"
         "401":
@@ -13537,11 +13632,105 @@ components:
       properties:
         confirm:
           type: boolean
+        previewFingerprint:
+          type: string
+          description: >-
+            Optional. The `fingerprint` of the preview the caller read. The
+            delete is refused with `409` and changes nothing unless it would
+            still do exactly what that preview listed.
+    AudioNodeDeleteRequest:
+      type: object
+      description: >-
+        Required body of DELETE /config/audio.node/{id}. `confirm` must be
+        `true`.
+      required: [confirm]
+      properties:
+        confirm:
+          type: boolean
+        previewFingerprint:
+          type: string
+          description: >-
+            Optional. The `fingerprint` of the preview the caller read. The
+            delete is refused with `409` and changes nothing unless it would
+            still do exactly what that preview listed.
+    NodeDeleteObject:
+      type: object
+      description: >-
+        One object a node delete touches. `loses` and `after` are sentences
+        for an operator: what the object loses, and what it does afterward,
+        including where its audio plays next.
+      required: [kind, id, name, show, outcome, loses, after]
+      properties:
+        kind:
+          type: string
+          description: >-
+            The configuration kind, or `node` for the node's declaration.
+        id:
+          type: string
+        name:
+          type: string
+        show:
+          type: string
+          description: The id of the show it belongs to; empty for none.
+        outcome:
+          type: string
+          enum: [deleted, changed, kept]
+          description: >-
+            `kept` is a night session that still uses a file uploaded for the
+            node, because no other node has a copy. It is not written.
+        loses:
+          type: array
+          items:
+            type: string
+        after:
+          type: array
+          items:
+            type: string
+    NodeDeleteShow:
+      type: object
+      description: >-
+        A show the delete leaves with no audio node set, or with no node to
+        play on.
+      required: [id, name, summary]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        summary:
+          type: string
+    NodeDeletePreviewResponse:
+      type: object
+      description: >-
+        Exactly what the matching delete would do. `blockedReason` is empty
+        when the delete would be accepted now. Send `fingerprint` back as
+        `previewFingerprint` to delete only what this lists.
+      required: [serverTime, nodeId, fingerprint, summary, blockedReason, objects, showsWithoutAudioNode]
+      properties:
+        serverTime:
+          type: string
+          format: date-time
+        nodeId:
+          type: string
+        fingerprint:
+          type: string
+        summary:
+          type: string
+        blockedReason:
+          type: string
+        objects:
+          type: array
+          items:
+            $ref: "#/components/schemas/NodeDeleteObject"
+        showsWithoutAudioNode:
+          type: array
+          items:
+            $ref: "#/components/schemas/NodeDeleteShow"
     ConfigObjectDeleteRequest:
       type: object
       description: >-
         Required body of DELETE on a per-object configuration kind's path
-        (audio.node, show, show.surface, show.action, show.macro, show.cue,
+        (show, show.surface, show.action, show.macro, show.cue,
         show.playlist, night.session, media.playlist). `confirm` must be
         `true`, mirroring DeleteNodeDeclarationRequest immediately above, so
         a mis-issued call cannot quietly tombstone a configuration object.

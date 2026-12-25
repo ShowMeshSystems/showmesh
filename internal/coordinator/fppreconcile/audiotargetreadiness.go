@@ -97,13 +97,20 @@ func audioTargetReadiness(ctx context.Context, st *store.Store, logger *slog.Log
 				continue
 			}
 			if len(out.targets) == 0 {
-				// An installation with NO audio.node at all is left
-				// exactly as it was: a Show declaring audio outputs on a
-				// fleet with no audio node has always been reported ready,
-				// and turning that into a failure is a different decision
-				// than ADR-045's routing rules. This condition fires only
-				// where routing is genuinely ambiguous: several audio
-				// nodes, none of them the LTC emitter.
+				// An installation that never had an audio.node stays ready:
+				// it plays no audio through ShowMesh. One whose audio nodes
+				// were all deleted has lost the node this output played on.
+				if len(declared) == 0 {
+					deleted, err := st.ListDeletedConfigObjects(ctx, config.AudioNodeConfigKind)
+					if err != nil {
+						return "", "", nil, fmt.Errorf("fppreconcile: list deleted audio.node objects: %w", err)
+					}
+					if len(deleted) > 0 {
+						return ReadinessAudioTargetUnresolved, fmt.Sprintf(
+							"Cue %s has no node for its %s, because no audio node is left. Set up a node for audio.",
+							entry.Cue, out.name), nil, nil
+					}
+				}
 				if len(declared) > 1 && defaultTarget == "" {
 					return ReadinessAudioTargetUnresolved, fmt.Sprintf(
 						"Cue %s has no node for its %s. Name a node on the cue, or give one node the program+LTC role.",

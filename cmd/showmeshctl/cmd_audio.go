@@ -982,22 +982,20 @@ func cmdAudioNodeRevisions(args []string, stdout, stderr io.Writer, clock func()
 	return exitOK
 }
 
-// cmdAudioNodeDelete tombstones an audio.node object (DELETE
-// /api/v1/config/audio.node/{id}), mirroring cmdUndeclare's own
-// --confirm/deleteJSON shape (cmd_discovery.go): a mis-issued call cannot
-// quietly remove it, and this is the only path that removes one. Revision
-// history stays readable through "audio node revisions" afterward
-// (ADR-009); "audio node set" on the same id later un-deletes it.
-func cmdAudioNodeDelete(args []string, stdout, stderr io.Writer, _ func() time.Time) int {
+// cmdAudioNodeDelete lists what deleting a node's audio settings changes
+// and, with --confirm, deletes them.
+func cmdAudioNodeDelete(args []string, stdout, stderr io.Writer, clock func() time.Time) int {
 	fs, g := newFlagSet("showmeshctl audio node delete", stderr)
 	var confirm bool
-	fs.BoolVar(&confirm, "confirm", false, "required: confirms deleting this audio.node object")
+	fs.BoolVar(&confirm, "confirm", false, "delete the audio settings; without it the list is printed and nothing changes")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(stderr, "usage: showmeshctl audio node delete --confirm <node-id>")
-		_, _ = fmt.Fprintln(stderr, "\nDelete an audio.node object (DELETE /api/v1/config/audio.node/{id}).")
-		_, _ = fmt.Fprintln(stderr, "A tombstone, not a hard delete: revision history stays readable through")
-		_, _ = fmt.Fprintln(stderr, "\"audio node revisions\", and a later \"audio node set\" on the same id")
-		_, _ = fmt.Fprintln(stderr, "un-deletes it. Requires config:write (admin only) and --confirm.")
+		_, _ = fmt.Fprintln(stderr, "usage: showmeshctl audio node delete [--confirm] <node-id>")
+		_, _ = fmt.Fprintln(stderr, "\nDelete a node's audio settings and take the node out of everything that plays")
+		_, _ = fmt.Fprintln(stderr, "audio on it (DELETE /api/v1/config/audio.node/{id}). Its surfaces, clock")
+		_, _ = fmt.Fprintln(stderr, "settings and declaration stay. Without --confirm this prints what would")
+		_, _ = fmt.Fprintln(stderr, "change and changes nothing. Revision history stays readable through \"audio")
+		_, _ = fmt.Fprintln(stderr, "node revisions\". Refused while a night is open or a weather delay is active.")
+		_, _ = fmt.Fprintln(stderr, "Requires config:write (admin only).")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
@@ -1013,11 +1011,6 @@ func cmdAudioNodeDelete(args []string, stdout, stderr io.Writer, _ func() time.T
 	}
 	id := rest[0]
 
-	if !confirm {
-		_, _ = fmt.Fprintln(stderr, "showmeshctl audio node delete: refusing to delete "+id+" without --confirm")
-		return exitUsage
-	}
-
 	c, err := newRequestClient(g)
 	if err != nil {
 		return reportError(stderr, "audio node delete", err)
@@ -1025,12 +1018,25 @@ func cmdAudioNodeDelete(args []string, stdout, stderr io.Writer, _ func() time.T
 	ctx, cancel := context.WithTimeout(context.Background(), g.timeout)
 	defer cancel()
 
-	body := configObjectDeleteRequest{Confirm: true}
+	var preview nodeDeletePreviewResponse
+	if err := c.getJSON(ctx, "/api/v1/config/audio.node/"+url.PathEscape(id)+"/delete-preview", nil, &preview); err != nil {
+		return reportError(stderr, "audio node delete", err)
+	}
+	printClockSkew(stderr, preview.ServerTime, clock())
+	if err := printNodeDeletePreview(stdout, g.output, preview, confirm); err != nil {
+		return reportError(stderr, "audio node delete", err)
+	}
+	if !confirm {
+		return exitOK
+	}
+
+	body := audioNodeDeleteRequest{Confirm: true, PreviewFingerprint: preview.Fingerprint}
 	if err := c.deleteJSON(ctx, "/api/v1/config/audio.node/"+url.PathEscape(id), body, nil); err != nil {
 		return reportError(stderr, "audio node delete", err)
 	}
-
-	_, _ = fmt.Fprintf(stdout, "audio.node %s deleted\n", id)
+	if g.output != outputJSON {
+		_, _ = fmt.Fprintf(stdout, "\nAudio settings of node %s deleted.\n", id)
+	}
 	return exitOK
 }
 

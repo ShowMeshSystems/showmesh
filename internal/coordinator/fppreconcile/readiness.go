@@ -202,7 +202,8 @@ const (
 	// for it to resolve to. An untargeted output goes to the sole
 	// program+ltc node, or, when there is none, to the sole audio.node of
 	// any role; an installation with two or more audio nodes and no
-	// program+ltc among them leaves that output pointing nowhere.
+	// program+ltc among them, or whose audio nodes were all deleted, leaves
+	// that output pointing nowhere.
 	ReadinessAudioTargetUnresolved ReadinessCondition = "audio-target-unresolved"
 
 	// ReadinessAssetsMissing: a node that must render or play one of this
