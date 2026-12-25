@@ -10188,8 +10188,8 @@ paths:
         `transition-to-show` with its launch due immediately, so the night
         loop starts the show playlist from its first entry through the
         same launch path `start-night` uses. It never returns to resting
-        first. It is refused with `409` when no hold stands
-        (`night-state-rejected`), while a weather delay is active, while
+        first. It is refused with `409` when no hold stands or a stop was
+        pressed after it (`night-state-rejected`), while a weather delay is active, while
         the session is degraded, and in `preparing`, `fading-out` and
         `end-of-night-resting`, where no show can start. It is also refused
         with `409` in `preshow`, where `start-night` has not run; in

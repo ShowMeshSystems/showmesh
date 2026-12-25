@@ -866,7 +866,7 @@ func (h *handlers) handleEmergencyStop(w http.ResponseWriter, r *http.Request) {
 	// player as a finished show and restart the resting playlist. A step
 	// that is not done in time never holds the stops back.
 	step := h.startNightStopStep(ctx, func(ctx context.Context, step *nightStopStep) nightStopResult {
-		out, cycle := h.nightEmergencyStopHold(ctx, now, issuer, step.resumes)
+		out, cycle := h.nightEmergencyStopHold(ctx, now, issuer, step.pressed)
 		return nightStopResult{out: out, history: nightStopHistory{cycle: cycle}}
 	})
 	defer step.release()

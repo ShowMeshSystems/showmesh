@@ -318,6 +318,10 @@ func (h *handlers) handleNightCommand(w http.ResponseWriter, r *http.Request) {
 	_ = http.NewResponseController(w).SetWriteDeadline(now.Add(h.nightCommandHTTPWriteDeadline()))
 	ctx := r.Context()
 	cmd := r.PathValue("command")
+	var resumeStarted int64
+	if cmd == nightCommandResumeShow {
+		resumeStarted = h.nightStops().startResume()
+	}
 	if !validNightCommands[cmd] {
 		writeProblem(w, h.logger, now, invalidParameterProblem("That is not a night command. Check its spelling against the night command list."))
 		return
@@ -397,10 +401,10 @@ func (h *handlers) handleNightCommand(w http.ResponseWriter, r *http.Request) {
 		out, problem, opErr = h.nightStartNightCommand(ctx, now, issuer, interlockOverrides, callerHasOverrideScope, skipEnterShowLead)
 	case cmd == nightCommandResumeShow:
 		out, problem, opErr = h.nightRunGated(ctx, now, cmd, issuer, nightRecordApplied, func(ctx context.Context, tx *store.Tx, current *store.NightSessionRecord) (nightCommandOutcome, *v1.Problem, error) {
-			return h.nightResumeShowTx(ctx, tx, now, current)
+			return h.nightResumeShowTx(ctx, tx, now, resumeStarted, current)
 		})
 		if opErr == nil && problem == nil {
-			h.nightStops().resumes.Add(1)
+			h.nightStops().resumed(resumeStarted)
 		}
 	case cmd == nightCommandPowerDownPresentation:
 		// Its own phase="power-down-presentation" interlock evidence is

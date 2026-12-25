@@ -73,6 +73,9 @@ the first entry.
    the show." In `preshow`, `start-night` clears the hold when it runs, after
    those checks pass. The hold stays in place after any refusal.
 
+   **AMENDED 2026-12-25: a stop pressed after a resume wins.** The resume is
+   refused, or the stop holds the night again if the resume was already saved.
+
 5. **Precedence.** A weather delay that starts while the night is held takes
    precedence: the loop runs the weather delay tick. When the weather delay
    resumes, the hold is cleared too, so the operator resumes once, not twice.

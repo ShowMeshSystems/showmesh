@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -190,12 +191,12 @@ func TestStopStep_AStopOvertakesAStartThatIsNotSentYet(t *testing.T) {
 func TestStopStep_ALateHoldDoesNotHoldAShowResumedSince(t *testing.T) {
 	r := newResumeHarness(t)
 	r.createLiveSession()
-	resumesBefore := r.api.h.nightStops().resumes.Load()
+	pressed := r.api.h.nightStops().pressStop()
 	r.levelOneStop()
 	if code, body := r.post("/api/v1/night/commands/resume-show", ``); code != 202 {
 		t.Fatalf("resume-show: %d %s", code, body)
 	}
-	if out, _ := r.api.h.nightEmergencyStopHold(context.Background(), r.now, r.api.h.emergencyStopIssuer(r.now, authContext{}, ""), resumesBefore); out.Error != "" {
+	if out, _ := r.api.h.nightEmergencyStopHold(context.Background(), r.now, r.api.h.emergencyStopIssuer(r.now, authContext{}, ""), pressed); out.Error != "" {
 		t.Fatalf("late hold: %+v", out)
 	}
 	if got := mustGetCurrentSession(t, r.st); got.StopHold != nil {
@@ -218,7 +219,7 @@ func TestStopStep_AClockSetBackDoesNotSkipTheHold(t *testing.T) {
 				if calls++; calls <= failedAttempts {
 					return nightStopResult{out: v1.EmergencyStopNightSessionOutcome{Error: nightStopUnsavedError}}
 				}
-				out, _ := r.api.h.nightEmergencyStopHold(ctx, r.now, identity.AuditEntry{PrincipalName: "operator-1"}, step.resumes)
+				out, _ := r.api.h.nightEmergencyStopHold(ctx, r.now, identity.AuditEntry{PrincipalName: "operator-1"}, step.pressed)
 				return nightStopResult{out: out}
 			})
 			defer step.release()
@@ -229,6 +230,124 @@ func TestStopStep_AClockSetBackDoesNotSkipTheHold(t *testing.T) {
 			if got := mustGetCurrentSession(t, r.st); got.StopHold == nil {
 				t.Fatal("the stop after the resume did not hold the night")
 			}
+		})
+	}
+}
+
+// gatedIdentity holds a resume inside its write, before or after its change.
+type gatedIdentity struct {
+	identity.Service
+	before          bool
+	reached, resume chan struct{}
+}
+
+func (g *gatedIdentity) AuditedWrite(ctx context.Context, fn func(context.Context, *store.Tx) (identity.AuditEntry, error)) error {
+	wait := func() {
+		close(g.reached)
+		<-g.resume
+	}
+	if g.before {
+		wait()
+	}
+	return g.Service.AuditedWrite(ctx, func(ctx context.Context, tx *store.Tx) (identity.AuditEntry, error) {
+		e, err := fn(ctx, tx)
+		if !g.before {
+			wait()
+		}
+		return e, err
+	})
+}
+
+func TestStopStep_AStopPressedDuringAResumeKeepsItsHold(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		before     bool
+		resumeCode int
+	}{
+		{"the resume commits first", false, 202},
+		{"the stop finds the old hold first", true, 409},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newResumeHarness(t)
+			r.fastConfirm()
+			r.createLiveSession()
+			r.levelOneStop()
+			signal := r.api.h.nightStops()
+			stopsBefore := signal.count.Load()
+
+			gate := &gatedIdentity{Service: r.h.deps.Identity, before: tc.before, reached: make(chan struct{}), resume: make(chan struct{})}
+			r.h.deps.Identity = gate // The stop goes through r.api, which is not held.
+			resumed := make(chan int, 1)
+			go func() {
+				req := httptest.NewRequest("POST", "/api/v1/night/commands/resume-show", nil)
+				req.SetPathValue("command", nightCommandResumeShow)
+				w := httptest.NewRecorder()
+				r.h.handleNightCommand(w, req)
+				resumed <- w.Code
+			}()
+			<-gate.reached
+
+			stopped := make(chan struct{})
+			go func() {
+				defer close(stopped)
+				req := httptest.NewRequest("POST", "/api/v1/emergency-stop/stop", strings.NewReader(`{"idempotencyKey":"stop-2"}`))
+				w := httptest.NewRecorder()
+				r.api.h.handleEmergencyStop(w, req)
+				if w.Code != 200 {
+					t.Errorf("stop: %d %s", w.Code, w.Body)
+				}
+			}()
+			for signal.count.Load() == stopsBefore {
+				time.Sleep(time.Millisecond)
+			}
+			if tc.before {
+				<-stopped
+			}
+			close(gate.resume)
+			if code := <-resumed; code != tc.resumeCode {
+				t.Errorf("resume-show = %d, want %d", code, tc.resumeCode)
+			}
+			<-stopped
+			r.h.deps.Identity = gate.Service
+
+			if got := mustGetCurrentSession(t, r.st); got.StopHold == nil {
+				t.Error("the stop pressed during the resume did not hold the night")
+			}
+			r.tickIdle(3)
+			if starts := r.startPlaylistArgs(); len(starts) != 0 {
+				t.Errorf("Start Playlist sent after the stop: %v", starts)
+			}
+		})
+	}
+}
+
+// endingNightStore lets the step find and end the session while night reads it.
+type endingNightStore struct {
+	NightSessionStore
+	onRead func()
+}
+
+func (e endingNightStore) GetCurrentNightSession(context.Context) (store.NightSessionRecord, bool, error) {
+	e.onRead()
+	return store.NightSessionRecord{ID: "sess-1", State: nightStateStopped}, true, nil
+}
+
+func TestStopStep_TheNightIsTheOneReadBeforeTheStepEndedIt(t *testing.T) {
+	for _, during := range []string{"wait", "read"} {
+		t.Run(during, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				step := &nightStopStep{settled: make(chan struct{})}
+				find := func() { step.foundNight(store.NightSessionRecord{ID: "sess-1", State: nightStateLive}) }
+				onRead := find
+				if during == "wait" {
+					time.AfterFunc(nightStopNightReadLimit/2, find)
+					onRead = func() { t.Error("the session was read again") }
+				}
+				step.h = &handlers{logger: testLogger(), deps: Dependencies{NightSessions: endingNightStore{onRead: onRead}}}
+				if rec := step.night(context.Background()); rec == nil || rec.State != nightStateLive {
+					t.Fatalf("night = %+v, want the session as first read", rec)
+				}
+			})
 		})
 	}
 }

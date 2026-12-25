@@ -29,8 +29,28 @@ const nightStopUnsavedError = "Night session hold failed and another show may st
 type nightStopSignal struct {
 	underway atomic.Int64
 	count    atomic.Int64
-	// resumes counts resume-show commands, so a late hold can tell without comparing clocks.
-	resumes atomic.Int64
+	// seq numbers stops and resumes in the order they were asked for, without a clock.
+	seq         atomic.Int64
+	lastStop    atomic.Int64 // the latest stop's number
+	lastResumed atomic.Int64 // the highest number of a resume that succeeded
+}
+
+// pressStop returns the number of a stop pressed now.
+func (s *nightStopSignal) pressStop() int64 {
+	n := s.seq.Add(1)
+	raiseTo(&s.lastStop, n)
+	return n
+}
+
+// startResume returns the number of a resume whose request starts now.
+func (s *nightStopSignal) startResume() int64 { return s.seq.Add(1) }
+
+// resumed records that the resume numbered n succeeded.
+func (s *nightStopSignal) resumed(n int64) { raiseTo(&s.lastResumed, n) }
+
+func raiseTo(v *atomic.Int64, n int64) {
+	for cur := v.Load(); cur < n && !v.CompareAndSwap(cur, n); cur = v.Load() {
+	}
 }
 
 // nightStopSignals holds one signal per night session store, like [nightLoopWakeRegistry].
@@ -67,7 +87,7 @@ type nightStopStep struct {
 	pending chan nightStopResult
 	result  nightStopResult
 	release func()
-	resumes int64 // the resume count when the stop was pressed
+	pressed int64 // the stop's number, from pressStop
 	// found is the session as an attempt first read it, set even if that attempt then hangs.
 	found atomic.Pointer[store.NightSessionRecord]
 }
@@ -77,7 +97,8 @@ func (s *nightStopStep) foundNight(rec store.NightSessionRecord) { s.found.Compa
 // startNightStopStep applies the step and returns when it has finished or its limit
 // has passed. The caller sends its stops, calls finish, and always defers release.
 func (h *handlers) startNightStopStep(ctx context.Context, apply func(ctx context.Context, step *nightStopStep) nightStopResult) *nightStopStep {
-	s := &nightStopStep{h: h, apply: apply, release: h.nightStops().begin(), settled: make(chan struct{}), resumes: h.nightStops().resumes.Load()}
+	stops := h.nightStops()
+	s := &nightStopStep{h: h, apply: apply, release: stops.begin(), settled: make(chan struct{}), pressed: stops.pressStop()}
 	s.result.out.Error = nightStopUnsavedError
 	s.attempt(ctx, nightStopStepLimit)
 	s.await(nightStopStepLimit)
@@ -143,7 +164,8 @@ func (s *nightStopStep) finish(ctx context.Context) (v1.EmergencyStopNightSessio
 	return s.result.out, s.result.history
 }
 
-// night returns the session as the step found it, reading it when no attempt got that far.
+// night returns the session as it was first read, reading it when no attempt got that
+// far. A later read can show the session after the step ended it.
 func (s *nightStopStep) night(ctx context.Context) *store.NightSessionRecord {
 	if rec := s.found.Load(); rec != nil {
 		return rec
@@ -155,11 +177,14 @@ func (s *nightStopStep) night(ctx context.Context) *store.NightSessionRecord {
 		}
 	case <-time.After(nightStopNightReadLimit):
 	}
+	if rec := s.found.Load(); rec != nil {
+		return rec
+	}
 	ctx, cancel := context.WithTimeout(ctx, nightStopNightReadLimit)
 	defer cancel()
 	rec, ok, err := s.h.deps.NightSessions.GetCurrentNightSession(ctx)
-	if err != nil || !ok {
-		return nil
+	if err == nil && ok {
+		s.foundNight(rec)
 	}
-	return &rec
+	return s.found.Load()
 }
