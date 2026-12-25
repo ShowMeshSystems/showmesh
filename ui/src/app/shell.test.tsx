@@ -1299,10 +1299,12 @@ describe('app shell', () => {
       await waitFor(() => expect(answerWeatherDelayDecisionMock).toHaveBeenCalledTimes(1))
       expect(answerWeatherDelayDecisionMock).toHaveBeenCalledWith('q1', 'delay')
 
+      await waitFor(() => expect(screen.getByRole('button', { name: /^cancel night$/i })).toBeEnabled())
       fireEvent.click(screen.getByRole('button', { name: /^cancel night$/i }))
       await waitFor(() => expect(answerWeatherDelayDecisionMock).toHaveBeenCalledTimes(2))
       expect(answerWeatherDelayDecisionMock).toHaveBeenNthCalledWith(2, 'q1', 'cancelNight')
 
+      await waitFor(() => expect(screen.getByRole('button', { name: /^dismiss$/i })).toBeEnabled())
       fireEvent.click(screen.getByRole('button', { name: /^dismiss$/i }))
       await waitFor(() => expect(answerWeatherDelayDecisionMock).toHaveBeenCalledTimes(3))
       expect(answerWeatherDelayDecisionMock).toHaveBeenNthCalledWith(3, 'q1', 'dismiss')

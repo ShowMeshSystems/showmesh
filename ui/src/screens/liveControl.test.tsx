@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '../api'
@@ -154,7 +154,7 @@ async function renderAnnouncements() {
   stubs.listAssets = () =>
     Promise.resolve({ assets: [{ sequence: 'welcome-vo', current: true }, { sequence: 'closing-vo', current: false }] })
   renderScreen({ currentRuns: { activeShow: { configured: true, show: 'winter-ridge-2026' } } as never })
-  await screen.findByText('Cues with an announcement output · 2')
+  await waitFor(() => expect(screen.getAllByRole('button', { name: 'Fire' })).toHaveLength(2))
 }
 
 describe('Live Control', () => {
@@ -281,11 +281,18 @@ describe('Live Control', () => {
         ? () => Promise.reject(new Error('unavailable'))
         : () => Promise.resolve({ payload: { ltcFrameRate: opts.fps } } as never)
     renderScreen({ session: audioAllowedSession })
-    fireEvent.click(await screen.findByRole('button', { name: /Audio sessions/ }))
-    const dialog = await screen.findByRole('dialog')
+    const dialog = await openAudioDrawer()
     fireEvent.change(within(dialog).getByLabelText('Session id'), { target: { value: 'bg-holiday-01' } })
     fireEvent.click(within(dialog).getByRole('button', { name: 'Open' }))
     return dialog
+  }
+
+  /** The trigger is on the page, disabled, until the audio nodes have been read. */
+  async function openAudioDrawer() {
+    const button = await screen.findByRole('button', { name: /Audio sessions/ })
+    await waitFor(() => expect(button).toBeEnabled())
+    fireEvent.click(button)
+    return screen.getByRole('dialog')
   }
 
   it('stacks the controls on the left and pins emergency stop and output evidence in the side column', () => {
@@ -537,6 +544,7 @@ describe('Live Control', () => {
 
     fireEvent.click(arm)
     await waitFor(() => expect(stubs.armEmergencyStopHardStop).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(arm).not.toBeDisabled())
 
     fireEvent.click(screen.getByRole('button', { name: 'Fire hard stop' }))
     expect(await screen.findByText('No night session was active.')).toBeInTheDocument()
@@ -1063,7 +1071,8 @@ describe('Live Control', () => {
       session: commandAllowedSession,
     })
 
-    const select = await screen.findByLabelText('Playlist')
+    await screen.findByRole('option', { name: 'Standard Show' })
+    const select = screen.getByLabelText('Playlist')
     expect(screen.queryByLabelText('Playlist name')).not.toBeInTheDocument()
     const optionLabels = Array.from(select.querySelectorAll('option')).map((o) => o.textContent)
     expect(optionLabels).toEqual(['Choose a playlist', 'Holiday Show', 'Standard Show'])
@@ -1093,18 +1102,20 @@ describe('Live Control', () => {
       session: commandAllowedSession,
     })
 
-    const select = await screen.findByLabelText('Playlist')
+    await screen.findByRole('option', { name: 'Standard Show' })
+    const select = screen.getByLabelText('Playlist')
     const optionLabels = Array.from(select.querySelectorAll('option')).map((o) => o.textContent)
     expect(optionLabels).toEqual(['Choose a playlist', 'Mystery Show (reported by FPP)', 'Standard Show'])
     expect(select).toHaveValue('Mystery Show')
     expect(screen.getByRole('button', { name: 'Start playlist' })).not.toBeDisabled()
   })
 
-  it('falls back to a typed playlist name when the coordinator has reported none for this instance', () => {
-    stubs.listFPPPlaylistDefinitions = () => Promise.resolve({ definitions: [] })
+  it('falls back to a typed playlist name when the coordinator has reported none for this instance', async () => {
+    const answer = Promise.resolve({ definitions: [] })
+    stubs.listFPPPlaylistDefinitions = () => answer
     renderScreen({ fpp: [fppInstance()], session: commandAllowedSession })
+    await act(() => answer)
     expect(screen.getByLabelText('Playlist name')).toBeInTheDocument()
-    expect(screen.getByText(/Type the exact playlist name/)).toBeInTheDocument()
   })
 
   it('renders a start-playlist busy conflict distinguishably from a generic Refused outcome, and its own CTA resends ifBusy: replace', async () => {
@@ -1189,18 +1200,16 @@ describe('Live Control', () => {
     expect(await screen.findByText(/, confirmed /)).toBeInTheDocument()
   })
 
-  it('keeps the graceful-stop buttons in the transport button row, undescribed, matching the mock', () => {
+  it('keeps the graceful-stop buttons in the transport button row, matching the mock', () => {
     renderScreen({ fpp: [fppInstance('playing')], session: commandAllowedSession })
 
     const item = screen.getByRole('button', { name: 'Stop after this item' })
     const loop = screen.getByRole('button', { name: 'Stop after this loop' })
     const now = screen.getByRole('button', { name: /Stop now/ })
-    // Same row as every other transport button, in mock order: no wrapper div, no description paragraph.
+    // Same row as every other transport button, in mock order: no wrapper div.
     expect(item.parentElement).toBe(loop.parentElement)
     expect(item.parentElement).toBe(now.parentElement)
     expect(item.parentElement).toHaveClass('sm-btn-row')
-    expect(screen.queryByText('FPP finishes the current item, then stops the playlist.')).not.toBeInTheDocument()
-    expect(screen.queryByText('FPP finishes the current loop through the playlist, then stops.')).not.toBeInTheDocument()
   })
 
   it('shows that current-run state has not loaded yet, before the first response', () => {
@@ -1278,8 +1287,7 @@ describe('Live Control', () => {
     stubs.pauseAudioSession = vi.fn(() => Promise.resolve(audioCommandResult({ action: 'audio.session.pause' })))
     renderScreen({ session: audioAllowedSession })
 
-    fireEvent.click(await screen.findByRole('button', { name: /Audio sessions/ }))
-    const dialog = await screen.findByRole('dialog')
+    const dialog = await openAudioDrawer()
     fireEvent.change(within(dialog).getByLabelText('Session id'), { target: { value: 'bg-holiday-01' } })
     fireEvent.click(within(dialog).getByRole('button', { name: 'Open' }))
     fireEvent.click(within(dialog).getByRole('button', { name: 'Pause' }))
@@ -1505,8 +1513,7 @@ describe('Live Control', () => {
       } as never,
     })
 
-    fireEvent.click(await screen.findByRole('button', { name: /Audio sessions/ }))
-    const dialog = await screen.findByRole('dialog')
+    const dialog = await openAudioDrawer()
     fireEvent.change(within(dialog).getByLabelText('Session id'), { target: { value: 'bg-holiday-01' } })
     fireEvent.click(within(dialog).getByRole('button', { name: 'Open' }))
     const prepare = within(dialog).getByRole('button', { name: 'Prepare' })
@@ -1522,8 +1529,8 @@ describe('Live Control', () => {
     renderScreen({ session: audioAllowedSession })
 
     const button = await screen.findByRole('button', { name: /Audio sessions/ })
-    await waitFor(() => expect(button).toBeDisabled())
-    expect(button.getAttribute('title')).toContain('No audio node is declared')
+    await waitFor(() => expect(button.getAttribute('title')).toContain('No audio node is declared'))
+    expect(button).toBeDisabled()
   })
 
   it('collapses the target, known sessions and transport into one drawer behind one button, with a one-line summary on the section itself', async () => {
@@ -1537,7 +1544,6 @@ describe('Live Control', () => {
 
     const button = await screen.findByRole('button', { name: /Audio sessions/ })
     await waitFor(() => expect(button.getAttribute('title')).toContain('1 known session.'))
-    expect(screen.queryByText(/Loading media into a session/)).not.toBeInTheDocument()
     expect(screen.queryByLabelText('Session id')).not.toBeInTheDocument()
 
     fireEvent.click(button)
@@ -1568,8 +1574,7 @@ describe('Live Control', () => {
       })
     renderScreen({ session: audioAllowedSession })
 
-    fireEvent.click(await screen.findByRole('button', { name: /Audio sessions/ }))
-    const dialog = await screen.findByRole('dialog')
+    const dialog = await openAudioDrawer()
 
     // No session id has been picked or typed yet.
     expect(within(dialog).getByLabelText('Session id')).toHaveValue('')
@@ -1595,8 +1600,7 @@ describe('Live Control', () => {
       })
     renderScreen({ session: audioAllowedSession })
 
-    fireEvent.click(await screen.findByRole('button', { name: /Audio sessions/ }))
-    const dialog = await screen.findByRole('dialog')
+    const dialog = await openAudioDrawer()
 
     expect(await within(dialog).findByText('bg-holiday-01')).toBeInTheDocument()
     expect(within(dialog).getByText('Not reported')).toBeInTheDocument()

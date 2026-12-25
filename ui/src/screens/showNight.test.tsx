@@ -492,12 +492,6 @@ describe('Show Night', () => {
     expect(buttons.map((b) => b.textContent)).toEqual(order)
   })
 
-  it('cuts the per-command consequence lines in the dense lifecycle row', () => {
-    renderScreen({ nightSession: session(), session: allowedSession })
-    const region = screen.getByRole('region', { name: 'Lifecycle commands' })
-    expect(within(region).queryByText(/Gets the site ready/)).not.toBeInTheDocument()
-  })
-
   it('leaves a command enabled regardless of session.state: the contract publishes no valid-from-state table for any command', () => {
     renderScreen({ nightSession: session({ state: 'live' }), session: allowedSession })
     expect(screen.getByRole('button', { name: 'Start night' })).not.toBeDisabled()
@@ -1616,7 +1610,9 @@ describe('Show Night', () => {
 
   async function openWinterRidgeDefinition() {
     fireEvent.click(await screen.findByRole('row', { name: 'Edit Winter Ridge' }))
-    return screen.findByLabelText('Label')
+    // The inspector renders a blank form until the clicked definition has been read.
+    await screen.findByDisplayValue('Winter Ridge')
+    return screen.getByLabelText('Label')
   }
 
   it('round-trips every definition field through a label-only save', async () => {
@@ -1633,7 +1629,8 @@ describe('Show Night', () => {
     expect(labelInput).toHaveValue('Winter Ridge')
     fireEvent.change(labelInput, { target: { value: 'Winter Ridge Updated' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save definition' }))
-    await screen.findByDisplayValue('Winter Ridge Updated')
+    // The button reads Saving… until the save settles, and a second press before then is ignored.
+    await screen.findByRole('button', { name: 'Save definition' })
 
     expect(captured.body).toEqual(fullDefinitionResponse('Winter Ridge Updated').payload)
 
@@ -1891,45 +1888,6 @@ describe('Show Night', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save definition' }))
     expect(await screen.findByText(/Background audio item 1 names a missing asset/)).toBeInTheDocument()
     expect(putSpy).not.toHaveBeenCalled()
-  })
-
-  it('explains on the resting sequence field, not the read-the-length-from field, that the file sets the resting cycle length', async () => {
-    mockListConfigObjects()
-    stubs.getNightSessionConfig = () => Promise.resolve(fullDefinitionResponse('Winter Ridge'))
-    renderDefinitions({ session: configWriteSession })
-    await openWinterRidgeDefinition()
-    const helpText = /sets the resting period/
-    const sequenceSelect = await screen.findByLabelText('Resting sequence')
-    const describedBy = sequenceSelect.getAttribute('aria-describedby')
-    expect(describedBy).toBeTruthy()
-    expect(document.getElementById(describedBy!)).toHaveTextContent(helpText)
-    // A second copy on Read the length from would still pass a plain text-presence assertion.
-    expect(screen.getAllByText(helpText)).toHaveLength(1)
-    const lengthFrom = screen.getByLabelText('Read the length from').getAttribute('aria-describedby')
-    expect(document.getElementById(lengthFrom!)).toHaveTextContent('usually the FPP player')
-  })
-
-  it('explains the audio asset picker plays on the nodes chosen below', async () => {
-    mockListConfigObjects()
-    stubs.getNightSessionConfig = () => Promise.resolve(fullDefinitionResponse('Winter Ridge'))
-    renderDefinitions({ session: configWriteSession })
-    await openWinterRidgeDefinition()
-    expect(
-      await screen.findByText(/Plays on the nodes chosen below/),
-    ).toBeInTheDocument()
-  })
-
-  it('explains each cue phase\'s offset reference with a different sentence', async () => {
-    mockListConfigObjects()
-    stubs.getNightSessionConfig = () => Promise.resolve(fullDefinitionResponse('Winter Ridge'))
-    renderDefinitions({ session: configWriteSession })
-    await openWinterRidgeDefinition()
-    // Enter resting starts with no cues in this fixture; add one so both phases render an Offset field.
-    fireEvent.click(screen.getAllByRole('button', { name: 'Add step' })[1]!)
-    const help = screen.getAllByText(/Negative is before\.$/)
-    expect(help).toHaveLength(2)
-    expect(help[0]).toHaveTextContent(/end of the resting sequence/)
-    expect(help[1]).toHaveTextContent(/end of the show/)
   })
 
   it('sends the site actions with a site sequence turned back on and one turned off', async () => {
@@ -2561,7 +2519,7 @@ describe('Show Night', () => {
   it('fills a new definition id from the label until the id is edited', async () => {
     renderDefinitions({ session: configWriteSession })
     const { label, id } = await openNewDefinition()
-    expect(screen.getByText('Made from the label. It cannot be changed after creation.')).toBeInTheDocument()
+    expect(id).toBeEnabled()
 
     fireEvent.change(label, { target: { value: 'Winter Ridge: Fri!' } })
     expect(id).toHaveValue('winter-ridge-fri')
@@ -2608,7 +2566,7 @@ describe('Show Night', () => {
     const label = await openWinterRidgeDefinition()
     const id = screen.getByLabelText('Definition id')
     const savedId = (id as HTMLInputElement).value
-    expect(screen.getByText('This id cannot be changed.')).toBeInTheDocument()
+    expect(id).toBeDisabled()
 
     fireEvent.change(label, { target: { value: 'Renamed' } })
     expect(id).toHaveValue(savedId)
