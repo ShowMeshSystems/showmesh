@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   ApiError,
   getFPPEndpointsConfig,
@@ -35,32 +35,95 @@ import { brightnessReadout, CHANNEL_RANGES_FORM_ERROR, formatChannelRanges, norm
 
 type Load<R> = { kind: 'loading' } | { kind: 'loaded'; response: R } | { kind: 'notConfigured'; detail: string } | { kind: 'failed'; reason: string }
 
-function useConfigLoad<R>(fetcher: () => Promise<R>, attempt: number): Load<R> {
-  const [state, setState] = useState<Load<R>>({ kind: 'loading' })
+const LOADING = { kind: 'loading' } as const
+
+/** `replace` takes a write's response as the loaded value, so a save is never followed by a read that could return someone else's newer one. */
+function useConfigLoad<R>(fetcher: () => Promise<R>) {
+  const [attempt, setAttempt] = useState(0)
+  const [state, setState] = useState<{ attempt: number; saves: number; load: Load<R> }>({ attempt: 0, saves: 0, load: { kind: 'loading' } })
   useEffect(() => {
     let cancelled = false
-    setState({ kind: 'loading' })
+    const settle = (load: Load<R>) => setState((current) => ({ ...current, attempt, load }))
     fetcher()
       .then((response) => {
-        if (!cancelled) setState({ kind: 'loaded', response })
+        if (!cancelled) settle({ kind: 'loaded', response })
       })
       .catch((err: unknown) => {
         if (cancelled) return
         if (err instanceof ApiError && err.status === 404) {
-          setState({ kind: 'notConfigured', detail: describeApiError(err) })
+          settle({ kind: 'notConfigured', detail: describeApiError(err) })
           return
         }
-        setState({ kind: 'failed', reason: describeApiError(err) })
+        settle({ kind: 'failed', reason: describeApiError(err) })
       })
     return () => {
       cancelled = true
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [attempt])
-  return state
+  return {
+    load: state.attempt === attempt ? state.load : LOADING,
+    version: attempt + state.saves,
+    reload: () => setAttempt((n) => n + 1),
+    replace: (response: R) => setState((current) => ({ ...current, saves: current.saves + 1, load: { kind: 'loaded', response } })),
+  }
 }
 
-type RowOutcome = { savedAt: number } | { stale: StaleWrite } | { error: string } | null
+function FailedRead({ reason, onRetry }: { reason: string; onRetry: () => void }) {
+  return (
+    <>
+      <RuledStrip absence="failed" label="Read failed" fact={reason} />
+      <ButtonRow>
+        <Button onClick={onRetry}>Try again</Button>
+      </ButtonRow>
+    </>
+  )
+}
+
+/** Someone else created this section first. */
+function TakenStrip({ fact, onReload }: { fact: string; onReload: () => void }) {
+  return (
+    <RuledStrip
+      absence="failed"
+      label="Save failed"
+      fact={fact}
+      detail={
+        <button type="button" className="sm-linkbutton" onClick={onReload}>
+          Reload and start again
+        </button>
+      }
+    />
+  )
+}
+
+/** Fills a form during the render that first sees a load, so no field is ever shown or editable before it is filled. */
+function useFillFromLoad<R>(load: Load<R>, fill: () => void) {
+  const [filled, setFilled] = useState(load)
+  if (filled !== load) {
+    setFilled(load)
+    fill()
+  }
+}
+
+/** A form's unsaved flag. `settle` clears it after a save only when nothing was edited since `mark`. */
+function useDirty() {
+  const [dirty, setDirty] = useState(false)
+  const edits = useRef(0)
+  return {
+    dirty,
+    edit: () => {
+      edits.current += 1
+      setDirty(true)
+    },
+    reset: () => setDirty(false),
+    mark: () => edits.current,
+    settle: (mark: number) => {
+      if (edits.current === mark) setDirty(false)
+    },
+  }
+}
+
+type RowOutcome = { savedAt: number } | { stale: StaleWrite } | { taken: string } | { error: string } | null
 
 function patchRow<T>(rows: readonly T[], index: number, patch: Partial<T>): T[] {
   return rows.map((row, i) => (i === index ? { ...row, ...patch } : row))
@@ -69,100 +132,98 @@ function patchRow<T>(rows: readonly T[], index: number, patch: Partial<T>): T[] 
 export function SettingsConnections() {
   const model = useModelContext()
   const gate = evaluateScope(model.session, model.sessionFetchFailed, 'config:write')
-  const [attempt, setAttempt] = useState(0)
-  const reloadAll = () => setAttempt((n) => n + 1)
   const [detailInstanceId, setDetailInstanceId] = useState<string | null>(null)
 
-  const fppLoad = useConfigLoad(getFPPEndpointsConfig, attempt)
-  const resolumeLoad = useConfigLoad(getResolumeInstancesConfig, attempt)
-  const mqttLoad = useConfigLoad(getFPPMQTTConfig, attempt)
+  const fppSection = useConfigLoad(getFPPEndpointsConfig)
+  const resolumeSection = useConfigLoad(getResolumeInstancesConfig)
+  const mqttSection = useConfigLoad(getFPPMQTTConfig)
+  const fppLoad = fppSection.load
+  const resolumeLoad = resolumeSection.load
+  const mqttLoad = mqttSection.load
 
   const [endpoints, setEndpoints] = useState<ConfigFPPEndpoint[]>([])
-  const [endpointsDirty, setEndpointsDirty] = useState(false)
+  const endpointsForm = useDirty()
   const [instances, setInstances] = useState<ConfigResolumeInstance[]>([])
-  const [instancesDirty, setInstancesDirty] = useState(false)
+  const instancesForm = useDirty()
   const [brokerURL, setBrokerURL] = useState('')
   const [username, setUsername] = useState('')
   const [topicPrefix, setTopicPrefix] = useState('')
   const [newPassword, setNewPassword] = useState('')
   const [hosts, setHosts] = useState<MQTTHostRow[]>([])
-  const [mqttDirty, setMqttDirty] = useState(false)
+  const mqttForm = useDirty()
 
   const [fppOutcome, setFppOutcome] = useState<RowOutcome>(null)
   const [resolumeOutcome, setResolumeOutcome] = useState<RowOutcome>(null)
   const [mqttOutcome, setMqttOutcome] = useState<RowOutcome>(null)
   const [saving, setSaving] = useState(false)
 
-  useEffect(() => {
-    if (fppLoad.kind === 'loaded') {
-      setEndpoints(fppLoad.response.payload.endpoints)
-      setEndpointsDirty(false)
-    } else if (fppLoad.kind === 'notConfigured') {
-      setEndpoints([])
-      setEndpointsDirty(false)
-    }
-  }, [fppLoad])
+  // A load never replaces unsaved edits.
+  useFillFromLoad(fppLoad, () => {
+    if (endpointsForm.dirty) return
+    if (fppLoad.kind === 'loaded') setEndpoints(fppLoad.response.payload.endpoints)
+    else if (fppLoad.kind === 'notConfigured') setEndpoints([])
+  })
 
-  useEffect(() => {
-    if (resolumeLoad.kind === 'loaded') {
-      setInstances(resolumeLoad.response.payload.instances)
-      setInstancesDirty(false)
-    } else if (resolumeLoad.kind === 'notConfigured') {
-      setInstances([])
-      setInstancesDirty(false)
-    }
-  }, [resolumeLoad])
+  useFillFromLoad(resolumeLoad, () => {
+    if (instancesForm.dirty) return
+    if (resolumeLoad.kind === 'loaded') setInstances(resolumeLoad.response.payload.instances)
+    else if (resolumeLoad.kind === 'notConfigured') setInstances([])
+  })
 
-  useEffect(() => {
+  useFillFromLoad(mqttLoad, () => {
+    if (mqttForm.dirty) return
     if (mqttLoad.kind === 'loaded') {
       setBrokerURL(mqttLoad.response.payload.brokerURL)
       setUsername(mqttLoad.response.payload.username)
       setTopicPrefix(mqttLoad.response.payload.topicPrefix)
       setHosts(hostsMapToRows(mqttLoad.response.payload.hosts))
       setNewPassword('')
-      setMqttDirty(false)
     } else if (mqttLoad.kind === 'notConfigured') {
       setBrokerURL('')
       setUsername('')
       setTopicPrefix('')
       setHosts([])
       setNewPassword('')
-      setMqttDirty(false)
     }
-  }, [mqttLoad])
+  })
 
-  const anyDirty = endpointsDirty || instancesDirty || mqttDirty
+  const anyDirty = endpointsForm.dirty || instancesForm.dirty || mqttForm.dirty
 
   const saveConnections = async () => {
     setSaving(true)
     setFppOutcome(null)
     setResolumeOutcome(null)
     setMqttOutcome(null)
+    const fppMark = endpointsForm.mark()
+    const resolumeMark = instancesForm.mark()
+    const mqttMark = mqttForm.mark()
     try {
-      if (endpointsDirty) {
+      if (endpointsForm.dirty) {
         const payload = { endpoints }
         try {
           if (fppLoad.kind === 'loaded') {
             const outcome = await guardedSave({
               loaded: fppLoad.response,
               read: getFPPEndpointsConfig,
-              write: () => putFPPEndpointsConfig(payload),
+              write: (revision) => putFPPEndpointsConfig(payload, revision),
             })
             if (outcome.kind === 'saved') {
-              setEndpointsDirty(false)
+              endpointsForm.settle(fppMark)
               setFppOutcome({ savedAt: Date.now() })
+              fppSection.replace(outcome.response)
             } else if (outcome.kind === 'stale') {
               setFppOutcome({ stale: outcome })
             } else {
               setFppOutcome({ error: outcome.reason })
             }
           } else {
-            const outcome = await guardedCreate({ read: getFPPEndpointsConfig, write: () => putFPPEndpointsConfig(payload) })
+            const outcome = await guardedCreate({ read: getFPPEndpointsConfig, write: (none) => putFPPEndpointsConfig(payload, none) })
             if (outcome.kind === 'created') {
-              setEndpointsDirty(false)
+              endpointsForm.settle(fppMark)
               setFppOutcome({ savedAt: Date.now() })
+              fppSection.replace(outcome.response)
             } else if (outcome.kind === 'taken') {
-              setFppOutcome({ error: 'Someone else configured FPP players while this was open. Reload and start again.' })
+              setFppOutcome({ taken: 'Someone else configured FPP players while this was open. Reload and start again.' })
             } else {
               setFppOutcome({ error: outcome.reason })
             }
@@ -172,30 +233,32 @@ export function SettingsConnections() {
         }
       }
 
-      if (instancesDirty) {
+      if (instancesForm.dirty) {
         const payload = { instances }
         try {
           if (resolumeLoad.kind === 'loaded') {
             const outcome = await guardedSave({
               loaded: resolumeLoad.response,
               read: getResolumeInstancesConfig,
-              write: () => putResolumeInstancesConfig(payload),
+              write: (revision) => putResolumeInstancesConfig(payload, revision),
             })
             if (outcome.kind === 'saved') {
-              setInstancesDirty(false)
+              instancesForm.settle(resolumeMark)
               setResolumeOutcome({ savedAt: Date.now() })
+              resolumeSection.replace(outcome.response)
             } else if (outcome.kind === 'stale') {
               setResolumeOutcome({ stale: outcome })
             } else {
               setResolumeOutcome({ error: outcome.reason })
             }
           } else {
-            const outcome = await guardedCreate({ read: getResolumeInstancesConfig, write: () => putResolumeInstancesConfig(payload) })
+            const outcome = await guardedCreate({ read: getResolumeInstancesConfig, write: (none) => putResolumeInstancesConfig(payload, none) })
             if (outcome.kind === 'created') {
-              setInstancesDirty(false)
+              instancesForm.settle(resolumeMark)
               setResolumeOutcome({ savedAt: Date.now() })
+              resolumeSection.replace(outcome.response)
             } else if (outcome.kind === 'taken') {
-              setResolumeOutcome({ error: 'Someone else configured Resolume while this was open. Reload and start again.' })
+              setResolumeOutcome({ taken: 'Someone else configured Resolume while this was open. Reload and start again.' })
             } else {
               setResolumeOutcome({ error: outcome.reason })
             }
@@ -205,7 +268,7 @@ export function SettingsConnections() {
         }
       }
 
-      if (mqttDirty) {
+      if (mqttForm.dirty) {
         const request = {
           brokerURL,
           username,
@@ -218,25 +281,27 @@ export function SettingsConnections() {
             const outcome = await guardedSave({
               loaded: mqttLoad.response,
               read: getFPPMQTTConfig,
-              write: () => putFPPMQTTConfig(request),
+              write: (revision) => putFPPMQTTConfig(request, revision),
             })
             if (outcome.kind === 'saved') {
-              setMqttDirty(false)
-              setNewPassword('')
+              mqttForm.settle(mqttMark)
+              setNewPassword((current) => (current === newPassword ? '' : current))
               setMqttOutcome({ savedAt: Date.now() })
+              mqttSection.replace(outcome.response)
             } else if (outcome.kind === 'stale') {
               setMqttOutcome({ stale: outcome })
             } else {
               setMqttOutcome({ error: outcome.reason })
             }
           } else {
-            const outcome = await guardedCreate({ read: getFPPMQTTConfig, write: () => putFPPMQTTConfig(request) })
+            const outcome = await guardedCreate({ read: getFPPMQTTConfig, write: (none) => putFPPMQTTConfig(request, none) })
             if (outcome.kind === 'created') {
-              setMqttDirty(false)
-              setNewPassword('')
+              mqttForm.settle(mqttMark)
+              setNewPassword((current) => (current === newPassword ? '' : current))
               setMqttOutcome({ savedAt: Date.now() })
+              mqttSection.replace(outcome.response)
             } else if (outcome.kind === 'taken') {
-              setMqttOutcome({ error: 'Someone else changed the event feed. Reload and start again.' })
+              setMqttOutcome({ taken: 'Someone else changed the event feed. Reload and start again.' })
             } else {
               setMqttOutcome({ error: outcome.reason })
             }
@@ -247,7 +312,6 @@ export function SettingsConnections() {
       }
     } finally {
       setSaving(false)
-      reloadAll()
     }
   }
 
@@ -268,9 +332,13 @@ export function SettingsConnections() {
       setHosts([])
     }
     setNewPassword('')
-    setEndpointsDirty(false)
-    setInstancesDirty(false)
-    setMqttDirty(false)
+    endpointsForm.reset()
+    instancesForm.reset()
+    mqttForm.reset()
+    // After a refused save the stored values may have moved, so read them again.
+    if (fppOutcome !== null && !('savedAt' in fppOutcome)) fppSection.reload()
+    if (resolumeOutcome !== null && !('savedAt' in resolumeOutcome)) resolumeSection.reload()
+    if (mqttOutcome !== null && !('savedAt' in mqttOutcome)) mqttSection.reload()
     setFppOutcome(null)
     setResolumeOutcome(null)
     setMqttOutcome(null)
@@ -291,7 +359,7 @@ export function SettingsConnections() {
         {fppLoad.kind === 'loading' ? (
           <RuledStrip absence="loading" label="Reading" fact="Loading the configured FPP players." />
         ) : fppLoad.kind === 'failed' ? (
-          <RuledStrip absence="failed" label="Read failed" fact={fppLoad.reason} />
+          <FailedRead reason={fppLoad.reason} onRetry={fppSection.reload} />
         ) : (
           <>
             {fppLoad.kind === 'notConfigured' && (
@@ -311,7 +379,7 @@ export function SettingsConnections() {
                             value={endpoint.id}
                             onChange={(e) => {
                               setEndpoints(patchRow(endpoints, index, { id: e.target.value }))
-                              setEndpointsDirty(true)
+                              endpointsForm.edit()
                             }}
                             className="sm-input--id"
                           />
@@ -323,7 +391,7 @@ export function SettingsConnections() {
                             value={endpoint.url}
                             onChange={(e) => {
                               setEndpoints(patchRow(endpoints, index, { url: e.target.value }))
-                              setEndpointsDirty(true)
+                              endpointsForm.edit()
                             }}
                             className="sm-input--address"
                           />
@@ -343,7 +411,7 @@ export function SettingsConnections() {
                         variant="quiet"
                         onClick={() => {
                           setEndpoints(endpoints.filter((_, i) => i !== index))
-                          setEndpointsDirty(true)
+                          endpointsForm.edit()
                         }}
                       >
                         Remove
@@ -366,7 +434,7 @@ export function SettingsConnections() {
             <Button
               onClick={() => {
                 setEndpoints([...endpoints, { id: '', url: '' }])
-                setEndpointsDirty(true)
+                endpointsForm.edit()
               }}
             >
               Add a player
@@ -374,7 +442,10 @@ export function SettingsConnections() {
           </>
         )}
         {fppOutcome !== null && 'stale' in fppOutcome && (
-          <StaleWriteStrip stale={fppOutcome.stale} onReload={() => { setFppOutcome(null); reloadAll() }} />
+          <StaleWriteStrip stale={fppOutcome.stale} onReload={() => { setFppOutcome(null); endpointsForm.reset(); fppSection.reload() }} />
+        )}
+        {fppOutcome !== null && 'taken' in fppOutcome && (
+          <TakenStrip fact={fppOutcome.taken} onReload={() => { setFppOutcome(null); endpointsForm.reset(); fppSection.reload() }} />
         )}
         {fppOutcome !== null && 'error' in fppOutcome && <RuledStrip absence="failed" label="Save failed" fact={fppOutcome.error} />}
       </Section>
@@ -383,7 +454,7 @@ export function SettingsConnections() {
         {resolumeLoad.kind === 'loading' ? (
           <RuledStrip absence="loading" label="Reading" fact="Loading the configured Resolume instances." />
         ) : resolumeLoad.kind === 'failed' ? (
-          <RuledStrip absence="failed" label="Read failed" fact={resolumeLoad.reason} />
+          <FailedRead reason={resolumeLoad.reason} onRetry={resolumeSection.reload} />
         ) : (
           <>
             {resolumeLoad.kind === 'notConfigured' && (
@@ -403,7 +474,7 @@ export function SettingsConnections() {
                             value={instance.id}
                             onChange={(e) => {
                               setInstances(patchRow(instances, index, { id: e.target.value }))
-                              setInstancesDirty(true)
+                              instancesForm.edit()
                             }}
                             className="sm-input--id"
                           />
@@ -415,7 +486,7 @@ export function SettingsConnections() {
                             value={instance.url}
                             onChange={(e) => {
                               setInstances(patchRow(instances, index, { url: e.target.value }))
-                              setInstancesDirty(true)
+                              instancesForm.edit()
                             }}
                             className="sm-input--address"
                           />
@@ -434,7 +505,7 @@ export function SettingsConnections() {
                               delete next.oscPort
                               if (e.target.value !== '') next.oscPort = Number(e.target.value)
                               setInstances(instances.map((row, i) => (i === index ? next : row)))
-                              setInstancesDirty(true)
+                              instancesForm.edit()
                             }}
                             className="sm-input--narrow"
                           />
@@ -446,7 +517,7 @@ export function SettingsConnections() {
                             value={instance.control ?? 'rest'}
                             onChange={(e) => {
                               setInstances(patchRow(instances, index, { control: e.target.value === 'osc' ? 'osc' : 'rest' }))
-                              setInstancesDirty(true)
+                              instancesForm.edit()
                             }}
                           >
                             <option value="rest">REST and OSC</option>
@@ -461,7 +532,7 @@ export function SettingsConnections() {
                         variant="quiet"
                         onClick={() => {
                           setInstances(instances.filter((_, i) => i !== index))
-                          setInstancesDirty(true)
+                          instancesForm.edit()
                         }}
                       >
                         Remove
@@ -491,7 +562,7 @@ export function SettingsConnections() {
             <Button
               onClick={() => {
                 setInstances([...instances, { id: '', url: '' }])
-                setInstancesDirty(true)
+                instancesForm.edit()
               }}
             >
               Add an instance
@@ -499,7 +570,10 @@ export function SettingsConnections() {
           </>
         )}
         {resolumeOutcome !== null && 'stale' in resolumeOutcome && (
-          <StaleWriteStrip stale={resolumeOutcome.stale} onReload={() => { setResolumeOutcome(null); reloadAll() }} />
+          <StaleWriteStrip stale={resolumeOutcome.stale} onReload={() => { setResolumeOutcome(null); instancesForm.reset(); resolumeSection.reload() }} />
+        )}
+        {resolumeOutcome !== null && 'taken' in resolumeOutcome && (
+          <TakenStrip fact={resolumeOutcome.taken} onReload={() => { setResolumeOutcome(null); instancesForm.reset(); resolumeSection.reload() }} />
         )}
         {resolumeOutcome !== null && 'error' in resolumeOutcome && (
           <RuledStrip absence="failed" label="Save failed" fact={resolumeOutcome.error} />
@@ -510,7 +584,7 @@ export function SettingsConnections() {
         {mqttLoad.kind === 'loading' ? (
           <RuledStrip absence="loading" label="Reading" fact="Loading the event feed configuration." />
         ) : mqttLoad.kind === 'failed' ? (
-          <RuledStrip absence="failed" label="Read failed" fact={mqttLoad.reason} />
+          <FailedRead reason={mqttLoad.reason} onRetry={mqttSection.reload} />
         ) : (
           <>
             {mqttLoad.kind === 'notConfigured' && (
@@ -523,7 +597,7 @@ export function SettingsConnections() {
                     value={brokerURL}
                     onChange={(e) => {
                       setBrokerURL(e.target.value)
-                      setMqttDirty(true)
+                      mqttForm.edit()
                     }}
                   />
                 )}
@@ -534,7 +608,7 @@ export function SettingsConnections() {
                     value={username}
                     onChange={(e) => {
                       setUsername(e.target.value)
-                      setMqttDirty(true)
+                      mqttForm.edit()
                     }}
                   />
                 )}
@@ -545,7 +619,7 @@ export function SettingsConnections() {
                     value={topicPrefix}
                     onChange={(e) => {
                       setTopicPrefix(e.target.value)
-                      setMqttDirty(true)
+                      mqttForm.edit()
                     }}
                   />
                 )}
@@ -558,7 +632,7 @@ export function SettingsConnections() {
                     autoComplete="new-password"
                     onChange={(e) => {
                       setNewPassword(e.target.value)
-                      setMqttDirty(true)
+                      mqttForm.edit()
                     }}
                   />
                 )}
@@ -579,7 +653,7 @@ export function SettingsConnections() {
                           placeholder="barn-player"
                           onChange={(e) => {
                             setHosts(patchRow(hosts, index, { id: e.target.value }))
-                            setMqttDirty(true)
+                            mqttForm.edit()
                           }}
                           className="sm-input--id"
                         />
@@ -592,7 +666,7 @@ export function SettingsConnections() {
                           placeholder={row.id !== '' ? row.id : 'Same as the id'}
                           onChange={(e) => {
                             setHosts(patchRow(hosts, index, { hostName: e.target.value }))
-                            setMqttDirty(true)
+                            mqttForm.edit()
                           }}
                           className="sm-input--id"
                         />
@@ -602,7 +676,7 @@ export function SettingsConnections() {
                       variant="quiet"
                       onClick={() => {
                         setHosts(hosts.filter((_, i) => i !== index))
-                        setMqttDirty(true)
+                        mqttForm.edit()
                       }}
                     >
                       Remove
@@ -613,7 +687,7 @@ export function SettingsConnections() {
               <Button
                 onClick={() => {
                   setHosts([...hosts, { id: '', hostName: '' }])
-                  setMqttDirty(true)
+                  mqttForm.edit()
                 }}
               >
                 Add a player to the feed
@@ -622,7 +696,10 @@ export function SettingsConnections() {
           </>
         )}
         {mqttOutcome !== null && 'stale' in mqttOutcome && (
-          <StaleWriteStrip stale={mqttOutcome.stale} onReload={() => { setMqttOutcome(null); reloadAll() }} />
+          <StaleWriteStrip stale={mqttOutcome.stale} onReload={() => { setMqttOutcome(null); mqttForm.reset(); mqttSection.reload() }} />
+        )}
+        {mqttOutcome !== null && 'taken' in mqttOutcome && (
+          <TakenStrip fact={mqttOutcome.taken} onReload={() => { setMqttOutcome(null); mqttForm.reset(); mqttSection.reload() }} />
         )}
         {mqttOutcome !== null && 'error' in mqttOutcome && <RuledStrip absence="failed" label="Save failed" fact={mqttOutcome.error} />}
       </Section>
@@ -643,11 +720,11 @@ export function SettingsConnections() {
         </Button>
         <div className="sm-push-end">
           <p className="sm-small sm-faint">FPP players</p>
-          <RevisionHistory id="st-fpp-rev" fetch={getFPPEndpointsConfigRevisions} reloadKey={attempt} />
+          <RevisionHistory id="st-fpp-rev" fetch={getFPPEndpointsConfigRevisions} reloadKey={fppSection.version} />
           <p className="sm-small sm-faint">Resolume</p>
-          <RevisionHistory id="st-res-rev" fetch={getResolumeInstancesConfigRevisions} reloadKey={attempt} />
+          <RevisionHistory id="st-res-rev" fetch={getResolumeInstancesConfigRevisions} reloadKey={resolumeSection.version} />
           <p className="sm-small sm-faint">Event feed</p>
-          <RevisionHistory id="st-mqtt-rev" fetch={getFPPMQTTConfigRevisions} reloadKey={attempt} />
+          <RevisionHistory id="st-mqtt-rev" fetch={getFPPMQTTConfigRevisions} reloadKey={mqttSection.version} />
         </div>
       </ButtonRow>
 
@@ -848,22 +925,21 @@ function ExcludedRangesField({ instanceId, reported, allowed, deniedReason }: { 
 function FPPConnectSettings() {
   const model = useModelContext()
   const gate = evaluateScope(model.session, model.sessionFetchFailed, 'config:write')
-  const [attempt, setAttempt] = useState(0)
-  const load = useConfigLoad(getFPPConnectSettingsConfig, attempt)
+  const section = useConfigLoad(getFPPConnectSettingsConfig)
+  const load = section.load
   const [enabled, setEnabled] = useState(true)
   const [maxFileBytes, setMaxFileBytes] = useState('')
   const [maxAssetDirBytes, setMaxAssetDirBytes] = useState('')
-  const [dirty, setDirty] = useState(false)
+  const form = useDirty()
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  useEffect(() => {
-    if (load.kind !== 'loaded') return
+  useFillFromLoad(load, () => {
+    if (form.dirty || load.kind !== 'loaded') return
     setEnabled(load.response.payload.enabled)
     setMaxFileBytes(String(load.response.payload.maxFileBytes))
     setMaxAssetDirBytes(String(load.response.payload.maxAssetDirBytes))
-    setDirty(false)
-  }, [load])
+  })
 
   const save = () => {
     const file = Number(maxFileBytes)
@@ -874,29 +950,30 @@ function FPPConnectSettings() {
     }
     setSaving(true)
     setError(null)
+    const mark = form.mark()
     putFPPConnectSettingsConfig({ enabled, maxFileBytes: file, maxAssetDirBytes: total })
-      .then(() => { setDirty(false); setAttempt((n) => n + 1) })
+      .then((response) => { form.settle(mark); section.replace(response) })
       .catch((err: unknown) => setError(describeApiError(err)))
       .finally(() => setSaving(false))
   }
 
   return (
     <Section id="st-fppconnect" title="FPP Connect">
-      {load.kind === 'loading' ? <RuledStrip absence="loading" label="Reading" fact="Loading FPP Connect settings." /> : load.kind === 'failed' ? <RuledStrip absence="failed" label="Read failed" fact={load.reason} /> : (
+      {load.kind === 'loading' ? <RuledStrip absence="loading" label="Reading" fact="Loading FPP Connect settings." /> : load.kind === 'failed' ? <FailedRead reason={load.reason} onRetry={section.reload} /> : (
         <>
-          <Choice type="checkbox" checked={enabled} onChange={(e) => { setEnabled(e.target.checked); setDirty(true) }} label="Enable xLights uploads" />
+          <Choice type="checkbox" checked={enabled} onChange={(e) => { setEnabled(e.target.checked); form.edit() }} label="Enable xLights uploads" />
           <div className="sm-grid sm-form-column sm-stack-3">
             <Field label="Maximum file bytes">
-              {(props) => <Input {...props} type="number" min="1" value={maxFileBytes} onChange={(e) => { setMaxFileBytes(e.target.value); setDirty(true) }} />}
+              {(props) => <Input {...props} type="number" min="1" value={maxFileBytes} onChange={(e) => { setMaxFileBytes(e.target.value); form.edit() }} />}
             </Field>
             <Field label="Maximum asset-directory bytes">
-              {(props) => <Input {...props} type="number" min="1" value={maxAssetDirBytes} onChange={(e) => { setMaxAssetDirBytes(e.target.value); setDirty(true) }} />}
+              {(props) => <Input {...props} type="number" min="1" value={maxAssetDirBytes} onChange={(e) => { setMaxAssetDirBytes(e.target.value); form.edit() }} />}
             </Field>
           </div>
           <ButtonRow>
-            <Button variant="primary" disabled={!dirty || saving || !gate.allowed} title={gate.allowed ? undefined : gate.reason} onClick={save}>{saving ? 'Saving…' : 'Save FPP Connect settings'}</Button>
+            <Button variant="primary" disabled={!form.dirty || saving || !gate.allowed} title={gate.allowed ? undefined : gate.reason} onClick={save}>{saving ? 'Saving…' : 'Save FPP Connect settings'}</Button>
             <div className="sm-push-end">
-              <RevisionHistory id="st-fppconnect-rev" fetch={getFPPConnectSettingsConfigRevisions} reloadKey={attempt} />
+              <RevisionHistory id="st-fppconnect-rev" fetch={getFPPConnectSettingsConfigRevisions} reloadKey={section.version} />
             </div>
           </ButtonRow>
         </>

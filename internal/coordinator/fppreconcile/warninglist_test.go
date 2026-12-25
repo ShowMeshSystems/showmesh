@@ -186,6 +186,9 @@ func TestPlaylistReadinessFailingReasonsAreOneMessageEach(t *testing.T) {
 	audioClaim := config.ShowCueClaim{Kind: config.ShowCueClaimKindProgramAudioRoute, Node: "pi-audio-01", Resource: "alsa_output.usb-0123456789abcdef0123"}
 	for _, reason := range []string{
 		playlistChangedReason,
+		notPlayedSinceUpdateReason,
+		otherPlaylistWarning("Resting", "Main"),
+		entryMissingReason(2),
 		filenameMismatchReason(2, "sequence", "wake-up.fseq", "wake.fseq"),
 		filenameMismatchReason(2, "media", "wake-up.mp3", ""),
 		conflictReason(assetsync.CatalogConflict{CueA: "bg1", CueB: "kpop-audio", Claim: audioClaim}),

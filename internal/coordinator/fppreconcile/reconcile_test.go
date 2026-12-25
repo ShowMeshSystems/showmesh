@@ -2,6 +2,7 @@ package fppreconcile
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -591,4 +592,117 @@ func deriveEntryKeyForTest(instanceUUID, playlistName, playlistHash, section str
 		InstanceUUID: instanceUUID, PlaylistName: playlistName, PlaylistHash: playlistHash,
 		Section: section, Position: position,
 	})
+}
+
+func TestReconcileStaleImportReasonSaysWhatHappened(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		played              string
+		receivedAt          int64
+		reason, instruction string
+	}{
+		{"another playlist", "Resting", 2000, "FPP is playing Resting, not Main.", "Play Main on FPP when the show needs it."},
+		{"changed", "Main", 2000, "The FPP playlist changed since import. Press Update from FPP.", "Press Update from FPP on this playlist in ShowMesh."},
+		{"not played since update", "Main", 999, "FPP has not played the updated playlist yet.", "Play Main on FPP when the show needs it."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := openTestStore(t)
+			putShow(t, st, "show-1", "Show One")
+			putActiveShow(t, st, "show-1")
+			hash := hash64("bound")
+			putPlaylist(t, st, "playlist-1", singleEntryPlaylist(t, st, "show-1", "inst-1", "Main", hash, "cue-1", "mainPlaylist", 0, "", ""))
+			putDefinitionAt(t, st, "inst-1", hash, "Main", time.Unix(1000, 0).UTC())
+			obs := baseObservation("inst-1")
+			obs.PlaylistName, obs.PlaylistHash = tc.played, hash64("other")
+			obs.ReceivedAt = time.Unix(tc.receivedAt, 0).UTC()
+
+			result, err := Reconcile(context.Background(), st, obs)
+			if err != nil {
+				t.Fatalf("Reconcile: %v", err)
+			}
+			if result.Outcome != OutcomeStaleImport {
+				t.Fatalf("Outcome = %q, want %q", result.Outcome, OutcomeStaleImport)
+			}
+			if result.Reason != tc.reason {
+				t.Errorf("Reason = %q, want %q", result.Reason, tc.reason)
+			}
+			if got := result.OperatorInstruction(); got != tc.instruction {
+				t.Errorf("OperatorInstruction = %q, want %q", got, tc.instruction)
+			}
+			assertOneMessage(t, result.Reason)
+			assertOneMessage(t, result.OperatorInstruction())
+		})
+	}
+}
+
+func TestOperatorInstructionOnlyForMismatches(t *testing.T) {
+	for _, o := range []Outcome{OutcomeIdentityUnavailable, OutcomeUnbound, OutcomeStaleImport, OutcomeUnknownEntry, OutcomeEvidenceMismatch, OutcomeCrossShow, OutcomeResolved} {
+		got := Result{Outcome: o, BindingPlaylistName: "Main"}.OperatorInstruction()
+		if (got != "") != o.IsMismatch() {
+			t.Errorf("%s: OperatorInstruction = %q", o, got)
+		}
+		if got == "" {
+			continue
+		}
+		assertOneMessage(t, got)
+		if o != OutcomeStaleImport && strings.Contains(got, "Update from FPP") {
+			t.Errorf("%s: %q: an update does not fix this", o, got)
+		}
+	}
+}
+
+func TestEvidenceMismatchInstructionKeepsACorrectBinding(t *testing.T) {
+	for _, tc := range []struct{ name, saved, instruction string }{
+		{"entry matches the bound copy", "A.fseq", "Start this playlist again on FPP when the show allows."},
+		{"entry disagrees with the bound copy", "C.fseq", "In ShowMesh, unbind this item, save the playlist, then bind it again."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := openTestStore(t)
+			putShow(t, st, "show-1", "Show One")
+			putActiveShow(t, st, "show-1")
+			hash := hash64("bound")
+			p := singleEntryPlaylist(t, st, "show-1", "inst-1", "def", hash, "cue-1", "mainPlaylist", 0, tc.saved, "")
+			putPlaylist(t, st, "playlist-1", p)
+			putDefinitionWithEntries(t, st, "inst-1", hash, "A.fseq", "")
+			obs := baseObservation("inst-1")
+			obs.PlaylistName, obs.PlaylistHash, obs.SequenceFilename = "def", hash, "B.fseq"
+			obs.EntryKey = entryKeyFor(t, p, "entry-1")
+
+			result, err := Reconcile(context.Background(), st, obs)
+			if err != nil {
+				t.Fatalf("Reconcile: %v", err)
+			}
+			if result.Outcome != OutcomeEvidenceMismatch {
+				t.Fatalf("Outcome = %q, want %q", result.Outcome, OutcomeEvidenceMismatch)
+			}
+			if got := result.OperatorInstruction(); got != tc.instruction {
+				t.Errorf("OperatorInstruction = %q, want %q", got, tc.instruction)
+			}
+			assertOneMessage(t, result.OperatorInstruction())
+		})
+	}
+}
+
+func TestReconcileStaleImportSurvivesAnUnreadableBoundCopy(t *testing.T) {
+	st := openTestStore(t)
+	putShow(t, st, "show-1", "Show One")
+	putActiveShow(t, st, "show-1")
+	hash := hash64("bound")
+	putPlaylist(t, st, "playlist-1", singleEntryPlaylist(t, st, "show-1", "inst-1", "Main", hash, "cue-1", "mainPlaylist", 0, "", ""))
+	// A five-digit year is stored but cannot be parsed back.
+	broken := time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)
+	putDefinitionAt(t, st, "inst-1", hash, "Main", broken)
+	if _, err := st.GetFPPPlaylistDefinition(context.Background(), "inst-1", hash); err == nil || errors.Is(err, store.ErrFPPPlaylistDefinitionNotFound) {
+		t.Fatalf("read of the bound copy = %v, want a failed read", err)
+	}
+	obs := baseObservation("inst-1")
+	obs.PlaylistName, obs.PlaylistHash = "Main", hash64("other")
+
+	result, err := Reconcile(context.Background(), st, obs)
+	if err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	if result.Outcome != OutcomeStaleImport || result.Reason != playlistChangedReason {
+		t.Fatalf("got %q: %q, want stale-import with the changed reason", result.Outcome, result.Reason)
+	}
 }
