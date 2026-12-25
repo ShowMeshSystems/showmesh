@@ -1701,7 +1701,7 @@ categories predate this section and are not yet listed.
 | `audio.test.stop_unconfirmed` | shipped | Node audio test: a node did not confirm that its test stopped, so it may still be playing |
 | `audio.test.stopped` | shipped | Node audio test: a node confirmed the stop after an earlier one went unconfirmed |
 | `audio.ltc_test.stop_unconfirmed` | shipped | Node timecode test: a node did not confirm the coordinator's automatic stop, so test timecode may still be running |
-| `audio.ltc_test.stopped` | shipped | Node timecode test: a node confirmed a stop after an automatic one went unconfirmed |
+| `audio.ltc_test.stopped` | shipped | Node timecode test: a node confirmed a stop or a silence after an automatic stop went unconfirmed |
 | `fpp.lost` | shipped | an FPP player stopped answering |
 | `fpp.returned` | shipped | that FPP player answers again |
 | `resolume.lost` | shipped | a Resolume instance stopped answering |

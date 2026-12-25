@@ -67,8 +67,16 @@ func scanAudioSession(row interface{ Scan(dest ...any) error }) (AudioSessionRec
 // counter.
 func (s *Store) PutAudioSession(ctx context.Context, rec AudioSessionRecord) error {
 	guardNotInTx(ctx, "Store.PutAudioSession")
-	now := s.now()
-	_, err := s.db.ExecContext(ctx, `
+	return putAudioSession(ctx, s.db, s.now(), rec)
+}
+
+// PutAudioSession is [Store.PutAudioSession] inside an open transaction.
+func (t *Tx) PutAudioSession(ctx context.Context, rec AudioSessionRecord) error {
+	return putAudioSession(ctx, t.tx, t.s.now(), rec)
+}
+
+func putAudioSession(ctx context.Context, db execer, now time.Time, rec AudioSessionRecord) error {
+	_, err := db.ExecContext(ctx, `
 		INSERT INTO audio_sessions (id, node_id, desired_json, revision, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?)
 		ON CONFLICT(node_id, id) DO UPDATE SET

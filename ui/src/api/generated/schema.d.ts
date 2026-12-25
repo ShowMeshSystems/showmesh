@@ -940,7 +940,7 @@ export interface paths {
         put?: never;
         /**
          * Stop the node's test timecode
-         * @description Behind `audio:command`. Takes no body. Never refused for the show mode or an open night, and never stops a show session's own timecode. The coordinator also stops a running test itself when a night opens or show mode turns on, and again when the node reconnects during either. If the node does not confirm such an automatic stop, a warning event with category `audio.ltc_test.stop_unconfirmed` is recorded, and an `audio.ltc_test.stopped` event when it confirms a later stop. `command.outcome` is `stopped` when the node confirms that no test is running, including when there was none.
+         * @description Behind `audio:command`. Takes no body. Never refused for the show mode or an open night, and never stops a show session's own timecode. The coordinator also stops a running test itself when a night opens or show mode turns on, and again when the node reconnects during either. If the node does not confirm such an automatic stop, a warning event with category `audio.ltc_test.stop_unconfirmed` is recorded, and an `audio.ltc_test.stopped` event when it confirms a later stop or silence. `command.outcome` is `stopped` when the node confirms that no test is running, including when there was none.
          */
         post: operations["stopNodeLtcTest"];
         delete?: never;

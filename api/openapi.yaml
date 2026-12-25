@@ -2779,7 +2779,8 @@ paths:
         mode turns on, and again when the node reconnects during either. If the
         node does not confirm such an automatic stop, a warning event with
         category `audio.ltc_test.stop_unconfirmed` is recorded, and an
-        `audio.ltc_test.stopped` event when it confirms a later stop.
+        `audio.ltc_test.stopped` event when it confirms a later stop or
+        silence.
         `command.outcome` is `stopped` when the node confirms that no test is
         running, including when there was none.
       parameters:

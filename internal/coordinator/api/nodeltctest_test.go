@@ -154,14 +154,7 @@ func TestNodeLTCTestClosedStates(t *testing.T) {
 			d.Config = &showModeUnreadableStore{Store: d.AssetManifests}
 		}, setup: func(*testing.T, nodeLTCTestFixture) {}, want: nodeLTCTestModeUnreadableReason},
 		{name: "night unreadable", setup: func(t *testing.T, f nodeLTCTestFixture) {
-			raw, err := sql.Open("sqlite", "file:"+filepath.Join(f.storeDir, "showmesh.db"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = raw.Close() }()
-			if _, err := raw.Exec(`ALTER TABLE night_sessions RENAME TO night_sessions_gone`); err != nil {
-				t.Fatal(err)
-			}
+			f.execSQL(t, `ALTER TABLE night_sessions RENAME TO night_sessions_gone`)
 		}, want: nodeLTCTestNightUnreadableReason},
 		{name: "weather unreadable", change: func(d *Dependencies) {
 			d.WeatherDelay = &failingWeatherDelayStore{Store: d.AssetManifests, failRead: true}
@@ -300,17 +293,20 @@ func TestNodeLTCTestStopsWhenShowModeTurnsOn(t *testing.T) {
 	}
 }
 
-// The night opens through prepare-site while the node stays silent, so this
-// also shows that neither the stop nor its warning holds the night up.
+// The stop goes unconfirmed at once and its warning cannot be saved until the
+// night is open, so a night that waited for either would take seconds here.
+// Not parallel: it holds the shared state lock and shortens the retry delay.
 func TestNodeLTCTestStopsWhenANightOpens(t *testing.T) {
 	svc, st, _ := newTestIdentityServiceWithStore(t, fixedClock(testNow))
 	admin := mustIssueToken(t, svc, mustCreatePrincipal(t, svc, "admin-1", identity.RoleAdmin).ID)
 	deps, obs := nightControlTestDeps(svc, st)
 	setHealthyFPPReachable(obs, testNow)
-	answer := make(chan struct{})
-	pub := &fakeAudioPublisher{resultsByAction: nodeTestResults(), blockUntilByNode: map[string]<-chan struct{}{"node-a:audio.ltc_test.stop": answer}}
+	old := nodeAudioTestStopRetryDelay
+	nodeAudioTestStopRetryDelay = time.Millisecond
+	t.Cleanup(func() { nodeAudioTestStopRetryDelay = old })
+	pub := &fakeAudioPublisher{resultsByAction: nodeTestResults()}
 	pub.resultsByAction["audio.ltc_test.start"] = ltcTestResult(mqttproto.OutcomeConfirmed, "started", "")
-	pub.resultsByAction["audio.ltc_test.stop"] = ltcTestResult(mqttproto.OutcomeConfirmed, "stopped", "")
+	pub.resultsByAction["audio.ltc_test.stop"] = ltcTestResult(mqttproto.OutcomeUnconfirmed, "unconfirmable", "Test timecode may still be running on this node.")
 	nodes := &fakeNodeLister{}
 	nodes.setViews([]inventory.NodeView{ltcNodeView(capability.AudioLTCTest)})
 	deps.AudioPublisher, deps.AudioSessions, deps.Audio, deps.Nodes = pub, st, &fakeNodeAudioLister{}, nodes
@@ -327,10 +323,15 @@ func TestNodeLTCTestStopsWhenANightOpens(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"outcome":"started"`) {
 		t.Fatalf("start: status = %d; body: %s", resp.StatusCode, body)
 	}
-	if got := mustNightCommand(t, api, admin, "prepare-site"); got.Command.Outcome != "applied" {
-		t.Fatalf("prepare-site outcome = %q, want applied while the stop is unanswered", got.Command.Outcome)
+	f := nodeLTCTestFixture{&nodeAudioTestFixture{audioDispatchTestSetup: &audioDispatchTestSetup{st: st}}}
+	nodeLTCTestStateLock <- struct{}{}
+	begun := time.Now()
+	got := mustNightCommand(t, api, admin, "prepare-site")
+	took, early := time.Since(begun), f.ltcEvents(t)
+	<-nodeLTCTestStateLock
+	if got.Command.Outcome != "applied" || took >= nodeAudioTestStateTimeout || len(early) != 0 {
+		t.Fatalf("prepare-site outcome = %q after %s with events %v, want applied without waiting for the warning", got.Command.Outcome, took, early)
 	}
-	close(answer)
 	api.h.nodeAudioTestStops.Wait()
 	stops := 0
 	for _, d := range pub.dispatchedSnapshot() {
@@ -338,8 +339,105 @@ func TestNodeLTCTestStopsWhenANightOpens(t *testing.T) {
 			stops++
 		}
 	}
-	if stops != 1 {
-		t.Errorf("stops after the night opened = %d, want 1", stops)
+	if stops != nodeAudioTestStopAttempts {
+		t.Errorf("stops after the night opened = %d, want %d", stops, nodeAudioTestStopAttempts)
+	}
+	if got := f.ltcEvents(t); len(got) != 1 || got[0] != ltcStopUnconfirmedEvent {
+		t.Errorf("events = %v, want one warning", got)
+	}
+}
+
+const (
+	ltcStopUnconfirmedEvent = "warning audio.ltc_test.stop_unconfirmed"
+	ltcStoppedEvent         = "informational audio.ltc_test.stopped"
+)
+
+func (f nodeLTCTestFixture) wantLTCEvents(t *testing.T, step string, want ...string) {
+	t.Helper()
+	if got := f.ltcEvents(t); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("%s: events = %v, want %v", step, got, want)
+	}
+}
+
+// loseAutomaticStop starts a test, then turns show mode on with the node silent.
+func (f nodeLTCTestFixture) loseAutomaticStop(t *testing.T) {
+	t.Helper()
+	f.pub.awaitErr = nil
+	f.send(t, "start", "")
+	f.pub.awaitErr = broker.ErrResponseDeadlineExceeded
+	f.saveShowMode(t, config.ShowModeShow)
+}
+
+func (f nodeLTCTestFixture) execSQL(t *testing.T, stmt string) {
+	t.Helper()
+	raw, err := sql.Open("sqlite", "file:"+filepath.Join(f.storeDir, "showmesh.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = raw.Close() }()
+	if _, err := raw.Exec(stmt); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Not parallel: these shorten the shared retry delay.
+func TestNodeLTCTestWarnsAgainForANewerTest(t *testing.T) {
+	old := nodeAudioTestStopRetryDelay
+	nodeAudioTestStopRetryDelay = time.Millisecond
+	t.Cleanup(func() { nodeAudioTestStopRetryDelay = old })
+	now := testNow
+	f := newNodeLTCTestFixtureAt(t, func() time.Time { return now }, nil)
+	f.loseAutomaticStop(t)
+	f.wantLTCEvents(t, "first test", ltcStopUnconfirmedEvent)
+	now = now.Add(24 * time.Hour)
+	f.saveShowMode(t, config.ShowModeProgram)
+	f.loseAutomaticStop(t)
+	f.wantLTCEvents(t, "next day's test", ltcStopUnconfirmedEvent, ltcStopUnconfirmedEvent)
+}
+
+func TestNodeLTCTestWarningEndsOnAConfirmedSilence(t *testing.T) {
+	old := nodeAudioTestStopRetryDelay
+	nodeAudioTestStopRetryDelay = time.Millisecond
+	t.Cleanup(func() { nodeAudioTestStopRetryDelay = old })
+	f := newNodeLTCTestFixture(t, nil)
+	f.loseAutomaticStop(t)
+	f.pub.awaitErr = nil
+	silence := func(key, outcome string) {
+		t.Helper()
+		f.pub.resultsByAction[audioNodeSilenceAction] = audioNodeSilenceAgentEvidence(outcome, []map[string]any{})
+		resp, raw := doRawRequest(t, f.api.Handler, newAudioRequest(t, http.MethodPost, "/api/v1/nodes/node-a/audio/silence", `{"idempotencyKey":"`+key+`"}`, f.token))
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("silence: status = %d; %s", resp.StatusCode, raw)
+		}
+		f.api.h.nodeAudioTestStops.Wait()
+	}
+	silence("one", mqttproto.OutcomeUnconfirmed)
+	f.wantLTCEvents(t, "unconfirmed silence", ltcStopUnconfirmedEvent)
+	silence("two", mqttproto.OutcomeConfirmed)
+	f.wantLTCEvents(t, "confirmed silence", ltcStopUnconfirmedEvent, ltcStoppedEvent)
+	silence("three", mqttproto.OutcomeConfirmed)
+	f.wantLTCEvents(t, "another silence", ltcStopUnconfirmedEvent, ltcStoppedEvent)
+}
+
+// Whichever of the two writes fails, neither is kept, so the next unconfirmed
+// stop still warns, and only once.
+func TestNodeLTCTestWarningSurvivesAFailedWrite(t *testing.T) {
+	old := nodeAudioTestStopRetryDelay
+	nodeAudioTestStopRetryDelay = time.Millisecond
+	t.Cleanup(func() { nodeAudioTestStopRetryDelay = old })
+	for name, on := range map[string]string{
+		"event": "INSERT ON events WHEN NEW.category LIKE 'audio.ltc_test.%'",
+		"state": "UPDATE ON audio_sessions WHEN NEW.desired_json LIKE '%stopUnconfirmedSince%'",
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newNodeLTCTestFixture(t, nil)
+			f.execSQL(t, "CREATE TRIGGER fail_note BEFORE "+on+" BEGIN SELECT RAISE(ABORT, 'injected'); END")
+			f.loseAutomaticStop(t)
+			f.wantLTCEvents(t, "while the write fails")
+			f.execSQL(t, "DROP TRIGGER fail_note")
+			f.hello(t)
+			f.wantLTCEvents(t, "after it works again", ltcStopUnconfirmedEvent)
+		})
 	}
 }
 
@@ -365,15 +463,10 @@ func TestNodeLTCTestWarnsWhenAnAutomaticStopIsNotConfirmed(t *testing.T) {
 	old := nodeAudioTestStopRetryDelay
 	nodeAudioTestStopRetryDelay = time.Millisecond
 	t.Cleanup(func() { nodeAudioTestStopRetryDelay = old })
-	const unconfirmed, stopped = "warning audio.ltc_test.stop_unconfirmed", "informational audio.ltc_test.stopped"
+	const unconfirmed, stopped = ltcStopUnconfirmedEvent, ltcStoppedEvent
 	now := testNow
 	f := newNodeLTCTestFixtureAt(t, func() time.Time { return now }, nil)
-	want := func(step string, events ...string) {
-		t.Helper()
-		if got := f.ltcEvents(t); strings.Join(got, ",") != strings.Join(events, ",") {
-			t.Fatalf("%s: events = %v, want %v", step, got, events)
-		}
-	}
+	want := func(step string, events ...string) { t.Helper(); f.wantLTCEvents(t, step, events...) }
 	f.send(t, "start", "")
 	f.pub.awaitErr = broker.ErrResponseDeadlineExceeded
 	f.send(t, "stop", "")
