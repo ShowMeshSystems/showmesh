@@ -12181,7 +12181,7 @@ export interface operations {
                 };
             };
             405: components["responses"]["MethodNotAllowed"];
-            /** @description A test may not start now, and `detail` says why: the node is not the one that sends timecode, it has no timecode channel, show mode is on or could not be read, a night session is open or could not be read, a weather delay is active or could not be read, ShowMesh on the node is too old, the node is not online, or a show session is sending timecode. Also returned when show mode or a night began while the test was starting; the test is then stopped. */
+            /** @description A test may not start now, and `detail` says why: the node is not the one that sends timecode, it has no timecode channel, show mode is on or could not be read, a night session is open or could not be read, a weather delay is active or could not be read, the node does not offer timecode tests (its audio settings have not reached it, or its ShowMesh is too old), the node is not online, or a show session is sending timecode. Also returned when show mode or a night began while the test was starting; the test is then stopped. */
             409: {
                 headers: {
                     "ShowMesh-API-Version": components["headers"]["ShowMesh-API-Version"];
@@ -12219,7 +12219,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
-            /** @description ShowMesh on the node is too old to run a timecode test, so it has none to stop and was not sent the command. */
+            /** @description The node does not offer timecode tests, because it has no timecode channel or its ShowMesh is too old. It has no test to stop and was not sent the command. */
             409: {
                 headers: {
                     "ShowMesh-API-Version": components["headers"]["ShowMesh-API-Version"];

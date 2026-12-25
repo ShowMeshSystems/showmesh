@@ -429,7 +429,7 @@ above was added for.
 | `audio.transition.gapless` | reserved | Lane 17a SM-201 |
 | `audio.transition.crossfade` | reserved | Lane 17a SM-201 |
 | `cue.testtriggers` | shipped | ADR-067: the agent honors a cue catalog's `testTriggers`. Version 1, no attributes. The coordinator leaves test mappings out of the catalog for a node that does not advertise it |
-| `audio.ltc.test` | shipped | The agent can start and stop test timecode. Version 1, no attributes. The coordinator sends `audio.ltc_test.start` and `audio.ltc_test.stop` to no node that does not advertise it |
+| `audio.ltc.test` | shipped | The agent can start and stop test timecode, and its applied audio settings name a timecode channel. Version 1, no attributes. The coordinator sends `audio.ltc_test.start` and `audio.ltc_test.stop` to no node that does not advertise it |
 
 **`audio.playback`, `audio.multichannel`, `audio.dante` and
 `timecode.ltc.generate` are withdrawn**, recorded in `withdrawnIDs` and

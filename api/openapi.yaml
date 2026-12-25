@@ -2755,8 +2755,9 @@ paths:
             the one that sends timecode, it has no timecode channel, show mode
             is on or could not be read,
             a night session is open or could not be read, a weather delay is
-            active or could not be read, ShowMesh on the node is too old, the
-            node is not online, or a show session is sending timecode. Also
+            active or could not be read, the node does not offer timecode
+            tests (its audio settings have not reached it, or its ShowMesh is
+            too old), the node is not online, or a show session is sending timecode. Also
             returned when show mode or a night began while the test was
             starting; the test is then stopped.
           headers:
@@ -2809,8 +2810,9 @@ paths:
           $ref: "#/components/responses/MethodNotAllowed"
         "409":
           description: >-
-            ShowMesh on the node is too old to run a timecode test, so it has
-            none to stop and was not sent the command.
+            The node does not offer timecode tests, because it has no timecode
+            channel or its ShowMesh is too old. It has no test to stop and was
+            not sent the command.
           headers:
             ShowMesh-API-Version:
               $ref: "#/components/headers/ShowMesh-API-Version"

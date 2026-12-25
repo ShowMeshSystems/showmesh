@@ -15,8 +15,8 @@ func isLTCTestAction(action string) bool {
 	return action == string(pkgaudio.OperationLTCTestStart) || action == string(pkgaudio.OperationLTCTestStop)
 }
 
-// audioLTCTestOperations are registered without an audio manager too: every
-// agent of this version advertises the capability, so each must answer.
+// audioLTCTestOperations are registered without an audio manager too, so that a
+// command sent to a node that cannot run a test is answered with the reason.
 func audioLTCTestOperations(mgr *audio.Manager) map[string]OperationFunc {
 	return map[string]OperationFunc{
 		string(pkgaudio.OperationLTCTestStart): startLTCTest(mgr),

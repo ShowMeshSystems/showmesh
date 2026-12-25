@@ -76,9 +76,9 @@ func nodeLTCTestRefusedProblem(detail string) *v1.Problem {
 	return &v1.Problem{Type: ProblemTypeConflict, Title: "Timecode test refused", Status: http.StatusConflict, Detail: detail}
 }
 
-// nodeLTCTestTooOld reports whether view's node said what it can do and test
+// nodeLTCTestNotOffered reports whether view's node said what it can do and test
 // timecode was not in it. A node that has never said so is not known to be.
-func nodeLTCTestTooOld(view inventory.NodeView) bool {
+func nodeLTCTestNotOffered(view inventory.NodeView) bool {
 	if view.Hello == nil {
 		return false
 	}
@@ -86,8 +86,8 @@ func nodeLTCTestTooOld(view inventory.NodeView) bool {
 	return !ok
 }
 
-func nodeLTCTestTooOldReason(nodeID string) string {
-	return fmt.Sprintf("ShowMesh on node %s is too old for timecode tests. Update ShowMesh on the node.", nodeID)
+func nodeLTCTestNotOfferedReason(nodeID string) string {
+	return fmt.Sprintf("Node %s does not offer timecode tests. Check that its audio settings have reached it, and that its ShowMesh is up to date.", nodeID)
 }
 
 // nodeLTCTestNotAllowedReason says why view's node may not start a timecode
@@ -120,8 +120,8 @@ func (h *handlers) nodeLTCTestNotAllowedReason(ctx context.Context, now time.Tim
 		return nodeLTCTestWeatherUnreadable, nil
 	case delayed:
 		return nodeLTCTestWeatherReason, nil
-	case nodeLTCTestTooOld(view):
-		return nodeLTCTestTooOldReason(view.NodeID), nil
+	case nodeLTCTestNotOffered(view):
+		return nodeLTCTestNotOfferedReason(view.NodeID), nil
 	case view.Liveness != inventory.LivenessOnline || view.Hello == nil:
 		return fmt.Sprintf("Node %s is not online. Check the node, then try again.", view.NodeID), nil
 	}
@@ -285,8 +285,8 @@ func (h *handlers) handleStopNodeLTCTest(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	// A node that cannot be looked up is still sent the stop.
-	if view, problem, err := h.nodeAudioTestNode(r.Context(), now, nodeID); err == nil && problem == nil && nodeLTCTestTooOld(view) {
-		writeProblem(w, h.logger, now, *nodeLTCTestRefusedProblem(nodeLTCTestTooOldReason(nodeID)))
+	if view, problem, err := h.nodeAudioTestNode(r.Context(), now, nodeID); err == nil && problem == nil && nodeLTCTestNotOffered(view) {
+		writeProblem(w, h.logger, now, *nodeLTCTestRefusedProblem(nodeLTCTestNotOfferedReason(nodeID)))
 		return
 	}
 	result, problem, err := h.sendNodeLTCTestStop(context.WithoutCancel(r.Context()), h.nodeAudioTestIssuer(r), nodeID, false)
@@ -485,7 +485,7 @@ func nodeLTCTestStopEvents(nodeID, category string, now time.Time) []store.Event
 // A stop it does not need changes nothing. Only a node that can run a test is
 // ever assumed to have one.
 func (h *handlers) nodeLTCTestMayBeRunning(ctx context.Context, view inventory.NodeView) bool {
-	if nodeLTCTestTooOld(view) {
+	if nodeLTCTestNotOffered(view) {
 		return false
 	}
 	rec, err := h.deps.AudioSessions.GetAudioSession(ctx, view.NodeID, nodeLTCTestStartID)

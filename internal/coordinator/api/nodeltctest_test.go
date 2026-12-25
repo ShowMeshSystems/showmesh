@@ -175,9 +175,9 @@ func TestNodeLTCTestClosedStates(t *testing.T) {
 			view.Liveness = inventory.LivenessOffline
 			f.nodes.setViews([]inventory.NodeView{view})
 		}, want: "Node node-a is not online."},
-		{name: "old agent", setup: func(_ *testing.T, f nodeLTCTestFixture) {
+		{name: "timecode test not offered", setup: func(_ *testing.T, f nodeLTCTestFixture) {
 			f.nodes.setViews([]inventory.NodeView{ltcNodeView("cue.testtriggers")})
-		}, want: "Update ShowMesh on the node.", noStop: true},
+		}, want: "Node node-a does not offer timecode tests. Check that its audio settings have reached it", noStop: true},
 		{name: "show holds timecode", setup: func(_ *testing.T, f nodeLTCTestFixture) {
 			f.audio.setObservations("node-a", []observation.Observation{ltcClaim("held", testNow)})
 		}, want: "Audio session show-1 is sending timecode on node node-a."},

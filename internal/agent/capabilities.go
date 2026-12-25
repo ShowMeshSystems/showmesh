@@ -84,10 +84,21 @@ func detectCapabilities(ctx context.Context) capability.Set {
 	return set
 }
 
-// withSoftwareCapabilities adds what this agent build supports on any host, without probing.
+// hasLTCOutput reports whether this node's audio settings give it a timecode channel.
+func hasLTCOutput() bool {
+	node, ok := audioConfiguredNode()
+	return ok && node.LTCChannel > 0
+}
+
+// withSoftwareCapabilities adds what this agent build supports without
+// probing: test timecode only on a node with a timecode channel to play it.
 func withSoftwareCapabilities(caps capability.Set) capability.Set {
 	caps = slices.Clone(caps)
-	for _, id := range []capability.ID{capability.CueTestTriggers, capability.AudioLTCTest} {
+	ids := []capability.ID{capability.CueTestTriggers}
+	if hasLTCOutput() {
+		ids = append(ids, capability.AudioLTCTest)
+	}
+	for _, id := range ids {
 		if _, ok := caps.Lookup(id); !ok {
 			caps = append(caps, capability.Capability{ID: id, Version: 1})
 		}

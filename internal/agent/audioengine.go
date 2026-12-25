@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/showmeshsystems/showmesh/internal/agent/audio"
@@ -338,9 +339,23 @@ func (r *audioEngineRebuilder) SetPHCInterfaceSource(f func() (string, bool)) {
 // a review round confirmed by deleting that call site outright and
 // finding go test ./internal/agent/ still green.
 func installAudioCapabilityRepublish(rebuilder *audioEngineRebuilder, ctx context.Context, pub Publisher, cfg config.Config, bootID string, startedAt time.Time, status *fppConnectHTTPStatus, logger *slog.Logger) {
+	var advertisedLTC atomic.Bool
 	rebuilder.SetAvailabilityChangeCallback(func() {
 		scheduleCapabilityDetection(ctx, pub, cfg, bootID, startedAt, status, logger)
+		// Detection republishes hello, but never runs for a configured
+		// capability list, which still gains or loses the timecode test.
+		if hasLTC := hasLTCOutput(); len(cfg.Capabilities) != 0 && advertisedLTC.Swap(hasLTC) != hasLTC {
+			go republishConfiguredHello(ctx, pub, cfg, bootID, startedAt, status, logger)
+		}
 	})
+}
+
+func republishConfiguredHello(ctx context.Context, pub Publisher, cfg config.Config, bootID string, startedAt time.Time, status *fppConnectHTTPStatus, logger *slog.Logger) {
+	ctx, cancel := context.WithTimeout(ctx, advertiseTimeout)
+	defer cancel()
+	if _, err := publishHello(ctx, pub, cfg, bootID, startedAt, cfg.Capabilities, resolveInboundListener(cfg, status, logger)); err != nil {
+		logPublishFailure(logger, "hello (timecode output change)", cfg.NodeID, err)
+	}
 }
 
 // connectAndInstallCapabilityRepublish is Run's own single call site for

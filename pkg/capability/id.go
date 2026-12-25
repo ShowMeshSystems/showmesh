@@ -97,8 +97,8 @@ var knownIDs = map[ID]struct{}{
 // testTriggers (ADR-067); the coordinator sends test mappings to no other node.
 const CueTestTriggers ID = "cue.testtriggers"
 
-// AudioLTCTest is advertised by an agent that can start and stop test
-// timecode; the coordinator sends those two commands to no other node.
+// AudioLTCTest is advertised by an agent that can start and stop test timecode
+// and whose audio settings name a timecode channel; the coordinator sends those two commands to no other node.
 const AudioLTCTest ID = "audio.ltc.test"
 
 // withdrawnIDs are identifiers ARCHITECTURE section 6 records as replaced:
