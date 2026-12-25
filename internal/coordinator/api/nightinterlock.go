@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -368,14 +369,51 @@ func nightCallerHasOverrideScope(ac authContext) bool {
 // whose source gave no answer.
 const nightInterlockSourceSilentReason = "The source for this safety check did not answer. Check the device that reports it."
 
+// nightPhasesOnStoredChecks judge safety checks from the last readiness result,
+// so a fixed check still blocks them until readiness runs again.
+var nightPhasesOnStoredChecks = map[string]bool{
+	config.NightInterlockPhaseStartPreshow: true,
+	config.NightInterlockPhaseStartNight:   true,
+}
+
+// nightInterlockRefusalDetail names the blocking checks and what clears them. It
+// offers an override only for the checks that allow one.
+func nightInterlockRefusalDetail(phase string, withheld []nightWithheldInterlock) string {
+	var names, fixed, overridable []string
+	for _, w := range withheld {
+		names = append(names, w.Rule.Name)
+		if w.Rule.OverridePolicy == config.NightInterlockOverridePolicyAuthorizedOperator {
+			overridable = append(overridable, w.Rule.Name)
+		} else {
+			fixed = append(fixed, w.Rule.Name)
+		}
+	}
+	noun, them := "Safety check", "it"
+	if len(withheld) > 1 {
+		noun, them = "Safety checks", "them"
+	}
+	fact := fmt.Sprintf("%s %s blocked %s.", noun, joinWithAnd(names), inWords(phase))
+	stored := nightPhasesOnStoredChecks[phase]
+	rerun := ""
+	if stored {
+		rerun = " and run readiness again"
+	}
+	switch {
+	case len(fixed) == 0:
+		return fmt.Sprintf("%s Fix %s%s, or retry with an override.", fact, them, rerun)
+	case len(overridable) > 0:
+		return fmt.Sprintf("%s Fix %s%s, then retry with an override for %s.", fact, joinWithAnd(fixed), rerun, joinWithAnd(overridable))
+	case stored:
+		return fmt.Sprintf("%s Fix %s, then run readiness again.", fact, them)
+	default:
+		return fmt.Sprintf("%s Fix %s, then try again.", fact, them)
+	}
+}
+
 // nightInterlockRefusal is the 409 a withheld phase answers with. The
 // detail is one line, and each blocking rule is one item of BlockedChecks.
 func nightInterlockRefusal(phase string, withheld []nightWithheldInterlock) v1.Problem {
-	detail := fmt.Sprintf("%d safety checks blocked %s. Fix them, or retry with an override.", len(withheld), inWords(phase))
-	if len(withheld) == 1 {
-		detail = fmt.Sprintf("A safety check blocked %s. Fix it, or retry with an override.", inWords(phase))
-	}
-	p := nightNotReadyProblem(detail)
+	p := nightNotReadyProblem(nightInterlockRefusalDetail(phase, withheld))
 	for _, w := range withheld {
 		reason := w.Reason
 		if reason == "" {
@@ -429,23 +467,26 @@ func nightBoundInterlockDispatch(ctx context.Context) (context.Context, context.
 // only a rule that names one of their own phases is affected by its
 // absence, exactly the way [nightEvaluatePhaseInterlockGate]'s own
 // "missing check" case already behaves.
-func (h *handlers) nightTrustedReadinessChecksTx(ctx context.Context, tx *store.Tx, sessionID string, now time.Time) ([]nightReadinessCheck, time.Duration) {
-	readiness, err := tx.GetLatestNightReadiness(ctx, sessionID)
+func (h *handlers) nightTrustedReadinessChecksTx(ctx context.Context, r nightRuleReader, sessionID string, now time.Time) ([]nightReadinessCheck, time.Duration, error) {
+	readiness, err := r.GetLatestNightReadiness(ctx, sessionID)
+	if errors.Is(err, store.ErrNightReadinessNotFound) {
+		return nil, 0, nil
+	}
 	if err != nil {
-		return nil, 0
+		return nil, 0, err
 	}
 	if readiness.EpochID != sessionID {
-		return nil, 0
+		return nil, 0, nil
 	}
 	age := now.Sub(readiness.CompletedAt)
 	if age < 0 || age > h.nightReadinessMaxAge {
-		return nil, 0
+		return nil, 0, nil
 	}
 	var wire []v1.NightReadinessCheck
 	if err := json.Unmarshal([]byte(readiness.ChecksJSON), &wire); err != nil {
-		return nil, 0
+		return nil, 0, nil
 	}
-	return nightDecodeWireChecks(wire), age
+	return nightDecodeWireChecks(wire), age, nil
 }
 
 // nightGatePhaseTx is the shared STORED-evidence gate for a command
@@ -465,15 +506,8 @@ func (h *handlers) nightTrustedReadinessChecksTx(ctx context.Context, tx *store.
 // override returns audit params for the caller to fold into its own
 // command's audit entry.
 func (h *handlers) nightGatePhaseTx(ctx context.Context, tx *store.Tx, now time.Time, rec store.NightSessionRecord, phase string, overrides []nightInterlockOverrideRequest, callerHasOverrideScope bool) (*v1.Problem, []map[string]any) {
-	payload, err := h.getPinnedNightSessionPayloadTx(ctx, tx, rec)
-	if err != nil {
-		// The pinned configuration itself could not be read: every
-		// phase-matching block rule is evidence-unavailable, exactly as
-		// if none of its checks were found.
-		payload = config.NightSessionPayload{}
-	}
-	checks, age := h.nightTrustedReadinessChecksTx(ctx, tx, rec.ID, now)
-	gate := nightEvaluatePhaseInterlockGate(payload, phase, checks, age, overrides, callerHasOverrideScope)
+	// A readiness result that cannot be read leaves every check unavailable.
+	gate, _ := h.nightStoredPhaseGate(ctx, tx, now, rec, phase, overrides, callerHasOverrideScope)
 	if len(gate.Withheld) > 0 {
 		p := nightInterlockRefusal(phase, gate.Withheld)
 		return &p, nil
@@ -482,4 +516,19 @@ func (h *handlers) nightGatePhaseTx(ctx context.Context, tx *store.Tx, now time.
 		return nil, nightInterlockOverrideAuditParams(gate.Overridden)
 	}
 	return nil, nil
+}
+
+// nightStoredPhaseGate evaluates phase against the session's last trusted
+// readiness result. It never reads a live signal. The gate is usable even when
+// the error reports that the result could not be read.
+func (h *handlers) nightStoredPhaseGate(ctx context.Context, r nightRuleReader, now time.Time, rec store.NightSessionRecord, phase string, overrides []nightInterlockOverrideRequest, callerHasOverrideScope bool) (nightPhaseInterlockGate, error) {
+	payload, err := h.getPinnedNightSessionPayloadTx(ctx, r, rec)
+	if err != nil {
+		// The pinned configuration itself could not be read: every
+		// phase-matching block rule is evidence-unavailable, exactly as
+		// if none of its checks were found.
+		payload = config.NightSessionPayload{}
+	}
+	checks, age, err := h.nightTrustedReadinessChecksTx(ctx, r, rec.ID, now)
+	return nightEvaluatePhaseInterlockGate(payload, phase, checks, age, overrides, callerHasOverrideScope), err
 }

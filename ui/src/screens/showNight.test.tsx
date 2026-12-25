@@ -2743,7 +2743,7 @@ describe('ShowNight stop hold', () => {
     renderScreen({ nightSession: session(), session: nightCommandSession })
     const resume = screen.getByRole('button', { name: 'Resume' })
     expect(resume).toBeDisabled()
-    expect(resume).toHaveAttribute('title', 'Resume requires a stopped show.')
+    expect(resume).toHaveAttribute('title', 'No show is stopped and held, so there is nothing to resume.')
   })
 
   it('sends resume-show while held and shows the hold on the status line', async () => {

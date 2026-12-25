@@ -331,7 +331,7 @@ describe('Live Control', () => {
     const region = screen.getByRole('region', { name: 'Emergency stop' })
     const resume = within(region).getByRole('button', { name: 'Resume' })
     expect(resume).toBeDisabled()
-    expect(resume).toHaveAttribute('title', 'Resume requires a stopped show.')
+    expect(resume).toHaveAttribute('title', 'No show is stopped and held, so there is nothing to resume.')
   })
 
   it('sends resume-show from Live Control while Stop holds the night', async () => {

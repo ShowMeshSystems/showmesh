@@ -3449,6 +3449,8 @@ export interface paths {
          *
          *     If no session has ever been created (the coordinator has never seen `prepare-site`), this still answers `200` with `session.state` = `"inactive"` and every identity field empty, rather than `404` - "no session yet" is itself a real, renderable state.
          *
+         *     `session.withheldCommands` names each night command the coordinator would refuse now, with the reason. It changes on the `nightSession.changed` stream event as its causes change. While no session has ever been created that event is not sent, so this route is the only source and a client should read it again.
+         *
          *     `backgroundAudio.pinnedMaxGainDb` is populated only while `session.state` is a running state (owner ruling 2026-08-30); it is null once the night has ended or before it has begun, so this route never reports a past night's ceiling as if it were live. `/night/sessions/{id}` below reports that value unconditionally instead, since it is a historical, by-id lookup.
          */
         get: operations["getCurrentNightSession"];
@@ -9245,8 +9247,20 @@ export interface components {
             /** @description True once any command on this session ran without its audit entry being saved (ADR-024 decision 11), or an autonomous dispatch ran with no authorizing principal recorded. Never cleared once true. */
             attributionDegraded: boolean;
             authorization: components["schemas"]["NightAuthorization"];
+            /** @description The night commands the coordinator would refuse now, each with the text the refusal would give, in the order a night runs them. Empty when none is known to be refused. Absent on a session that is not the current one, and from a coordinator older than this field. This is advice: every command is checked again when it arrives. A command not listed can still be refused, for example by a safety check that has to read a live signal or that an override can pass. A command whose rules could not be read is not listed. */
+            withheldCommands?: components["schemas"]["NightWithheldCommand"][];
             /** Format: date-time */
             updatedAt: string;
+        };
+        /** @description One night command the coordinator would refuse now, and why. */
+        NightWithheldCommand: {
+            /**
+             * @description The command as it appears in `/night/commands/{command}`.
+             * @enum {string}
+             */
+            command: "prepare-site" | "run-readiness" | "start-preshow" | "start-night" | "request-final-show" | "fade-out-night" | "power-down-presentation" | "end-session" | "resume-show";
+            /** @description The same text the refusal gives. */
+            withheldReason: string;
         };
         /** @description Present while a level 1 emergency stop holds the night session (ADR-054): the night loop starts no playlist, background audio, cue or announcement until `resume-show`. Absent when no hold stands. A hard stop, power-down or end-session ends the session and the hold with it; a weather delay resume clears it too. */
         NightStopHold: {

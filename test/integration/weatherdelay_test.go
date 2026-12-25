@@ -850,7 +850,7 @@ func TestWeatherDelayHeld(t *testing.T) {
 	if status != http.StatusConflict {
 		t.Fatalf("POST /api/v1/night/commands/start-night while active: status = %d, want 409; body: %s", status, body)
 	}
-	if !strings.Contains(string(body), "A weather delay is active. Resume the show to start it.") {
+	if !strings.Contains(string(body), "A weather delay is active. Press Resume on the weather delay banner to end it.") {
 		t.Fatalf("night-start refusal body missing the operator sentence: %s", body)
 	}
 

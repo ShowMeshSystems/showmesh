@@ -20,7 +20,7 @@ func TestOpenAPINightLifecycleDocumentIsWellFormed(t *testing.T) {
 	c := newOpenAPICompiler(t)
 	for _, name := range []string{
 		"NightReadinessCheck", "NightReadiness", "NightPhaseEvidence",
-		"NightCue", "NightCues", "NightSessionState", "NightSessionResponse",
+		"NightCue", "NightCues", "NightWithheldCommand", "NightSessionState", "NightSessionResponse",
 		"NightCommandRequest", "NightCommandResult", "NightCommandResponse",
 	} {
 		compileSchema(t, c, name)
