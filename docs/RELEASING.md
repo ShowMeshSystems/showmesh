@@ -67,6 +67,10 @@ procedures live in their own repositories.
     season is to stay on one MAJOR, take PATCH releases, and take a MINOR only
     for a feature it brings. A prerelease (rule 6) carries no compatibility
     promise.
+    The oldest FPP plugin the coordinator accepts is `MinPluginVersion` in
+    `internal/coordinator/versions/plugin.go`. Raise it in the pull request
+    that makes the coordinator depend on behavior a newer plugin release
+    added, and to the new season's first plugin when `MAJOR` changes.
 13. **The first ShowMesh Core pre-release is `0.1.0`.**
 14. **The release version is not the public API version.** `/api/v1` is
     versioned and moves independently of the `VERSION` file. Do not read a

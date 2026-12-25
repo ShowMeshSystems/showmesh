@@ -1915,6 +1915,12 @@ func (a *API) NodeHello(ctx context.Context, nodeID string) {
 	a.h.stopNodeAudioTestOnHello(ctx, nodeID)
 }
 
+// NodeAudioReport checks whether the report nodeID just sent shows its audio
+// test over. It returns at once.
+func (a *API) NodeAudioReport(ctx context.Context, nodeID string) {
+	a.h.checkNodeAudioTestReport(ctx, nodeID)
+}
+
 // New builds an [API] from deps and opts. It does not start anything: no
 // goroutine runs until the caller starts [API.Hub].Run, and no HTTP
 // request is served until the caller mounts [API.Handler] on a listening
@@ -2270,7 +2276,8 @@ func New(deps Dependencies, opts Options) *API {
 	mux.HandleFunc("POST /api/v1/emergency-stop/hard-stop/fire", h.writeGuard(&scopeShowEmergencyStopInvoke, h.handleEmergencyStopFire))
 
 	// Weather delay (ADR-053). Resume has its own scope, separate from the
-	// invoke scope start and cancel-night share.
+	// invoke scope start and cancel-night share. Answering a trigger
+	// question and reporting a trigger are gated by the decide scope.
 	mux.HandleFunc("GET /api/v1/weather-delay", h.readGuard(identity.ScopeObservationRead, h.handleGetWeatherDelayState))
 	// show.sitepower (ADR-065): shutdown sequences and power-on actions,
 	// and the System power test commands that run them outside a night.
@@ -2286,8 +2293,8 @@ func New(deps Dependencies, opts Options) *API {
 	mux.HandleFunc("POST /api/v1/weather-delay/cancel-night", h.writeGuard(&scopeShowWeatherDelayInvoke, h.handleWeatherDelayCancelNight))
 	mux.HandleFunc("POST /api/v1/weather-delay/resume", h.writeGuard(&scopeShowWeatherDelayResume, h.handleWeatherDelayResume))
 	mux.HandleFunc("POST /api/v1/weather-delay/presigned-start", h.writeGuard(&scopeConfigWrite, h.handleWeatherDelayPresignedStart))
-	mux.HandleFunc("POST /api/v1/weather-delay/decision", h.writeGuard(&scopeShowWeatherDelayInvoke, h.handleWeatherDelayDecision))
-	mux.HandleFunc("POST /api/v1/weather-delay/triggers/{source}", h.writeGuard(&scopeShowWeatherDelayInvoke, h.handleWeatherDelayTrigger))
+	mux.HandleFunc("POST /api/v1/weather-delay/decision", h.writeGuard(&scopeShowWeatherDelayDecide, h.handleWeatherDelayDecision))
+	mux.HandleFunc("POST /api/v1/weather-delay/triggers/{source}", h.writeGuard(&scopeShowWeatherDelayDecide, h.handleWeatherDelayTrigger))
 
 	// Step 9 wave 2: the run surface (STEP-9-SPEC.md section 6.6). POST is
 	// gated on show:macro:run specifically, never "OR config:write" — an

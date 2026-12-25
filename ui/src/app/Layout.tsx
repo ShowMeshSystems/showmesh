@@ -106,11 +106,11 @@ const WEATHER_DELAY_CONSEQUENCE_LABEL: Record<'delay' | 'cancelNight', string> =
  */
 function WeatherDelayQuestionShellBanner({
   model,
-  invokeGate,
+  decideGate,
   deliveringActive,
 }: {
   model: Model
-  invokeGate: ReturnType<typeof evaluateScope>
+  decideGate: ReturnType<typeof evaluateScope>
   deliveringActive: boolean
 }) {
   const weatherDelay = useWeatherDelay()
@@ -173,27 +173,27 @@ function WeatherDelayQuestionShellBanner({
       start={{
         label: 'Start weather delay',
         onClick: () => weatherDelay.answerDecision(decision.id, 'delay'),
-        disabled: !invokeGate.allowed || weatherDelay.decisionBusy !== false,
+        disabled: !decideGate.allowed || weatherDelay.decisionBusy !== false,
         busy: weatherDelay.decisionBusy === 'delay',
-        ...(invokeGate.allowed ? {} : { title: invokeGate.reason }),
+        ...(decideGate.allowed ? {} : { title: decideGate.reason }),
       }}
       {...(showCancelNight
         ? {
             cancelNight: {
               label: 'Cancel night',
               onClick: () => weatherDelay.answerDecision(decision.id, 'cancelNight'),
-              disabled: !invokeGate.allowed || weatherDelay.decisionBusy !== false,
+              disabled: !decideGate.allowed || weatherDelay.decisionBusy !== false,
               busy: weatherDelay.decisionBusy === 'cancelNight',
-              ...(invokeGate.allowed ? {} : { title: invokeGate.reason }),
+              ...(decideGate.allowed ? {} : { title: decideGate.reason }),
             },
           }
         : {})}
       dismiss={{
         label: 'Dismiss',
         onClick: () => weatherDelay.answerDecision(decision.id, 'dismiss'),
-        disabled: !invokeGate.allowed || weatherDelay.decisionBusy !== false,
+        disabled: !decideGate.allowed || weatherDelay.decisionBusy !== false,
         busy: weatherDelay.decisionBusy === 'dismiss',
-        ...(invokeGate.allowed ? {} : { title: invokeGate.reason }),
+        ...(decideGate.allowed ? {} : { title: decideGate.reason }),
       }}
       {...(messageForShown !== null
         ? { error: messageForShown }
@@ -212,6 +212,7 @@ function WeatherDelayShellBanner({ model, authenticated }: { model: Model; authe
   const weatherDelay = useWeatherDelay()
   const resumeGate = evaluateScope(model.session, model.sessionFetchFailed, 'show:weatherdelay:resume')
   const invokeGate = evaluateScope(model.session, model.sessionFetchFailed, 'show:weatherdelay:invoke')
+  const decideGate = evaluateScope(model.session, model.sessionFetchFailed, 'show:weatherdelay:decide')
   const [tick, setTick] = useState(0)
   const shown = weatherDelay.state.kind === 'loaded' ? weatherDelay.state.response : weatherDelay.state.kind === 'failed' ? weatherDelay.state.lastKnown : null
   const readFailure = weatherDelay.state.kind === 'failed' ? weatherDelay.state.reason : null
@@ -226,9 +227,23 @@ function WeatherDelayShellBanner({ model, authenticated }: { model: Model; authe
 
   if (!authenticated) return null
 
-  const questionBanner = <WeatherDelayQuestionShellBanner model={model} invokeGate={invokeGate} deliveringActive={shown?.active === true} />
+  const questionBanner = <WeatherDelayQuestionShellBanner model={model} decideGate={decideGate} deliveringActive={shown?.active === true} />
 
   if (readFailure !== null && (shown === null || (!shown.active && heldPlayers.length === 0))) {
+    if (weatherDelay.state.kind === 'failed' && weatherDelay.state.forbidden) {
+      return (
+        <>
+          {questionBanner}
+          <WeatherDelayBanner
+            unknown
+            kindLabel="Weather delay state not shown"
+            elapsedLabel={`This account is not allowed to read the weather delay state${
+              invokeGate.allowed ? ', but Start and Cancel night still work' : ''
+            }. Ask an administrator for an account that can read it.`}
+          />
+        </>
+      )
+    }
     return (
       <>
         {questionBanner}

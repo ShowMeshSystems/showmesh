@@ -763,6 +763,18 @@ describe('app shell', () => {
       expect(await popup.findByText('No night session was active.')).toBeInTheDocument()
     })
 
+    it('shows the history a completed stop could not save', async () => {
+      const reason = "The night's history does not show how this show ended. Check the disk space on the coordinator."
+      emergencyStopPowerDownMock.mockResolvedValue({ ...STOPPED, nightSession: { present: true, outcome: 'applied', reason } })
+      const bar = renderBar()
+      fireEvent.click(bar.getByRole('button', { name: 'More emergency stop levels' }))
+      const popup = within(screen.getByRole('dialog', { name: 'Emergency stop' }))
+      fireEvent.click(popup.getByRole('button', { name: 'Stop and power down' }))
+      fireEvent.click(within(screen.getByRole('dialog', { name: 'Stop and power down now?' })).getByRole('button', { name: 'Stop and power down' }))
+      expect(await popup.findByText(reason)).toBeInTheDocument()
+      expect(popup.getByText('Night session: applied.')).toBeInTheDocument()
+    })
+
     it('says why it is unavailable, in the confirm and in the popup, without the scope', () => {
       const reason = /admin does not include "show:emergencystop:invoke"/
       const bar = renderBar(['config:write'])
@@ -1071,6 +1083,18 @@ describe('app shell', () => {
       expect(screen.getByText('Coordinator unreachable.')).toBeInTheDocument()
     })
 
+    it.each([
+      { scopes: ['show:weatherdelay:invoke'], fact: 'This account is not allowed to read the weather delay state, but Start and Cancel night still work.' },
+      { scopes: ['show:macro:run'], fact: 'This account is not allowed to read the weather delay state.' },
+    ])('says the account may not read the state when the read is refused, holding $scopes', async ({ scopes, fact }) => {
+      getWeatherDelayStateMock.mockRejectedValue(new ApiError('Permission required: observation:read. Ask an administrator to grant access.', 403))
+      renderShell({ session: authenticatedSession({ scopes }) })
+      await screen.findByText('Weather delay state not shown')
+      expect(screen.getByText(`${fact} Ask an administrator for an account that can read it.`)).toBeInTheDocument()
+      expect(screen.queryByText('Weather delay state unknown')).not.toBeInTheDocument()
+      expect(screen.queryByText(/Check the connection/)).not.toBeInTheDocument()
+    })
+
     it('keeps an active banner up when a later read fails, and refreshes when the tab is seen again', async () => {
       getWeatherDelayStateMock.mockResolvedValue(ACTIVE_DELAY)
       renderShell({ session: authenticatedSession() })
@@ -1219,8 +1243,8 @@ describe('app shell', () => {
       deadline: '2026-09-01T00:06:10Z',
     }
 
-    function invokeSession() {
-      return authenticatedSession({ scopes: ['config:write', 'show:weatherdelay:invoke'] })
+    function decideSession() {
+      return authenticatedSession({ scopes: ['config:write', 'show:weatherdelay:decide'] })
     }
 
     it('shows the reason verbatim, what happens when it runs out, and a countdown that advances toward the deadline', async () => {
@@ -1273,10 +1297,25 @@ describe('app shell', () => {
         revision: 1,
         pendingDecision: PENDING_DELAY_QUESTION,
       })
-      renderShell({ session: invokeSession(), serverTime: '2026-09-01T00:05:48Z' })
+      renderShell({ session: decideSession(), serverTime: '2026-09-01T00:05:48Z' })
       await screen.findByText('A severe thunderstorm warning is in effect.')
       expect(screen.getByRole('button', { name: /^start weather delay$/i })).toBeInTheDocument()
       expect(screen.queryByRole('button', { name: /^cancel night$/i })).not.toBeInTheDocument()
+    })
+
+    it('refuses every answer without show:weatherdelay:decide, and leaves the banner Cancel night on invoke', async () => {
+      getWeatherDelayStateMock.mockResolvedValue({ ...ACTIVE_DELAY, pendingDecision: PENDING_DELAY_QUESTION })
+      renderShell({
+        session: authenticatedSession({ scopes: ['config:write', 'show:weatherdelay:invoke'] }),
+        serverTime: '2026-09-01T00:05:48Z',
+      })
+      await screen.findByText('A severe thunderstorm warning is in effect.')
+      const start = screen.getByRole('button', { name: /^start weather delay$/i })
+      expect(start).toBeDisabled()
+      expect(start).toHaveAttribute('title', expect.stringContaining('show:weatherdelay:decide'))
+      expect(screen.getByRole('button', { name: /^dismiss$/i })).toBeDisabled()
+      const cancels = screen.getAllByRole('button', { name: /^cancel night$/i })
+      expect(cancels.filter((button) => !(button as HTMLButtonElement).disabled)).toHaveLength(1)
     })
 
     it('sends exactly one matching answer for each of Start weather delay, Cancel night and Dismiss', async () => {
@@ -1292,7 +1331,7 @@ describe('app shell', () => {
         result: { kind: 'start', idempotencyKey: 'k1', active: true, revision: 2, targets: [] },
       })
 
-      renderShell({ session: invokeSession(), serverTime: '2026-09-01T00:05:48Z' })
+      renderShell({ session: decideSession(), serverTime: '2026-09-01T00:05:48Z' })
       await screen.findByText('A severe thunderstorm warning is in effect.')
 
       fireEvent.click(screen.getByRole('button', { name: /^start weather delay$/i }))
@@ -1331,7 +1370,7 @@ describe('app shell', () => {
         pendingDecision: PENDING_DELAY_QUESTION,
       })
       answerWeatherDelayDecisionMock.mockRejectedValueOnce(new ApiError('This principal cannot answer a weather trigger question.', 403))
-      renderShell({ session: invokeSession(), serverTime: '2026-09-01T00:05:48Z' })
+      renderShell({ session: decideSession(), serverTime: '2026-09-01T00:05:48Z' })
       await screen.findByText('A severe thunderstorm warning is in effect.')
 
       fireEvent.click(screen.getByRole('button', { name: /^start weather delay$/i }))
@@ -1380,7 +1419,7 @@ describe('app shell', () => {
         revision: 1,
         pendingDecision: PENDING_DELAY_QUESTION,
       })
-      renderShell({ session: invokeSession(), serverTime: '2026-09-01T00:05:48Z' })
+      renderShell({ session: decideSession(), serverTime: '2026-09-01T00:05:48Z' })
       await screen.findByText('A severe thunderstorm warning is in effect.')
 
       getWeatherDelayStateMock.mockResolvedValue({ serverTime: '2026-09-01T00:05:52Z', active: false, revision: 2 })
@@ -1401,7 +1440,7 @@ describe('app shell', () => {
         pendingDecision: PENDING_DELAY_QUESTION,
       })
       answerWeatherDelayDecisionMock.mockRejectedValue(new ApiError('This principal cannot answer a weather trigger question.', 403))
-      renderShell({ session: invokeSession(), serverTime: '2026-09-01T00:05:48Z' })
+      renderShell({ session: decideSession(), serverTime: '2026-09-01T00:05:48Z' })
       await screen.findByText('A severe thunderstorm warning is in effect.')
 
       fireEvent.click(screen.getByRole('button', { name: /^start weather delay$/i }))

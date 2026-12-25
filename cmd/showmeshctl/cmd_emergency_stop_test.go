@@ -188,6 +188,13 @@ func TestReportEmergencyStopResultNightSessionPresence(t *testing.T) {
 	}
 
 	stdout.Reset()
+	present.Reason = "The night's history does not show how this show ended."
+	reportEmergencyStopResult(&stdout, "showmeshctl emergency-stop stop-power-down", result)
+	if !strings.Contains(stdout.String(), present.Reason) || strings.Contains(stdout.String(), "DEGRADED") {
+		t.Errorf("stdout does not report lost history beside a completed stop: %q", stdout.String())
+	}
+
+	stdout.Reset()
 	absent := emergencyStopNightSessionOutcome{Present: false}
 	result2 := emergencyStopResult{Level: "stop-power-down", NightSession: &absent}
 	reportEmergencyStopResult(&stdout, "showmeshctl emergency-stop stop-power-down", result2)

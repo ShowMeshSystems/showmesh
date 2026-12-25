@@ -25,7 +25,7 @@ function useSystemVersions(): Load {
   return { kind: 'loading' }
 }
 
-function ComponentRow({ kind, component }: { kind: string; component: SystemComponentVersion }) {
+function ComponentRow({ kind, accepted, component }: { kind: string; accepted: string; component: SystemComponentVersion }) {
   return (
     <tr>
       <td>
@@ -37,8 +37,10 @@ function ComponentRow({ kind, component }: { kind: string; component: SystemComp
           <StatusPair tone="warn" label="Mismatch" />
         ) : component.version === null ? (
           <span className="sm-small sm-muted">{component.reason}</span>
+        ) : component.reason !== null ? (
+          <span className="sm-small sm-muted">Not checked</span>
         ) : (
-          <StatusPair tone="good" label="Matches" />
+          <StatusPair tone="good" label={accepted} />
         )}
       </td>
     </tr>
@@ -92,10 +94,10 @@ function VersionsBody({ response }: { response: SystemVersionsResponse }) {
               <td />
             </tr>
             {response.nodes.map((node) => (
-              <ComponentRow key={`node:${node.id}`} kind="Node" component={node} />
+              <ComponentRow key={`node:${node.id}`} kind="Node" accepted="Matches" component={node} />
             ))}
             {response.plugins.map((plugin) => (
-              <ComponentRow key={`plugin:${plugin.id}`} kind="FPP plugin" component={plugin} />
+              <ComponentRow key={`plugin:${plugin.id}`} kind="FPP plugin" accepted="Supported" component={plugin} />
             ))}
           </tbody>
         </Table>

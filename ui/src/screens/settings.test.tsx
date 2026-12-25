@@ -219,6 +219,11 @@ describe('Settings tab strip', () => {
   })
 })
 
+const savedPlayers =
+  (...ids: string[]) =>
+  () =>
+    Promise.resolve({ serverTime: '2026-08-30T21:00:00Z', kind: 'fpp.endpoints', revision: 1, payload: { endpoints: ids.map((id) => ({ id, url: `http://${id}.example` })) }, updatedAt: '2026-08-30T18:00:00Z', createdByPrincipalId: 'p1', createdByPrincipalName: 'op', source: 'api' })
+
 describe('Settings › Connections', () => {
   afterEach(() => {
     cleanup()
@@ -264,7 +269,7 @@ describe('Settings › Connections', () => {
   })
 
   it('loads and shows the mqtt username and host overrides', async () => {
-    stubs.getFPPEndpointsConfig = () => notConfigured('nothing has ever been configured')
+    stubs.getFPPEndpointsConfig = savedPlayers('barn-player', 'shed-player')
     stubs.getResolumeInstancesConfig = () => notConfigured('nothing has ever been configured')
     stubs.getFPPMQTTConfig = () =>
       Promise.resolve({
@@ -324,7 +329,7 @@ describe('Settings › Connections', () => {
   })
 
   it('adding a host entry sends it in hosts', async () => {
-    stubs.getFPPEndpointsConfig = () => notConfigured('nothing has ever been configured')
+    stubs.getFPPEndpointsConfig = savedPlayers('barn-player', 'shed-player')
     stubs.getResolumeInstancesConfig = () => notConfigured('nothing has ever been configured')
     const mqttResponse = () =>
       Promise.resolve({
@@ -355,6 +360,7 @@ describe('Settings › Connections', () => {
   })
 
   it('saves a player row with a blank host name under its id', async () => {
+    stubs.getFPPEndpointsConfig = savedPlayers('barn-player', 'shed-player')
     const mqttResponse = () =>
       Promise.resolve({
         serverTime: '2026-08-30T21:00:00Z',
@@ -438,7 +444,7 @@ describe('Settings › Connections', () => {
   })
 
   it('removing a host entry sends the map without it', async () => {
-    stubs.getFPPEndpointsConfig = () => notConfigured('nothing has ever been configured')
+    stubs.getFPPEndpointsConfig = savedPlayers('barn-player', 'shed-player')
     stubs.getResolumeInstancesConfig = () => notConfigured('nothing has ever been configured')
     const mqttResponse = () =>
       Promise.resolve({
@@ -3140,5 +3146,95 @@ describe('Settings › Node routing › PTP clock network interfaces and node an
     fireEvent.change(await screen.findByRole('combobox', { name: 'Network interface' }), { target: { value: 'eno9' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save clock config' }))
     expect(await screen.findByText('eno9 is not a network interface on this node. Pick one from the list.')).toBeInTheDocument()
+  })
+})
+
+describe('Settings › Connections: Host id is a saved player', () => {
+  afterEach(() => {
+    cleanup()
+    stubs.getFPPEndpointsConfig = () => new Promise(() => {})
+    stubs.getFPPMQTTConfig = () => new Promise(() => {})
+    stubs.putFPPMQTTConfig = () => new Promise(() => {})
+    stubs.putFPPEndpointsConfig = () => new Promise(() => {})
+  })
+
+  const feed = (hosts: Record<string, string>) => () =>
+    Promise.resolve({ serverTime: '', kind: 'fpp.mqtt', revision: 1, payload: { brokerURL: 'mqtt://broker.example:1883', username: '', topicPrefix: 'showmesh/fpp', hosts, passwordSet: false }, updatedAt: '', createdByPrincipalId: null, createdByPrincipalName: null, source: 'api' })
+  const panel = async () => {
+    await screen.findByDisplayValue('mqtt://broker.example:1883')
+    return within(screen.getByTestId('mqtt-hosts'))
+  }
+  const addRow = (hosts: ReturnType<typeof within>) => fireEvent.click(hosts.getByRole('button', { name: 'Add a player to the feed' }))
+  const options = (field: HTMLElement) => Array.from((field as HTMLSelectElement).options, (o) => o.textContent)
+
+  it('offers saved players only, never one on another row, and saves the choice', async () => {
+    stubs.getFPPEndpointsConfig = savedPlayers('barn-player', 'shed-player')
+    stubs.getFPPMQTTConfig = feed({ 'barn-player': 'FPP-Barn' })
+    const put = vi.fn(() => feed({})())
+    stubs.putFPPMQTTConfig = put
+    stubs.putFPPEndpointsConfig = savedPlayers('barn-player', 'shed-player', 'unsaved-player')
+    renderAt('/settings/connections')
+    const hosts = await panel()
+    fireEvent.click(screen.getByRole('button', { name: 'Add a player' }))
+    fireEvent.change(screen.getAllByLabelText('Player id').at(-1)!, { target: { value: 'unsaved-player' } })
+    addRow(hosts)
+    const added = hosts.getAllByLabelText('Host id')[1]!
+    expect(options(added)).toEqual(['Select a player…', 'shed-player'])
+    fireEvent.change(added, { target: { value: 'shed-player' } })
+    expect(options(hosts.getAllByLabelText('Host id')[0]!)).toEqual(['Select a player…', 'barn-player'])
+    fireEvent.click(screen.getByRole('button', { name: 'Save connections' }))
+    await waitFor(() => expect(put).toHaveBeenCalledWith(expect.objectContaining({ hosts: { 'barn-player': 'FPP-Barn', 'shed-player': 'shed-player' } }), 1))
+  })
+
+  it('keeps a saved id that is not a player, marked, and saves it unchanged', async () => {
+    stubs.getFPPEndpointsConfig = savedPlayers('shed-player')
+    stubs.getFPPMQTTConfig = feed({ 'old-player': 'FPP-Old' })
+    const put = vi.fn(() => feed({})())
+    stubs.putFPPMQTTConfig = put
+    renderAt('/settings/connections')
+    const hosts = await panel()
+    expect(hosts.getByLabelText('Host id')).toHaveDisplayValue('old-player, not found')
+    fireEvent.change(screen.getByDisplayValue('mqtt://broker.example:1883'), { target: { value: 'mqtt://other.example:1883' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save connections' }))
+    await waitFor(() => expect(put).toHaveBeenCalledWith(expect.objectContaining({ hosts: { 'old-player': 'FPP-Old' } }), 1))
+  })
+
+  it('says to add a player and links there when none is saved', async () => {
+    stubs.getFPPEndpointsConfig = () => notConfigured('nothing has ever been configured')
+    stubs.getFPPMQTTConfig = feed({})
+    renderAt('/settings/connections')
+    const hosts = await panel()
+    addRow(hosts)
+    expect(hosts.getByText('No FPP player is saved. Add and save one first.')).toBeInTheDocument()
+    expect(hosts.getByRole('link', { name: 'Go to FPP players' })).toHaveAttribute('href', '#st-fpp')
+  })
+
+  it('takes a typed id when the player list cannot be read', async () => {
+    stubs.getFPPEndpointsConfig = () => Promise.reject(new ApiError('The store is busy.', 500))
+    stubs.getFPPMQTTConfig = feed({})
+    renderAt('/settings/connections')
+    const hosts = await panel()
+    addRow(hosts)
+    expect(await hosts.findByText(/The player list could not be read/)).toBeInTheDocument()
+    fireEvent.change(hosts.getByLabelText('Host id'), { target: { value: 'barn-player' } })
+    expect(hosts.getByLabelText('Host id')).toHaveValue('barn-player')
+  })
+})
+
+describe('Settings › Audio defaults: LTC start offset', () => {
+  afterEach(() => {
+    cleanup()
+    stubs.getAudioSettingsConfig = () => new Promise(() => {})
+  })
+
+  it('shows a wrong format at the field before any save', async () => {
+    stubs.getAudioSettingsConfig = () =>
+      Promise.resolve({ serverTime: '', kind: 'audio.settings', revision: 1, payload: { ltcFrameRate: '30', ltcDefaultStartOffset: '00:00:00:00' }, updatedAt: '', createdByPrincipalId: null, createdByPrincipalName: null, source: 'api' })
+    renderAt('/settings/audio-defaults')
+    const field = await screen.findByLabelText(/LTC default start offset/)
+    expect(field).not.toHaveAttribute('aria-invalid')
+    fireEvent.change(field, { target: { value: '1:00' } })
+    expect(field).toHaveAttribute('aria-invalid', 'true')
+    expect(field).toHaveAccessibleDescription(/must be HH:MM:SS:FF/)
   })
 })

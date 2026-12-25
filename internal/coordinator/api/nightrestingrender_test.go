@@ -2,11 +2,14 @@ package api
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/showmeshsystems/showmesh/internal/coordinator/assetsync"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/config"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/store"
+	"github.com/showmeshsystems/showmesh/pkg/capability"
 	"github.com/showmeshsystems/showmesh/pkg/cuecatalog"
 	"github.com/showmeshsystems/showmesh/pkg/mqttproto"
 )
@@ -94,6 +97,98 @@ func TestNightDispatchRestingRenderActivatesTheRestingEntry(t *testing.T) {
 	}
 	if got := setup.pub.lastParams["cueId"]; got != cuecatalog.RestingEntryID("resting-loop") {
 		t.Fatalf("activation cueId = %v, want the resting entry", got)
+	}
+}
+
+// mapRestingTestCue declares nodeID and maps a test-only cue that renders the
+// resting sequence.
+func mapRestingTestCue(t *testing.T, st *store.Store, nodeID string) {
+	t.Helper()
+	const showID = "halloween-2026"
+	mustDeclareNode(t, st, nodeID)
+	if err := st.UpsertHello(context.Background(), nodeID, store.HelloRecord{
+		Capabilities: capability.Set{{ID: capability.CueTestTriggers, Version: 1}}, Provenance: store.ProvenanceAgentReport,
+	}); err != nil {
+		t.Fatalf("UpsertHello: %v", err)
+	}
+	cue, err := config.EncodeShowCuePayload(config.ShowCuePayload{
+		Show: showID, Name: "Resting test",
+		Outputs: config.ShowCueOutputs{Render: &config.ShowCueRenderOutput{Sequence: "resting-loop"}},
+	})
+	if err != nil {
+		t.Fatalf("encode show.cue: %v", err)
+	}
+	putConfigForTest(t, st, config.ShowCueConfigKind, "resting-test", cue)
+	mapping, err := config.EncodeSequenceTestPayload(config.SequenceTestPayload{
+		Show: showID, Entries: []config.SequenceTestEntry{{SequenceFilename: "RestingLoop.fseq", Cue: "resting-test"}},
+	})
+	if err != nil {
+		t.Fatalf("encode show.sequencetest: %v", err)
+	}
+	putConfigForTest(t, st, config.ShowSequenceTestConfigKind, showID, mapping)
+}
+
+func TestNightCheckRestingRenderSaysANodeWithoutTheFileStaysDark(t *testing.T) {
+	const showID = "halloween-2026"
+	now := testNow
+	setup := newAudioDispatchTestSetup(t, fixedClock(now))
+	h := restingRenderDispatchFixture(t, setup, now)
+	mapRestingTestCue(t, setup.st, "render-02")
+	surface, err := config.EncodeShowSurfacePayload(config.ShowSurfacePayload{
+		Show: showID, Name: "porch", Node: "render-02",
+		ChannelRange: config.ShowSurfaceChannelRange{StartChannel: 1, ChannelCount: 12},
+		Geometry:     config.ShowSurfaceGeometry{Width: 2, Height: 2, PixelFormat: config.ShowSurfacePixelFormatRGB},
+		FrameRate:    40,
+		Output:       config.ShowSurfaceOutput{Transport: config.ShowSurfaceTransportNDI, NDI: &config.ShowSurfaceNDIOutput{SourceName: "test-2"}},
+	})
+	if err != nil {
+		t.Fatalf("encode surface: %v", err)
+	}
+	putConfigForTest(t, setup.st, config.ShowSurfaceConfigKind, "porch", surface)
+
+	checks := h.nightCheckRestingRender(context.Background(), config.NightSessionPayload{
+		Show: showID, Resting: config.NightSessionResting{TimelineAsset: config.NightSessionAssetRef{Show: showID, Sequence: "resting-loop"}},
+	})
+	if len(checks) != 1 || checks[0].name != nightRestingRenderCheckPrefix+"render-02" ||
+		checks[0].health != nightCheckStateNotConfigured || !strings.Contains(checks[0].reason, "stays dark") {
+		t.Fatalf("checks = %+v, want render-02 not configured and staying dark", checks)
+	}
+}
+
+func TestNightRestingRenderReachesANodeWhoseOnlyRestingCueIsForSequenceTesting(t *testing.T) {
+	const showID = "halloween-2026"
+	now := testNow
+	ctx := context.Background()
+	setup := newAudioDispatchTestSetup(t, fixedClock(now))
+	h := restingRenderDispatchFixture(t, setup, now)
+	setup.pub.result = cueActivationNodeResultPayload(true, cueActivationNodeOutcomeAuthorized)
+	mapRestingTestCue(t, setup.st, "render-01")
+
+	active, err := assetsync.ResolveActiveShow(ctx, setup.st)
+	if err != nil {
+		t.Fatalf("ResolveActiveShow: %v", err)
+	}
+	catalog, err := assetsync.ResolveCueCatalog(ctx, setup.st, active, "render-01")
+	if err != nil {
+		t.Fatalf("ResolveCueCatalog: %v", err)
+	}
+	if len(catalog.Entries) != 1 || catalog.Entries[0].CueID != "resting-test" {
+		t.Fatalf("Entries = %+v, want only the test cue", catalog.Entries)
+	}
+
+	confirmed, pending := h.nightDispatchRestingRender(ctx, now, restingRenderTestEvidence(now), map[string]bool{}, cueActivationIssuer{PrincipalID: "night:s1"})
+	if pending != 0 || len(confirmed) != 1 || confirmed[0] != "render-01" {
+		t.Errorf("confirmed = %v pending = %d, want [render-01] and 0", confirmed, pending)
+	}
+	if got := setup.pub.lastParams["cueId"]; got != cuecatalog.RestingEntryID("resting-loop") {
+		t.Errorf("activation cueId = %v, want the resting entry", got)
+	}
+
+	checks := h.nightCheckRestingRender(ctx, config.NightSessionPayload{
+		Show: showID, Resting: config.NightSessionResting{TimelineAsset: config.NightSessionAssetRef{Show: showID, Sequence: "resting-loop"}},
+	})
+	if len(checks) != 1 || checks[0].health != nightHealthHealthy() || strings.Contains(checks[0].reason, "through Cue") {
+		t.Errorf("checks = %+v, want one healthy check that does not credit the test cue", checks)
 	}
 }
 

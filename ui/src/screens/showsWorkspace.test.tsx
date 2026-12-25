@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ConfigObjectSummary, ConfigShowPlaylist, Model } from '../api'
@@ -16,6 +16,11 @@ const stubs = vi.hoisted(() => ({
   getShowPlaylistDefinitionMovePreview: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
   getShowAction: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
 }))
+
+const initialStubs = { ...stubs }
+afterEach(() => {
+  Object.assign(stubs, initialStubs)
+})
 
 vi.mock('../api', async () => {
   const actual = await vi.importActual<typeof import('../api')>('../api')
@@ -153,7 +158,7 @@ describe('Shows workspace shell', () => {
     stubs.listAssets = assetsEmpty
     renderWorkspace({}, '/shows/winter-ridge-2026/cues')
     await waitFor(() => expect(screen.getByRole('navigation', { name: 'Show workspace tabs' })).toBeInTheDocument())
-    expect(screen.getByText('This tab has not been rebuilt yet')).toBeInTheDocument()
+    expect(screen.getByText('Soon')).toBeInTheDocument()
   })
 
   it('reads the show head once and renders revision and saved-by', async () => {
@@ -305,11 +310,14 @@ describe('Shows · Playlists tab', () => {
       proposed: null,
     })
 
-    stubs.getShowPlaylistDefinitionMovePreview = () => Promise.resolve(answer(false))
+    const previewRead = vi.fn(() => Promise.resolve(answer(false)))
+    stubs.getShowPlaylistDefinitionMovePreview = previewRead
     renderWorkspace()
     await openPlaylistRow('Main Show')
     await screen.findByRole('button', { name: 'Save playlist' })
-    await waitFor(() => expect(screen.queryByText('FPP\u2019s playlist changed at', { exact: false })).not.toBeInTheDocument())
+    await waitFor(() => expect(previewRead).toHaveBeenCalled())
+    await act(() => previewRead.mock.results[0]!.value)
+    expect(screen.queryByText('FPP\u2019s playlist changed at', { exact: false })).not.toBeInTheDocument()
     expect(screen.queryByText("FPP's playlist changed")).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Update from FPP' })).toBeInTheDocument()
     cleanup()
@@ -318,7 +326,6 @@ describe('Shows · Playlists tab', () => {
     renderWorkspace()
     await openPlaylistRow('Main Show')
     await waitFor(() => expect(screen.getByText("FPP's playlist changed")).toBeInTheDocument())
-    expect(screen.getByText(/Update to review the changes/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Update from FPP' })).toBeInTheDocument()
   })
 

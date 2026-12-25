@@ -59,7 +59,8 @@ func TestPlaylistReadinessWarningsIgnoreTestOnlyCues(t *testing.T) {
 		{
 			name: "not a MultiSync remote",
 			setup: func(t *testing.T, st *store.Store) {
-				putFPPSignal(t, st, "inst-1", fpp.SignalMultiSyncSystemHostnames, "other-host")
+				putFPPEndpointUUID(t, st, fixtureFPPEndpoint, "inst-1")
+				putFPPSignal(t, st, fixtureFPPEndpoint, fpp.SignalMultiSyncSystemHostnames, "other-host")
 			},
 			check: audioNodeNotMultisyncRemoteReadiness,
 			want:  "MultiSync remote",
@@ -128,7 +129,7 @@ func TestNodeCatalogReadinessIgnoresANodeWithOnlyTestCues(t *testing.T) {
 	}
 }
 
-func TestNodeCatalogReadinessIgnoresATestOnlyCueCoveringTheRestingSequence(t *testing.T) {
+func TestNodeCatalogReadinessIgnoresATestOnlyCueThatRendersTheRestingSequence(t *testing.T) {
 	st := openTestStore(t)
 	ctx := context.Background()
 	putShow(t, st, "show-1", "Show One")
@@ -179,8 +180,8 @@ func TestNodeCatalogReadinessIgnoresATestOnlyCueCoveringTheRestingSequence(t *te
 		t.Fatalf("ResolveActiveShow: %v", err)
 	}
 	catalog, err := assetsync.ResolveCueCatalog(ctx, st, active, "media-01")
-	if err != nil || catalog.RestingCoveredByCue != "cue-test" {
-		t.Fatalf("RestingCoveredByCue = %q, err = %v, want cue-test", catalog.RestingCoveredByCue, err)
+	if err != nil || len(catalog.Entries) != 1 || catalog.RestingCoveredByCue != "" {
+		t.Fatalf("Entries = %+v covered by %q, err = %v, want cue-test and no covering cue", catalog.Entries, catalog.RestingCoveredByCue, err)
 	}
 
 	condition, reason, err := nodeCatalogReadiness(ctx, st, config.ShowPlaylistPayload{Show: "show-1"})

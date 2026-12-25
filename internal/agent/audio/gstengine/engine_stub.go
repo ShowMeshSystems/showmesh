@@ -96,6 +96,12 @@ func (e *Engine) LiveHandles(context.Context) ([]agentaudio.EngineHandle, error)
 	return nil, e.unavailable()
 }
 
+// Mute always fails: this build has no GStreamer backend and so holds no
+// handles to mute.
+func (e *Engine) Mute(context.Context, agentaudio.EngineHandle) error {
+	return e.unavailable()
+}
+
 // ReleaseAll always fails: this build has no GStreamer backend and so
 // holds no branches to release.
 func (e *Engine) ReleaseAll(context.Context, ...agentaudio.EngineHandle) ([]agentaudio.EngineHandle, error) {

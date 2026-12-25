@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"unicode/utf8"
 )
@@ -422,5 +423,21 @@ func TestFailedRemoveSaysWhetherTheLoginIsGone(t *testing.T) {
 				t.Fatalf("err = %v, want not-restored %v", err, tc.notRestored)
 			}
 		})
+	}
+}
+
+func TestFailedFileWriteReadsTheSameEveryTime(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "passwd"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	first := writeFileAtomic(dir, "passwd", []byte("x"), passwdFileMode)
+	second := writeFileAtomic(dir, "passwd", []byte("x"), passwdFileMode)
+	if first == nil || second == nil || first.Error() != second.Error() || strings.Contains(first.Error(), ".tmp-") {
+		t.Fatalf("errors = %v and %v, want the same text with no temporary name", first, second)
+	}
+	full := withoutTempName(&fs.PathError{Op: "write", Path: "/config/.passwd.tmp-123", Err: syscall.ENOSPC})
+	if !errors.Is(full, syscall.ENOSPC) || strings.Contains(full.Error(), ".tmp-") {
+		t.Fatalf("full disk error = %v", full)
 	}
 }

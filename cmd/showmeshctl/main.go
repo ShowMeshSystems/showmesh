@@ -368,9 +368,9 @@ Commands:
   weather-delay presign               mint a pre-signed start an outside system can hold and send
                                        to a node directly (write, requires config:write)
   weather-delay decision              answer the one pending automatic-trigger decision (write,
-                                       requires show:weatherdelay:invoke)
+                                       requires show:weatherdelay:decide)
   weather-delay trigger               report an automatic trigger from an outside system (write,
-                                       requires show:weatherdelay:invoke, never resumes)
+                                       requires show:weatherdelay:decide, never resumes)
   resolume composition upload <path>   parse and store a Resolume composition file (write)
   resolume composition show            show the stored composition (requires config:write)
   resolume action list                 show the Resolume action vocabulary this coordinator supports
@@ -556,7 +556,7 @@ Commands:
                             list one broker's saved changes, newest first (read)
   mqtt-broker set <id> --url <url> [--username <name>] [--password-file <path>]
                             add or change a broker (write, requires config:write)
-  mqtt-broker remove <id>   remove a broker no action uses (write, requires config:write)
+  mqtt-broker remove <id>   remove an unused broker (write, requires config:write)
   principal list                       list every principal (requires principal:read)
   principal create -name -kind -role [--password|--password-stdin]
                            create a principal (write, requires principal:write)

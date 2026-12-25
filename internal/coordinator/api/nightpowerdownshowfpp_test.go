@@ -101,7 +101,7 @@ func TestNightEmergencyPowerDown_SplitFPPsWaitsForTheShowFPP(t *testing.T) {
 	f, _ := newSplitFPPLiveFixture(t, &now, splitFPPLiveSession(now))
 	ctx := context.Background()
 
-	out := f.h.nightEmergencyPowerDown(ctx, now, identity.AuditEntry{Timestamp: now, PrincipalID: "op", PrincipalName: "op"})
+	out, _ := f.h.nightEmergencyPowerDown(ctx, now, identity.AuditEntry{Timestamp: now, PrincipalID: "op", PrincipalName: "op"})
 	if out.Error != "" {
 		t.Fatalf("emergency power down: %s", out.Error)
 	}

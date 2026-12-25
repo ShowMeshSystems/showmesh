@@ -13,6 +13,11 @@ const stubs = vi.hoisted(() => ({
   ) => Promise<unknown>,
 }))
 
+const initialStubs = { ...stubs }
+afterEach(() => {
+  Object.assign(stubs, initialStubs)
+})
+
 vi.mock('../api', async () => {
   const actual = await vi.importActual<typeof import('../api')>('../api')
   return {

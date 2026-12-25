@@ -2,8 +2,12 @@ package broker
 
 import (
 	"context"
+	"errors"
+	"log/slog"
 	"net"
 	"runtime"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -121,3 +125,98 @@ func TestConnectionUpWaitsUntilTheManagerIsBuilt(t *testing.T) {
 		t.Fatal("the connection-up callback never finished")
 	}
 }
+
+func TestMaxReconnectDelayLimitsTheWaitBetweenAttempts(t *testing.T) {
+	original := newConnection
+	t.Cleanup(func() { newConnection = original })
+	var got autopaho.ClientConfig
+	newConnection = func(ctx context.Context, cfg autopaho.ClientConfig) (*autopaho.ConnectionManager, error) {
+		got = cfg
+		return original(ctx, cfg)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	bm, err := NewBrokerManager(ctx, config.Config{MQTTBroker: startAcceptingBroker(t), MQTTClientID: "test"}, testLogger(), nil, nil, nil, WithMaxReconnectDelay(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = bm.Disconnect(ctx) }()
+	for attempt, want := range []time.Duration{0, 5 * time.Second, 10 * time.Second, 20 * time.Second, 40 * time.Second, time.Minute, time.Minute} {
+		if d := got.ReconnectBackoff(attempt); d != want {
+			t.Errorf("wait before attempt %d = %v, want %v", attempt, d, want)
+		}
+	}
+	if d := got.ReconnectBackoff(1000); d != time.Minute {
+		t.Errorf("wait before attempt 1000 = %v, want a minute", d)
+	}
+}
+
+func TestRepeatedConnectFailuresAreLoggedOnceOnlyWhenAsked(t *testing.T) {
+	original := newConnection
+	t.Cleanup(func() { newConnection = original })
+	refused := &autopaho.ConnackError{ReasonCode: packets.ConnackNotAuthorized, Reason: "not authorized"}
+	reset := func(port string) error {
+		return errors.New("read tcp 127.0.0.1:" + port + "->127.0.0.1:1883: connection reset by peer")
+	}
+	for name, tc := range map[string]struct {
+		opts []Option
+		want []int
+	}{
+		"coordinator's own connection": {nil, []int{3, 5, 6}},
+		"with a refused message":       {[]Option{WithRefusedMessage("other login refused")}, []int{1, 2, 3}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var cfg autopaho.ClientConfig
+			newConnection = func(ctx context.Context, c autopaho.ClientConfig) (*autopaho.ConnectionManager, error) {
+				cfg = c
+				return original(ctx, c)
+			}
+			var mu sync.Mutex
+			var lines []string
+			logger := slog.New(slog.NewTextHandler(writerFunc(func(p []byte) (int, error) {
+				mu.Lock()
+				defer mu.Unlock()
+				if s := string(p); strings.Contains(s, "level=ERROR") || strings.Contains(s, "attempt failed") {
+					lines = append(lines, s)
+				}
+				return len(p), nil
+			}), nil))
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			bm, err := NewBrokerManager(ctx, config.Config{MQTTBroker: startAcceptingBroker(t), MQTTClientID: "test"}, logger, nil, nil, nil, tc.opts...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = bm.Disconnect(ctx) }()
+			for !bm.State().Connected && ctx.Err() == nil {
+				time.Sleep(time.Millisecond)
+			}
+			check := func(when string, want int) {
+				t.Helper()
+				mu.Lock()
+				defer mu.Unlock()
+				if len(lines) != want {
+					t.Fatalf("%s: %d lines logged, want %d: %q", when, len(lines), want, lines)
+				}
+			}
+
+			for range 3 {
+				cfg.OnConnectError(refused)
+			}
+			check("three refusals", tc.want[0])
+			if named := strings.Contains(lines[0], "SHOWMESH_MQTT_USERNAME"); named != (tc.opts == nil) {
+				t.Errorf("refusal names the coordinator's own login settings = %v: %s", named, lines[0])
+			}
+			cfg.OnConnectError(reset("50001"))
+			cfg.OnConnectError(reset("50002"))
+			check("another cause, twice from different ports", tc.want[1])
+			cfg.OnConnectionUp(nil, nil)
+			cfg.OnConnectError(reset("50003"))
+			check("the same cause after a recovery", tc.want[2])
+		})
+	}
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }

@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -55,14 +56,17 @@ type cueAudioTriggerTable map[string]cueAudioTriggerEntry
 // playlist trigger already claims the filename.
 func buildCueAudioTriggerTable(entries []cuecatalog.Entry, withTestTriggers bool) cueAudioTriggerTable {
 	table := make(cueAudioTriggerTable)
+	ranks := make(map[string]int)
 	for _, e := range entries {
 		if e.Outputs.Audio == nil || len(e.Triggers) == 0 {
 			continue
 		}
 		for _, filename := range e.Triggers {
-			if filename == "" {
+			rank := cueTriggerRank(e, filename)
+			if held, taken := ranks[filename]; filename == "" || (taken && held < rank) {
 				continue
 			}
+			ranks[filename] = rank
 			table[filename] = cueAudioTriggerEntry{CueID: e.CueID, Audio: *e.Outputs.Audio, LTC: e.Outputs.LTC}
 		}
 	}
@@ -81,6 +85,20 @@ func buildCueAudioTriggerTable(entries []cuecatalog.Entry, withTestTriggers bool
 		}
 	}
 	return table
+}
+
+// cueTriggerRank orders Cues that list one filename in Triggers; the lowest
+// wins. A coordinator may send a test-only Cue its own render file there, so a
+// Cue with TestTriggers yields, most of all when they name the same file.
+func cueTriggerRank(e cuecatalog.Entry, filename string) int {
+	switch {
+	case slices.Contains(e.TestTriggers, filename):
+		return 2
+	case len(e.TestTriggers) > 0:
+		return 1
+	default:
+		return 0
+	}
 }
 
 // multiSyncCueAudioTrigger is the node-side consumer of every MultiSync

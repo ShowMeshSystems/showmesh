@@ -19,6 +19,11 @@ const stubs = vi.hoisted(() => ({
   deployNodeCueCatalog: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
 }))
 
+const initialStubs = { ...stubs }
+afterEach(() => {
+  Object.assign(stubs, initialStubs)
+})
+
 vi.mock('../api', async () => {
   const actual = await vi.importActual<typeof import('../api')>('../api')
   return {

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -361,6 +362,118 @@ func TestCompanionStatusEvictingAnUnsavedCompanionStillRemovesTheStoredOne(t *te
 	stored := h.storedIDs()
 	if len(stored) != maxCompanionsPerAccount || !slices.Contains(stored, "new-01") || slices.Contains(stored, "old-00") {
 		t.Fatalf("stored = %v, want new-01 in place of old-00", stored)
+	}
+}
+
+func TestCompanionStatusEvictedAgainAfterReturningLeavesNoExtraRow(t *testing.T) {
+	for name, between := range map[string][]string{
+		"displaced companion returns":       {"new-00", "old-00"},
+		"it displaces the one that took it": {"new-00"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newCompanionStatusHarness(t)
+			h.fillAccount()
+			others := func() {
+				h.advance(companionStatusNotReporting)
+				for i := 1; i < maxCompanionsPerAccount; i++ {
+					h.mustPost("mac-1", companionNamed(fmt.Sprintf("old-%02d", i)))
+				}
+			}
+			installFailAuditTrigger(t, h.storeDir)
+			for _, id := range between {
+				h.mustPost("mac-1", companionNamed(id))
+			}
+			others()
+			h.mustPost("mac-1", companionNamed("old-00"))
+			others()
+			h.mustPost("mac-1", companionNamed("new-01"))
+			removeFailAuditTrigger(t, h.storeDir)
+			for _, id := range h.listedIDs() {
+				h.mustPost("mac-1", companionNamed(id))
+			}
+			listed := h.listedIDs()
+			if stored := h.storedIDs(); len(stored) != maxCompanionsPerAccount || !slices.Equal(stored, listed) {
+				t.Fatalf("stored %d rows %v, listed %v", len(stored), stored, listed)
+			}
+		})
+	}
+}
+
+func TestCompanionStatusStoredRowsNeverExceedTheLimit(t *testing.T) {
+	for seed := range uint64(20) {
+		t.Run(fmt.Sprint("seed ", seed), func(t *testing.T) {
+			h := newCompanionStatusHarness(t)
+			rng := rand.New(rand.NewPCG(seed, 0))
+			failing := false
+			for step := range 150 {
+				if rng.IntN(20) == 0 {
+					if failing = !failing; failing {
+						installFailAuditTrigger(t, h.storeDir)
+					} else {
+						removeFailAuditTrigger(t, h.storeDir)
+					}
+				}
+				h.advance(time.Duration(rng.IntN(3000)) * time.Millisecond)
+				status, body := h.post("mac-1", companionNamed(fmt.Sprintf("c-%02d", rng.IntN(24))))
+				if status != http.StatusOK && status != http.StatusConflict {
+					t.Fatalf("step %d: status = %d; body: %s", step, status, body)
+				}
+				if stored := h.storedIDs(); len(stored) > maxCompanionsPerAccount {
+					t.Fatalf("step %d: %d rows stored: %v", step, len(stored), stored)
+				}
+			}
+			if failing {
+				removeFailAuditTrigger(t, h.storeDir)
+			}
+			for _, id := range h.listedIDs() {
+				h.mustPost("mac-1", companionNamed(id))
+			}
+			listed := h.listedIDs()
+			if stored := h.storedIDs(); !slices.Equal(stored, listed) {
+				t.Fatalf("after saves recover: stored %v, listed %v", stored, listed)
+			}
+			h.restart()
+			if got := h.listedIDs(); !slices.Equal(got, listed) {
+				t.Fatalf("after a restart = %v, want %v", got, listed)
+			}
+		})
+	}
+}
+
+func TestCompanionStatusRetriesAFailedSaveOfAStoredCompanion(t *testing.T) {
+	h := newCompanionStatusHarness(t)
+	h.mustPost("mac-1", companionStatusBody())
+	exec := func(statement string) {
+		t.Helper()
+		raw, err := sql.Open("sqlite", "file:"+filepath.Join(h.storeDir, "showmesh.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = raw.Close() }()
+		if _, err := raw.ExecContext(context.Background(), statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	savedAt := func() time.Duration {
+		t.Helper()
+		recs, err := h.st.ListCompanionStatuses(context.Background())
+		if err != nil || len(recs) != 1 {
+			t.Fatalf("stored = %+v err %v", recs, err)
+		}
+		return recs[0].LastReportAt.Sub(testNow)
+	}
+	exec(`CREATE TRIGGER fail_status BEFORE INSERT ON companion_status BEGIN SELECT RAISE(ABORT, 'injected'); END`)
+	changed := strings.Replace(companionStatusBody(), `"armed":true`, `"armed":false`, 1)
+	h.advance(5 * time.Second)
+	h.mustPost("mac-1", changed)
+	if got := savedAt(); got != 0 {
+		t.Fatalf("saved at %s although saving failed", got)
+	}
+	exec(`DROP TRIGGER fail_status`)
+	h.advance(5 * time.Second)
+	h.mustPost("mac-1", changed)
+	if got := savedAt(); got != 10*time.Second {
+		t.Fatalf("saved at %s, want the next unchanged report to save", got)
 	}
 }
 

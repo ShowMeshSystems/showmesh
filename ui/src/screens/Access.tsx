@@ -49,7 +49,16 @@ import {
   type TokenRead,
 } from './accessModel'
 
-const CREATABLE_ROLES: readonly PrincipalObject['role'][] = ['viewer', 'operator', 'admin', 'scheduler', 'recovery', 'companion']
+const CREATABLE_ROLES: readonly PrincipalObject['role'][] = ['viewer', 'operator', 'admin', 'scheduler', 'recovery', 'companion', 'weather']
+
+const ROLE_NOTES: Partial<Record<PrincipalObject['role'], string>> = {
+  weather: 'Can start a weather delay or cancel the night, and nothing else. Use it for an automation such as a lightning detector.',
+}
+
+function RoleNote({ role }: { role: PrincipalObject['role'] }) {
+  const note = ROLE_NOTES[role]
+  return note === undefined ? null : <p className="sm-small sm-muted">{note}</p>
+}
 
 type AccessData =
   | { kind: 'denied'; reason: string }
@@ -641,6 +650,7 @@ function AdministrationPanel({
           Delete
         </Button>
       </div>
+      <RoleNote role={role} />
       {deleteReason !== undefined && <p className="sm-small sm-muted">{deleteReason}</p>}
       {deleteConfirming && (
         <DeletePanel
@@ -845,6 +855,7 @@ function CreatePrincipalPanel({
             options={CREATABLE_ROLES.map((option) => ({ value: option, label: option }))}
             onChange={setRole}
           />
+          <RoleNote role={role} />
         </div>
         {kind === 'human' && (
           <Field label="Password · optional">

@@ -78,7 +78,7 @@ export interface paths {
         };
         /**
          * Component versions and the newest release
-         * @description The coordinator's version, each node's agent version and each FPP player's plugin version from its last report, and the cached answer of the newest-release check. The request never waits on the release check: `release` is the last answer and `release.checkedAt` is when it was fetched. Read-only; upgrading a node from the coordinator is not part of this API.
+         * @description The coordinator's version, each node's agent version from its last report, each FPP player's plugin version when the coordinator's current read of that player carries one, and the cached answer of the newest-release check. The request never waits on the release check: `release` is the last answer and `release.checkedAt` is when it was fetched. Read-only; upgrading a node from the coordinator is not part of this API.
          */
         get: operations["getSystemVersions"];
         put?: never;
@@ -778,7 +778,7 @@ export interface paths {
         };
         /**
          * The audio files a node holds, and whether a test may play now
-         * @description Behind `audio:command`. Lists the audio files the node's own last file report says it holds, and whether POST /nodes/{nodeId}/audio/test/play would be allowed now. The test itself is the playback session named by `sessionId`, so its state is in the node's `audio_session.*` observations.
+         * @description Behind `audio:command`. Lists the audio files the node's own last file report says it holds, and whether POST /nodes/{nodeId}/audio/test/play would be allowed now. The test itself is the playback session named by `sessionId`, so its state is in the node's `audio_session.*` observations. When a stop was sent and the node has not shown since that the test is over, the `stopUnconfirmed` fields say so.
          */
         get: operations["getNodeAudioTest"];
         put?: never;
@@ -860,7 +860,7 @@ export interface paths {
         put?: never;
         /**
          * Stop the node's audio test
-         * @description Behind `audio:command`. Takes no body. Never refused for the show mode or an open night. The coordinator also stops a running test itself when a night opens or show mode turns on. If a node does not confirm that stop, a warning event with category `audio.test.stop_unconfirmed` is recorded, and the stop is sent again when the node reconnects. Read `command.outcome` for what the node answered.
+         * @description Behind `audio:command`. Takes no body. Never refused for the show mode or an open night. The coordinator also stops a running test itself when a night opens or show mode turns on. If a node does not confirm a stop or a silence, whoever asked for it, GET /nodes/{nodeId}/audio/test reports `stopUnconfirmed` and a warning event with category `audio.test.stop_unconfirmed` is recorded. Both end, with an `audio.test.stopped` event, when the node confirms a later stop or silence, or reports that the test is over. While a night is open or show mode is on, the stop is sent again when the node reconnects. Read `command.outcome` for what the node answered.
          */
         post: operations["stopNodeAudioTest"];
         delete?: never;
@@ -1245,7 +1245,7 @@ export interface paths {
         post?: never;
         /**
          * Delete a principal with its tokens and sessions
-         * @description Requires `principal:write` and a `{"confirm":true}` body. The principal's tokens and sessions are removed, and an open change stream using them is closed. Audit history keeps the principal's id and name. When the principal is an enrolled node's account, the node's built-in broker login is removed too, or the delete is refused with `503`. An external broker's shared node login is not changed. Open FPP pairings for the principal, or opened by it, are dropped. Unused node enrollment codes it created, or for the node enrolled as it, are cancelled, and the audit outcome lists their ids. The name can be used again by a new principal with a new id. Refused with `409` for the caller's own principal and for the last administrator who can sign in, and with `400` for the built-in recovery principal.
+         * @description Requires `principal:write` and a `{"confirm":true}` body. The principal's tokens and sessions are removed, and an open change stream using them is closed. Audit history keeps the principal's id and name. When the principal is an enrolled node's account, the node's built-in broker login is removed too, or the delete is refused with `503`. An external broker's shared node login is not changed. Open FPP pairings for the principal, or opened by it, are dropped, and the status of every companion that reported with it is removed. Unused node enrollment codes it created, or for the node enrolled as it, are cancelled, and the audit outcome lists their ids. The name can be used again by a new principal with a new id. Refused with `409` for the caller's own principal and for the last administrator who can sign in, and with `400` for the built-in recovery principal.
          */
         delete: operations["deletePrincipal"];
         options?: never;
@@ -2747,7 +2747,7 @@ export interface paths {
         put?: never;
         /**
          * Answer a pending automatic-trigger decision (ADR-053 decision 12)
-         * @description Behind `show:weatherdelay:invoke`. Answers the one pending decision an automatic trigger raised. `answer: "delay"` or `"cancelNight"` clears the pending decision and runs exactly `/weather-delay/start` or `/weather-delay/cancel-night`'s own path, `startedBy` the answering operator. `answer: "dismiss"` clears it and suppresses a new question from the same source about the same warning for a configurable quiet period. `id` must match the currently pending decision's own id; a stale or unknown id is refused with 409. A question whose warning has expired, or whose deadline passed more than ten minutes ago, runs nothing: it is cleared and answered with `message` instead of `result`.
+         * @description Behind `show:weatherdelay:decide`. Answers the one pending decision an automatic trigger raised. `answer: "delay"` or `"cancelNight"` clears the pending decision and runs exactly `/weather-delay/start` or `/weather-delay/cancel-night`'s own path, `startedBy` the answering operator. `answer: "dismiss"` clears it and suppresses a new question from the same source about the same warning for a configurable quiet period. `id` must match the currently pending decision's own id; a stale or unknown id is refused with 409. A question whose warning has expired, or whose deadline passed more than ten minutes ago, runs nothing: it is cleared and answered with `message` instead of `result`.
          */
         post: operations["answerWeatherDelayDecision"];
         delete?: never;
@@ -2767,7 +2767,7 @@ export interface paths {
         put?: never;
         /**
          * Report an automatic weather-delay trigger (ADR-053 decision 12)
-         * @description Behind `show:weatherdelay:invoke`. This is how an outside system (a lightning detector, a home-automation rule, or any other integration) reports a trigger; the built-in National Weather Service poller calls the same intake internally. ShowMesh reads only `kind`, `eventType`, `severity`, `expiresAt` and `distanceKm`; it never stores or relays a warning's own text. Never starts, ends, or changes a delay itself: it raises a pending decision (or leaves the existing one alone, or is suppressed, or is silently ignored while one is already pending or already active with nothing to suggest a cancel).
+         * @description Behind `show:weatherdelay:decide`. This is how an outside system (a lightning detector, a home-automation rule, or any other integration) reports a trigger; the built-in National Weather Service poller calls the same intake internally. ShowMesh reads only `kind`, `eventType`, `severity`, `expiresAt` and `distanceKm`; it never stores or relays a warning's own text. Never starts, ends, or changes a delay itself: it raises a pending decision (or leaves the existing one alone, or is suppressed, or is silently ignored while one is already pending or already active with nothing to suggest a cancel).
          */
         post: operations["postWeatherDelayTrigger"];
         delete?: never;
@@ -4230,7 +4230,7 @@ export interface paths {
         };
         /**
          * The MQTT brokers an mqtt action may name
-         * @description Requires `config:write`. The built-in broker comes first, with `builtIn` true, whenever this coordinator manages the built-in broker's logins; it connects with its own `integration` login and its actions must use topics that start with `topicPrefix`. The stored brokers follow, sorted by id. Passwords are never returned. `editsBlocked` is empty when brokers can be edited, and otherwise says why they cannot. `notices` holds a message for each broker problem an operator must act on. While a node or `SHOWMESH_INTEGRATION_BROKERS` claims the built-in broker's login or id, the built-in broker is not listed and a notice says why.
+         * @description Requires `config:write`. The built-in broker comes first, with `builtIn` true, whenever this coordinator manages the built-in broker's logins; it connects with its own `integration` login and its actions must use topics that start with `topicPrefix`. The stored brokers follow, sorted by id. Passwords are never returned. `editsBlocked` is empty when brokers can be edited, and otherwise says why they cannot. `notices` holds a message for each broker problem an operator must act on. While a node or `SHOWMESH_INTEGRATION_BROKERS` claims the built-in broker's login or id, or the coordinator cannot set that login up, the built-in broker is not listed and a notice says why.
          */
         get: operations["listIntegrationBrokers"];
         put?: never;
@@ -4264,7 +4264,7 @@ export interface paths {
         post?: never;
         /**
          * Remove an integration broker (tombstone)
-         * @description Requires `config:write` and an explicit `{"confirm":true}` body. The revisions stay readable and the stored password is removed. Refused with `409` while any action still names this broker, for `built-in`, and while `SHOWMESH_INTEGRATION_BROKERS` is still set. Optionally carries `If-Match`.
+         * @description Requires `config:write` and an explicit `{"confirm":true}` body. The revisions stay readable and the stored password is removed. Refused with `409` while any action or the `events.mqtt` setting still names this broker, even with publishing off, for `built-in`, and while `SHOWMESH_INTEGRATION_BROKERS` is still set. Optionally carries `If-Match`.
          */
         delete: operations["deleteIntegrationBroker"];
         options?: never;
@@ -5468,6 +5468,20 @@ export interface components {
             /** @description Why `files` may be missing or out of date. Empty when the node's report was complete. */
             filesReason: string;
             files: components["schemas"]["NodeAudioTestFile"][];
+            /** @description True when a stop or a silence was sent and the node has not shown since that the test is over, so the test may still be playing. Absent otherwise, with the three fields below. It is kept when the coordinator restarts, and asking for a new test does not end it by itself. */
+            stopUnconfirmed?: boolean;
+            /**
+             * Format: date-time
+             * @description When the first stop or silence that the node did not confirm was sent.
+             */
+            stopUnconfirmedSince?: string;
+            /**
+             * @description Who sent it: `operator` when someone asked for it, `automatic` when the coordinator sent it itself, such as when a night opened or show mode turned on.
+             * @enum {string}
+             */
+            stopUnconfirmedBy?: "operator" | "automatic";
+            /** @description The same fact as text to show, with what to do about it. */
+            stopUnconfirmedReason?: string;
         };
         /** @description The body of POST /nodes/{nodeId}/audio/test/play. */
         NodeAudioTestPlayRequest: {
@@ -5583,11 +5597,11 @@ export interface components {
         };
         SystemComponentVersion: {
             id: string;
-            /** @description The version from the component's last report. */
+            /** @description The version from the component's last report. For an FPP plugin it is null unless the last read is current. */
             version: string | null;
-            /** @description Why `version` is null. */
+            /** @description Why `version` is null. It is also set beside a version that was reported but cannot be compared, such as `dev`; that version was not checked. */
             reason: string | null;
-            /** @description True when the coordinator's compatibility rule does not accept `version`. Before 1.0.0 only the same version is accepted; from 1.0.0 the same major version is. */
+            /** @description True when the coordinator does not accept `version`. A node before 1.0.0 must run the same version, and from 1.0.0 the same major version. An FPP plugin must share the season (major number) of the oldest plugin the coordinator works with and be no older than it; a newer one is accepted, and `dev` is not judged. */
             mismatch: boolean;
             /** @description The operator's one line, set only when `mismatch` is true. */
             warning: string | null;
@@ -5732,7 +5746,7 @@ export interface components {
             /** @enum {string} */
             kind: "human" | "machine";
             /** @enum {string} */
-            role: "viewer" | "operator" | "admin" | "scheduler";
+            role: "viewer" | "operator" | "admin" | "scheduler" | "recovery" | "node" | "companion" | "weather";
         };
         /** @description The session that authenticated this request, present only when that credential was the session cookie. id is the session's non-secret row identifier - never the cookie value. */
         SessionInfo: {
@@ -5817,7 +5831,7 @@ export interface components {
             /** @enum {string} */
             kind: "human" | "machine";
             /** @enum {string} */
-            role: "viewer" | "operator" | "admin" | "scheduler" | "recovery" | "node" | "companion";
+            role: "viewer" | "operator" | "admin" | "scheduler" | "recovery" | "node" | "companion" | "weather";
             disabled: boolean;
             hasPassword: boolean;
             reserved: boolean;
@@ -5842,13 +5856,13 @@ export interface components {
             /** @enum {string} */
             kind: "human" | "machine";
             /** @enum {string} */
-            role: "viewer" | "operator" | "admin" | "scheduler" | "recovery" | "node" | "companion";
+            role: "viewer" | "operator" | "admin" | "scheduler" | "recovery" | "node" | "companion" | "weather";
             password?: string;
         };
         /** @description The body of PUT /principals/{id}/role. Refused with `409` when the requested role would leave no enabled principal able to reach `principal:write` (Track G seam G-5 requirement 3). */
         SetPrincipalRoleRequest: {
             /** @enum {string} */
-            role: "viewer" | "operator" | "admin" | "scheduler" | "recovery" | "node" | "companion";
+            role: "viewer" | "operator" | "admin" | "scheduler" | "recovery" | "node" | "companion" | "weather";
         };
         /** @description The body of POST /principals/{id}/password. Unlike CreatePrincipalRequest.password, this one is required and must be non-empty - a reset that silently clears a password would leave a human principal with no way to sign in at all. */
         SetPrincipalPasswordRequest: {
@@ -7206,6 +7220,8 @@ export interface components {
             present: boolean;
             sessionId?: string;
             outcome?: string;
+            /** @description Present when this component completed but part of its history was not saved, such as how the stopped show ended. It is not a failure of the stop. */
+            reason?: string;
             error?: string;
         };
         /** @description The shared result shape every trigger route (stop, stop-power-down, and hard-stop's own fire) answers with. stopOutcomes and followUps are two SEPARATE arrays, deliberately with no combined success flag: a caller's exit code is driven by stopOutcomes alone. NOTHING THAT SUPPORTS THE STOP MAY ABORT OR MASK THE STOP: reading the configured FPP instance list, the declared audio.node list, the configured Resolume instance list, the night-session step, and reading this level's own follow-up configuration each degrade independently and are reported here rather than turning a stop that could otherwise proceed into a failed response. */
@@ -9434,7 +9450,7 @@ export interface components {
             ltc?: components["schemas"]["CueCatalogLTCOutput"];
             announcement?: components["schemas"]["CueCatalogAnnouncementOutput"];
         };
-        /** @description One Cue's row in a resolved catalog (Track H seam H3). triggers is the sorted, de-duplicated list of FPP sequence filenames that start this Cue's audio (ADR-051 decision 2): a node starts a Cue's audio when it receives a MultiSync START packet naming one of these filenames. Resolved from every bound fpp-runner show.playlist entry naming this Cue: its fpp.expectedSequenceFilename when set, otherwise the sequence filename at the entry's section and position in the stored copy of the FPP playlist it is bound to, plus this Cue's own resolved render output filename when it has one. A node that plays only a Cue's audio therefore gets the same filenames as the node that renders it. Always present, an empty array when there is no trigger yet. A render node that holds the active night session's resting sequence also has one entry whose cueId is "resting:" followed by the sequence id (ADR-061). It is not a Cue: it has only a render output, cueRevision 1, and no triggers. */
+        /** @description One Cue's row in a resolved catalog (Track H seam H3). triggers is the sorted, de-duplicated list of FPP sequence filenames that start this Cue's audio (ADR-051 decision 2): a node starts a Cue's audio when it receives a MultiSync START packet naming one of these filenames. Resolved from every bound fpp-runner show.playlist entry naming this Cue: its fpp.expectedSequenceFilename when set, otherwise the sequence filename at the entry's section and position in the stored copy of the FPP playlist it is bound to, plus this Cue's own resolved render output filename when it has one. A node that plays only a Cue's audio therefore gets the same filenames as the node that renders it. Always present, an empty array when there is no trigger yet or when only the show's sequence test list references the Cue (ADR-067). A render node that holds the active night session's resting sequence also has one entry whose cueId is "resting:" followed by the sequence id (ADR-061). It is not a Cue: it has only a render output, cueRevision 1, and no triggers. */
         CueCatalogEntry: {
             cueId: string;
             cueRevision: number;

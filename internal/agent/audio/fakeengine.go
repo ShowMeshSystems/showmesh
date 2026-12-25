@@ -390,6 +390,15 @@ func (e *FakeEngine) SetGain(_ context.Context, handle EngineHandle, gain pkgaud
 	return e.obs(h), nil
 }
 
+// Mute reports only whether handle is loaded: this engine makes no sound,
+// so there is no queued audio for it to silence.
+func (e *FakeEngine) Mute(_ context.Context, handle EngineHandle) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	_, err := e.get(handle)
+	return err
+}
+
 func (e *FakeEngine) Fade(_ context.Context, handle EngineHandle, fade pkgaudio.Fade) (EngineObservation, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()

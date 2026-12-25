@@ -603,14 +603,14 @@ func emergencyStopFollowUpCommandID(idempotencyKey, actionID string) string {
 // outcome's own Error field rather than propagated as an error this
 // method's caller would have to decide whether to abort on. The stop
 // itself does not need this component to have succeeded.
-func (h *handlers) nightEmergencyPowerDown(ctx context.Context, now time.Time, issuer identity.AuditEntry) v1.EmergencyStopNightSessionOutcome {
+func (h *handlers) nightEmergencyPowerDown(ctx context.Context, now time.Time, issuer identity.AuditEntry) (v1.EmergencyStopNightSessionOutcome, *nightCloseCycleOutcome) {
 	current, hasCurrent, err := h.deps.NightSessions.GetCurrentNightSession(ctx)
 	if err != nil {
 		h.logWarn("emergency stop: could not read the current night session; the stop still proceeded", "error", err)
-		return v1.EmergencyStopNightSessionOutcome{Error: "could not read the current night session: " + err.Error()}
+		return v1.EmergencyStopNightSessionOutcome{Error: "could not read the current night session: " + err.Error()}, nil
 	}
 	if !hasCurrent {
-		return v1.EmergencyStopNightSessionOutcome{Present: false}
+		return v1.EmergencyStopNightSessionOutcome{Present: false}, nil
 	}
 
 	if err := h.nightMarkEmergencySelection(ctx, now, current); err != nil {
@@ -622,16 +622,16 @@ func (h *handlers) nightEmergencyPowerDown(ctx context.Context, now time.Time, i
 	})
 	if err != nil {
 		h.logWarn("emergency stop: night session power-down step failed; the stop still proceeded", "sessionId", current.ID, "error", err)
-		return v1.EmergencyStopNightSessionOutcome{Present: true, SessionID: current.ID, Error: "power-down step failed: " + err.Error()}
+		return v1.EmergencyStopNightSessionOutcome{Present: true, SessionID: current.ID, Error: "power-down step failed: " + err.Error()}, nil
 	}
 	if problem != nil {
 		// nightPowerDownPresentationApply is gate-free and never returns a
 		// problem; a non-nil problem here would be this package's own
 		// internal-contract violation, not a caller-facing refusal.
 		h.logWarn("emergency stop: unexpected refusal forcing night session power-down; the stop still proceeded", "sessionId", current.ID, "detail", problem.Detail)
-		return v1.EmergencyStopNightSessionOutcome{Present: true, SessionID: current.ID, Error: "unexpected refusal: " + problem.Detail}
+		return v1.EmergencyStopNightSessionOutcome{Present: true, SessionID: current.ID, Error: "unexpected refusal: " + problem.Detail}, nil
 	}
-	return v1.EmergencyStopNightSessionOutcome{Present: true, SessionID: current.ID, Outcome: out.outcome}
+	return v1.EmergencyStopNightSessionOutcome{Present: true, SessionID: current.ID, Outcome: out.outcome}, out.closeCycleOutcome
 }
 
 // nightEmergencyEndSession is level hard-stop's own "no wait time" night-
@@ -650,14 +650,14 @@ func (h *handlers) nightEmergencyPowerDown(ctx context.Context, now time.Time, i
 // failure here is logged and folded into the returned outcome's own Error
 // field, never propagated as an error the caller would have to decide
 // whether to abort on.
-func (h *handlers) nightEmergencyEndSession(ctx context.Context, now time.Time, issuer identity.AuditEntry) v1.EmergencyStopNightSessionOutcome {
+func (h *handlers) nightEmergencyEndSession(ctx context.Context, now time.Time, issuer identity.AuditEntry) (v1.EmergencyStopNightSessionOutcome, *nightCloseCycleOutcome) {
 	current, hasCurrent, err := h.deps.NightSessions.GetCurrentNightSession(ctx)
 	if err != nil {
 		h.logWarn("emergency stop: could not read the current night session; the stop still proceeded", "error", err)
-		return v1.EmergencyStopNightSessionOutcome{Error: "could not read the current night session: " + err.Error()}
+		return v1.EmergencyStopNightSessionOutcome{Error: "could not read the current night session: " + err.Error()}, nil
 	}
 	if !hasCurrent {
-		return v1.EmergencyStopNightSessionOutcome{Present: false}
+		return v1.EmergencyStopNightSessionOutcome{Present: false}, nil
 	}
 
 	// Marked before the session ends, so the night loop never sees a
@@ -671,13 +671,22 @@ func (h *handlers) nightEmergencyEndSession(ctx context.Context, now time.Time, 
 	})
 	if err != nil {
 		h.logWarn("emergency stop: night session end-session step failed; the stop still proceeded", "sessionId", current.ID, "error", err)
-		return v1.EmergencyStopNightSessionOutcome{Present: true, SessionID: current.ID, Error: "end-session step failed: " + err.Error()}
+		return v1.EmergencyStopNightSessionOutcome{Present: true, SessionID: current.ID, Error: "end-session step failed: " + err.Error()}, nil
 	}
 	if problem != nil {
 		h.logWarn("emergency stop: unexpected refusal forcing night session end-session; the stop still proceeded", "sessionId", current.ID, "detail", problem.Detail)
-		return v1.EmergencyStopNightSessionOutcome{Present: true, SessionID: current.ID, Error: "unexpected refusal: " + problem.Detail}
+		return v1.EmergencyStopNightSessionOutcome{Present: true, SessionID: current.ID, Error: "unexpected refusal: " + problem.Detail}, nil
 	}
-	return v1.EmergencyStopNightSessionOutcome{Present: true, SessionID: current.ID, Outcome: out.outcome}
+	return v1.EmergencyStopNightSessionOutcome{Present: true, SessionID: current.ID, Outcome: out.outcome}, out.closeCycleOutcome
+}
+
+// nightCloseEmergencyCycle runs the close an emergency stop's night step left
+// pending and reports a loss in out. Every level calls it last, after its stops,
+// sequences and follow-ups, because the write can hold the store for a while.
+func (h *handlers) nightCloseEmergencyCycle(ctx context.Context, out *v1.EmergencyStopNightSessionOutcome, c *nightCloseCycleOutcome) {
+	if !h.nightCloseCommandCycle(ctx, c) {
+		out.Reason = nightCycleUnsavedReason
+	}
 }
 
 // --- resolving this kind's own configured follow-up lists ---
@@ -817,7 +826,6 @@ func (h *handlers) handleEmergencyStop(w http.ResponseWriter, r *http.Request) {
 	// player as a finished show and restart the resting playlist.
 	nightOutcome, cycleClose := h.nightEmergencyStopHold(ctx, now, issuer)
 	stopOutcomes, noInstancesConfigured := h.emergencyStopDispatchAllTargets(ctx, now, idempotencyKey, ac, clientAddr)
-	h.nightCloseStopHoldCycle(ctx, now, cycleClose)
 	payload, configErr := h.resolveEmergencyStopPayloadDegrading(ctx)
 	followUps := h.emergencyStopRunFollowUps(ctx, idempotencyKey, payload.Stop.Actions, ac, clientAddr)
 
@@ -826,6 +834,7 @@ func (h *handlers) handleEmergencyStop(w http.ResponseWriter, r *http.Request) {
 		entry.Params["stopHold"] = map[string]any{"sessionId": nightOutcome.SessionID, "outcome": nightOutcome.Outcome}
 	}
 	h.writeBestEffortAuditBounded(ctx, now, degradedAttributionReasonPostDispatch, entry)
+	h.nightCloseEmergencyCycle(ctx, &nightOutcome, cycleClose)
 
 	jsonWrite(w, v1.EmergencyStopResponse{ServerTime: formatTime(now), Result: v1.EmergencyStopResult{
 		Level: emergencyStopLevelStop, IdempotencyKey: idempotencyKey, StopOutcomes: stopOutcomes,
@@ -857,7 +866,7 @@ func (h *handlers) handleEmergencyStopPowerDown(w http.ResponseWriter, r *http.R
 
 	// The night session changes first so the night loop cannot see the
 	// stopped player as a finished show and start the next thing.
-	nightOutcome := h.nightEmergencyPowerDown(ctx, now, issuer)
+	nightOutcome, cycleClose := h.nightEmergencyPowerDown(ctx, now, issuer)
 	stopOutcomes, noInstancesConfigured := h.emergencyStopDispatchAllTargets(ctx, now, idempotencyKey, ac, clientAddr)
 	payload, configErr := h.resolveEmergencyStopPayloadDegrading(ctx)
 	// With a night open, its own power down runs the sequences level 2
@@ -876,6 +885,7 @@ func (h *handlers) handleEmergencyStopPowerDown(w http.ResponseWriter, r *http.R
 
 	h.writeBestEffortAuditBounded(ctx, now, degradedAttributionReasonPostDispatch, emergencyStopAuditEntry(
 		issuer, auditActionEmergencyStopPowerDown, idempotencyKey, emergencyStopLevelStopPowerDown, stopOutcomes, followUps, &nightOutcome, configErr))
+	h.nightCloseEmergencyCycle(ctx, &nightOutcome, cycleClose)
 
 	jsonWrite(w, v1.EmergencyStopResponse{ServerTime: formatTime(now), Result: v1.EmergencyStopResult{
 		Level: emergencyStopLevelStopPowerDown, IdempotencyKey: idempotencyKey, StopOutcomes: stopOutcomes,
@@ -984,7 +994,7 @@ func (h *handlers) handleEmergencyStopFire(w http.ResponseWriter, r *http.Reques
 	// The session ends first so the night loop cannot see the stopped
 	// player as a finished show and restart the resting playlist.
 	nightBefore, hadNight, nightErr := h.deps.NightSessions.GetCurrentNightSession(ctx)
-	nightOutcome := h.nightEmergencyEndSession(ctx, now, issuer)
+	nightOutcome, cycleClose := h.nightEmergencyEndSession(ctx, now, issuer)
 	stopOutcomes, noInstancesConfigured := h.emergencyStopDispatchAllTargets(ctx, now, top.IdempotencyKey, ac, clientAddr)
 	payload, configErr := h.resolveEmergencyStopPayloadDegrading(ctx)
 	var night *store.NightSessionRecord
@@ -997,6 +1007,7 @@ func (h *handlers) handleEmergencyStopFire(w http.ResponseWriter, r *http.Reques
 
 	h.writeBestEffortAuditBounded(ctx, now, degradedAttributionReasonPostDispatch, emergencyStopAuditEntry(
 		issuer, auditActionEmergencyStopHardStop, top.IdempotencyKey, emergencyStopLevelHardStop, stopOutcomes, followUps, &nightOutcome, configErr))
+	h.nightCloseEmergencyCycle(ctx, &nightOutcome, cycleClose)
 
 	jsonWrite(w, v1.EmergencyStopResponse{ServerTime: formatTime(now), Result: v1.EmergencyStopResult{
 		Level: emergencyStopLevelHardStop, IdempotencyKey: top.IdempotencyKey, StopOutcomes: stopOutcomes,

@@ -11,17 +11,28 @@ not the public API version (`/api/v1` moves independently).
 
 ## Unreleased
 
+### FPP
+
+- The version list shows each FPP's ShowMesh plugin version, and readiness
+  warns when a plugin is older than 0.6.0 or from another season. Plugin
+  releases up to 0.6.0 do not report a version and are listed that way.
+
 ### Companion
 
 - The coordinator records what each ShowMesh Companion reports about its
   computer: whether it is reporting, its arming, the Resolume process and the
   timecode there, compared with the show's rate. Read it with
   `showmeshctl companion list` and `show`. No released companion sends it yet.
+- Monitor's Fleet table lists each companion, with its details beside it and a
+  warning when its timecode rate differs from the show's.
 
 ### Fixes
 
 - Built with Go 1.26.12 and golang.org/x/net 0.64.0, clearing GO-2026-7037,
   GO-2026-7039, GO-2026-7049, GO-2026-7051 and GO-2026-7052.
+- Readiness again warns when FPP has MultiSync off or does not list an audio
+  node. Both warnings were missing when a player's id differed from its FPP
+  system id.
 
 ## 0.6.2 - 2026-12-24
 

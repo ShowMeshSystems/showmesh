@@ -47,8 +47,11 @@ const PARTICIPATION_SENTENCE: Record<Exclude<ParticipationState, 'absent'>, stri
 }
 import { NodeDetail, NODE_DRAWER_TITLE_ID } from './NodeDetail'
 import { MonitorVersions } from './SystemVersions'
+import { CompanionAbsence, CompanionInspector } from './MonitorCompanion'
+import { useCompanionClock } from './useCompanionClock'
 import {
   activityRows,
+  companionViews,
   facetCounts,
   fallbackProgramAcknowledgement,
   fallbackProgramMetadataRows,
@@ -66,6 +69,7 @@ const KINDS: readonly { value: FleetKind; label: string }[] = [
   { value: 'node', label: 'Nodes' },
   { value: 'fpp', label: 'FPP' },
   { value: 'resolume', label: 'Resolume' },
+  { value: 'companion', label: 'Companion' },
 ]
 
 const CONNECTION_LABEL: Record<Connection, string> = {
@@ -125,7 +129,8 @@ export function Monitor() {
 
   const audioGate = evaluateScope(model.session, model.sessionFetchFailed, 'audio:command')
   const counts = fleetCounts(model)
-  const rows = fleetRows(model, nowIso)
+  const { nowMs, openedAtMs } = useCompanionClock()
+  const rows = fleetRows(model, nowIso, nowMs, openedAtMs)
   const shown = kind === 'all' ? rows : rows.filter((row) => row.kind === kind)
   const items = attentionItems(model, nowIso)
   const clearMismatched = useClearMismatchedFpp(model)
@@ -135,6 +140,7 @@ export function Monitor() {
    * FPP still opens from `?resource=`. */
   const selected = routeNodeId !== undefined ? `node:${routeNodeId}` : resourceParam
   const selectedFpp = model.fpp.find((instance) => `fpp:${instance.instanceId}` === selected)
+  const selectedCompanion = companionViews(model, nowMs, openedAtMs).find((view) => view.key === selected)
   const select = (key: string) => {
     if (key.startsWith('node:')) {
       navigate(key === selected ? '/monitor/fleet' : `/monitor/fleet/node/${encodeURIComponent(key.slice('node:'.length))}`)
@@ -154,7 +160,9 @@ export function Monitor() {
     ? NODE_DRAWER_TITLE_ID
     : selectedFpp !== undefined
       ? `inspect-fpp-${selectedFpp.instanceId}`
-      : 'mo-inspector-empty'
+      : selectedCompanion !== undefined
+        ? 'inspect-companion'
+        : 'mo-inspector-empty'
 
   return (
     <div className="sm-monitor">
@@ -240,11 +248,13 @@ export function Monitor() {
             }
           >
             {shown.length === 0 ? (
-              <RuledStrip
-                absence="empty"
-                label="None"
-                fact={kind === 'all' ? 'No resource is configured or declared.' : `No ${kind} resource is configured or declared.`}
-              />
+              kind !== 'companion' && (
+                <RuledStrip
+                  absence="empty"
+                  label="None"
+                  fact={kind === 'all' ? 'No resource is configured or declared.' : `No ${kind} resource is configured or declared.`}
+                />
+              )
             ) : (
               <>
                 <TableWrap label="Fleet resources, scrollable">
@@ -272,6 +282,7 @@ export function Monitor() {
                 <p className="sm-section__footnote">{fleetSummary(rows)}</p>
               </>
             )}
+            {(kind === 'all' || kind === 'companion') && <CompanionAbsence model={model} nowMs={nowMs} openedAtMs={openedAtMs} />}
           </Section>
 
           <Section
@@ -327,6 +338,8 @@ export function Monitor() {
             <NodeDetail />
           ) : selectedFpp !== undefined ? (
             <FppInspector instance={selectedFpp} nowIso={nowIso} />
+          ) : selectedCompanion !== undefined ? (
+            <CompanionInspector view={selectedCompanion} />
           ) : (
             <div id="mo-inspector-empty">
               <h2 className="sm-inspector__title">Resource not found</h2>
@@ -378,7 +391,7 @@ function useClearMismatchedFpp(model: Model) {
 
 function FleetTableRow({ row, selected, onSelect }: { row: FleetRow; selected: boolean; onSelect: () => void }) {
   const navigate = useNavigate()
-  if (row.kind !== 'node' && row.kind !== 'fpp') {
+  if (row.kind === 'resolume') {
     return (
       <SelectableRow onActivate={() => navigate(row.to)} ariaLabel={`Open ${row.name}`}>
         <td><strong>{row.name}</strong><br /><span className="sm-small sm-faint">{row.detail}</span></td>

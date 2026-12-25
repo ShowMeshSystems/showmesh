@@ -182,9 +182,9 @@ func listOpenNightCycleOutcomes(ctx context.Context, q querier) ([]NightCycleOut
 }
 
 // ListOpenNightCycleOutcomes returns every cycle across every session that
-// was opened but never closed, oldest first. A coordinator restart is the
-// only way this build produces one: [ReconcileNightSessionOnStartup] uses
-// this to find and close each one as interrupted before serving requests.
+// was opened but never closed, oldest first: a coordinator restarted during
+// the show, or the close itself could not be saved. ReconcileNightSessionOnStartup
+// uses this to find and close each one before serving requests.
 func (s *Store) ListOpenNightCycleOutcomes(ctx context.Context) ([]NightCycleOutcomeRecord, error) {
 	guardNotInTx(ctx, "Store.ListOpenNightCycleOutcomes")
 	return listOpenNightCycleOutcomes(ctx, s.db)

@@ -180,6 +180,15 @@ func (e *SwitchableEngine) SetGain(ctx context.Context, handle EngineHandle, gai
 	return cur.SetGain(ctx, handle, gain)
 }
 
+func (e *SwitchableEngine) Mute(ctx context.Context, handle EngineHandle) error {
+	cur, ok := e.get()
+	if !ok {
+		_, err := e.unbound()
+		return err
+	}
+	return cur.Mute(ctx, handle)
+}
+
 func (e *SwitchableEngine) Fade(ctx context.Context, handle EngineHandle, fade pkgaudio.Fade) (EngineObservation, error) {
 	cur, ok := e.get()
 	if !ok {

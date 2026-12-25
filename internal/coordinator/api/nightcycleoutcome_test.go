@@ -331,12 +331,15 @@ func TestNightPowerDownPresentationCommand_ForcedFromLiveClosesCycleOutcomeAsSto
 	}
 
 	var attributionDegraded bool
-	_, _, err := h.nightRunExempt(context.Background(), testNow, nightCommandPowerDownPresentation, identity.AuditEntry{}, &attributionDegraded, nightOmitApplied,
+	out, _, err := h.nightRunExempt(context.Background(), testNow, nightCommandPowerDownPresentation, identity.AuditEntry{}, &attributionDegraded, nightOmitApplied,
 		func(ctx context.Context, tx *store.Tx, cur *store.NightSessionRecord) (nightCommandOutcome, *v1.Problem, error) {
 			return h.nightPowerDownPresentationApply(ctx, tx, cur, testNow, nil, nightShutdownForced)
 		})
 	if err != nil {
 		t.Fatalf("nightRunExempt: %v", err)
+	}
+	if !h.nightCloseCommandCycle(context.Background(), out.closeCycleOutcome) {
+		t.Fatal("the cycle close was not saved")
 	}
 
 	rows, err := st.ListNightCycleOutcomes(context.Background(), "sess-1")
@@ -389,12 +392,15 @@ func TestNightEndSessionCommand_FromLiveClosesCycleOutcomeAsStopped(t *testing.T
 	}
 
 	var attributionDegraded bool
-	_, _, err := h.nightRunExempt(context.Background(), testNow, nightCommandEndSession, identity.AuditEntry{}, &attributionDegraded, nightOmitApplied,
+	out, _, err := h.nightRunExempt(context.Background(), testNow, nightCommandEndSession, identity.AuditEntry{}, &attributionDegraded, nightOmitApplied,
 		func(ctx context.Context, tx *store.Tx, current *store.NightSessionRecord) (nightCommandOutcome, *v1.Problem, error) {
 			return h.nightEndSessionDecide(testNow, current), nil, nil
 		})
 	if err != nil {
 		t.Fatalf("nightRunExempt: %v", err)
+	}
+	if !h.nightCloseCommandCycle(context.Background(), out.closeCycleOutcome) {
+		t.Fatal("the cycle close was not saved")
 	}
 
 	rows, err := st.ListNightCycleOutcomes(context.Background(), "sess-1")

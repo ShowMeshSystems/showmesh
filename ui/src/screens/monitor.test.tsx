@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { Link, MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '../api'
-import type { Event, FPPInstance, FPPPlaylistEntryObservation, Model, Node } from '../api'
+import type { CompanionFacts, CompanionStatus, Event, FPPInstance, FPPPlaylistEntryObservation, Model, Node } from '../api'
 import { initialModel } from '../api/domain'
 import { ModelContext } from '../app/ModelContext'
 import { formatClock } from '../domain/time'
@@ -799,5 +799,223 @@ describe('Monitor · Fleet · FPP plugin silence', () => {
     expect(screen.queryByText('Reconciliation unavailable')).not.toBeInTheDocument()
     expect(screen.queryByText('Plugin not reporting')).not.toBeInTheDocument()
     expect(screen.getAllByText('healthy').length).toBeGreaterThan(0)
+  })
+})
+
+const facts = (over: Partial<CompanionFacts> = {}): CompanionFacts => ({
+  version: '1.2.0',
+  capabilities: [],
+  arming: { state: 'armed', reason: 'Armed by the schedule.' },
+  resolumeSupervision: { state: 'present', reportedState: 'present', reason: '' },
+  timecode: { state: 'locked', reportedState: 'locked', reason: '', detectedFrameRate: '30', lastFrameAgeMs: 40 },
+  ...over,
+})
+
+const companion = (over: Partial<CompanionStatus> = {}): CompanionStatus => ({
+  companionId: 'booth',
+  name: 'Booth computer',
+  principalId: 'p1',
+  principalName: 'booth-account',
+  reporting: true,
+  lastReportAt: '2026-08-28T21:06:58Z',
+  message: 'This companion is reporting.',
+  nameConflict: null,
+  rateComparison: { result: 'match', message: 'The rates match.' },
+  current: facts(),
+  lastKnown: null,
+  ...over,
+})
+
+const companionModel = (companions: CompanionStatus[], over: Partial<Model> = {}): Partial<Model> => ({
+  connection: { kind: 'live', connectedAt: 0 },
+  companionStatus: {
+    serverTime: '2026-08-28T21:07:00Z',
+    reportIntervalSeconds: 5,
+    notReportingAfterSeconds: 15,
+    showTimecode: { state: 'set', frameRate: '30' },
+    companions,
+  },
+  companionStatusAskedAt: Date.now(),
+  ...over,
+})
+
+const stopped = companion({
+  reporting: false,
+  message: 'This companion is not reporting. Check that it is running.',
+  rateComparison: { result: 'not_comparable', message: 'The rates cannot be compared.' },
+  current: null,
+  lastKnown: facts(),
+})
+
+const companionPath = '/monitor/fleet?resource=companion%3Ap1%3Abooth'
+
+describe('Monitor · Companion', () => {
+  afterEach(() => {
+    cleanup()
+    vi.useRealTimers()
+  })
+
+  const inspector = () => screen.getByRole('heading', { name: 'Booth computer' }).parentElement as HTMLElement
+
+  it('shows a reporting companion with its version, arming, Resolume and timecode facts', () => {
+    renderScreen(companionModel([companion()]), companionPath)
+    const panel = within(inspector())
+    expect(panel.getByText('1.2.0')).toBeInTheDocument()
+    expect(panel.getByText('Armed by the schedule.')).toBeInTheDocument()
+    expect(panel.getByText('The Resolume program is running on that computer')).toBeInTheDocument()
+    expect(panel.getByText('Timecode is arriving at that computer')).toBeInTheDocument()
+    expect(panel.getByText('40 ms before the last report')).toBeInTheDocument()
+    expect(panel.queryByText('Stale')).not.toBeInTheDocument()
+  })
+
+  it('marks every value of a stopped companion as old and keeps it off the Attention list', () => {
+    renderScreen(companionModel([stopped]), companionPath)
+    const chips = within(inspector()).getAllByText('Stale')
+    expect(chips).toHaveLength(6)
+    for (const chip of chips) expect(chip.closest('.sm-status')).toHaveClass('sm-status--warn')
+    expect(within(inspector()).getByText(stopped.message)).toBeInTheDocument()
+    const attention = screen.getByRole('region', { name: 'Needs an operator' })
+    expect(within(attention).queryByText(/Booth computer/)).not.toBeInTheDocument()
+  })
+
+  it('turns a reporting companion into not reporting as its age passes the limit', () => {
+    vi.useFakeTimers()
+    renderScreen(companionModel([companion({ lastReportAt: '2026-08-28T21:06:52Z' })]), companionPath)
+    expect(within(inspector()).getByText('reporting')).toBeInTheDocument()
+    act(() => {
+      vi.advanceTimersByTime(8_000)
+    })
+    expect(within(inspector()).getByText('not reporting')).toBeInTheDocument()
+    expect(within(inspector()).getByText(/16 s ago/)).toBeInTheDocument()
+    expect(within(inspector()).getAllByText('Stale').length).toBeGreaterThan(0)
+  })
+
+  it('blames the read, not the companion, when the last answer is too old', () => {
+    vi.useFakeTimers()
+    renderScreen(companionModel([companion()]), companionPath)
+    act(() => {
+      vi.advanceTimersByTime(14_000)
+    })
+    expect(within(inspector()).getByText('unknown')).toBeInTheDocument()
+    expect(screen.queryByText(/is not reporting/)).not.toBeInTheDocument()
+    expect(screen.getByText(/The coordinator has not answered recently\./)).toBeInTheDocument()
+  })
+
+  it('does not present held values as current while the coordinator is not connected', () => {
+    renderScreen(companionModel([companion()], { connection: { kind: 'connecting' } }), companionPath)
+    expect(within(inspector()).getByText('unknown')).toBeInTheDocument()
+    expect(screen.getByText(/The coordinator is not connected\./)).toBeInTheDocument()
+  })
+
+  const fleetTable = () => screen.getByRole('region', { name: 'Fleet resources, scrollable' })
+
+  it('puts the mismatch warning in the fleet row', () => {
+    const message = "Timecode at the companion's computer is 25, but the show's rate is 30."
+    renderScreen(companionModel([companion({ rateComparison: { result: 'mismatch', message } })]))
+    expect(within(fleetTable()).getByText(message)).toBeInTheDocument()
+  })
+
+  it.each([
+    ['launch-failed', 'The companion could not start Resolume.', 'warn'],
+    ['backoff', 'The companion is waiting before it tries to start Resolume again.', 'warn'],
+    ['disabled', 'Watching Resolume is turned off.', 'good'],
+    [
+      'path-missing',
+      'Resolume was not found where the companion looks for it. Set the Resolume Arena application in ShowMesh Companion.',
+      'warn',
+    ],
+    ['not-configured', 'Watching Resolume is not set up. Set the Resolume Arena application in ShowMesh Companion.', 'warn'],
+  ] as const)('carries the Resolume fact in the fleet row for %s', (state, note, tone) => {
+    const current = facts({ resolumeSupervision: { state, reportedState: state, reason: '' } })
+    renderScreen(companionModel([companion({ current })]))
+    expect(within(fleetTable()).getByText(note)).toBeInTheDocument()
+    expect(within(fleetTable()).queryByText('May start Resolume')).not.toBeInTheDocument()
+    expect(within(fleetTable()).getByText('reporting').closest('.sm-status')).toHaveClass(`sm-status--${tone}`)
+  })
+
+  it('gives no age to a report dated after the coordinator time', () => {
+    renderScreen(companionModel([{ ...stopped, lastReportAt: '2026-08-28T22:07:00Z' }]))
+    expect(within(fleetTable()).getByText('age unknown')).toBeInTheDocument()
+    expect(within(fleetTable()).queryByText(/ago/)).not.toBeInTheDocument()
+  })
+
+  it('reads before it reports a failure for a list held from before the screen opened', () => {
+    vi.useFakeTimers()
+    renderScreen(companionModel([companion()], { companionStatusAskedAt: Date.now() - 60_000 }))
+    expect(screen.getByText('Reading companion status.', { selector: '.sm-strip__fact' })).toBeInTheDocument()
+    expect(screen.queryByText('Read failed')).not.toBeInTheDocument()
+    expect(within(fleetTable()).getByText('Reading companion status.')).toBeInTheDocument()
+    act(() => {
+      vi.advanceTimersByTime(11_000)
+    })
+    expect(screen.getByText('Read failed')).toBeInTheDocument()
+  })
+
+  it('does not claim to hold values for an unread companion with none', () => {
+    renderScreen(companionModel([{ ...stopped, lastKnown: null }], { companionStatusFailure: { error: new Error('boom') } }))
+    expect(within(fleetTable()).getByText('Companion status could not be read. No values from it are held.')).toBeInTheDocument()
+    expect(screen.queryByText(/These are the last values read/)).not.toBeInTheDocument()
+  })
+
+  it('says nothing is held for a companion with no stored values', () => {
+    renderScreen(companionModel([{ ...stopped, lastKnown: null }]))
+    expect(within(fleetTable()).getByText('no values held')).toBeInTheDocument()
+    expect(within(fleetTable()).getByText('No values from it are held.')).toBeInTheDocument()
+  })
+
+  it('counts age on the coordinator clock when the browser clock differs', () => {
+    const base = companionModel([companion()])
+    renderScreen(
+      { ...base, companionStatus: { ...base.companionStatus!, serverTime: '2031-01-01T00:00:00Z', companions: [companion({ lastReportAt: '2030-12-31T23:59:58Z' })] } },
+      companionPath,
+    )
+    expect(within(inspector()).getByText('reporting')).toBeInTheDocument()
+  })
+
+  it('says one calm line when no companion has ever reported', () => {
+    renderScreen(companionModel([]))
+    expect(screen.getByText('No companion has reported. A companion is optional.')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Access' })).toHaveAttribute('href', '/access')
+    expect(screen.queryByText('Read failed')).not.toBeInTheDocument()
+  })
+
+  it('shows a failed read differently from no companion', () => {
+    renderScreen({ companionStatusFailure: { error: new Error('boom') } })
+    expect(screen.getByText(/Companion status could not be read\./)).toBeInTheDocument()
+    expect(screen.queryByText(/No companion has reported/)).not.toBeInTheDocument()
+  })
+
+  it('does not present held values as current after a later read fails', () => {
+    renderScreen(companionModel([companion()], { companionStatusFailure: { error: new Error('boom') } }), companionPath)
+    expect(within(inspector()).getByText('unknown')).toBeInTheDocument()
+    expect(within(inspector()).getAllByText('Stale').length).toBeGreaterThan(0)
+  })
+
+  it('warns with both rates on a mismatch', () => {
+    const message = "Timecode at the companion's computer is 25, but the show's rate is 30. Set both to the same rate."
+    renderScreen(companionModel([companion({ rateComparison: { result: 'mismatch', message } })]), companionPath)
+    expect(within(inspector()).getByText('Timecode rate differs from the show')).toBeInTheDocument()
+    expect(within(inspector()).getByText(message)).toBeInTheDocument()
+  })
+
+  it('does not warn when the rates cannot be compared', () => {
+    const message = 'No timecode rate is set for the show.'
+    renderScreen(companionModel([companion({ rateComparison: { result: 'not_comparable', message } })]), companionPath)
+    expect(within(inspector()).getByText(message)).toBeInTheDocument()
+    expect(screen.queryByText('Timecode rate differs from the show')).not.toBeInTheDocument()
+  })
+
+  it('shows a state word it does not know as unknown with the word', () => {
+    const current = facts({ resolumeSupervision: { state: 'unknown', reportedState: 'resting', reason: '' } })
+    renderScreen(companionModel([companion({ current })]), companionPath)
+    expect(within(inspector()).getByText('Unknown. The companion sent “resting”')).toBeInTheDocument()
+  })
+
+  it('lists two companions separately', () => {
+    renderScreen(companionModel([companion(), companion({ principalId: 'p2', name: 'Garage computer' })]))
+    const table = screen.getByRole('region', { name: 'Fleet resources, scrollable' })
+    expect(within(table).getByText('Booth computer')).toBeInTheDocument()
+    expect(within(table).getByText('Garage computer')).toBeInTheDocument()
+    expect(screen.getByText(/2 companions/)).toBeInTheDocument()
   })
 })

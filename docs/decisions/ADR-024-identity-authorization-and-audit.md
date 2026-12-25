@@ -229,6 +229,10 @@ surface adds `show:macro:run`, `device:power`, `fpp:command`, `config:write`,
 adds `resolume:action`, one scope for the whole Resolume action vocabulary, on
 the same reasoning as `fpp:command`. **Amended 2026-10-15:** ADR-060 adds
 `dashboard:write`, held by the operator role, for arranging the dashboard preview grid.
+**Amended 2026-12-24:** `show:weatherdelay:decide` is split from
+`show:weatherdelay:invoke`. It covers answering a pending weather question and
+reporting a trigger, and the operator role holds it, so no existing role gains
+or loses anything.
 
 Roles are named bundles of scopes. None of them is restricted to a principal
 kind:
@@ -238,7 +242,20 @@ kind:
 | `viewer` | every read scope, and nothing else |
 | `operator` | the read scopes plus the show, device, FPP, and Resolume action scopes |
 | `admin` | everything, including `principal:write` and `audit:read` |
-| `scheduler` | `show:macro:run` and nothing else |
+| `scheduler` | `show:macro:run`, `night:command`, `fpp:observe`, `fpp:fallback`, `show:action:invoke`, and nothing else (corrected 2026-12-24) |
+| `weather` | `show:weatherdelay:invoke` and nothing else (added 2026-12-24) |
+
+**AMENDED 2026-12-24.** The `scheduler` row said `show:macro:run` and nothing
+else. The role also gained the night commands
+([ADR-038](ADR-038-fpp-authorizes-night-sessions.md)), reporting what a player
+is playing, the fallback program routes, and running one stored action. The row
+now lists what the role holds.
+
+**NOTE 2026-12-24.** The `weather` role is for an outside automation, such as a
+lightning detector, that starts a weather delay or cancels the night. It cannot
+resume, answer a question or report a trigger. It holds no read scope, because
+`observation:read` opens every observation and not only the delay state; each
+start and cancel reply already carries that state.
 
 Enforcement is a single check at the coordinator's API boundary: does this
 principal hold the scope this action requires. Never at the UI, never at the

@@ -33,6 +33,11 @@ type audioTestResponse struct {
 	FilesReportedAt  *time.Time      `json:"filesReportedAt"`
 	FilesReason      string          `json:"filesReason"`
 	Files            []audioTestFile `json:"files"`
+
+	// Absent unless a stop is unconfirmed.
+	StopUnconfirmed       bool       `json:"stopUnconfirmed"`
+	StopUnconfirmedSince  *time.Time `json:"stopUnconfirmedSince"`
+	StopUnconfirmedReason string     `json:"stopUnconfirmedReason"`
 }
 
 type audioTestPlayRequest struct {
@@ -76,8 +81,9 @@ is open, and while other audio is active on the node. A running test stops
 when a night opens or show mode turns on.
 
 Subcommands:
-  list <node-id>          the audio files the node holds, and whether a test
-                          is allowed now
+  list <node-id>          the audio files the node holds, whether a test is
+                          allowed now, and whether an earlier test may still
+                          be playing
   play <node-id> <file>   play a file from its beginning; <file> is a name or
                           content hash from "showmeshctl audio test list"
   pause <node-id>         pause the test
@@ -130,6 +136,12 @@ func cmdAudioTestList(args []string, stdout, stderr io.Writer, clock func() time
 		_, _ = fmt.Fprintf(stdout, "A test is allowed on %s now.\n", resp.NodeID)
 	} else {
 		_, _ = fmt.Fprintf(stdout, "A test is not allowed on %s now: %s\n", resp.NodeID, resp.NotAllowedReason)
+	}
+	if resp.StopUnconfirmed {
+		_, _ = fmt.Fprintln(stdout, resp.StopUnconfirmedReason)
+		if resp.StopUnconfirmedSince != nil {
+			_, _ = fmt.Fprintf(stdout, "The stop was sent at %s.\n", resp.StopUnconfirmedSince.Format(time.RFC3339))
+		}
 	}
 	if resp.FilesReason != "" {
 		_, _ = fmt.Fprintln(stdout, resp.FilesReason)

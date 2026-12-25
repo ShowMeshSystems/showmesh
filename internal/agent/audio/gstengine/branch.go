@@ -151,6 +151,9 @@ type branch struct {
 	fadeStartGain  pkgaudio.Gain
 	fadeDuration   time.Duration
 	fadeTargetGain pkgaudio.Gain
+	// fadeLanded is true once observe has seen this fade arrive, until
+	// another fade or an explicit gain replaces it.
+	fadeLanded bool
 
 	// fadeSyncedPos is the PTS of the last buffer actually seen at
 	// volume's own sink pad while a fade is active: the exact input
@@ -169,6 +172,8 @@ type branch struct {
 	// check) so the probe's per-buffer cost exists only for the
 	// duration of an actual fade, not for a branch's whole lifetime.
 	fadeSyncProbeID uint32
+	// fadeCurve is the control source of the last fade, or nil before any.
+	fadeCurve gstcontroller.TimedValueControlSource
 
 	// blockProbeID is the pad probe holding this branch's own contribution
 	// to the mix at queue's sink pad, or 0 when flow is not blocked. It is
@@ -184,6 +189,10 @@ type branch struct {
 	// background. teardown must not touch a pad or an element while this
 	// is nonzero; see awaitNoElementRace.
 	pendingStateChanges atomic.Int32
+
+	// detached is true once a teardown has detached this branch's elements
+	// from the shared pipeline's own state changes.
+	detached atomic.Bool
 
 	// released is true once teardown has actually removed this branch's
 	// elements from the pipeline: the only outcome teardown caches. A
@@ -489,6 +498,75 @@ func setElementsStateNow(b *branch, state gst.State) error {
 		}
 	}
 	return nil
+}
+
+// detachFromPipelineState stops the shared pipeline's own state changes
+// from reaching b's elements. Otherwise the pipeline can raise filesrc again
+// mid-teardown, and its push task deadlocks against decodebin's pull task.
+func (b *branch) detachFromPipelineState() {
+	b.setElementsLocked(true)
+	b.detached.Store(true)
+}
+
+func (b *branch) setElementsLocked(locked bool) {
+	for _, el := range b.elements() {
+		if el != nil {
+			el.SetLockedState(locked)
+		}
+	}
+}
+
+// freeStreamingThreads wakes any thread parked in queue or in a mixer pad
+// behind it. The walk to NULL reaches decodebin before queue, so it would
+// otherwise wait for a thread that only the mix moving could free.
+func (b *branch) freeStreamingThreads() {
+	b.queue.GetStaticPad("src").PushEvent(gst.NewEventFlushStart())
+}
+
+// fadeOutLimit bounds a release's wait for the end of a fade to be mixed.
+// MEASURED: the queue and the mixer pads behind it hold up to 289ms.
+const fadeOutLimit = 3 * queueMaxSizeTime
+
+// awaitFadeOut waits, up to fadeOutLimit, until the end of a completed fade
+// to silence is mixed: FadeActive clears ahead of what the queue and mixer
+// pads still hold. It reports false only when ctx ended the wait.
+func (b *branch) awaitFadeOut(ctx context.Context) bool {
+	// Settles a fade that has arrived since anything last observed it.
+	b.observe(b.engine.cfg.now())
+	b.mu.Lock()
+	silent := b.fadeLanded && gainWithin(b.fadeTargetGain, 0, fadeGainTolerance)
+	fadeEnd := b.fadeStartPos + b.fadeDuration
+	b.mu.Unlock()
+	if !silent {
+		return true
+	}
+	limit := time.NewTimer(fadeOutLimit)
+	defer limit.Stop()
+	for !b.mixedPast(fadeEnd) {
+		select {
+		case <-limit.C:
+			return true
+		case <-ctx.Done():
+			return false
+		case <-b.engine.done:
+			return true
+		case <-time.After(2 * time.Millisecond):
+		}
+	}
+	return true
+}
+
+// mixedPast reports whether every mixer's output has reached b's own
+// position pos.
+func (b *branch) mixedPast(pos time.Duration) bool {
+	local := b.localRunningTime(pos)
+	for k, mixer := range b.engine.channelMixers {
+		mixed, ok := mixer.GetStaticPad("src").QueryPosition(gst.FormatTime)
+		if !ok || time.Duration(mixed) < local+time.Duration(b.deinterleaveSrcPads[k].GetOffset()) {
+			return false
+		}
+	}
+	return true
 }
 
 // stateChangeOrder is the order to walk els in for a transition to
@@ -885,6 +963,7 @@ func (b *branch) observe(now time.Time) agentaudio.EngineObservation {
 	if arrived {
 		fadeActive = false
 		b.fadeActive = false
+		b.fadeLanded = true
 	}
 	b.mu.Unlock()
 	if arrived {
@@ -1040,13 +1119,24 @@ func (b *branch) unblockFlow() {
 // its mixer request pads: without this it can keep sounding under
 // whatever the session loads next. A property set on volume needs no
 // state-changing call of its own, so it cannot race the abandoned
-// SetState this branch's elements may still be driving. cancelFade runs
-// first: a live GstController binding re-syncs "volume" from its own
-// interpolation source on the pipeline's next buffer regardless of what
-// this call just set, which would silently un-mute the branch again.
+// SetState this branch's elements may still be driving.
 func (b *branch) silenceDeferredBranch() {
+	b.holdGain(0)
+}
+
+// holdGain ends any fade and holds gain. Once a fade has run, volume takes
+// every sample's level from that fade's curve, even with its binding
+// disabled, so the curve must hold gain too.
+func (b *branch) holdGain(gain pkgaudio.Gain) {
 	b.cancelFade()
-	b.volume.SetObjectProperty("volume", float64(0))
+	b.mu.Lock()
+	curve := b.fadeCurve
+	b.mu.Unlock()
+	if curve != nil {
+		curve.UnsetAll()
+		curve.Set(0, float64(gain))
+	}
+	b.volume.SetObjectProperty("volume", float64(gain))
 }
 
 func (b *branch) freezeAt(pos time.Duration) {
@@ -1073,7 +1163,6 @@ func (b *branch) startFade(fade pkgaudio.Fade, basePos time.Duration) error {
 // not New(), which maps onto 0..10 and turns a gain of 1.0 into a 10x boost.
 func (b *branch) startFadeFrom(fade pkgaudio.Fade, basePos time.Duration, startGain pkgaudio.Gain) error {
 	volObj := b.volume.(gst.Object)
-	volObj.SetControlBindingDisabled("volume", false)
 
 	cs := gstcontroller.NewInterpolationControlSource()
 	tvcs, ok := cs.(gstcontroller.TimedValueControlSource)
@@ -1096,7 +1185,9 @@ func (b *branch) startFadeFrom(fade pkgaudio.Fade, basePos time.Duration, startG
 	}
 
 	b.mu.Lock()
+	b.fadeCurve = tvcs
 	b.fadeActive = true
+	b.fadeLanded = false
 	b.fadeStartPos = basePos
 	b.fadeStartGain = startGain
 	b.fadeDuration = fade.Duration
@@ -1145,10 +1236,9 @@ func (b *branch) removeFadeSyncProbe() {
 }
 
 func (b *branch) cancelFade() {
-	volObj := b.volume.(gst.Object)
-	volObj.SetControlBindingDisabled("volume", true)
 	b.mu.Lock()
 	b.fadeActive = false
+	b.fadeLanded = false
 	b.mu.Unlock()
 	b.removeFadeSyncProbe()
 }

@@ -241,8 +241,9 @@ paths:
       operationId: getSystemVersions
       summary: Component versions and the newest release
       description: >-
-        The coordinator's version, each node's agent version and each FPP
-        player's plugin version from its last report, and the cached answer
+        The coordinator's version, each node's agent version from its last
+        report, each FPP player's plugin version when the coordinator's
+        current read of that player carries one, and the cached answer
         of the newest-release check. The request never waits on the release
         check: `release` is the last answer and `release.checkedAt` is when
         it was fetched. Read-only; upgrading a node from the coordinator is
@@ -2330,7 +2331,9 @@ paths:
         report says it holds, and whether POST
         /nodes/{nodeId}/audio/test/play would be allowed now. The test itself
         is the playback session named by `sessionId`, so its state is in the
-        node's `audio_session.*` observations.
+        node's `audio_session.*` observations. When a stop was sent and the
+        node has not shown since that the test is over, the
+        `stopUnconfirmed` fields say so.
       parameters:
         - name: nodeId
           in: path
@@ -2545,9 +2548,13 @@ paths:
       description: >-
         Behind `audio:command`. Takes no body. Never refused for the show mode or an open night. The coordinator also
         stops a running test itself when a night opens or show mode turns on.
-        If a node does not confirm that stop, a warning event with category
-        `audio.test.stop_unconfirmed` is recorded, and the stop is sent again
-        when the node reconnects.
+        If a node does not confirm a stop or a silence, whoever asked for it,
+        GET /nodes/{nodeId}/audio/test reports `stopUnconfirmed` and a warning
+        event with category `audio.test.stop_unconfirmed` is recorded. Both
+        end, with an `audio.test.stopped` event, when the node confirms a
+        later stop or silence, or reports that the test is over. While a night
+        is open or show mode is on, the stop is sent again when the node
+        reconnects.
         Read `command.outcome` for what the node answered.
       parameters:
         - name: nodeId
@@ -3752,7 +3759,8 @@ paths:
         When the principal is an enrolled node's account, the node's built-in
         broker login is removed too, or the delete is refused with `503`. An
         external broker's shared node login is not changed. Open FPP pairings
-        for the principal, or opened by it, are dropped. Unused node enrollment
+        for the principal, or opened by it, are dropped, and the status of
+        every companion that reported with it is removed. Unused node enrollment
         codes it created, or for the node enrolled as it, are cancelled, and
         the audit outcome lists their ids.
         The name can be used again by a new principal with a new id. Refused
@@ -7863,7 +7871,7 @@ paths:
       operationId: answerWeatherDelayDecision
       summary: Answer a pending automatic-trigger decision (ADR-053 decision 12)
       description: >-
-        Behind `show:weatherdelay:invoke`. Answers the one pending
+        Behind `show:weatherdelay:decide`. Answers the one pending
         decision an automatic trigger raised. `answer: "delay"` or
         `"cancelNight"` clears the pending decision and runs exactly
         `/weather-delay/start` or `/weather-delay/cancel-night`'s own
@@ -7908,7 +7916,7 @@ paths:
       operationId: postWeatherDelayTrigger
       summary: Report an automatic weather-delay trigger (ADR-053 decision 12)
       description: >-
-        Behind `show:weatherdelay:invoke`. This is how an outside system
+        Behind `show:weatherdelay:decide`. This is how an outside system
         (a lightning detector, a home-automation rule, or any other
         integration) reports a trigger; the built-in National Weather
         Service poller calls the same intake internally. ShowMesh reads
@@ -12215,7 +12223,8 @@ paths:
         says why they cannot. `notices` holds a message for each broker
         problem an operator must act on. While a node or
         `SHOWMESH_INTEGRATION_BROKERS` claims the built-in broker's login
-        or id, the built-in broker is not listed and a notice says why.
+        or id, or the coordinator cannot set that login up, the built-in
+        broker is not listed and a notice says why.
       responses:
         "200":
           description: OK
@@ -12316,8 +12325,9 @@ paths:
       description: >-
         Requires `config:write` and an explicit `{"confirm":true}` body.
         The revisions stay readable and the stored password is removed.
-        Refused with `409` while any action still names this broker, for
-        `built-in`, and while `SHOWMESH_INTEGRATION_BROKERS` is still set.
+        Refused with `409` while any action or the `events.mqtt` setting still
+        names this broker, even with publishing off, for `built-in`, and while
+        `SHOWMESH_INTEGRATION_BROKERS` is still set.
         Optionally carries `If-Match`.
       parameters:
         - $ref: "#/components/parameters/ConfigRevisionIfMatch"
@@ -15629,6 +15639,27 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/NodeAudioTestFile"
+        stopUnconfirmed:
+          type: boolean
+          description: >-
+            True when a stop or a silence was sent and the node has not shown since that the
+            test is over, so the test may still be playing. Absent otherwise,
+            with the three fields below. It is kept when the coordinator
+            restarts, and asking for a new test does not end it by itself.
+        stopUnconfirmedSince:
+          type: string
+          format: date-time
+          description: When the first stop or silence that the node did not confirm was sent.
+        stopUnconfirmedBy:
+          type: string
+          enum: [operator, automatic]
+          description: >-
+            Who sent it: `operator` when someone asked for it, `automatic` when
+            the coordinator sent it itself, such as when a night opened or show
+            mode turned on.
+        stopUnconfirmedReason:
+          type: string
+          description: The same fact as text to show, with what to do about it.
     NodeAudioTestPlayRequest:
       type: object
       description: The body of POST /nodes/{nodeId}/audio/test/play.
@@ -15961,16 +15992,23 @@ components:
         id: {type: string}
         version:
           type: [string, "null"]
-          description: The version from the component's last report.
+          description: >-
+            The version from the component's last report. For an FPP plugin
+            it is null unless the last read is current.
         reason:
           type: [string, "null"]
-          description: Why `version` is null.
+          description: >-
+            Why `version` is null. It is also set beside a version that was
+            reported but cannot be compared, such as `dev`; that version was
+            not checked.
         mismatch:
           type: boolean
           description: >-
-            True when the coordinator's compatibility rule does not accept
-            `version`. Before 1.0.0 only the same version is accepted; from
-            1.0.0 the same major version is.
+            True when the coordinator does not accept `version`. A node
+            before 1.0.0 must run the same version, and from 1.0.0 the same
+            major version. An FPP plugin must share the season (major number)
+            of the oldest plugin the coordinator works with and be no older
+            than it; a newer one is accepted, and `dev` is not judged.
         warning:
           type: [string, "null"]
           description: The operator's one line, set only when `mismatch` is true.
@@ -16270,7 +16308,7 @@ components:
           enum: [human, machine]
         role:
           type: string
-          enum: [viewer, operator, admin, scheduler]
+          enum: [viewer, operator, admin, scheduler, recovery, node, companion, weather]
     SessionInfo:
       type: object
       description: >-
@@ -16501,7 +16539,7 @@ components:
           enum: [human, machine]
         role:
           type: string
-          enum: [viewer, operator, admin, scheduler, recovery, node, companion]
+          enum: [viewer, operator, admin, scheduler, recovery, node, companion, weather]
         disabled:
           type: boolean
         hasPassword:
@@ -16552,7 +16590,7 @@ components:
           enum: [human, machine]
         role:
           type: string
-          enum: [viewer, operator, admin, scheduler, recovery, node, companion]
+          enum: [viewer, operator, admin, scheduler, recovery, node, companion, weather]
         password:
           type: string
     SetPrincipalRoleRequest:
@@ -16565,7 +16603,7 @@ components:
       properties:
         role:
           type: string
-          enum: [viewer, operator, admin, scheduler, recovery, node, companion]
+          enum: [viewer, operator, admin, scheduler, recovery, node, companion, weather]
     SetPrincipalPasswordRequest:
       type: object
       description: >-
@@ -19696,6 +19734,12 @@ components:
           type: string
         outcome:
           type: string
+        reason:
+          type: string
+          description: >-
+            Present when this component completed but part of its history
+            was not saved, such as how the stopped show ended. It is not a
+            failure of the stop.
         error:
           type: string
     EmergencyStopResult:
@@ -25970,8 +26014,9 @@ components:
         of the FPP playlist it is bound to, plus this Cue's own resolved
         render output filename when it has one. A node that plays only a
         Cue's audio therefore gets the same filenames as the node that
-        renders it. Always present, an empty
-        array when there is no trigger yet. A render node that holds the
+        renders it. Always present, an empty array when there is no trigger
+        yet or when only the show's sequence test list references the Cue
+        (ADR-067). A render node that holds the
         active night session's resting sequence also has one entry whose
         cueId is "resting:" followed by the sequence id (ADR-061). It is
         not a Cue: it has only a render output, cueRevision 1, and no
