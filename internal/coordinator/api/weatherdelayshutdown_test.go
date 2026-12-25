@@ -123,7 +123,7 @@ func TestWeatherDelayEmergencyStopPowerDownCompletesItsNightStep(t *testing.T) {
 	r.createSession(store.NightSessionRecord{State: nightStateLive, StateEnteredAt: r.now.Add(-time.Minute), Cycle: 1, ShowCommitted: true, ContentAnchorJSON: showAnchorAt(r.now.Add(-time.Minute))})
 	setWeatherDelayActive(t, r.st)
 
-	out, _, _ := r.h.nightEmergencyPowerDown(context.Background(), r.now, identity.AuditEntry{Timestamp: r.now, PrincipalID: "admin-1"})
+	out, _ := r.h.nightEmergencyPowerDown(context.Background(), r.now, identity.AuditEntry{Timestamp: r.now, PrincipalID: "admin-1"})
 	if out.Error != "" || !out.Present {
 		t.Fatalf("emergency power-down night step = %+v, want applied", out)
 	}

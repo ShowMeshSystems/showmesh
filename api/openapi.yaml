@@ -19737,9 +19737,9 @@ components:
         reason:
           type: string
           description: >-
-            Present when this component completed but part of its history
-            was not saved, such as how the stopped show ended. It is not a
-            failure of the stop.
+            Set when part of the record of this stop was not saved, such as
+            its audit entry or how the stopped show ended. It can be set
+            with present false. It is not a failure of the stop.
         error:
           type: string
     EmergencyStopResult:

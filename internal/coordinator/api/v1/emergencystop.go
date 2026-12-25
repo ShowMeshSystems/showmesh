@@ -107,7 +107,7 @@ type EmergencyStopFollowUpResult struct {
 // degrade-safely rule, applied to every component that supports the stop,
 // not only to follow-up actions). When Error is set, Outcome carries
 // whatever partial information is known and may be empty. Reason is set when
-// the component completed but part of its history was not saved.
+// part of the stop's record was not saved, even with Present false.
 type EmergencyStopNightSessionOutcome struct {
 	Present   bool   `json:"present"`
 	SessionID string `json:"sessionId,omitempty"`

@@ -1697,15 +1697,28 @@ func (s *auditedWriteTimingSpy) auditedWriteReturnedAt() time.Time {
 // dispatched to FPP first and only recorded these three afterward would
 // still pass that test, since by the time the response is inspected every
 // write has already happened either way.
+//
+// A stop is the exception: it is sent first, so no write can hold it up.
 func TestFPPCommandWritesDesiredStateAndDispatchAuditBeforeDispatchingToFPP(t *testing.T) {
+	t.Run("startPlaylist is written first", func(t *testing.T) {
+		assertFPPCommandWriteOrder(t, fppCommandBody("startPlaylist", "order-key", `{"playlist":"showmesh-test"}`), true)
+	})
+	t.Run("stopPlaylist is sent first", func(t *testing.T) {
+		assertFPPCommandWriteOrder(t, stopPlaylistBody("order-key"), false)
+	})
+}
+
+func assertFPPCommandWriteOrder(t *testing.T, commandBody string, writeFirst bool) {
+	t.Helper()
 	fppSrv, srv := newFakeFPPCommandServer(t, http.StatusOK, "Stopped")
 	setup := newFPPCommandTestSetup(t, time.Now)
 	setup.fppLister.views = []FPPInstanceView{{InstanceID: "bench-fpp", Endpoint: fppSrv.URL}}
 	spy := &auditedWriteTimingSpy{Service: setup.svc}
 	deps := setup.deps()
 	deps.Identity = spy
-	// No observation seeded: the confirmation loop resolves unconfirmed
-	// quickly via the no-observation path.
+	// Idle, so startPlaylist's own busy check lets it through.
+	now := time.Now()
+	setup.obs.setObs([]observation.Observation{fppStatusObs("bench-fpp", "idle", now, now)})
 	api := New(deps, Options{
 		FPPCommandConfirmDeadline: 80 * time.Millisecond, FPPCommandPollInterval: 10 * time.Millisecond,
 		Logger: testLogger(),
@@ -1714,7 +1727,7 @@ func TestFPPCommandWritesDesiredStateAndDispatchAuditBeforeDispatchingToFPP(t *t
 	operator := mustCreatePrincipal(t, setup.svc, "operator-1", identity.RoleOperator)
 	token := mustIssueToken(t, setup.svc, operator.ID)
 
-	req := newFPPCommandRequest(t, "bench-fpp", stopPlaylistBody("order-key"), token)
+	req := newFPPCommandRequest(t, "bench-fpp", commandBody, token)
 	resp, body := doRawRequest(t, api.Handler, req)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body: %s", resp.StatusCode, body)
@@ -1745,11 +1758,10 @@ func TestFPPCommandWritesDesiredStateAndDispatchAuditBeforeDispatchingToFPP(t *t
 	}
 
 	// 2. AuditedWrite (which commits the commands row, desired_state row,
-	// and the dispatch audit entry together) must have RETURNED before FPP
-	// was ever contacted — never after.
-	if writeReturnedAt.After(requestTime) {
-		t.Errorf("AuditedWrite returned at %s, AFTER the FPP request at %s — want it to precede dispatch "+
-			"(ADR-024 decision 11: write before dispatch, never dispatch before write)", writeReturnedAt, requestTime)
+	// and the dispatch audit entry together) returns on the expected side of
+	// the FPP request (ADR-024 decision 11 and its 2026-12-24 amendment).
+	if writeReturnedAt.Before(requestTime) != writeFirst {
+		t.Errorf("AuditedWrite returned at %s and the FPP request arrived at %s, want the write first: %v", writeReturnedAt, requestTime, writeFirst)
 	}
 }
 

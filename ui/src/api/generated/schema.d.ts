@@ -7220,7 +7220,7 @@ export interface components {
             present: boolean;
             sessionId?: string;
             outcome?: string;
-            /** @description Present when this component completed but part of its history was not saved, such as how the stopped show ended. It is not a failure of the stop. */
+            /** @description Set when part of the record of this stop was not saved, such as its audit entry or how the stopped show ended. It can be set with present false. It is not a failure of the stop. */
             reason?: string;
             error?: string;
         };

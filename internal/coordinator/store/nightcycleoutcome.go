@@ -74,7 +74,7 @@ func (t *Tx) OpenNightCycleOutcome(ctx context.Context, sessionID string, cycle 
 func closeNightCycleOutcome(ctx context.Context, q querier, sessionID string, cycle int64, endedAt time.Time, outcome, reason string) error {
 	res, err := q.ExecContext(ctx, `
 		UPDATE night_cycle_outcomes
-		SET ended_at = ?, outcome = ?, reason = ?
+		SET ended_at = MAX(?, show_started_at), outcome = ?, reason = ?
 		WHERE session_id = ? AND cycle = ? AND ended_at IS NULL
 	`, timeToDB(endedAt), outcome, reason, sessionID, cycle)
 	if err != nil {
@@ -93,7 +93,8 @@ func closeNightCycleOutcome(ctx context.Context, q querier, sessionID string, cy
 // CloseNightCycleOutcome records how sessionID's cycle ended. A no-op
 // (returning [ErrNightCycleOutcomeNotFound]) when the row does not exist or
 // was already closed, so a caller racing another closer of the same cycle
-// never overwrites a first recorded outcome with a second, different one.
+// never overwrites a first recorded outcome with a second, different one. An
+// endedAt before the show's start is recorded as the start.
 func (s *Store) CloseNightCycleOutcome(ctx context.Context, sessionID string, cycle int64, endedAt time.Time, outcome, reason string) error {
 	guardNotInTx(ctx, "Store.CloseNightCycleOutcome")
 	return closeNightCycleOutcome(ctx, s.db, sessionID, cycle, endedAt, outcome, reason)

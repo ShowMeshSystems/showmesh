@@ -352,11 +352,11 @@ func reportEmergencyStopResult(stdout io.Writer, cmdLabel string, result emergen
 			_, _ = fmt.Fprintf(stdout, "night session: DEGRADED (the stop still proceeded): %s\n", result.NightSession.Error)
 		case result.NightSession.Present:
 			_, _ = fmt.Fprintf(stdout, "night session %s: %s\n", result.NightSession.SessionID, result.NightSession.Outcome)
-			if result.NightSession.Reason != "" {
-				_, _ = fmt.Fprintf(stdout, "night session history: %s\n", result.NightSession.Reason)
-			}
 		default:
 			_, _ = fmt.Fprintln(stdout, "night session: none active")
+		}
+		if result.NightSession.Reason != "" {
+			_, _ = fmt.Fprintf(stdout, "history: %s\n", result.NightSession.Reason)
 		}
 	}
 	if result.FollowUpConfigError != "" {
