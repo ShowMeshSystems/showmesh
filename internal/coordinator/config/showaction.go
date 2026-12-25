@@ -1044,10 +1044,7 @@ func decodeMQTTTarget(targetFields map[string]json.RawMessage, brokers []Integra
 	}
 	declared, ok := findIntegrationBroker(broker, brokers)
 	if !ok {
-		return ShowActionTarget{}, &ValidationError{
-			Code: ValidationCodeFieldUnknownReference, Field: "target.broker",
-			Detail: fmt.Sprintf("Broker %s does not exist. Add it in Settings or pick another broker.", broker),
-		}
+		return ShowActionTarget{}, UnknownActionBroker(broker)
 	}
 
 	publishFields, verr := decodeRequiredObject(targetFields, "publish", "target.publish")
@@ -1261,6 +1258,12 @@ func decodeAudioTarget(targetFields map[string]json.RawMessage, declaredSafetyCl
 	sessionID, verr := decodeRequiredString(targetFields, "audioSessionId", "target.audioSessionId")
 	if verr != nil {
 		return ShowActionTarget{}, verr
+	}
+	if sessionID == string(audio.NodeTestSessionID) {
+		return ShowActionTarget{}, &ValidationError{
+			Code: ValidationCodeFieldInvalid, Field: "target.audioSessionId",
+			Detail: fmt.Sprintf("The session name %s is reserved for audio tests. Use another name.", sessionID),
+		}
 	}
 	action, verr := decodeRequiredString(targetFields, "audioAction", "target.audioAction")
 	if verr != nil {
@@ -1708,6 +1711,14 @@ func fppInstanceConfigured(id string, endpoints []FPPEndpoint) bool {
 		}
 	}
 	return false
+}
+
+// UnknownActionBroker is the refusal for an action that names no listed broker.
+func UnknownActionBroker(id string) *ValidationError {
+	return &ValidationError{
+		Code: ValidationCodeFieldUnknownReference, Field: "target.broker",
+		Detail: fmt.Sprintf("Broker %s does not exist. Add it in Settings or pick another broker.", id),
+	}
 }
 
 func findIntegrationBroker(id string, brokers []IntegrationBroker) (IntegrationBroker, bool) {

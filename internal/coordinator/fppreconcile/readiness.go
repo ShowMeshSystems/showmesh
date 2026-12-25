@@ -275,6 +275,10 @@ const (
 	// among the routes the node reports as gone. Warning only, never a
 	// failure.
 	ReadinessAudioRouteMissing ReadinessCondition = "audio-route-missing"
+
+	// ReadinessSequenceTestFileClaimed: the show's saved test list maps a
+	// file another Cue now plays or renders (ADR-067). Warning only.
+	ReadinessSequenceTestFileClaimed ReadinessCondition = "sequence-test-file-claimed"
 )
 
 // Report is [PlaylistReadiness]'s result.
@@ -323,6 +327,18 @@ func PlaylistReadiness(ctx context.Context, st *store.Store, logger *slog.Logger
 	if len(p.Entries) == 0 {
 		report.Warnings = append(report.Warnings, "No songs are bound to cues, so this playlist runs no cues. Bind a song in the playlist.")
 	}
+
+	// Condition 20 ([ReadinessSequenceTestFileClaimed]) runs first so a later
+	// failing condition does not hide it.
+	claimed, err := assetsync.SequenceTestClaimWarnings(ctx, st, p.Show)
+	if err != nil {
+		// A warning-only check must not take the readiness answer with it.
+		if logger != nil {
+			logger.Warn("fppreconcile: check saved test sequences", "show", p.Show, "error", err)
+		}
+		claimed = []string{assetsync.SequenceTestUncheckedWarning}
+	}
+	report.Warnings = append(report.Warnings, claimed...)
 
 	// Condition 1: a definition is stored for (instanceUuid, playlistHash).
 	defRec, err := st.GetFPPPlaylistDefinition(ctx, p.FPP.InstanceUUID, p.FPP.PlaylistHash)

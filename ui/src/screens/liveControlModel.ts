@@ -250,6 +250,18 @@ function outputKind(node: Node): string {
   return named.length === 0 ? 'output not advertised' : named.join(' · ')
 }
 
+/** A node's render observations grouped by the surface they name. An observation about the node itself is left out. */
+export function surfaceObservations(node: Node): Map<string, Evidence[]> {
+  const bySurface = new Map<string, Evidence[]>()
+  for (const entry of node.render) {
+    if (entry.resource.kind !== 'surface') continue
+    const list = bySurface.get(entry.resource.id) ?? []
+    list.push(entry as unknown as Evidence)
+    bySurface.set(entry.resource.id, list)
+  }
+  return bySurface
+}
+
 /**
  * One row per surface this fleet is actually reporting on, from the
  * render observations themselves. A surface nothing has reported is not
@@ -258,17 +270,7 @@ function outputKind(node: Node): string {
 export function outputRows(model: Model, nowIso: string | null): OutputRow[] {
   const rows: OutputRow[] = []
   for (const node of model.nodes) {
-    const bySurface = new Map<string, Evidence[]>()
-    for (const entry of node.render) {
-      // A render observation names the surface it is about. Anything else
-      // in this array is about the node, and has no row in this table.
-      if (entry.resource.kind !== 'surface') continue
-      const id = entry.resource.id
-      const list = bySurface.get(id) ?? []
-      list.push(entry as unknown as Evidence)
-      bySurface.set(id, list)
-    }
-    for (const [surfaceId, observations] of bySurface) {
+    for (const [surfaceId, observations] of surfaceObservations(node)) {
       const output = describeSurfaceOutput(observations)
       const freshest = observations.reduce<Evidence | undefined>(
         (best, entry) => (best === undefined || (entry.observedAt ?? '') > (best.observedAt ?? '') ? entry : best),

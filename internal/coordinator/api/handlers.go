@@ -184,7 +184,9 @@ type handlers struct {
 	// client address may try to finish one. Both are in-memory and
 	// per-*handlers, for the reason discoveryRunInFlight above is
 	// (ADR-012, one coordinator process).
-	fppPairings      *fppPairingStore
+	fppPairings *fppPairingStore
+	// companionStatus holds each companion's latest status, shared with hub.
+	companionStatus  *companionStatusTracker
 	fppPairingClaims *fppPairingClaimLimiter
 
 	// principalAdminMu is held from an administrator lockout check through its
@@ -202,6 +204,13 @@ type handlers struct {
 	// sitePowerRuns lets tests wait for a run's background work.
 	sitePowerBusy atomic.Bool
 	sitePowerRuns sync.WaitGroup
+
+	// nodeAudioTestStops tracks background stops of node audio tests.
+	nodeAudioTestStops sync.WaitGroup
+
+	// nodeAudioTestUnstopped holds each node whose test did not confirm a
+	// stop, so the failure and its later end are each recorded once.
+	nodeAudioTestUnstopped sync.Map
 
 	// cueActivationFailToBlackWG owns every dispatchAssetMissingFailToBlack
 	// goroutine cueActivationTickOne has launched but not yet finished (see

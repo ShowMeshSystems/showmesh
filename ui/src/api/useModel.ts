@@ -240,6 +240,10 @@ export function putFPPEndpointsConfig(
   return store.putFPPEndpointsConfig(payload, precondition)
 }
 
+export function deleteFPPEndpoint(id: string, ifMatchRevision: number): Promise<FPPEndpointsConfigResponse> {
+  return store.deleteFPPEndpoint(id, ifMatchRevision)
+}
+
 // Pairing an FPP plugin by code, and writing its brightness ceiling.
 // Same thin pass-through pattern as every method above.
 export function getFPPPairing(instanceId: string): Promise<FPPPairingStateResponse> {
@@ -369,6 +373,10 @@ export function putResolumeInstancesConfig(
   precondition?: number | 'none',
 ): Promise<ResolumeInstancesConfigResponse> {
   return store.putResolumeInstancesConfig(payload, precondition)
+}
+
+export function deleteResolumeInstance(id: string, ifMatchRevision: number): Promise<ResolumeInstancesConfigResponse> {
+  return store.deleteResolumeInstance(id, ifMatchRevision)
 }
 
 export function getResolumeInstancesConfigRevisions(): Promise<ConfigRevisionsResponse> {

@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import {
   ApiError,
+  deleteFPPEndpoint,
+  deleteResolumeInstance,
   getFPPEndpointsConfig,
   getFPPEndpointsConfigRevisions,
   getFPPMQTTConfig,
@@ -22,7 +24,7 @@ import {
   type FPPBrightnessExcludedRangesResponse,
   type FPPPairingStateResponse,
 } from '../api'
-import { AbsenceLabel, Button, ButtonRow, Choice, DefinitionStrip, Drawer, Field, Input, NotWired, NotWiredBanner, RevisionHistory, RuledStrip, Section, Select, StatusPair } from '../kit'
+import { AbsenceLabel, Button, ButtonRow, Choice, DefinitionStrip, DeletePanel, Drawer, Field, Input, NotWired, NotWiredBanner, RevisionHistory, RuledStrip, Section, Select, StatusPair } from '../kit'
 import { useModelContext } from '../app/ModelContext'
 import { describeApiError, evaluateScope } from '../domain/session'
 import { formatClock } from '../domain/time'
@@ -33,11 +35,11 @@ import { fppHealthFor, resolumeHealthFor, hostRowsToMap, hostsMapToRows, HEALTH_
 import { SettingsReleaseCheck } from './SystemVersions'
 import { brightnessReadout, CHANNEL_RANGES_FORM_ERROR, formatChannelRanges, normalizePairingCode, pairingSentence, parseChannelRanges, type SignalFact } from './fppPairingModel'
 
-type Load<R> = { kind: 'loading' } | { kind: 'loaded'; response: R } | { kind: 'notConfigured'; detail: string } | { kind: 'failed'; reason: string }
+type Load<R> = { kind: 'loading' } | { kind: 'loaded'; response: R; removedIndex?: number | undefined } | { kind: 'notConfigured'; detail: string } | { kind: 'failed'; reason: string }
 
 const LOADING = { kind: 'loading' } as const
 
-/** `replace` takes a write's response as the loaded value, so a save is never followed by a read that could return someone else's newer one. */
+/** `replace` takes a write's response as the loaded value, so a save is never followed by a read that could return someone else's newer one. A delete also passes the index of the row it removed. */
 function useConfigLoad<R>(fetcher: () => Promise<R>) {
   const [attempt, setAttempt] = useState(0)
   const [state, setState] = useState<{ attempt: number; saves: number; load: Load<R> }>({ attempt: 0, saves: 0, load: { kind: 'loading' } })
@@ -65,7 +67,8 @@ function useConfigLoad<R>(fetcher: () => Promise<R>) {
     load: state.attempt === attempt ? state.load : LOADING,
     version: attempt + state.saves,
     reload: () => setAttempt((n) => n + 1),
-    replace: (response: R) => setState((current) => ({ ...current, saves: current.saves + 1, load: { kind: 'loaded', response } })),
+    replace: (response: R, removedIndex?: number) =>
+      setState((current) => ({ ...current, saves: current.saves + 1, load: { kind: 'loaded', response, removedIndex } })),
   }
 }
 
@@ -123,6 +126,9 @@ function useDirty() {
   }
 }
 
+/** An open or running delete of one saved connection, by its saved id. */
+type Removal = { kind: 'fpp' | 'resolume'; id: string; deleting: boolean; error: string | null }
+
 type RowOutcome = { savedAt: number } | { stale: StaleWrite } | { taken: string } | { error: string } | null
 
 function patchRow<T>(rows: readonly T[], index: number, patch: Partial<T>): T[] {
@@ -156,16 +162,29 @@ export function SettingsConnections() {
   const [resolumeOutcome, setResolumeOutcome] = useState<RowOutcome>(null)
   const [mqttOutcome, setMqttOutcome] = useState<RowOutcome>(null)
   const [saving, setSaving] = useState(false)
+  const [removal, setRemoval] = useState<Removal | null>(null)
 
-  // A load never replaces unsaved edits.
+  // A load never replaces unsaved edits. A delete takes only its own row out of them.
   useFillFromLoad(fppLoad, () => {
-    if (endpointsForm.dirty) return
+    if (endpointsForm.dirty) {
+      if (fppLoad.kind !== 'loaded' || fppLoad.removedIndex === undefined) return
+      const rows = endpoints.filter((_, i) => i !== fppLoad.removedIndex)
+      setEndpoints(rows)
+      if (JSON.stringify(rows) === JSON.stringify(fppLoad.response.payload.endpoints)) endpointsForm.reset()
+      return
+    }
     if (fppLoad.kind === 'loaded') setEndpoints(fppLoad.response.payload.endpoints)
     else if (fppLoad.kind === 'notConfigured') setEndpoints([])
   })
 
   useFillFromLoad(resolumeLoad, () => {
-    if (instancesForm.dirty) return
+    if (instancesForm.dirty) {
+      if (resolumeLoad.kind !== 'loaded' || resolumeLoad.removedIndex === undefined) return
+      const rows = instances.filter((_, i) => i !== resolumeLoad.removedIndex)
+      setInstances(rows)
+      if (JSON.stringify(rows) === JSON.stringify(resolumeLoad.response.payload.instances)) instancesForm.reset()
+      return
+    }
     if (resolumeLoad.kind === 'loaded') setInstances(resolumeLoad.response.payload.instances)
     else if (resolumeLoad.kind === 'notConfigured') setInstances([])
   })
@@ -188,6 +207,28 @@ export function SettingsConnections() {
   })
 
   const anyDirty = endpointsForm.dirty || instancesForm.dirty || mqttForm.dirty
+
+  // Saved rows keep the saved list's order and new rows follow them, so a saved row's index is its index in the saved list.
+  const removeConnection = async ({ kind, id }: Removal) => {
+    setRemoval({ kind, id, deleting: true, error: null })
+    try {
+      if (kind === 'fpp' && fppLoad.kind === 'loaded') {
+        const index = fppLoad.response.payload.endpoints.findIndex((row) => row.id === id)
+        fppSection.replace(await deleteFPPEndpoint(id, fppLoad.response.revision), index)
+        setFppOutcome(null)
+      } else if (kind === 'resolume' && resolumeLoad.kind === 'loaded') {
+        const index = resolumeLoad.response.payload.instances.findIndex((row) => row.id === id)
+        resolumeSection.replace(await deleteResolumeInstance(id, resolumeLoad.response.revision), index)
+        setResolumeOutcome(null)
+      }
+      setRemoval(null)
+    } catch (err: unknown) {
+      setRemoval({ kind, id, deleting: false, error: describeApiError(err) })
+    }
+  }
+  const deleting = removal?.deleting === true
+  const removalOpen = (kind: Removal['kind'], id: string | undefined) => removal !== null && removal.kind === kind && removal.id === id
+  const toggleRemoval = (kind: Removal['kind'], id: string) => setRemoval(removalOpen(kind, id) ? null : { kind, id, deleting: false, error: null })
 
   const saveConnections = async () => {
     setSaving(true)
@@ -409,12 +450,17 @@ export function SettingsConnections() {
                       </Button>
                       <Button
                         variant="quiet"
+                        disabled={saving || deleting}
                         onClick={() => {
+                          if (loadedRow !== undefined) {
+                            toggleRemoval('fpp', loadedRow.id)
+                            return
+                          }
                           setEndpoints(endpoints.filter((_, i) => i !== index))
                           endpointsForm.edit()
                         }}
                       >
-                        Remove
+                        {removalOpen('fpp', loadedRow?.id) ? 'Cancel' : 'Remove'}
                       </Button>
                       {rowDirty && <StatusPair tone="warn" label="Unsaved" />}
                     </div>
@@ -426,6 +472,22 @@ export function SettingsConnections() {
                       </p>
                     ) : (
                       <p className="sm-small sm-faint">No polling result reported.</p>
+                    )}
+                    {removal !== null && removalOpen('fpp', loadedRow?.id) && (
+                      <DeletePanel
+                        key={removal.id}
+                        title="Delete this FPP player"
+                        confirmValue={removal.id}
+                        confirmNoun="the connection's saved id"
+                        actionLabel="Delete player"
+                        deleting={removal.deleting}
+                        error={removal.error}
+                        allowed={gate.allowed && !saving}
+                        disallowedReason={gate.allowed ? 'Wait for the save to finish.' : gate.reason}
+                        onDelete={() => void removeConnection(removal)}
+                      >
+                        <p className="sm-small sm-muted">Deletes the saved connection now. Emergency stop and weather delay no longer reach this player. Its stored history and pairing are kept, and unsaved changes to other rows stay.</p>
+                      </DeletePanel>
                     )}
                   </div>
                 )
@@ -530,12 +592,17 @@ export function SettingsConnections() {
                       </NotWired>
                       <Button
                         variant="quiet"
+                        disabled={saving || deleting}
                         onClick={() => {
+                          if (loadedRow !== undefined) {
+                            toggleRemoval('resolume', loadedRow.id)
+                            return
+                          }
                           setInstances(instances.filter((_, i) => i !== index))
                           instancesForm.edit()
                         }}
                       >
-                        Remove
+                        {removalOpen('resolume', loadedRow?.id) ? 'Cancel' : 'Remove'}
                       </Button>
                       {rowDirty && <StatusPair tone="warn" label="Unsaved" />}
                     </div>
@@ -554,6 +621,22 @@ export function SettingsConnections() {
                       </p>
                     ) : (
                       <p className="sm-small sm-faint">No polling result reported.</p>
+                    )}
+                    {removal !== null && removalOpen('resolume', loadedRow?.id) && (
+                      <DeletePanel
+                        key={removal.id}
+                        title="Delete this Resolume instance"
+                        confirmValue={removal.id}
+                        confirmNoun="the connection's saved id"
+                        actionLabel="Delete instance"
+                        deleting={removal.deleting}
+                        error={removal.error}
+                        allowed={gate.allowed && !saving}
+                        disallowedReason={gate.allowed ? 'Wait for the save to finish.' : gate.reason}
+                        onDelete={() => void removeConnection(removal)}
+                      >
+                        <p className="sm-small sm-muted">Deletes the saved connection now. Emergency stop and weather delay no longer reach this instance. Its stored history is kept, and unsaved changes to other rows stay.</p>
+                      </DeletePanel>
                     )}
                   </div>
                 )
@@ -710,12 +793,12 @@ export function SettingsConnections() {
         <Button
           variant="primary"
           onClick={saveConnections}
-          disabled={!anyDirty || saving || !gate.allowed}
+          disabled={!anyDirty || saving || deleting || !gate.allowed}
           title={gate.allowed ? undefined : gate.reason}
         >
           {saving ? 'Saving…' : 'Save connections'}
         </Button>
-        <Button variant="quiet" onClick={discard} disabled={!anyDirty || saving}>
+        <Button variant="quiet" onClick={discard} disabled={!anyDirty || saving || deleting}>
           Discard changes
         </Button>
         <div className="sm-push-end">

@@ -1300,7 +1300,7 @@ paths:
       operationId: dispatchAudioSessionApply
       summary: Dispatch audio.session.apply to a node's playback session
       description: >-
-        Behind `audio:command`. Merges the request body onto the session's desired state, creating the session if it does not already exist - `revision` and `idempotencyKey` go through the node's own revision/idempotency ledger for this session, so a stale or replayed revision is refused rather than applied out of order. A `200` response is never itself
+        Behind `audio:command`. Merges the request body onto the session's desired state, creating the session if it does not already exist (`node-test` is reserved for audio tests: apply, prepare, start, resume, seek and advance refuse it with a `400`) - `revision` and `idempotencyKey` go through the node's own revision/idempotency ledger for this session, so a stale or replayed revision is refused rather than applied out of order. A `200` response is never itself
         success: `command.outcome` is the only place that is decided, and
         `"unconfirmable"` remains a real, expected outcome whenever
         the node's own evidence does not corroborate the dispatched
@@ -2321,6 +2321,270 @@ paths:
                 $ref: "#/components/schemas/Problem"
         "500":
           $ref: "#/components/responses/InternalError"
+  /nodes/{nodeId}/audio/test:
+    get:
+      operationId: getNodeAudioTest
+      summary: The audio files a node holds, and whether a test may play now
+      description: >-
+        Behind `audio:command`. Lists the audio files the node's own last file
+        report says it holds, and whether POST
+        /nodes/{nodeId}/audio/test/play would be allowed now. The test itself
+        is the playback session named by `sessionId`, so its state is in the
+        node's `audio_session.*` observations.
+      parameters:
+        - name: nodeId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          headers:
+            ShowMesh-API-Version:
+              $ref: "#/components/headers/ShowMesh-API-Version"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NodeAudioTestResponse"
+        "400":
+          $ref: "#/components/responses/InvalidParameter"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: >-
+            This coordinator does not know the node.
+          headers:
+            ShowMesh-API-Version:
+              $ref: "#/components/headers/ShowMesh-API-Version"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /nodes/{nodeId}/audio/test/play:
+    post:
+      operationId: playNodeAudioTest
+      summary: Play one audio file the node holds, as a test
+      description: >-
+        Behind `audio:command`. Plays one file once from its beginning,
+        replacing any test already on the node. It mixes with other audio
+        rather than lowering it, never sends timecode, and does not start again
+        after the node's agent restarts. A `200` response is not itself
+        success: `command` is the last command the node was sent, and the test
+        is playing only when its `outcome` is `started`.
+      parameters:
+        - name: nodeId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NodeAudioTestPlayRequest"
+      responses:
+        "200":
+          description: OK
+          headers:
+            ShowMesh-API-Version:
+              $ref: "#/components/headers/ShowMesh-API-Version"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AudioSessionCommandResponse"
+        "400":
+          $ref: "#/components/responses/InvalidParameter"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: >-
+            This coordinator does not know the node, or the node does not hold the file.
+          headers:
+            ShowMesh-API-Version:
+              $ref: "#/components/headers/ShowMesh-API-Version"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "409":
+          description: >-
+            A test may not start now, and `detail` says why: show mode is on or
+            could not be read, a night session is open or could not be read, a
+            weather delay is active, the node is not online, or the node reports
+            other active audio, has no current audio report, or lists as many
+            audio sessions as one report can hold. Also returned when
+            show mode or a night began while the test was starting; the test is
+            then stopped.
+          headers:
+            ShowMesh-API-Version:
+              $ref: "#/components/headers/ShowMesh-API-Version"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /nodes/{nodeId}/audio/test/pause:
+    post:
+      operationId: pauseNodeAudioTest
+      summary: Pause the node's audio test
+      description: >-
+        Behind `audio:command`. Takes no body. Never refused for the show mode or an open night.
+        Read `command.outcome` for what the node answered.
+      parameters:
+        - name: nodeId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          headers:
+            ShowMesh-API-Version:
+              $ref: "#/components/headers/ShowMesh-API-Version"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AudioSessionCommandResponse"
+        "400":
+          $ref: "#/components/responses/InvalidParameter"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "409":
+          description: >-
+            The idempotency key was already used for a different command.
+          headers:
+            ShowMesh-API-Version:
+              $ref: "#/components/headers/ShowMesh-API-Version"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /nodes/{nodeId}/audio/test/resume:
+    post:
+      operationId: resumeNodeAudioTest
+      summary: Resume the node's paused audio test
+      description: >-
+        Behind `audio:command`. Takes no body. Refused for the same reasons as POST /nodes/{nodeId}/audio/test/play.
+        Read `command.outcome` for what the node answered.
+      parameters:
+        - name: nodeId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          headers:
+            ShowMesh-API-Version:
+              $ref: "#/components/headers/ShowMesh-API-Version"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AudioSessionCommandResponse"
+        "400":
+          $ref: "#/components/responses/InvalidParameter"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: >-
+            This coordinator does not know the node.
+          headers:
+            ShowMesh-API-Version:
+              $ref: "#/components/headers/ShowMesh-API-Version"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "409":
+          description: >-
+            A test may not start now, and `detail` says why: show mode is on or
+            could not be read, a night session is open or could not be read, a
+            weather delay is active, the node is not online, or the node reports
+            other active audio, has no current audio report, or lists as many
+            audio sessions as one report can hold. Also returned when
+            show mode or a night began while the test was starting; the test is
+            then stopped.
+          headers:
+            ShowMesh-API-Version:
+              $ref: "#/components/headers/ShowMesh-API-Version"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /nodes/{nodeId}/audio/test/stop:
+    post:
+      operationId: stopNodeAudioTest
+      summary: Stop the node's audio test
+      description: >-
+        Behind `audio:command`. Takes no body. Never refused for the show mode or an open night. The coordinator also
+        stops a running test itself when a night opens or show mode turns on.
+        If a node does not confirm that stop, a warning event with category
+        `audio.test.stop_unconfirmed` is recorded, and the stop is sent again
+        when the node reconnects.
+        Read `command.outcome` for what the node answered.
+      parameters:
+        - name: nodeId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          headers:
+            ShowMesh-API-Version:
+              $ref: "#/components/headers/ShowMesh-API-Version"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AudioSessionCommandResponse"
+        "400":
+          $ref: "#/components/responses/InvalidParameter"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "409":
+          description: >-
+            The idempotency key was already used for a different command.
+          headers:
+            ShowMesh-API-Version:
+              $ref: "#/components/headers/ShowMesh-API-Version"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "500":
+          $ref: "#/components/responses/InternalError"
   /nodes/{nodeId}/audio/routing-choices:
     get:
       operationId: getAudioRoutingChoices
@@ -2791,6 +3055,7 @@ paths:
           | `weatherDelay.changed` | `WeatherDelayChangedEvent` | every connection |
           | `fppPlaylistEntry.changed` | `FPPPlaylistEntryChangedEvent` | every connection |
           | `currentRuns.changed` | `CurrentRunsChangedEvent` | every connection |
+          | `companionStatus.changed` | `CompanionStatusChangedEvent` | every connection |
           | `stream.reset` | `StreamReset` | every connection |
 
         `data:` is always exactly one line of compact (no embedded
@@ -3539,7 +3804,9 @@ paths:
       description: >-
         Requires `principal:write`. Refused with `409` when the requested
         role would leave no enabled principal able to reach
-        `principal:write` (requirement 3 / ADR-039 decision 8). A
+        `principal:write` (requirement 3 / ADR-039 decision 8). Setting
+        the role the principal already has changes nothing, so its tokens
+        and sessions keep working. A
         cookie-authenticated request additionally requires
         `Sec-Fetch-Site: same-origin` (ADR-024 decision 6); a
         bearer-token-authenticated request is exempt.
@@ -4000,8 +4267,12 @@ paths:
         `SHOWMESH_FPP_ENDPOINTS` refusal above is checked unconditionally,
         before the precondition and before the body are read, exactly as
         it always has been; the revision precondition is only evaluated
-        once that check has already let the request through. `detail`
-        always names which of the two caused a given `409`.
+        once that check has already let the request through.
+
+        The third cause is a list that drops or renames an FPP id still in
+        use, or does so while a weather delay is active, as for
+        `DELETE /config/fpp.endpoints/{id}`. `detail` always names which of
+        the three caused a given `409`.
 
         On success, appends a new immutable revision and activates it in
         the SAME transaction as its audit log entry (ADR-024 decision 11's
@@ -4120,13 +4391,17 @@ paths:
         case.
 
         This operation's `409` has a SECOND, unrelated cause, mirroring
-        `PUT /config/fpp.endpoints`'s identical two causes: the optional
+        `PUT /config/fpp.endpoints`: the optional
         `If-Match`/`If-None-Match` revision precondition every config PUT
         supports (opt-in; see those parameters). The `SHOWMESH_RESOLUME_URL`
         refusal above is checked unconditionally, before the precondition
         and before the body are read; the revision precondition is only
         evaluated once that check has already let the request through.
-        `detail` always names which of the two caused a given `409`.
+
+        The third cause is a list that drops or renames an instance id still
+        in use, as for `DELETE /config/resolume.instances/{id}`. A Resolume
+        action counts only when the new list is empty. `detail` always names
+        which of the three caused a given `409`.
 
         On success, appends a new immutable revision and activates it in
         the SAME transaction as its audit log entry (ADR-024 decision 11).
@@ -4170,6 +4445,63 @@ paths:
             application/problem+json:
               schema:
                 $ref: "#/components/schemas/Problem"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /config/resolume.instances/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+        description: The id of the saved Resolume instance.
+    delete:
+      operationId: deleteResolumeInstance
+      summary: Delete one Resolume connection
+      description: >-
+        Requires `config:write` and an explicit `{"confirm":true}` body.
+        Writes a new `resolume.instances` revision without this entry. It
+        takes effect without a restart, as the PUT does. `404` when no saved
+        Resolume instance has this id.
+
+        Refused with `409` while a show, a Resolume action or a weather
+        delay power group uses this instance, or when a stored object that
+        may use it cannot be read. `detail` groups the uses by kind, names
+        up to three of each and counts the rest. A Resolume action names no
+        instance and counts as a use of the only one. Only current revisions
+        count. Also refused with
+        `409` when `If-Match` is stale, and while `SHOWMESH_RESOLUME_URL` is
+        still set. Stored observations are kept.
+      parameters:
+        - $ref: "#/components/parameters/ConfigRevisionIfMatch"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConfigObjectDeleteRequest"
+      responses:
+        "200":
+          description: OK. The newly activated revision, without the deleted entry.
+          headers:
+            ShowMesh-API-Version:
+              $ref: "#/components/headers/ShowMesh-API-Version"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResolumeInstancesConfigResponse"
+        "400":
+          $ref: "#/components/responses/InvalidParameter"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/ResourceNotFound"
         "405":
           $ref: "#/components/responses/MethodNotAllowed"
         "409":
@@ -4281,13 +4613,14 @@ paths:
         has already let the request through. `detail` always names which
         of the two caused a given `409`.
 
-        On success, the broker password (if a `password` key was present)
-        is written to a dedicated secret file BEFORE the config revision -
-        never into `config_revisions.payload_json`, which is immutable by
-        design (ADR-009) and would otherwise leave a permanent copy of a
-        rotatable secret (ADR-039 decision 7) - then a new immutable
-        revision is appended and activated in the SAME transaction as its
-        audit log entry (ADR-024 decision 11). A cookie-authenticated
+        The broker password is stored apart from the revision payload,
+        never in `config_revisions.payload_json`, which is immutable by
+        design (ADR-009) and would otherwise keep a permanent copy of a
+        rotatable secret (ADR-039 decision 7). If a `password` key is
+        present, it is written after the precondition check, in the same
+        transaction as the new revision and its audit log entry (ADR-024
+        decision 11). A refused save leaves the stored password unchanged.
+        A cookie-authenticated
         request additionally requires `Sec-Fetch-Site: same-origin`
         (ADR-024 decision 6); a bearer-token-authenticated request is
         exempt.
@@ -5823,6 +6156,64 @@ paths:
           $ref: "#/components/responses/ResourceNotFound"
         "405":
           $ref: "#/components/responses/MethodNotAllowed"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /config/fpp.endpoints/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+        description: The id of the saved FPP connection.
+    delete:
+      operationId: deleteFPPEndpoint
+      summary: Delete one FPP connection
+      description: >-
+        Requires `config:write` and an explicit `{"confirm":true}` body.
+        Writes a new `fpp.endpoints` revision without this entry and leaves
+        every other entry unchanged. It takes effect without a restart, as
+        the PUT does. `404` when no saved FPP has this id.
+
+        Refused with `409` while a show, an action, a night session, a
+        weather delay power group or an `fpp.mqtt` host names this FPP, or
+        when a stored object that may name it cannot be read. `detail`
+        groups the uses by kind, names up to three of each and counts the
+        rest. Only current revisions count, and the revision an open night
+        was opened with. Also refused with `409` while a weather delay is
+        active, when `If-Match` is stale, and while
+        `SHOWMESH_FPP_ENDPOINTS` is still set. Stored observations and the
+        FPP's pairing are kept.
+      parameters:
+        - $ref: "#/components/parameters/ConfigRevisionIfMatch"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConfigObjectDeleteRequest"
+      responses:
+        "200":
+          description: OK. The newly activated revision, without the deleted entry.
+          headers:
+            ShowMesh-API-Version:
+              $ref: "#/components/headers/ShowMesh-API-Version"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FPPEndpointsConfigResponse"
+        "400":
+          $ref: "#/components/responses/InvalidParameter"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/ResourceNotFound"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "409":
+          $ref: "#/components/responses/Conflict"
         "500":
           $ref: "#/components/responses/InternalError"
   /config/fpp.endpoints/revisions:
@@ -11092,6 +11483,89 @@ paths:
             application/problem+json:
               schema:
                 $ref: "#/components/schemas/Problem"
+  /companion-status:
+    post:
+      operationId: postCompanionStatus
+      summary: A ShowMesh Companion reports its own status
+      description: >-
+        Behind `companion:report`, which the `companion` role holds
+        (ADR-070). The companion sends this every `reportIntervalSeconds`
+        and soon after a change. The coordinator times the report by its own
+        clock and keeps the latest one per account and `companionId`.
+        Members and state words the coordinator does not know never cause a
+        refusal. The answer carries the show's timecode rate.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CompanionStatusReportRequest"
+      responses:
+        "200":
+          description: The status was received.
+          headers:
+            ShowMesh-API-Version:
+              $ref: "#/components/headers/ShowMesh-API-Version"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CompanionStatusReportResponse"
+        "400":
+          $ref: "#/components/responses/InvalidParameter"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "409":
+          description: >-
+            This account already has 16 companions reporting (`conflict`).
+            The status was not kept.
+          headers:
+            ShowMesh-API-Version:
+              $ref: "#/components/headers/ShowMesh-API-Version"
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "413":
+          description: The request body is over 16 KiB. The status was not kept.
+          headers:
+            ShowMesh-API-Version:
+              $ref: "#/components/headers/ShowMesh-API-Version"
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    get:
+      operationId: listCompanionStatus
+      summary: Every companion that has reported, and whether it still is
+      description: >-
+        Behind `observation:read` when reads are closed. A companion is
+        optional, so an empty list is not a fault and nothing here affects
+        night readiness. `companionStatus.changed` on GET /stream carries the
+        same list when it changes.
+      responses:
+        "200":
+          description: OK.
+          headers:
+            ShowMesh-API-Version:
+              $ref: "#/components/headers/ShowMesh-API-Version"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CompanionStatusListResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "500":
+          $ref: "#/components/responses/InternalError"
   /companion-reports:
     post:
       operationId: postCompanionReport
@@ -11843,8 +12317,9 @@ paths:
       description: >-
         Requires `config:write` and an explicit `{"confirm":true}` body.
         The revisions stay readable and the stored password is removed.
-        Refused with `409` while any action still names this broker, for
-        `built-in`, and while `SHOWMESH_INTEGRATION_BROKERS` is still set.
+        Refused with `409` while any action or the `events.mqtt` setting still
+        names this broker, even with publishing off, for `built-in`, and while
+        `SHOWMESH_INTEGRATION_BROKERS` is still set.
         Optionally carries `If-Match`.
       parameters:
         - $ref: "#/components/parameters/ConfigRevisionIfMatch"
@@ -15106,6 +15581,69 @@ components:
             unaffected: it is always computed over the full series.
         summary:
           $ref: "#/components/schemas/AudioAlignmentRunSummary"
+    NodeAudioTestFile:
+      type: object
+      description: One audio file a node holds.
+      required: [contentHash, name, filename, sizeBytes]
+      additionalProperties: false
+      properties:
+        contentHash:
+          type: string
+          description: The hash of the bytes the node holds. Send it to play the file.
+        name:
+          type: string
+          description: The uploaded file's own name, or `filename` when no upload is on record.
+        filename:
+          type: string
+          description: The file's name on the node, which differs from `name` for a converted file.
+        sizeBytes:
+          type: integer
+    NodeAudioTestResponse:
+      type: object
+      description: The body of a successful (200) response from GET /nodes/{nodeId}/audio/test.
+      required:
+        [serverTime, nodeId, sessionId, allowed, notAllowedReason,
+         filesReportedAt, filesReason, files]
+      additionalProperties: false
+      properties:
+        serverTime:
+          type: string
+          format: date-time
+        nodeId:
+          type: string
+        sessionId:
+          type: string
+          description: The playback session every test on this node uses.
+        allowed:
+          type: boolean
+          description: Whether a test may play or resume now.
+        notAllowedReason:
+          type: string
+          description: Why a test may not play now. Empty when `allowed` is true.
+        filesReportedAt:
+          type: [string, "null"]
+          format: date-time
+          description: When the node last reported its files, or null when it never has.
+        filesReason:
+          type: string
+          description: Why `files` may be missing or out of date. Empty when the node's report was complete.
+        files:
+          type: array
+          items:
+            $ref: "#/components/schemas/NodeAudioTestFile"
+    NodeAudioTestPlayRequest:
+      type: object
+      description: The body of POST /nodes/{nodeId}/audio/test/play.
+      required: [contentHash]
+      additionalProperties: false
+      properties:
+        contentHash:
+          type: string
+          minLength: 1
+          description: >-
+            A `contentHash` from GET /nodes/{nodeId}/audio/test. The hash of
+            the uploaded file is accepted too when the node holds the file
+            converted from it.
     AudioNodeSilenceRequest:
       type: object
       description: >-
@@ -18247,7 +18785,7 @@ components:
     SequenceTestConfigResponse:
       type: object
       additionalProperties: false
-      required: [serverTime, kind, id, revision, payload, running, updatedAt, createdByPrincipalId, createdByPrincipalName, source]
+      required: [serverTime, kind, id, revision, payload, running, warnings, updatedAt, createdByPrincipalId, createdByPrincipalName, source]
       properties:
         serverTime:
           type: string
@@ -18267,6 +18805,14 @@ components:
         notRunningReason:
           type: string
           description: Why the list does not run now. Absent when running is true.
+        warnings:
+          type: array
+          items:
+            type: string
+          description: >-
+            One operator message per saved file that another cue now plays or
+            renders, the playlist readiness condition
+            `sequence-test-file-claimed`. Empty when the list is clean.
         updatedAt:
           type: string
           format: date-time
@@ -20717,7 +21263,7 @@ components:
             minLength: 1
         audioSessionId:
           type: string
-          description: "audio-only: the target pkg/audio session id."
+          description: "audio-only: the target pkg/audio session id. `node-test` is reserved for audio tests and refused."
           minLength: 1
         audioAction:
           type: string
@@ -24158,6 +24704,11 @@ components:
         current measurement for that node. A drifting show still runs;
         this is a warning, never a reason `outcome` blocks `start-night`.
 
+        A show with a saved sequence test list also gets
+        `sequence-test-file-claimed`, which warns, never fails, with one
+        item of `reasons` per saved file another cue now plays or renders.
+        The playlist readiness `warnings` carry the same messages.
+
         It also checks `fpp-plugin-reports-refused`: one fleet-wide check,
         not one per instance, that fails when any FPP instance this
         session binds is currently refusing the plugin's playlist-entry
@@ -24676,10 +25227,10 @@ components:
         attributionDegraded:
           type: boolean
           description: >-
-            True when this session's most recent command applied despite
-            its audit entry failing to write (ADR-024 decision 11), or when
-            an autonomous dispatch ran with no authorizing principal
-            recorded. Never cleared once true.
+            True once any command on this session ran without its audit
+            entry being saved (ADR-024 decision 11), or an autonomous
+            dispatch ran with no authorizing principal recorded. Never
+            cleared once true.
         authorization:
           $ref: "#/components/schemas/NightAuthorization"
         updatedAt:
@@ -24905,6 +25456,9 @@ components:
           type: string
         attributionDegraded:
           type: boolean
+          description: >-
+            True when this command ran without its own audit entry being
+            saved; it says nothing about earlier commands on the session.
     NightCommandResponse:
       type: object
       description: >-
@@ -26072,6 +26626,274 @@ components:
         message:
           type: string
           description: One or two sentences for an operator, saying why the night waits and what ends the wait.
+    CompanionStatusReportRequest:
+      type: object
+      description: >-
+        The body of POST /companion-status, at most 16 KiB. Members not
+        listed here are ignored. Longer text than stated is cut, except
+        companionId and name, which are refused.
+      required: [schemaVersion, companionId, name]
+      properties:
+        schemaVersion:
+          type: integer
+          enum: [1]
+          description: Raised only by a change an older coordinator would misread.
+        companionId:
+          type: string
+          pattern: "^[A-Za-z0-9._-]{1,64}$"
+          description: The same ID the companion uses for its companion reports.
+        name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        version:
+          type: string
+          description: The companion app's version, cut to 64 characters.
+        capabilities:
+          type: array
+          maxItems: 32
+          description: A longer list refuses the whole report with 400.
+          items:
+            $ref: "#/components/schemas/CompanionCapability"
+        arming:
+          type: object
+          properties:
+            armed:
+              type: [boolean, "null"]
+            reason:
+              type: string
+              description: Cut to 512 characters.
+        resolumeSupervision:
+          type: object
+          properties:
+            state:
+              type: string
+              description: >-
+                Known words are listed on CompanionFacts. Any other word is
+                accepted and read back as `unknown`.
+            reason:
+              type: string
+              description: Cut to 512 characters.
+        timecode:
+          type: object
+          properties:
+            state:
+              type: string
+              description: >-
+                Known words are listed on CompanionFacts. Any other word
+                is accepted and read back as `unknown`.
+            reason:
+              type: string
+              description: Cut to 512 characters.
+            detectedFrameRate:
+              type: [string, "null"]
+              description: >-
+                A string: "24", "25", "29.97-df", "29.97-ndf" or "30", or
+                null when no rate was detected. Any other string is accepted
+                and read back as `unknown`. A JSON number refuses the whole
+                report with 400.
+            lastFrameAgeMs:
+              type: [integer, "null"]
+              description: >-
+                How long before this report the last timecode frame was
+                read, in whole milliseconds, or null when none was. A
+                negative value counts as null. A fractional value refuses
+                the whole report with 400.
+    CompanionCapability:
+      type: object
+      required: [id, version]
+      properties:
+        id:
+          type: string
+          description: At most 64 characters, such as process.supervise.
+        version:
+          type: integer
+    CompanionShowTimecode:
+      type: object
+      description: The timecode rate saved in the show's audio settings.
+      required: [state, frameRate]
+      properties:
+        state:
+          type: string
+          enum: [set, not_set, unreadable]
+          description: >-
+            `not_set` means nobody has saved audio settings. `unreadable`
+            means the coordinator could not read them, and says nothing about
+            the rate.
+        frameRate:
+          type: [string, "null"]
+          enum: ["24", "25", "29.97", "30", null]
+          description: >-
+            Null unless state is `set`. The show's timecode is non-drop at
+            every rate, so 29.97 corresponds to a detected 29.97-ndf.
+    CompanionStatusReportResponse:
+      type: object
+      required: [serverTime, reportIntervalSeconds, notReportingAfterSeconds, showTimecode]
+      properties:
+        serverTime:
+          type: string
+          format: date-time
+        reportIntervalSeconds:
+          type: integer
+          description: How often the companion should report.
+        notReportingAfterSeconds:
+          type: integer
+          description: How long after its last report a companion counts as not reporting.
+        showTimecode:
+          $ref: "#/components/schemas/CompanionShowTimecode"
+    CompanionFacts:
+      type: object
+      description: >-
+        What one report said. These are separate facts about the companion's
+        computer. A running process does not show that Resolume works, and
+        timecode there does not show that Resolume received it.
+      required: [version, capabilities, arming, resolumeSupervision, timecode]
+      properties:
+        version:
+          type: string
+          description: Empty when the companion did not send one.
+        capabilities:
+          type: array
+          items:
+            $ref: "#/components/schemas/CompanionCapability"
+        arming:
+          type: object
+          required: [state, reason]
+          properties:
+            state:
+              type: string
+              enum: [armed, disarmed, unknown]
+            reason:
+              type: string
+              description: The companion's own sentence, or empty.
+        resolumeSupervision:
+          type: object
+          required: [state, reportedState, reason]
+          properties:
+            state:
+              type: string
+              enum: [disabled, not-configured, path-missing, present, absent-disarmed, absent-armed, launching, launch-failed, backoff, unknown]
+            reportedState:
+              type: string
+              description: The companion's own word, or empty when it sent none.
+            reason:
+              type: string
+              description: The companion's own sentence, or empty.
+        timecode:
+          type: object
+          required: [state, reportedState, reason, detectedFrameRate, lastFrameAgeMs]
+          properties:
+            state:
+              type: string
+              enum: [disabled, not-configured, not-started, device-unavailable, channel-unavailable, no-audio, no-lock, locked, decode-failed, unknown]
+            reportedState:
+              type: string
+              description: The companion's own word, or empty when it sent none.
+            reason:
+              type: string
+              description: The companion's own sentence, or empty.
+            detectedFrameRate:
+              type: [string, "null"]
+              enum: ["24", "25", "29.97-df", "29.97-ndf", "30", unknown, null]
+            lastFrameAgeMs:
+              type: [integer, "null"]
+              description: The last frame's age when the report was sent, not now.
+    CompanionStatus:
+      type: object
+      description: >-
+        One companion under one account. Two accounts using one companionId
+        are two entries and never overwrite each other.
+      required: [companionId, name, principalId, principalName, reporting, lastReportAt, message, nameConflict, rateComparison, current, lastKnown]
+      properties:
+        companionId:
+          type: string
+        name:
+          type: string
+        principalId:
+          type: string
+          description: The account the companion reports with. Unique together with companionId.
+        principalName:
+          type: string
+        reporting:
+          type: boolean
+          description: >-
+            False once notReportingAfterSeconds have passed since the last
+            report, and after a coordinator restart until the next report.
+        lastReportAt:
+          type: string
+          format: date-time
+          description: >-
+            When the coordinator received the last report. After a
+            coordinator restart it can be up to 60 seconds too early.
+        message:
+          type: string
+          description: One operator sentence or two about whether it is reporting.
+        nameConflict:
+          type: [string, "null"]
+          description: Set while another account is also reporting under this companionId.
+        rateComparison:
+          type: object
+          description: >-
+            The detected rate against the show's. Missing timecode, an old
+            frame, an unset show rate or a silent companion is
+            `not_comparable`, never `mismatch`.
+          required: [result, message]
+          properties:
+            result:
+              type: string
+              enum: [match, mismatch, not_comparable]
+            message:
+              type: string
+        current:
+          description: The latest report, or null when the companion is not reporting.
+          oneOf:
+            - $ref: "#/components/schemas/CompanionFacts"
+            - type: "null"
+        lastKnown:
+          description: >-
+            Old values from before the companion stopped reporting. Null while
+            it is reporting. Never show these as current.
+          oneOf:
+            - $ref: "#/components/schemas/CompanionFacts"
+            - type: "null"
+    CompanionStatusListResponse:
+      type: object
+      required: [serverTime, reportIntervalSeconds, notReportingAfterSeconds, showTimecode, companions]
+      properties:
+        serverTime:
+          type: string
+          format: date-time
+        reportIntervalSeconds:
+          type: integer
+        notReportingAfterSeconds:
+          type: integer
+        showTimecode:
+          $ref: "#/components/schemas/CompanionShowTimecode"
+        companions:
+          type: array
+          items:
+            $ref: "#/components/schemas/CompanionStatus"
+    CompanionStatusChangedEvent:
+      type: object
+      description: >-
+        The payload of a "companionStatus.changed" SSE event: the complete
+        list, replacing the one a client holds. Sent when a fact, the show's
+        rate or the reporting state changes. A repeated report that changes
+        only ages, times or the numbers inside a reason sends nothing.
+      required: [seq, serverTime, showTimecode, companions]
+      properties:
+        seq:
+          type: integer
+          description: Per-connection only; never a durable cursor.
+        serverTime:
+          type: string
+          format: date-time
+        showTimecode:
+          $ref: "#/components/schemas/CompanionShowTimecode"
+        companions:
+          type: array
+          items:
+            $ref: "#/components/schemas/CompanionStatus"
     CompanionReportUploadRequest:
       type: object
       description: The body of POST /companion-reports.

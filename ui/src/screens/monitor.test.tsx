@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { Link, MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '../api'
@@ -772,6 +772,7 @@ describe('Monitor · Fleet · FPP plugin silence', () => {
     renderPlugin({ state, lastReportedAt })
     expect(screen.getAllByText(text).length).toBeGreaterThanOrEqual(2)
     expect(screen.getByText('degraded')).toBeInTheDocument()
+    await act(async () => {})
     expect(screen.queryByText('Reconciliation unavailable')).not.toBeInTheDocument()
   })
 

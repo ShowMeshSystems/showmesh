@@ -23,6 +23,7 @@ type seqTestConfigResponse struct {
 	Source           string    `json:"source"`
 	Running          bool      `json:"running"`
 	NotRunningReason string    `json:"notRunningReason"`
+	Warnings         []string  `json:"warnings"`
 	Payload          struct {
 		Show    string `json:"show"`
 		Entries []struct {
@@ -184,6 +185,9 @@ func printSeqTestConfig(stdout, stderr io.Writer, cmdLabel string, g *globalFlag
 	}
 	for _, e := range resp.Payload.Entries {
 		_, _ = fmt.Fprintf(stdout, "  %s -> cue %s\n", e.SequenceFilename, e.Cue)
+	}
+	for _, w := range resp.Warnings {
+		_, _ = fmt.Fprintf(stdout, "  warning: %s\n", w)
 	}
 	return exitOK
 }

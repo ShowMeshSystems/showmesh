@@ -624,14 +624,6 @@ func (a fppMQTTSecretAdapter) HasFPPMQTTPassword(ctx context.Context) (bool, err
 	return a.st.HasCredential(ctx, config.FPPMQTTConfigKind, config.FPPMQTTConfigObjectID, config.FPPMQTTPasswordCredentialField)
 }
 
-func (a fppMQTTSecretAdapter) SetFPPMQTTPassword(ctx context.Context, password string) error {
-	return a.st.SetCredential(ctx, config.FPPMQTTConfigKind, config.FPPMQTTConfigObjectID, config.FPPMQTTPasswordCredentialField, password)
-}
-
-func (a fppMQTTSecretAdapter) ClearFPPMQTTPassword(ctx context.Context) error {
-	return a.st.ClearCredential(ctx, config.FPPMQTTConfigKind, config.FPPMQTTConfigObjectID, config.FPPMQTTPasswordCredentialField)
-}
-
 // fppMQTTCollectorStatusLister (Step 5) reported this collector's status
 // from a startup snapshot boolean. Track G seam G-3 (ADR-039) replaced it
 // with *fppMQTTManager (fppmqttmanager.go), which answers live rather than

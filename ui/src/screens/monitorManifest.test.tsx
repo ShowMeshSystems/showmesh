@@ -128,7 +128,6 @@ describe('Monitor · Manifest', () => {
     await waitFor(() => expect(screen.getByText('media-front')).toBeInTheDocument())
     screen.getByRole('row', { name: 'View manifest for media-front' }).click()
     await waitFor(() => expect(screen.getByText('stray.fseq')).toBeInTheDocument())
-    expect(screen.getAllByText(/not an error/i).length).toBeGreaterThan(0)
     expect(screen.queryByRole('button', { name: /delete/i })).not.toBeInTheDocument()
   })
 

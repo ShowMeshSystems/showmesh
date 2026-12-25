@@ -24,6 +24,7 @@ const session = (scopes: string[]) =>
   ({ authenticated: true, principal: { id: 'p1', name: 'op', kind: 'human', role: 'admin' }, scopes, scopesState: 'current', bootstrapRequired: false }) as unknown as SessionResponse
 
 const response = (entries: { sequenceFilename: string; cue: string }[], revision: number, running: boolean, notRunningReason?: string) => ({
+  warnings: [] as string[],
   serverTime: '', kind: 'show.sequencetest', id: 'halloween', revision, updatedAt: '', createdByPrincipalId: null, createdByPrincipalName: null, source: 'api',
   payload: { show: 'halloween', entries }, running, notRunningReason,
 })
@@ -50,6 +51,16 @@ describe('ShowsSequenceTesting', () => {
   afterEach(() => {
     cleanup()
     vi.clearAllMocks()
+  })
+
+  it('shows on load that a saved row no longer passes', async () => {
+    const warning = 'Cue other renders Thriller.fseq. Change or remove the row for Thriller.fseq on the Sequence testing page.'
+    stubs.getSequenceTestConfig.mockResolvedValue({ ...response([{ sequenceFilename: 'Thriller.fseq', cue: 'thriller' }], 1, true), warnings: [warning] })
+    stubs.listFPPSequences.mockResolvedValue(fppList(['Thriller.fseq']))
+    stubs.listConfigObjects.mockResolvedValue({ objects: [] })
+    renderTab(['config:write'])
+
+    expect(await screen.findByText(warning)).toBeTruthy()
   })
 
   it('picks a sequence file from FPP for a cue of the show and saves the list', async () => {

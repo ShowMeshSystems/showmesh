@@ -290,10 +290,9 @@ type NightSessionState struct {
 	// FPP player it uses is held for its fallback program.
 	FallbackHold *NightFallbackHold `json:"fallbackHold,omitempty"`
 
-	// AttributionDegraded is true when this session's most recent command
-	// applied despite its audit entry failing to write (ADR-024 decision
-	// 11's exemption), or when an autonomous dispatch ran with no
-	// authorizing principal recorded. Never cleared once true.
+	// AttributionDegraded is true once any command on this session ran without
+	// its audit entry being saved (ADR-024 decision 11), or an autonomous
+	// dispatch ran with no authorizing principal recorded. Never cleared.
 	AttributionDegraded bool `json:"attributionDegraded"`
 
 	// Authorization is who authorized this session, for provenance. The

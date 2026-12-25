@@ -265,6 +265,10 @@ func showScopedSaveProblem(err error) *v1.Problem {
 		p := mapValidationError(showChange.verr)
 		return &p
 	}
+	var brokerRemoved *errIntegrationBrokerRemoved
+	if errors.As(err, &brokerRemoved) {
+		return &brokerRemoved.problem
+	}
 	var claim *playlistClaimError
 	if errors.As(err, &claim) {
 		return &claim.problem
@@ -615,8 +619,23 @@ func (h *handlers) handlePutShowAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	showUnchanged := refuseShowChangeInTx(config.ShowActionConfigKind, id, payload.Show)
+	check := func(ctx context.Context, tx *store.Tx) error {
+		if err := showUnchanged(ctx, tx); err != nil {
+			return err
+		}
+		if payload.Target.Integration != config.ShowActionIntegrationMQTT {
+			return nil
+		}
+		removed, err := h.integrationBrokerRemoved(ctx, tx, payload.Target.Broker)
+		if err != nil || !removed {
+			return err
+		}
+		return &errIntegrationBrokerRemoved{mapValidationError(config.UnknownActionBroker(payload.Target.Broker))}
+	}
+
 	activated, nextRevisionNo, writeErr := h.writeShowConfigRevisionChecked(r, now, ac, config.ShowActionConfigKind, id, payloadJSON, precondition,
-		map[string]any{"show": payload.Show, "safetyClass": payload.SafetyClass, "integration": payload.Target.Integration}, refuseShowChangeInTx(config.ShowActionConfigKind, id, payload.Show))
+		map[string]any{"show": payload.Show, "safetyClass": payload.SafetyClass, "integration": payload.Target.Integration}, check)
 	if writeErr != nil {
 		if problem := showScopedSaveProblem(writeErr); problem != nil {
 			writeProblem(w, h.logger, now, *problem)
