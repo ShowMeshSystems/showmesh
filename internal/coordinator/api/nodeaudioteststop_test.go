@@ -155,6 +155,9 @@ func TestNodeAudioTestStopSurvivesARestart(t *testing.T) {
 	f.wantStop(t, nodeAudioTestStopByOperator, since)
 	f.advance(time.Minute)
 	f.report("", f.now())
+	f.wantStop(t, nodeAudioTestStopByOperator, since)
+	f.advance(time.Minute)
+	f.report("", f.now())
 	f.wantStop(t, "", time.Time{})
 	f.wantEvents(t, stopUnconfirmedEvent, stoppedEvent)
 }
@@ -352,7 +355,49 @@ func TestNodeAudioTestReportDuringAPlayDoesNotClear(t *testing.T) {
 	f.wantStop(t, nodeAudioTestStopByOperator, since)
 	started()
 	f.report("", f.now())
+	f.advance(time.Second)
+	f.report("", f.now())
 	f.wantStop(t, "", time.Time{})
+}
+
+// A lost stop, then a Play whose answers are lost too: a report from between
+// the two is newer than the stop but older than the test now playing.
+func TestNodeAudioTestReportFromBeforeTheStartEndsNothing(t *testing.T) {
+	for _, state := range []string{"completed", ""} {
+		f := newStopStateFixture(t)
+		f.report("playing", f.now())
+		since := f.playThenLoseTheStop(t)
+		f.advance(20 * time.Second)
+		beforeStart := f.now()
+		f.report("playing", beforeStart)
+		f.advance(time.Second)
+		f.command(t, "play", playSong)
+		stored := func() string {
+			rec, err := f.st.GetAudioSession(context.Background(), "node-a", nodeAudioTestSessionID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return rec.DesiredJSON
+		}
+		playing := stored()
+		if !strings.Contains(playing, `"media"`) {
+			t.Fatalf("stored test = %s, want one that was sent", playing)
+		}
+		for range 2 {
+			f.advance(20 * time.Second)
+			f.report(state, beforeStart)
+			f.wantStop(t, nodeAudioTestStopByOperator, since)
+			if got := stored(); got != playing {
+				t.Fatalf("state %q: the stored test became %s, want it unchanged", state, got)
+			}
+		}
+		f.report(state, f.now())
+		f.wantStop(t, "", time.Time{})
+		if got := stored(); got != nodeAudioTestStoppedDesired {
+			t.Errorf("state %q: the stored test is %s, want it marked over", state, got)
+		}
+		f.wantEvents(t, stopUnconfirmedEvent, stoppedEvent)
+	}
 }
 
 // A node whose clock runs ahead must not clear a stop with a report from
@@ -376,8 +421,10 @@ func TestNodeAudioTestReportedOverIsNotStoppedAgain(t *testing.T) {
 	f := newStopStateFixture(t)
 	f.playThenLoseTheStop(t)
 	f.openNight(t)
-	f.advance(time.Minute)
-	f.report("completed", f.now())
+	for range 2 {
+		f.advance(time.Minute)
+		f.report("completed", f.now())
+	}
 	sent := f.pub.count()
 	for range 4 {
 		f.hello(t)
