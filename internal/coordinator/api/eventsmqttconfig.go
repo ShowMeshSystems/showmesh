@@ -160,6 +160,11 @@ func (h *handlers) handlePutEventsMQTTConfig(w http.ResponseWriter, r *http.Requ
 		if err := checkRevisionPrecondition(config.EventsMQTTConfigKind, config.EventsMQTTConfigObjectID, precondition, currentRevision, false); err != nil {
 			return identity.AuditEntry{}, err
 		}
+		if removed, err := h.integrationBrokerRemoved(ctx, tx, settings.Broker); err != nil {
+			return identity.AuditEntry{}, err
+		} else if removed {
+			return identity.AuditEntry{}, &errIntegrationBrokerRemoved{invalidParameterProblem(config.EventsMQTTProblem(settings, nil))}
+		}
 		rec, cerr := tx.CreateConfigRevision(ctx, store.ConfigRevisionRecord{
 			Kind: config.EventsMQTTConfigKind, ObjectID: config.EventsMQTTConfigObjectID,
 			Revision: currentRevision + 1, PayloadJSON: payloadJSON,
@@ -185,6 +190,11 @@ func (h *handlers) handlePutEventsMQTTConfig(w http.ResponseWriter, r *http.Requ
 		var conflict *errConfigRevisionPreconditionFailed
 		if errors.As(writeErr, &conflict) {
 			writeProblem(w, h.logger, now, configRevisionConflictProblem(conflict))
+			return
+		}
+		var removed *errIntegrationBrokerRemoved
+		if errors.As(writeErr, &removed) {
+			writeProblem(w, h.logger, now, removed.problem)
 			return
 		}
 		h.writeInternalError(w, now, "write events.mqtt config revision", writeErr)

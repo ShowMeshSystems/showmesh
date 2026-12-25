@@ -556,7 +556,7 @@ Commands:
                             list one broker's saved changes, newest first (read)
   mqtt-broker set <id> --url <url> [--username <name>] [--password-file <path>]
                             add or change a broker (write, requires config:write)
-  mqtt-broker remove <id>   remove a broker no action uses (write, requires config:write)
+  mqtt-broker remove <id>   remove an unused broker (write, requires config:write)
   principal list                       list every principal (requires principal:read)
   principal create -name -kind -role [--password|--password-stdin]
                            create a principal (write, requires principal:write)

@@ -221,7 +221,7 @@ export function SettingsMQTTBrokers() {
       <ConfirmDialog
         open={removing !== null}
         title={removing === null ? '' : `Remove the ${removing.id} broker?`}
-        detail="Actions that use it must move to another broker first. Its saved password is deleted."
+        detail="Actions and Home Assistant event settings that use it must move to another broker first. Its saved password is deleted."
         confirmLabel="Remove broker"
         busy={busy !== null}
         onConfirm={() => removing !== null && remove(removing)}

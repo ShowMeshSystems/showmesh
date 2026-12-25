@@ -4264,7 +4264,7 @@ export interface paths {
         post?: never;
         /**
          * Remove an integration broker (tombstone)
-         * @description Requires `config:write` and an explicit `{"confirm":true}` body. The revisions stay readable and the stored password is removed. Refused with `409` while any action still names this broker, for `built-in`, and while `SHOWMESH_INTEGRATION_BROKERS` is still set. Optionally carries `If-Match`.
+         * @description Requires `config:write` and an explicit `{"confirm":true}` body. The revisions stay readable and the stored password is removed. Refused with `409` while any action or the `events.mqtt` setting still names this broker, even with publishing off, for `built-in`, and while `SHOWMESH_INTEGRATION_BROKERS` is still set. Optionally carries `If-Match`.
          */
         delete: operations["deleteIntegrationBroker"];
         options?: never;
