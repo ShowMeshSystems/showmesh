@@ -75,6 +75,7 @@ import {
   asEventSeq,
   initialModel,
   type AlignedAudioStartResult,
+  type AudioSessionApplyParams,
   type AudioSessionCommandResult,
   type ConnectionState,
   type CurrentRunsResponse,
@@ -96,7 +97,7 @@ import { SSEParser, type SSEFrame } from './sse'
 import { sleep, waitUntilAborted } from './async-utils'
 import { clearStoredToken, setStoredToken } from './token'
 import { randomUUIDv4 } from './uuid'
-import type { components } from './generated/schema'
+import type { components, paths } from './generated/schema'
 
 type SchemaSnapshot = components['schemas']['Snapshot']
 type SchemaEventsResponse = components['schemas']['EventsResponse']
@@ -195,21 +196,30 @@ type SchemaRenderApplyRequest = components['schemas']['RenderApplyRequest']
 type SchemaRenderSurfaceRequest = components['schemas']['RenderSurfaceRequest']
 // First audio-dispatch slice: pause/resume/stop/output.mute/output.unmute.
 type SchemaAudioSessionCommandResponse = components['schemas']['AudioSessionCommandResponse']
-// Each of the thirteen audio session dispatch endpoints has its own
-// request schema now (api/openapi.yaml review finding 2: a shared
-// AudioSessionCommandRequest with a params union let any operation's
-// body validate against any other operation's own shape). The envelope
-// (revision/idempotencyKey/params) is identical across all five; this
-// alias reconstructs it locally, typed against the union of the real
-// per-operation params shapes, rather than importing a combined
-// "AudioSessionCommandParams" schema type that no longer exists.
-type SchemaAudioSessionParams =
-  | components['schemas']['AudioSessionApplyParams']
-  | components['schemas']['AudioSessionSeekParams']
-  | components['schemas']['AudioSessionGainParams']
-  | components['schemas']['AudioSessionGainFadeParams']
-  | components['schemas']['AudioSessionStartParams']
-  | components['schemas']['AudioSessionNoParamsRequest']['params']
+type SchemaAudioSessionNoParams = components['schemas']['AudioSessionNoParamsRequest']['params']
+// Keyed by path so one command's params cannot be sent to another. scheduledAtNs stays bigint to keep every digit.
+type AudioSessionParamsByPath = {
+  prepare: SchemaAudioSessionNoParams
+  start: Omit<components['schemas']['AudioSessionStartParams'], 'scheduledAtNs'> & { scheduledAtNs?: bigint }
+  pause: SchemaAudioSessionNoParams
+  resume: SchemaAudioSessionNoParams
+  advance: SchemaAudioSessionNoParams
+  stop: SchemaAudioSessionNoParams
+  clear: SchemaAudioSessionNoParams
+  'output/mute': SchemaAudioSessionNoParams
+  'output/unmute': SchemaAudioSessionNoParams
+  seek: components['schemas']['AudioSessionSeekParams']
+  gain: components['schemas']['AudioSessionGainParams']
+  'gain/fade': components['schemas']['AudioSessionGainFadeParams']
+  apply: AudioSessionApplyParams
+}
+type AudioSessionApiCommand =
+  Extract<keyof paths, `/nodes/{nodeId}/audio/sessions/{sessionId}/${string}`> extends `/nodes/{nodeId}/audio/sessions/{sessionId}/${infer C}` ? C : never
+type AssertNever<T extends never> = T
+// Fails tsc when the API's per-node session commands and the map above differ.
+export type AudioSessionCommandMismatch = AssertNever<
+  Exclude<AudioSessionApiCommand, keyof AudioSessionParamsByPath> | Exclude<keyof AudioSessionParamsByPath, AudioSessionApiCommand>
+>
 // GET /observations, the flat evidence list an operator uses to
 // discover a real audio session id (resourceKind=audio_session) and its
 // desired_revision, since the API lists no sessions any other way.
@@ -2028,31 +2038,24 @@ export class ApiStore {
   // `.outcome`, which for this endpoint family is "unconfirmable" (not
   // "unconfirmed") whenever the dispatch was accepted but not
   // corroborated.
-  //
-  // -- Second slice: prepare/start/advance/clear (no params) plus
-  // seek/gain/gain.fade (each carrying operation-specific params the
-  // node itself validates -- each operation's own request schema's
-  // params is opaque to this coordinator by design). apply is the same
-  // shape as seek/gain: this coordinator passes params through verbatim
-  // without validating it, exactly as showmeshctl's own "params-json is
-  // passed through verbatim" positional argument does
-  // (cmd_audio_session.go).
-
-  private async dispatchAudioSessionCommand(
+  private async dispatchAudioSessionCommand<P extends keyof AudioSessionParamsByPath>(
     nodeId: string,
     sessionId: string,
-    path: string,
+    path: P,
     revision: bigint,
-    params?: Record<string, unknown>,
+    // params may be omitted only when the command's type has no required field.
+    ...[params]: Record<never, never> extends AudioSessionParamsByPath[NoInfer<P>]
+      ? [params?: AudioSessionParamsByPath[NoInfer<P>] | undefined]
+      : [params: AudioSessionParamsByPath[NoInfer<P>]]
   ): Promise<AudioSessionCommandResult> {
     const controller = this.beginSideCall()
     try {
-      const body: { revision: bigint; idempotencyKey: string; params?: SchemaAudioSessionParams } = {
+      const body: { revision: bigint; idempotencyKey: string; params?: AudioSessionParamsByPath[P] } = {
         revision,
         idempotencyKey: randomUUIDv4(),
       }
       if (params !== undefined) {
-        body.params = params as Record<string, never>
+        body.params = params
       }
       const resp = await this.client.postJson<SchemaAudioSessionCommandResponse>(
         `/nodes/${encodeURIComponent(nodeId)}/audio/sessions/${encodeURIComponent(sessionId)}/${path}`,
@@ -2120,9 +2123,7 @@ export class ApiStore {
     if (scheduledAtNs === undefined) {
       return this.dispatchAudioSessionCommand(nodeId, sessionId, 'start', revision)
     }
-    return this.dispatchAudioSessionCommand(nodeId, sessionId, 'start', revision, {
-      scheduledAtNs,
-    } as unknown as Record<string, unknown>)
+    return this.dispatchAudioSessionCommand(nodeId, sessionId, 'start', revision, { scheduledAtNs })
   }
 
   /**
@@ -2193,12 +2194,12 @@ export class ApiStore {
     return this.dispatchAudioSessionCommand(nodeId, sessionId, 'gain', revision, { gainDb })
   }
 
-  /** `POST /nodes/{nodeId}/audio/sessions/{sessionId}/apply`. Requires audio:command. params is the same opaque, node-validated session definition (sourceRole/media/playlist/outputs/mixPolicy) `showmeshctl audio session apply` takes as its params-json argument; omitted entirely (not sent as `{}`) when the caller supplies none, matching that CLI's own optional positional argument. */
+  /** `POST /nodes/{nodeId}/audio/sessions/{sessionId}/apply`. Requires audio:command. params is the same node-validated session definition (sourceRole/media/playlist/outputs/mixPolicy) `showmeshctl audio session apply` takes as its params-json argument; omitted entirely (not sent as `{}`) when the caller supplies none, matching that CLI's own optional positional argument. */
   async applyAudioSession(
     nodeId: string,
     sessionId: string,
     revision: bigint,
-    params?: Record<string, unknown>,
+    params?: AudioSessionApplyParams,
   ): Promise<AudioSessionCommandResult> {
     return this.dispatchAudioSessionCommand(nodeId, sessionId, 'apply', revision, params)
   }
@@ -3868,44 +3869,10 @@ export class ApiStore {
    * (ADR-022; see uuid.ts's own doc comment for the full story) —
    * (RES-015 section 7.3: FPP supplies nothing a coordinator could derive
    * one from, so the CALLER mints it — the same rule showmeshctl's own
-   * subcommands follow independently). `params` is passed through
-   * UNTYPED (this method's own signature, not `postJson`'s, which already
-   * takes `body: unknown`): api/openapi.yaml declares `FPPCommandRequest
-   * .params` as a bare `object` with no nested JSON Schema `properties`
-   * (the per-action shape lives in prose, in that field's own
-   * description, not in the schema), so openapi-typescript generates
-   * `Record<string, never>` for it — a type that, taken literally, no
-   * non-empty object satisfies. Typing this method's own `params`
-   * parameter against that generated type would make every real call
-   * (`{ playlist: 'x', repeat: false, ifBusy: 'refuse' }` and so on) a
-   * compile error, so this method deliberately does not attempt to; the
-   * per-action shape is instead enforced ONCE, server-side, exactly as
-   * strictly (`decodeFPPCommandParams`, fppcommand_primitives.go: absent
-   * key, explicit null, and empty string are three different rejections)
-   * — this client sends what the caller asked for and reports the
-   * server's own 400 back through `describeApiError` like any other
-   * validation failure, never re-validates a shape it cannot express in
-   * TypeScript.
+   * subcommands follow independently).
    *
-   * `request` is now REAL, typed, per-action data (`FPPCommandDispatchArgs`
-   * — api/openapi.yaml's own discriminated `oneOf` on `action`, generated
-   * from the schema, minus `idempotencyKey`), not an untyped
-   * `Record<string, unknown>`. Before this fix, api/openapi.yaml declared
-   * `FPPCommandRequest.params` as a bare `object` with no nested JSON
-   * Schema `properties` (the per-action shape lived only in prose), so
-   * openapi-typescript generated `Record<string, never>` for it — a type
-   * that, taken literally, no non-empty object satisfies — and this
-   * method's own `params` parameter had to be typed `Record<string,
-   * unknown>` by hand to avoid making every real call a compile error.
-   * That meant the ONE place this endpoint's entire request shape was
-   * checked was server-side (`decodeFPPCommandParams`,
-   * fppcommand_primitives.go) — ADR-015 satisfied in form ("generated from
-   * the Go types") but not in substance (nothing generated could actually
-   * express a non-empty params object). Now each of the eight callers
-   * below passes a `request` literal TypeScript checks against ITS OWN
-   * variant's real shape — a misspelled `playlist` (e.g. `paylist`), a
-   * wrong type, or an extra key is a compile error, not a 400 discovered
-   * at runtime.
+   * `request` is the generated per-action union, so a misspelled or extra
+   * param fails to compile.
    *
    * `params` is OMITTED from the request body entirely (not sent as
    * `{}`) whenever the caller's own object literal does not set it —
