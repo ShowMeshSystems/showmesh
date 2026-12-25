@@ -87,6 +87,15 @@ info:
     `observation:read`, `event:read`) the open-reads posture covers.
 
 
+    **A `503` can mean the sign-in could not be checked.** Any operation
+    that needs sign-in, and `GET /session`, can answer `503` with a
+    `Problem` body when the coordinator could not read its database to
+    check the credential. The credential was neither accepted nor found
+    invalid. A client should retry, and must not treat this answer as
+    signed out or discard its credential. This applies whether or not an
+    operation lists `503` among its own responses.
+
+
     **`POST /session`, `DELETE /session`, and `POST /bootstrap` are the
     only non-`GET` routes this contract defines.** Every other route
     documented below remains `GET`-only; any other method on one of THOSE

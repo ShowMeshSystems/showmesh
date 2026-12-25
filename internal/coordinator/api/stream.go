@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -108,6 +109,8 @@ type Hub struct {
 	fppPairings *fppPairingStore
 
 	companionStatus *companionStatusTracker
+
+	notCheckedWarnings warnLimiter
 
 	tickInterval      time.Duration
 	keepaliveInterval time.Duration
@@ -1349,6 +1352,15 @@ func (h *Hub) revalidateSubscribers(ctx context.Context, now time.Time) {
 			continue
 		}
 		if err == nil {
+			continue
+		}
+		// Not checked is not invalid: keep the stream and check again at the
+		// next tick, which closes it if the credential was revoked meanwhile.
+		if errors.Is(err, identity.ErrCredentialNotChecked) {
+			if ctx.Err() == nil && h.notCheckedWarnings.allow(now, credentialNotCheckedLogInterval) {
+				h.logger.Warn("stream hub: could not check a stream's credential because the database read failed; keeping the connection",
+					"subscriber", c.id, "error", err)
+			}
 			continue
 		}
 

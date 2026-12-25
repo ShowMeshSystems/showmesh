@@ -1064,12 +1064,9 @@ type DeleteSessionRequest struct {
 // second round trip. true means this coordinator currently holds zero
 // principals: the volume-loss/fresh-host case decision 9 names, where
 // reads stay open and the dashboard renders normally with nothing else
-// visibly wrong. It is computed fresh on every request from
-// identity.Service.HasAnyPrincipal, never cached, and an error computing
-// it fails toward true (show the banner) rather than toward false (hide
-// a real unclaimed state behind a transient store hiccup) — the same
-// "stale/unknown must not read as fine" direction ADR-011 and this
-// contract's own evidence rules take everywhere else.
+// visibly wrong. It is never cached. When the accounts cannot be read, the
+// request answers 503 instead: a failed read never claims that first setup
+// is needed.
 type SessionResponse struct {
 	ServerTime        string            `json:"serverTime"`
 	Authenticated     bool              `json:"authenticated"`

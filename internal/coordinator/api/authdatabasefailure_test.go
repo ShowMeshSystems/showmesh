@@ -2,7 +2,12 @@ package api
 
 import (
 	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"io/fs"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -19,8 +24,16 @@ import (
 // test is closed and could not hold them.
 type authAuditRecorder struct {
 	identity.Service
-	mu      sync.Mutex
-	entries []identity.AuditEntry
+	hasAnyErr error
+	mu        sync.Mutex
+	entries   []identity.AuditEntry
+}
+
+func (r *authAuditRecorder) HasAnyPrincipal(ctx context.Context) (bool, error) {
+	if r.hasAnyErr != nil {
+		return false, r.hasAnyErr
+	}
+	return r.Service.HasAnyPrincipal(ctx)
 }
 
 func (r *authAuditRecorder) WriteAudit(_ context.Context, e identity.AuditEntry) error {
@@ -38,6 +51,8 @@ func (r *authAuditRecorder) recorded() []identity.AuditEntry {
 
 type authDatabaseFixture struct {
 	st         *store.Store
+	db         *sql.DB
+	dataDir    string
 	audit      *authAuditRecorder
 	api        *API
 	clock      *fakeLoginClock
@@ -58,7 +73,12 @@ func newAuthDatabaseFixture(t *testing.T, opts Options) *authDatabaseFixture {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 	f.st = st
-	f.audit = &authAuditRecorder{Service: identity.NewService(st, f.clock.now, filepath.Join(dir, "data"), identity.WithLogger(testLogger()))}
+	f.dataDir = filepath.Join(dir, "data")
+	f.audit = &authAuditRecorder{Service: identity.NewService(st, f.clock.now, f.dataDir, identity.WithLogger(testLogger()))}
+	if f.db, err = sql.Open("sqlite", filepath.Join(dir, "db", testStoreFileName)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = f.db.Close() })
 
 	f.principal = mustCreatePrincipal(t, f.audit, "operator-1", identity.RoleAdmin)
 	_, secret, err := f.audit.CreateSession(ctx, f.principal.ID, f.principal.Name, "phone", "", testNow)
@@ -258,7 +278,6 @@ func TestAuthDatabaseFailureWithNoCredentialIsUnchanged(t *testing.T) {
 	f.closeDatabase(t)
 	for path, want := range map[string]int{
 		"/api/v1/principals": http.StatusUnauthorized,
-		"/api/v1/session":    http.StatusOK,
 		"/api/v1/nodes":      http.StatusOK,
 	} {
 		if resp, body := f.send(t, http.MethodGet, path, nil); resp.StatusCode != want {
@@ -267,5 +286,154 @@ func TestAuthDatabaseFailureWithNoCredentialIsUnchanged(t *testing.T) {
 	}
 	if got := f.audit.recorded(); len(got) != 0 {
 		t.Errorf("audit entries = %+v, want none", got)
+	}
+}
+
+func (f *authDatabaseFixture) renameTable(t *testing.T, from, to string) {
+	t.Helper()
+	if _, err := f.db.Exec("ALTER TABLE " + from + " RENAME TO " + to); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A stream stays open while its credential cannot be checked, and a
+// credential revoked meanwhile closes it at the first check that works.
+func TestStreamRevalidationSurvivesADatabaseFailure(t *testing.T) {
+	for _, form := range []identity.CredentialForm{identity.FormToken, identity.FormSession} {
+		for _, revoked := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/revoked=%v", form, revoked), func(t *testing.T) {
+				ctx := context.Background()
+				f := newAuthDatabaseFixture(t, Options{})
+				secret := strings.TrimPrefix(f.credential["token"]["Authorization"], "Bearer ")
+				if form == identity.FormSession {
+					secret = strings.TrimPrefix(f.credential["session"]["Cookie"], sessionCookieName+"=")
+				}
+				id, sub := f.api.Hub.subscribe(false, &streamCredential{form: form, secret: secret})
+				defer f.api.Hub.unsubscribe(id)
+
+				f.renameTable(t, "principals", "principals_away")
+				for range 3 {
+					f.api.Hub.revalidateSubscribers(ctx, testNow)
+				}
+				select {
+				case reason := <-sub.reset:
+					t.Fatalf("the stream was closed with %q while the database could not be read", reason)
+				default:
+				}
+				if n := strings.Count(f.logs.String(), "could not check a stream's credential"); n != 1 {
+					t.Errorf("warnings after three failed checks = %d, want 1; log: %s", n, f.logs)
+				}
+
+				f.renameTable(t, "principals_away", "principals")
+				if revoked {
+					if err := f.audit.RevokeAllSessions(ctx, f.principal.ID); err != nil {
+						t.Fatal(err)
+					}
+				}
+				f.api.Hub.revalidateSubscribers(ctx, testNow)
+				select {
+				case reason := <-sub.reset:
+					if !revoked || reason != "credential_invalidated" {
+						t.Errorf("the stream was closed with %q, revoked = %v", reason, revoked)
+					}
+				default:
+					if revoked {
+						t.Error("the stream stayed open after its credential was revoked and the database answered")
+					}
+				}
+			})
+		}
+	}
+}
+
+// The account check alone failing must never read as "first setup needed".
+func TestGetSessionNeverClaimsBootstrapAfterAFailedAccountRead(t *testing.T) {
+	for _, form := range []string{"token", "session"} {
+		t.Run("signed in with a "+form, func(t *testing.T) {
+			f := newAuthDatabaseFixture(t, Options{})
+			f.audit.hasAnyErr = errors.New("disk I/O error")
+			resp, body := f.send(t, http.MethodGet, "/api/v1/session", f.credential[form])
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("status = %d, want 200; body: %s", resp.StatusCode, body)
+			}
+			if m := decodeMap(t, body); m["authenticated"] != true || m["bootstrapRequired"] != false {
+				t.Errorf("authenticated = %v, bootstrapRequired = %v, want true and false", m["authenticated"], m["bootstrapRequired"])
+			}
+		})
+	}
+	for name, headers := range map[string]map[string]string{
+		"no credential":      nil,
+		"invalid credential": bearer(identity.TokenPrefix + "wrong"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newAuthDatabaseFixture(t, Options{})
+			f.audit.hasAnyErr = errors.New("disk I/O error")
+			resp, body := f.send(t, http.MethodGet, "/api/v1/session", headers)
+			assertSignInNotChecked(t, resp, body)
+		})
+	}
+}
+
+// A database failure never lets a bootstrap claim through, whichever read or
+// write it hits.
+func TestBootstrapClaimIsRefusedWhenTheDatabaseFails(t *testing.T) {
+	claim := func(t *testing.T, f *authDatabaseFixture, code string) (*http.Response, []byte) {
+		t.Helper()
+		return doRawRequest(t, f.api.Handler, newJSONRequest(t, http.MethodPost, "/api/v1/bootstrap",
+			`{"code":"`+code+`","name":"intruder","password":"a-strong-password-1","deviceLabel":"x"}`,
+			map[string]string{"Sec-Fetch-Site": "same-origin"}))
+	}
+	assertRefused := func(t *testing.T, resp *http.Response, body []byte, want int) {
+		t.Helper()
+		if resp.StatusCode != want {
+			t.Errorf("status = %d, want %d; body: %s", resp.StatusCode, want, body)
+		}
+		if len(resp.Cookies()) != 0 {
+			t.Errorf("a refused claim set cookies: %v", resp.Cookies())
+		}
+	}
+	accounts := func(t *testing.T, f *authDatabaseFixture) int {
+		t.Helper()
+		var n int
+		if err := f.db.QueryRow("SELECT count(*) FROM principals").Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	t.Run("account check fails and an account exists", func(t *testing.T) {
+		f := newAuthDatabaseFixture(t, Options{})
+		before := accounts(t, f)
+		f.renameTable(t, "principals", "principals_away")
+		if err := f.audit.EnsureBootstrap(context.Background()); err == nil {
+			t.Error("EnsureBootstrap succeeded without reading the accounts")
+		}
+		if _, err := os.Stat(filepath.Join(f.dataDir, identity.BootstrapFileName)); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("a bootstrap code was issued after a failed account read: %v", err)
+		}
+		f.renameTable(t, "principals_away", "principals")
+		f.audit.hasAnyErr = errors.New("disk I/O error")
+		resp, body := claim(t, f, "guess")
+		assertRefused(t, resp, body, http.StatusUnauthorized)
+		if after := accounts(t, f); after != before {
+			t.Errorf("accounts went from %d to %d", before, after)
+		}
+	})
+	for _, table := range []string{"bootstrap", "principals"} {
+		t.Run("the "+table+" table cannot be used", func(t *testing.T) {
+			f := newAuthDatabaseFixture(t, Options{})
+			if _, err := f.db.Exec("DELETE FROM principals"); err != nil {
+				t.Fatal(err)
+			}
+			mustEnsureBootstrap(t, f.audit)
+			code := readBootstrapCode(t, f.dataDir)
+			f.renameTable(t, table, "away")
+			resp, body := claim(t, f, code)
+			assertRefused(t, resp, body, http.StatusInternalServerError)
+			f.renameTable(t, "away", table)
+			if n := accounts(t, f); n != 0 {
+				t.Errorf("accounts = %d, want 0", n)
+			}
+		})
 	}
 }

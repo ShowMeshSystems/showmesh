@@ -36,38 +36,31 @@ func (h *handlers) handleGetSession(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, h.logger, now, signInNotCheckedProblem())
 		return
 	}
-	jsonWrite(w, h.sessionResponse(r, ac, now, nil))
+	if ac.ok {
+		jsonWrite(w, sessionResponse(ac, now, nil))
+		return
+	}
+	// A failed read must never say that first setup is needed (ADR-024
+	// decision 9), so it answers 503 instead of guessing.
+	hasAny, err := h.deps.Identity.HasAnyPrincipal(r.Context())
+	if err != nil {
+		h.logWarn("failed to check whether any account exists for GET /api/v1/session", "error", err)
+		writeProblem(w, h.logger, now, signInNotCheckedProblem())
+		return
+	}
+	jsonWrite(w, v1.SessionResponse{
+		ServerTime:        formatTime(now),
+		Authenticated:     false,
+		Scopes:            []string{},
+		ScopesState:       "not_applicable",
+		BootstrapRequired: !hasAny,
+	})
 }
 
-// sessionResponse builds the shared GET/POST body. created is non-nil
-// only right after POST /api/v1/session mints a brand-new session, so the
-// response can report its device label — GET does not otherwise carry the
-// full session row (see this method's own use below for why a listing
-// lookup was judged not worth its own store round trip for this step).
-func (h *handlers) sessionResponse(r *http.Request, ac authContext, now time.Time, created *identity.Session) v1.SessionResponse {
-	// bootstrapRequired is computed unconditionally, authenticated or not
-	// — ADR-024 decision 9's banner has to reach a device that has never
-	// authenticated at all, which is exactly the ac.ok=false case below.
-	// An error here fails toward "show the banner": see
-	// [v1.SessionResponse.BootstrapRequired]'s doc comment for why hiding
-	// a real unclaimed state behind a transient store error is the wrong
-	// direction to fail in.
-	hasAny, err := h.deps.Identity.HasAnyPrincipal(r.Context())
-	bootstrapRequired := err != nil || !hasAny
-	if err != nil && h.logger != nil {
-		h.logger.Warn("api: failed to check bootstrap state for GET/POST /api/v1/session; reporting bootstrapRequired=true", "error", err)
-	}
-
-	if !ac.ok {
-		return v1.SessionResponse{
-			ServerTime:        formatTime(now),
-			Authenticated:     false,
-			Scopes:            []string{},
-			ScopesState:       "not_applicable",
-			BootstrapRequired: bootstrapRequired,
-		}
-	}
-
+// sessionResponse builds the signed-in body GET and POST share. created is
+// non-nil only right after a session is minted, to report its device label.
+// bootstrapRequired is always false: the caller's own account exists.
+func sessionResponse(ac authContext, now time.Time, created *identity.Session) v1.SessionResponse {
 	form := string(ac.result.Form)
 	resp := v1.SessionResponse{
 		ServerTime:    formatTime(now),
@@ -79,7 +72,7 @@ func (h *handlers) sessionResponse(r *http.Request, ac authContext, now time.Tim
 		CredentialForm:    &form,
 		Scopes:            scopeStrings(ac.result.Principal.Role.Scopes()),
 		ScopesState:       "current",
-		BootstrapRequired: bootstrapRequired,
+		BootstrapRequired: false,
 	}
 
 	switch {
@@ -191,7 +184,7 @@ func (h *handlers) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 	})
 
 	ac := authContext{ok: true, result: identity.Authenticated{Principal: principal, Form: identity.FormSession, CredentialID: sess.ID}}
-	jsonWrite(w, h.sessionResponse(r, ac, now, &sess))
+	jsonWrite(w, sessionResponse(ac, now, &sess))
 }
 
 // handleDeleteSession serves DELETE /api/v1/session (ADR-024 decisions 5
