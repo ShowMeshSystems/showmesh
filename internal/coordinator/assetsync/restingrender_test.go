@@ -7,6 +7,7 @@ import (
 
 	"github.com/showmeshsystems/showmesh/internal/coordinator/config"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/store"
+	"github.com/showmeshsystems/showmesh/pkg/capability"
 	"github.com/showmeshsystems/showmesh/pkg/cuecatalog"
 )
 
@@ -158,6 +159,73 @@ func TestCueCatalogLetsACueThatRendersTheRestingSequenceWin(t *testing.T) {
 	}
 	if catalog.RestingCoveredByCue != "resting-cue" {
 		t.Fatalf("RestingCoveredByCue = %q, want resting-cue", catalog.RestingCoveredByCue)
+	}
+}
+
+// mapCuesForTesting maps cueIDs for sequence testing on media-01.
+func mapCuesForTesting(t *testing.T, st *store.Store, cueIDs ...string) {
+	t.Helper()
+	advertiseCaps(t, st, "media-01", capability.Set{{ID: capability.CueTestTriggers, Version: 1}})
+	p := config.SequenceTestPayload{Show: "halloween-2026"}
+	for _, id := range cueIDs {
+		p.Entries = append(p.Entries, config.SequenceTestEntry{SequenceFilename: id + ".fseq", Cue: id})
+	}
+	raw, err := config.EncodeSequenceTestPayload(p)
+	if err != nil {
+		t.Fatalf("encode sequence test payload: %v", err)
+	}
+	putConfigRev(t, st, config.ShowSequenceTestConfigKind, "halloween-2026", 1, raw)
+}
+
+func TestCueCatalogRestingEntryByTheKindOfCueThatRendersTheSequence(t *testing.T) {
+	cases := []struct {
+		name          string
+		cues          []string
+		playlist      []string
+		testMapped    []string
+		wantResting   bool
+		wantCoveredBy string
+		// wantRevision pins shows without test-only cues, whose catalog must not move.
+		wantRevision string
+	}{
+		{name: "no cue", playlist: []string{"opener-cue"}, wantResting: true, wantRevision: "47775e64822b23a4adebcf2426ebccec633af0f3471d6ee762d1c26f063de572"},
+		{name: "show cue", cues: []string{"resting-show"}, playlist: []string{"opener-cue", "resting-show"},
+			wantCoveredBy: "resting-show", wantRevision: "4352f200d855fff35cb5b441bfd9c80cc3a6cdd619749e4ba37d2d90f275a1a3"},
+		{name: "test-only cue", cues: []string{"a-resting-test"}, playlist: []string{"opener-cue"},
+			testMapped: []string{"a-resting-test"}, wantResting: true},
+		{name: "test-only cue sorted before a show cue", cues: []string{"a-resting-test", "resting-show"},
+			playlist: []string{"opener-cue", "resting-show"}, testMapped: []string{"a-resting-test"}, wantCoveredBy: "resting-show"},
+		{name: "show cue also mapped for testing", cues: []string{"resting-show"}, playlist: []string{"opener-cue", "resting-show"},
+			testMapped: []string{"resting-show"}, wantCoveredBy: "resting-show"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st := restingRenderFixture(t)
+			for _, id := range tc.cues {
+				putCue(t, st, id, "halloween-2026", config.ShowCuePayload{
+					Name:    id,
+					Outputs: config.ShowCueOutputs{Render: &config.ShowCueRenderOutput{Sequence: "resting-loop"}},
+				})
+			}
+			putConfigRev(t, st, config.ShowPlaylistConfigKind, "main", 2, mustEncodePlaylist(t, simplePlaylist("halloween-2026", tc.playlist...)))
+			if len(tc.testMapped) > 0 {
+				mapCuesForTesting(t, st, tc.testMapped...)
+			}
+			putRestingNight(t, st, "halloween-2026", "resting-loop", true)
+
+			catalog := resolveRestingCatalog(t, st, "media-01")
+			if len(catalog.Entries) != 1+len(tc.cues) {
+				t.Fatalf("Entries = %+v, want the opener and %v", catalog.Entries, tc.cues)
+			}
+			if (catalog.Resting != nil) != tc.wantResting || catalog.RestingCoveredByCue != tc.wantCoveredBy {
+				t.Fatalf("Resting = %+v covered by %q, want resting %v covered by %q",
+					catalog.Resting, catalog.RestingCoveredByCue, tc.wantResting, tc.wantCoveredBy)
+			}
+			if tc.wantRevision != "" && catalog.Revision != tc.wantRevision {
+				t.Fatalf("Revision = %s, want %s", catalog.Revision, tc.wantRevision)
+			}
+			assertRoundTripRevisionAgrees(t, catalog)
+		})
 	}
 }
 
