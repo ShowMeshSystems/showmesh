@@ -30,6 +30,9 @@ func TestRunStartsNoGoroutineOutsideSpawnBackground(t *testing.T) {
 				t.Errorf("line %d starts a goroutine shutdown does not wait for; use spawnBackground", fset.Position(n.Pos()).Line)
 			}
 		case *ast.CallExpr:
+			if sel, ok := n.Fun.(*ast.SelectorExpr); ok && (sel.Sel.Name == "Go" || sel.Sel.Name == "AfterFunc") {
+				t.Errorf("line %d starts a goroutine with %s that shutdown does not wait for; use spawnBackground", fset.Position(n.Pos()).Line, sel.Sel.Name)
+			}
 			id, ok := n.Fun.(*ast.Ident)
 			if !ok || id.Name != "spawnBackground" {
 				return true

@@ -224,8 +224,9 @@ func Run() int {
 	// fppConnectStatus holds the coordinator's own channel-range push outcomes.
 	fppConnectStatus := fppconnectpush.NewStatusStore()
 
-	// Everything Run starts in the background goes through spawnBackground, so
-	// shutdown can wait for it and name what has not returned.
+	// Run's own loops and the work a node hello starts go through spawnBackground,
+	// so shutdown waits for them and names any still running. Other goroutines the
+	// api package starts itself are not covered.
 	background := newBackgroundTasks()
 	spawnBackground := background.start
 
