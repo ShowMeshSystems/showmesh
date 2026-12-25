@@ -631,7 +631,7 @@ func (h *handlers) nightEmergencyPowerDown(ctx context.Context, now time.Time, i
 		h.logWarn("emergency stop: unexpected refusal forcing night session power-down; the stop still proceeded", "sessionId", current.ID, "detail", problem.Detail)
 		return v1.EmergencyStopNightSessionOutcome{Present: true, SessionID: current.ID, Error: "unexpected refusal: " + problem.Detail}
 	}
-	return v1.EmergencyStopNightSessionOutcome{Present: true, SessionID: current.ID, Outcome: out.outcome}
+	return v1.EmergencyStopNightSessionOutcome{Present: true, SessionID: current.ID, Outcome: out.outcome, Reason: nightUnsavedReason(out)}
 }
 
 // nightEmergencyEndSession is level hard-stop's own "no wait time" night-
@@ -677,7 +677,7 @@ func (h *handlers) nightEmergencyEndSession(ctx context.Context, now time.Time, 
 		h.logWarn("emergency stop: unexpected refusal forcing night session end-session; the stop still proceeded", "sessionId", current.ID, "detail", problem.Detail)
 		return v1.EmergencyStopNightSessionOutcome{Present: true, SessionID: current.ID, Error: "unexpected refusal: " + problem.Detail}
 	}
-	return v1.EmergencyStopNightSessionOutcome{Present: true, SessionID: current.ID, Outcome: out.outcome}
+	return v1.EmergencyStopNightSessionOutcome{Present: true, SessionID: current.ID, Outcome: out.outcome, Reason: nightUnsavedReason(out)}
 }
 
 // --- resolving this kind's own configured follow-up lists ---

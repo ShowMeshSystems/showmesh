@@ -154,26 +154,24 @@ type nightCommandOutcome struct {
 	// closeCycleOutcome, when non-nil, is a night_cycle_outcomes row decide
 	// wants closed alongside persist: the operator commands that stop a
 	// live show (nightPowerDownPresentationApply, nightEndSessionDecide)
-	// describe it as data here, on the identical reasoning readiness
-	// above states in full, rather than calling tx.CloseNightCycleOutcome
-	// directly (decidewriteboundary_test.go enforces this). Best-effort
-	// like nightAdvanceLive's own close calls: a failure here is logged,
-	// never a reason to fail the operator command that already decided
-	// the show is stopping.
+	// describe it as data here rather than calling tx.CloseNightCycleOutcome
+	// directly (decidewriteboundary_test.go enforces this). nightRunExempt
+	// writes it after the stop has committed, so it can never undo the stop.
 	closeCycleOutcome *nightCloseCycleOutcome
 
 	// reason, when non-empty, is reported to the caller as
 	// NightCommandResult.Reason.
 	reason string
 
-	// auditUnsaved and eventUnsaved are set by the runners, never by decide:
-	// the command applied, but its audit entry or its event was not saved.
+	// These are set by the runners, never by decide: the command applied, but
+	// its audit entry, its event or the end of its show was not saved.
 	auditUnsaved bool
 	eventUnsaved bool
+	cycleUnsaved bool
 }
 
 // nightCloseCycleOutcome is [nightCommandOutcome.closeCycleOutcome]'s
-// payload: the exact arguments [store.Tx.CloseNightCycleOutcome] needs.
+// payload: the exact arguments [store.Store.CloseNightCycleOutcome] needs.
 type nightCloseCycleOutcome struct {
 	sessionID string
 	cycle     int64
@@ -427,9 +425,7 @@ func (h *handlers) handleNightCommand(w http.ResponseWriter, r *http.Request) {
 	// The session's own flag stays set once any command loses its audit
 	// entry; the command's flag is about this command alone.
 	attributionDegraded = attributionDegraded || out.auditUnsaved
-	if out.eventUnsaved {
-		out.reason = strings.TrimSpace(out.reason + " " + nightEventUnsavedReason)
-	}
+	out.reason = strings.TrimSpace(out.reason + " " + nightUnsavedReason(out))
 	// Pre-show's first steps start now rather than at the loop's next tick.
 	if cmd == nightCommandStartPreshow && out.outcome == nightOutcomeApplied {
 		h.nightWakeLoop()
@@ -538,11 +534,6 @@ func (h *handlers) nightRunExempt(ctx context.Context, now time.Time, cmd string
 				return err
 			}
 		}
-		if c := out.closeCycleOutcome; c != nil {
-			if err := tx.CloseNightCycleOutcome(ctx, c.sessionID, c.cycle, c.endedAt, c.outcome, c.reason); err != nil && err != store.ErrNightCycleOutcomeNotFound {
-				h.logWarn("night command: failed to close night cycle outcome record", "sessionId", c.sessionID, "cycle", c.cycle, "error", err)
-			}
-		}
 		if applied == nightRecordApplied {
 			eventFailed = !h.appendNightAppliedTx(ctx, tx, now, cmd, out)
 		}
@@ -561,6 +552,7 @@ func (h *handlers) nightRunExempt(ctx context.Context, now time.Time, cmd string
 		return nightCommandOutcome{}, problem, nil
 	}
 	out.eventUnsaved = eventFailed
+	out.cycleUnsaved = !h.nightCloseCommandCycle(ctx, out.closeCycleOutcome)
 
 	issuer.Timestamp = now
 	issuer.Action = "night." + cmd
@@ -588,6 +580,23 @@ func (h *handlers) nightRunExempt(ctx context.Context, now time.Time, cmd string
 		}
 	}
 	return out, nil, nil
+}
+
+// nightCloseCommandCycle records how a stopped show ended and reports whether that
+// was saved. It runs only after the stop has committed, and still runs when the
+// caller has disconnected, because nothing repeats it.
+func (h *handlers) nightCloseCommandCycle(ctx context.Context, c *nightCloseCycleOutcome) bool {
+	if c == nil {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dbWriteTimeout)
+	defer cancel()
+	err := h.deps.NightSessions.CloseNightCycleOutcome(ctx, c.sessionID, c.cycle, c.endedAt, c.outcome, c.reason)
+	if err != nil && !errors.Is(err, store.ErrNightCycleOutcomeNotFound) {
+		h.logWarn("night command: failed to close night cycle outcome record", "sessionId", c.sessionID, "cycle", c.cycle, "error", err)
+		return false
+	}
+	return true
 }
 
 // nightRunGated runs decide, its writes and its audit entry in one transaction. When
@@ -2600,9 +2609,9 @@ func nightAmbiguousProblem(detail string) v1.Problem {
 }
 
 // reconcileOpenNightCycleOutcomesOnStartup closes every night_cycle_outcomes
-// row this build finds still open, as interrupted: a row can only still be
-// open if the process that opened it never closed it, and the only way that
-// happens is this coordinator restarting mid-cycle. Runs unconditionally,
+// row this build finds still open. The cycle its session is still playing was
+// interrupted by the restart. Any other open row belongs to a show that ended
+// without its ending being saved, so it closes as unknown. Runs unconditionally,
 // even when no current night session exists or it is already degraded,
 // because a stale open row can outlive the session that opened it.
 func reconcileOpenNightCycleOutcomesOnStartup(ctx context.Context, deps Dependencies, at time.Time, logger *slog.Logger) error {
@@ -2611,12 +2620,15 @@ func reconcileOpenNightCycleOutcomesOnStartup(ctx context.Context, deps Dependen
 		return fmt.Errorf("list open night cycle outcomes: %w", err)
 	}
 	for _, rec := range open {
-		if err := deps.NightSessions.CloseNightCycleOutcome(ctx, rec.SessionID, rec.Cycle, at, store.NightCycleOutcomeInterrupted,
-			"The coordinator restarted while the show was in progress."); err != nil && err != store.ErrNightCycleOutcomeNotFound {
+		outcome, reason, endedAt := store.NightCycleOutcomeInterrupted, "The coordinator restarted while the show was in progress.", at
+		if sess, err := deps.NightSessions.GetNightSession(ctx, rec.SessionID); err == nil && (sess.State != nightStateLive || sess.Cycle != rec.Cycle) {
+			outcome, reason, endedAt = store.NightCycleOutcomeUnknown, nightCycleEndingLostReason, sess.StateEnteredAt
+		}
+		if err := deps.NightSessions.CloseNightCycleOutcome(ctx, rec.SessionID, rec.Cycle, endedAt, outcome, reason); err != nil && err != store.ErrNightCycleOutcomeNotFound {
 			return fmt.Errorf("close night cycle outcome %s/%d: %w", rec.SessionID, rec.Cycle, err)
 		}
 		if logger != nil {
-			logger.Warn("night cycle outcome reconciliation: closed a cycle left open by a restart", "sessionId", rec.SessionID, "cycle", rec.Cycle)
+			logger.Warn("night cycle outcome reconciliation: closed a cycle left open", "sessionId", rec.SessionID, "cycle", rec.Cycle, "outcome", outcome)
 		}
 	}
 	return nil

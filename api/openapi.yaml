@@ -19069,6 +19069,12 @@ components:
           type: string
         outcome:
           type: string
+        reason:
+          type: string
+          description: >-
+            Present when this component completed but part of its history
+            was not saved, such as how the stopped show ended. It is not a
+            failure of the stop.
         error:
           type: string
     EmergencyStopResult:
