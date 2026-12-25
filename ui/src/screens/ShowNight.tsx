@@ -68,6 +68,7 @@ import {
   ActionList,
 } from '../kit'
 import { useModelContext } from '../app/ModelContext'
+import { KnownValueField, type KnownValues } from './knownValueField'
 import { RESUME_CONFIRM_TITLE, useResumeShow } from '../app/stopHold'
 import { describeApiError, evaluateScope } from '../domain/session'
 import { guardedCreate, guardedSave, type SaveOutcome } from '../domain/save'
@@ -154,8 +155,14 @@ function Rail({ title, steps }: { title: string; steps: readonly RailStep[] }) {
   )
 }
 
-/** Whichever lifecycle command a `night-not-ready` refusal named. */
-type Withheld = { command: NightCommandName }
+/**
+ * The override form for one command: the checks its last refusal named, the overrides
+ * already given for it, and the one being typed. The coordinator keeps no override, so
+ * every retry sends all of them.
+ */
+type OverrideForm = { command: NightCommandName | null; checks: readonly string[]; given: readonly NightInterlockOverride[]; rule: string; reason: string }
+
+const NO_OVERRIDES: OverrideForm = { command: null, checks: [], given: [], rule: '', reason: '' }
 
 /** How a refused command is labelled, beside the coordinator's own message. */
 const COMMAND_REFUSAL_WORDS: Record<string, string> = {
@@ -163,6 +170,23 @@ const COMMAND_REFUSAL_WORDS: Record<string, string> = {
   [PROBLEM_TYPE.nightStateRejected]: 'refused',
   [PROBLEM_TYPE.nightAmbiguous]: 'refused',
   [PROBLEM_TYPE.nightCommandRefusedAuditUnavailable]: 'not sent',
+}
+
+/** The blocking checks that still need an override. */
+function uncoveredChecks(form: OverrideForm): string[] {
+  return form.checks.filter((name) => !form.given.some((override) => override.rule === name))
+}
+
+/** A sent override the refusal no longer names is kept; one it still names did not work and is offered again. */
+function overridesAfterRefusal(current: OverrideForm, command: NightCommandName, sent: readonly NightInterlockOverride[], checks: readonly string[]): OverrideForm {
+  const form = current.command === command ? current : { ...NO_OVERRIDES, command }
+  if (checks.length === 0) return { ...form, checks }
+  const kept = form.given.filter((override) => !sent.some((other) => other.rule === override.rule))
+  const next = { ...form, checks, given: [...kept, ...sent.filter((override) => !checks.includes(override.rule))] }
+  const open = uncoveredChecks(next)
+  if (open.includes(form.rule)) return next
+  // A reason typed for one check is never carried over to another.
+  return { ...next, rule: open.length === 1 ? (open[0] ?? '') : '', reason: form.rule === '' ? form.reason : '' }
 }
 
 export function ShowNight() {
@@ -173,9 +197,8 @@ export function ShowNight() {
   const overrideGate = evaluateScope(model.session, model.sessionFetchFailed, 'night:override')
   const resumeShow = useResumeShow(model, session)
   const [outcome, setOutcome] = useState<NightCommandOutcome | null>(null)
-  const [withheld, setWithheld] = useState<Withheld | null>(null)
-  const [overrideRule, setOverrideRule] = useState('')
-  const [overrideReason, setOverrideReason] = useState('')
+  const [override, setOverride] = useState<OverrideForm>(NO_OVERRIDES)
+  const uncovered = uncoveredChecks(override)
   const [overrideInvalid, setOverrideInvalid] = useState(false)
   // prepare-site is the one command the coordinator honors idempotencyKey
   // for (ADR-038): reused across a double-press so the second press is a
@@ -193,6 +216,8 @@ export function ShowNight() {
     (command: NightCommandName, interlockOverrides?: readonly NightInterlockOverride[], stopOverride?: boolean, forceOverride?: boolean) => {
       const idempotencyKey = command === 'prepare-site' ? prepareSiteKey : undefined
       setOutcome(sentOutcome(command))
+      setOverride((current) => (current.command === command ? current : NO_OVERRIDES))
+      setOverrideInvalid(false)
       dispatchNightCommand(
         command,
         idempotencyKey,
@@ -202,10 +227,7 @@ export function ShowNight() {
         command === 'power-down-presentation' ? (forceOverride ?? powerDownForce) : undefined,
       )
         .then((response) => {
-          setWithheld(null)
-          setOverrideRule('')
-          setOverrideReason('')
-          setOverrideInvalid(false)
+          setOverride(NO_OVERRIDES)
           if (command === 'prepare-site') setPrepareSiteKey(randomUUIDv4())
           if (command === 'start-night') setSkipEnterShowLead(false)
           const applied = response.command.outcome === 'applied'
@@ -223,7 +245,7 @@ export function ShowNight() {
           if (command === 'prepare-site') setPrepareSiteKey(randomUUIDv4())
           const label = `${nightCommandLabel(command)} ${COMMAND_REFUSAL_WORDS[err instanceof ApiError ? (err.problemType ?? '') : ''] ?? 'refused'}`
           const blocked = err instanceof ApiError ? err.blockedChecks : []
-          setWithheld(err instanceof ApiError && err.problemType === PROBLEM_TYPE.nightNotReady ? { command } : null)
+          setOverride((current) => overridesAfterRefusal(current, command, interlockOverrides ?? [], blocked.map((check) => check.name)))
           const tone = err instanceof ApiError && err.problemType === PROBLEM_TYPE.nightCommandRefusedAuditUnavailable ? 'warn' : 'bad'
           setOutcome({ tone, label, lines: [describeApiError(err)], blocked })
         })
@@ -242,13 +264,17 @@ export function ShowNight() {
   })
 
   const submitOverride = useCallback(() => {
-    if (withheld === null) return
-    if (overrideRule.trim() === '' || overrideReason.trim() === '') {
+    if (override.command === null) return
+    if (uncovered.length === 0) {
+      send(override.command, override.given)
+      return
+    }
+    if (override.rule === '' || override.reason.trim() === '') {
       setOverrideInvalid(true)
       return
     }
-    send(withheld.command, [{ rule: overrideRule.trim(), reason: overrideReason.trim() }])
-  }, [withheld, overrideRule, overrideReason, send])
+    send(override.command, [...override.given, { rule: override.rule, reason: override.reason.trim() }])
+  }, [override, uncovered, send])
 
   const tonight = session === null ? [] : nightRail(session)
 
@@ -599,27 +625,44 @@ export function ShowNight() {
                 ))}
               </ul>
             )}
-            {withheld !== null &&
+            {override.command !== null &&
+              override.checks.length > 0 &&
               (overrideGate.allowed ? (
                 <div className="sm-outcome__override">
-                  <FieldGrid>
-                    <Field
-                      label="Safety check"
-                      help="The safety check's name, as listed above."
-                      error={overrideInvalid && overrideRule.trim() === '' ? 'Name the safety check to override.' : undefined}
-                    >
-                      {(props) => <Input {...props} value={overrideRule} onChange={(e) => setOverrideRule(e.target.value)} />}
-                    </Field>
-                    <Field
-                      label="Reason"
-                      error={overrideInvalid && overrideReason.trim() === '' ? 'A reason is required to override a safety check.' : undefined}
-                    >
-                      {(props) => <Input {...props} value={overrideReason} onChange={(e) => setOverrideReason(e.target.value)} />}
-                    </Field>
-                  </FieldGrid>
+                  {override.given.length > 0 && (
+                    <ul className="sm-plain-list sm-small" aria-label="Safety checks you have overridden">
+                      {override.given.map(({ rule, reason }) => (
+                        <li key={rule}>
+                          <span className="sm-data">{rule}</span> · Overridden: {reason}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {uncovered.length > 0 && (
+                    <FieldGrid>
+                      <Field label="Safety check" error={overrideInvalid && override.rule === '' ? 'Choose the safety check to override.' : undefined}>
+                        {(props) => (
+                          <Select {...props} value={override.rule} onChange={(e) => setOverride({ ...override, rule: e.target.value })}>
+                            <option value="">Select a safety check…</option>
+                            {uncovered.map((name) => (
+                              <option key={name} value={name}>
+                                {name}
+                              </option>
+                            ))}
+                          </Select>
+                        )}
+                      </Field>
+                      <Field
+                        label="Reason"
+                        error={overrideInvalid && override.reason.trim() === '' ? 'A reason is required to override a safety check.' : undefined}
+                      >
+                        {(props) => <Input {...props} value={override.reason} onChange={(e) => setOverride({ ...override, reason: e.target.value })} />}
+                      </Field>
+                    </FieldGrid>
+                  )}
                   <ButtonRow>
                     <Button size="gloved" disabled={!gate.allowed} onClick={submitOverride}>
-                      Retry {nightCommandLabel(withheld.command)} with override
+                      Retry {nightCommandLabel(override.command)} with override
                     </Button>
                   </ButtonRow>
                 </div>
@@ -1374,12 +1417,28 @@ function useAudioNodes(): AudioNodesState {
   return state
 }
 
+/** Why the coordinator would refuse this action as a signal, or null when it accepts it. */
+function signalProblem(action: ShowActionConfigResponse, show: string, posture: InterlockDraft['posture']): string | null {
+  const { integration, expect } = action.payload.target
+  if (action.payload.show !== show) return 'belongs to another show'
+  if (integration !== 'mqtt' || expect === undefined || expect.kind === 'none') return 'does not wait for an MQTT reply'
+  if (posture !== 'block') return null
+  const canFail = expect.kind === 'boolean' || expect.kind === 'match' || (expect.kind === 'number' && expect.value !== undefined)
+  return canFail ? null : 'its reply cannot fail'
+}
+
+const SIGNAL_HELP = 'An MQTT action that waits for a reply.'
+const BLOCKING_SIGNAL_HELP = 'Block needs an action whose reply can fail: one that expects true or false, a match, or a number with a value.'
+const NO_SIGNAL = 'No MQTT action in this show waits for a reply. Add one with an expected response.'
+const NO_BLOCKING_SIGNAL = 'No MQTT action in this show can report a failure. Add one that expects true or false, a match, or a number with a value.'
+
 export function NightSessionDefinitions({ showId }: { showId?: string }) {
   const model = useModelContext()
   const gate = evaluateScope(model.session, model.sessionFetchFailed, 'config:write')
   const [objects, setObjects] = useState<NightSessionConfigResponse[] | null>(null)
   const [activeId, setActiveId] = useState('')
   const [actions, setActions] = useState<ShowActionConfigResponse[]>([])
+  const [actionsRead, setActionsRead] = useState(false)
   const [siteSequences, setSiteSequences] = useState<ConfigShutdownSequence[]>([])
   const nightActionOptions = actions.map((action) => ({ id: action.id, label: action.payload.label }))
   useEffect(() => {
@@ -1430,6 +1489,7 @@ export function NightSessionDefinitions({ showId }: { showId?: string }) {
         if (cancelled) return
         setObjects(full)
         setActions(fullActions)
+        setActionsRead(true)
         setPlaylistDefinitions(definitions.definitions)
         setAssets(assetResponse.assets)
         setMediaPlaylists(mediaPlaylistObjects.objects)
@@ -1504,6 +1564,21 @@ export function NightSessionDefinitions({ showId }: { showId?: string }) {
   const updateInterlock = (index: number, patch: Partial<InterlockDraft>) => setDraft((current) => ({ ...current, interlocks: current.interlocks.map((item, itemIndex) => itemIndex === index ? { ...item, ...patch } : item) }))
   const addInterlock = () => setDraft((current) => ({ ...current, interlocks: [...current.interlocks, blankInterlock()] }))
   const removeInterlock = (index: number) => setDraft((current) => ({ ...current, interlocks: current.interlocks.filter((_, itemIndex) => itemIndex !== index) }))
+
+  const signalActions = (posture: InterlockDraft['posture']): KnownValues => {
+    if (!actionsRead) {
+      return loadError === null ? { kind: 'loading' } : { kind: 'failed', reason: "The show's actions could not be read. Type the action id." }
+    }
+    return {
+      kind: 'loaded',
+      options: actions.filter((action) => signalProblem(action, draft.show, posture) === null).map((action) => ({ id: action.id, label: `${action.payload.label} · ${action.id}` })),
+    }
+  }
+
+  const signalUnlisted = (item: InterlockDraft) => {
+    const action = actions.find((candidate) => candidate.id === item.signal)
+    return (action === undefined ? null : signalProblem(action, draft.show, item.posture)) ?? 'not found'
+  }
 
   const fppInstances = model.fpp
   const playlistNames = (instanceId: string, retained: string) => {
@@ -1693,9 +1768,16 @@ export function NightSessionDefinitions({ showId }: { showId?: string }) {
                   </Field>
                   {item.posture !== 'disabled' && (
                     <>
-                      <Field label="Signal action" help="Pick an MQTT action that waits for a reply.">
-                        {(p) => <Input {...p} value={item.signal} onChange={(e) => updateInterlock(index, { signal: e.target.value })} />}
-                      </Field>
+                      <KnownValueField
+                        label="Signal action"
+                        help={item.posture === 'block' ? BLOCKING_SIGNAL_HELP : SIGNAL_HELP}
+                        known={signalActions(item.posture)}
+                        value={item.signal}
+                        onChange={(signal) => updateInterlock(index, { signal })}
+                        prompt="Select an action…"
+                        none={item.posture === 'block' ? NO_BLOCKING_SIGNAL : NO_SIGNAL}
+                        unlisted={signalUnlisted(item)}
+                      />
                       <Field label="Freshness (s)" help="A reading older than this counts as unavailable.">
                         {(p) => <Input {...p} type="number" min="0" step="1" value={item.freshnessSeconds} onChange={(e) => updateInterlock(index, { freshnessSeconds: e.target.value })} />}
                       </Field>

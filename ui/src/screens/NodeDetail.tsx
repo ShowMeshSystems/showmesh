@@ -8,6 +8,7 @@ import {
   getAudioAlignmentRun,
   getShowSurface,
   getNodeAssetManifest,
+  listAssets,
   listAudioAlignmentRuns,
   listConfigObjects,
   listShowSurfacesForNode,
@@ -19,6 +20,7 @@ import {
   stopAudioAlignmentRun,
   type AudioAlignmentRun,
   type AudioAlignmentRunSummary,
+  type Asset,
   type Capability,
   type NodeAssetManifest,
   type RenderCommandResult,
@@ -48,9 +50,10 @@ import { nodeSignalGroups, signalRows, signalSummary } from './monitorModel'
 import { nodePlaybackStatus, type FreshReading, type SessionPlaybackRow } from './nodePlaybackModel'
 import { nodeSyncStatus, type SignalFact } from './nodeSyncModel'
 import { SurfaceEditor, type ShowChoice } from './SurfaceEditor'
+import { KnownValueField, type KnownValues } from './knownValueField'
 import { useCueCatalogDeploy } from './cueCatalogDeploy'
 import { activeShowId, formatBytes, hashLabel, surfaceRenderStatus } from './showsModel'
-import type { Node } from '../api'
+import type { Model, Node } from '../api'
 
 /** Stable heading id for the drawer's `aria-labelledby`, present in both the found and not-found branches. */
 export const NODE_DRAWER_TITLE_ID = 'nd-drawer-title'
@@ -154,6 +157,70 @@ function useNodeAssetManifest(nodeId: string): { state: ManifestState; reload: (
   }, [nodeId, attempt])
 
   return { state, reload: () => setAttempt((n) => n + 1) }
+}
+
+type ShowAssetsState = { kind: 'loading' } | { kind: 'loaded'; assets: Asset[] } | { kind: 'failed' }
+
+type ShowAssets = { state: ShowAssetsState; reading: boolean; reload: () => void }
+
+/** A reload keeps the last list on screen until the new one arrives. */
+function useShowAssets(showId: string | null): ShowAssets {
+  const [attempt, setAttempt] = useState(0)
+  const [read, setRead] = useState<{ showId: string; attempt: number; state: ShowAssetsState } | null>(null)
+  useEffect(() => {
+    if (showId === null) return
+    let cancelled = false
+    listAssets({ show: showId })
+      .then((response) => {
+        if (!cancelled) setRead({ showId, attempt, state: { kind: 'loaded', assets: response.assets } })
+      })
+      .catch(() => {
+        if (!cancelled) setRead({ showId, attempt, state: { kind: 'failed' } })
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [showId, attempt])
+  const current = read !== null && read.showId === showId ? read : null
+  return {
+    state: current?.state ?? { kind: 'loading' },
+    reading: showId !== null && current?.attempt !== attempt,
+    reload: () => setAttempt((n) => n + 1),
+  }
+}
+
+/** Sequences with exactly one current FSEQ file for this node, which is what the coordinator needs to apply one. */
+function playableSequences(assets: readonly Asset[], nodeId: string): string[] {
+  const counts = new Map<string, number>()
+  for (const asset of assets) {
+    if (!asset.current || asset.mediaType !== 'fseq') continue
+    if (asset.targetKind === 'node' && asset.target !== nodeId) continue
+    counts.set(asset.sequence, (counts.get(asset.sequence) ?? 0) + 1)
+  }
+  return [...counts].filter(([, count]) => count === 1).map(([sequence]) => sequence).sort()
+}
+
+/** The sequences one surface can play now, or the reason there are none. */
+function surfaceSequences(model: Model, surface: ShowSurfaceConfigResponse, assetsState: ShowAssetsState): { known: KnownValues; none: string } {
+  if (model.currentRuns === null) {
+    return {
+      known: model.currentRunsFetchFailed ? { kind: 'failed', reason: 'The active show could not be read. Type the sequence id.' } : { kind: 'loading' },
+      none: '',
+    }
+  }
+  const active = activeShowId(model)
+  if (active === null) return { known: { kind: 'loaded', options: [] }, none: 'No show is active. Activate a show first.' }
+  if (surface.payload.show !== active) {
+    return { known: { kind: 'loaded', options: [] }, none: `This surface belongs to show ${surface.payload.show}, which is not active. Activate that show first.` }
+  }
+  if (assetsState.kind === 'loading') return { known: { kind: 'loading' }, none: '' }
+  if (assetsState.kind === 'failed') {
+    return { known: { kind: 'failed', reason: "The show's sequences could not be read. Type the sequence id." }, none: '' }
+  }
+  return {
+    known: { kind: 'loaded', options: playableSequences(assetsState.assets, surface.payload.node).map((id) => ({ id, label: id })) },
+    none: 'No sequence has exactly one FSEQ file for this node. Upload the FSEQ, or remove the extras.',
+  }
 }
 
 function advertisedText(capability: Capability): string {
@@ -357,7 +424,10 @@ function MissingAssignmentRepair({ nodeId, gate }: { nodeId: string; gate: Retur
 }
 
 /** A surface's four real render commands stay beside the assignment they address. */
-function RenderSurfaceControls({ nodeId, surfaceId, gate }: { nodeId: string; surfaceId: string; gate: ReturnType<typeof evaluateScope> }) {
+function RenderSurfaceControls({ nodeId, surface, showAssets, gate }: { nodeId: string; surface: ShowSurfaceConfigResponse; showAssets: ShowAssets; gate: ReturnType<typeof evaluateScope> }) {
+  const surfaceId = surface.id
+  const model = useModelContext()
+  const { known, none } = surfaceSequences(model, surface, showAssets.state)
   const [sequenceId, setSequenceId] = useState('')
   const [running, setRunning] = useState<string | null>(null)
   const [outcome, setOutcome] = useState<RenderOutcome | null>(null)
@@ -373,14 +443,19 @@ function RenderSurfaceControls({ nodeId, surfaceId, gate }: { nodeId: string; su
 
   return (
     <div className="sm-stack-2">
-      <Field label="Sequence id" help="A sequence id from the active show.">
-        {(field) => <Input {...field} value={sequenceId} onChange={(event) => setSequenceId(event.target.value)} placeholder="e.g. preshow-loop" />}
-      </Field>
+      <KnownValueField label="Sequence id" known={known} value={sequenceId} onChange={setSequenceId} prompt="Select a sequence…" none={none} />
+      {surface.payload.show === activeShowId(model) && (
+        <ButtonRow>
+          <Button size="compact" variant="quiet" disabled={showAssets.reading} title={showAssets.reading ? 'Reading the sequences.' : undefined} onClick={showAssets.reload}>
+            {showAssets.reading ? 'Reading…' : 'Reload sequences'}
+          </Button>
+        </ButtonRow>
+      )}
       <ButtonRow>
         <Button
           variant="primary"
           disabled={!gate.allowed || running !== null || sequenceId.trim() === ''}
-          title={!gate.allowed ? gate.reason : sequenceId.trim() === '' ? 'Enter the sequence id to apply.' : undefined}
+          title={!gate.allowed ? gate.reason : sequenceId.trim() === '' ? 'Choose the sequence to apply.' : undefined}
           onClick={() => run('Apply', () => applyRenderSurface(nodeId, surfaceId, sequenceId.trim()))}
         >
           {running === 'Apply' ? 'Applying…' : 'Apply'}
@@ -718,6 +793,7 @@ export function NodeDetail() {
     setEditorKey((n) => n + 1)
   }
   const { state: manifestState, reload: reloadManifest } = useNodeAssetManifest(nodeId)
+  const showAssets = useShowAssets(activeShowId(model))
 
   const gate = evaluateScope(model.session, model.sessionFetchFailed, 'config:write')
   const renderGate = evaluateScope(model.session, model.sessionFetchFailed, 'render:command')
@@ -1105,7 +1181,7 @@ export function NodeDetail() {
                             {status.tone === 'bad' && status.detail !== null && <p className="sm-small">{status.detail}</p>}
                             {status.needsRedeploy && (status.unclaimed || surface.payload.show === activeShowId(model)) && <MissingAssignmentRepair nodeId={node.nodeId} gate={gate} />}
                             <p className="sm-small sm-muted">Maintenance controls</p>
-                            <RenderSurfaceControls nodeId={node.nodeId} surfaceId={surface.id} gate={renderGate} />
+                            <RenderSurfaceControls nodeId={node.nodeId} surface={surface} showAssets={showAssets} gate={renderGate} />
                           </td>
                         </SelectableRow>
                       )
