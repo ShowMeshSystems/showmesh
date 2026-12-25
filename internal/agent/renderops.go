@@ -499,6 +499,15 @@ func (o *renderOperations) blackedOutSinceReceivedLocked(ctx context.Context, su
 	return ok && o.blackoutReceivedAt[surfaceID].After(at)
 }
 
+// stoppedReason is what an operator reads when a blackout won over a start.
+// The blackout does not say why it was sent, so an active delay decides it.
+func (o *renderOperations) stoppedReason() string {
+	if o.weatherDelay != nil && o.weatherDelay.Current().Active {
+		return receipt.WeatherDelayReason
+	}
+	return receipt.StoppedReason
+}
+
 // lightForStart is clearHeldBlack for the start under ctx, except that
 // a blackout received after that start keeps the surface black, in memory and
 // on disk, and is reported as stopped.

@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/showmeshsystems/showmesh/internal/agent/pipeline"
-	"github.com/showmeshsystems/showmesh/internal/agent/receipt"
 	"github.com/showmeshsystems/showmesh/pkg/cueactivation"
 	"github.com/showmeshsystems/showmesh/pkg/cuecatalog"
 	"github.com/showmeshsystems/showmesh/pkg/fseq"
@@ -229,7 +228,7 @@ func (o *renderOperations) prepareSurfaceRender(ctx context.Context, a pipeline.
 		// by this point, and refusing it over a held-black bookkeeping
 		// write would turn a working activation into a reported failure.
 		if stopped, err := o.lightForStart(ctx, a.SurfaceID); stopped {
-			return nil, operatorErrorf("%s", receipt.StoppedReason)
+			return nil, operatorErrorf("%s", o.stoppedReason())
 		} else if err != nil {
 			o.logger.Warn("cue.activate (render): failed to clear held-black flag", "surface_id", a.SurfaceID, "error", err)
 		}
@@ -282,7 +281,7 @@ func (o *renderOperations) swapSurfaceRender(ctx context.Context, p pendingSwap,
 	if o.blackedOutSinceReceived(ctx, a.SurfaceID) {
 		o.releaseStepReservation(a.SurfaceID)
 		_ = f.Close()
-		return operatorErrorf("%s", receipt.StoppedReason)
+		return operatorErrorf("%s", o.stoppedReason())
 	}
 
 	rawParams, err := json.Marshal(params)
@@ -326,7 +325,7 @@ func (o *renderOperations) swapSurfaceRender(ctx context.Context, p pendingSwap,
 	// the clear is logged, never returned, matching the already-activated
 	// branch's identical reasoning above.
 	if stopped, err := o.lightForStart(ctx, a.SurfaceID); stopped {
-		return operatorErrorf("%s", receipt.StoppedReason)
+		return operatorErrorf("%s", o.stoppedReason())
 	} else if err != nil {
 		o.logger.Warn("cue.activate (render): failed to clear held-black flag", "surface_id", a.SurfaceID, "error", err)
 	}
@@ -395,7 +394,7 @@ func (o *renderOperations) confirmAheadSwitch(ctx context.Context, a pipeline.As
 		return fmt.Errorf("surface %q: could not save its updated assignment: %w", a.SurfaceID, err)
 	}
 	if stopped, err := o.lightForStart(ctx, a.SurfaceID); stopped {
-		return operatorErrorf("%s", receipt.StoppedReason)
+		return operatorErrorf("%s", o.stoppedReason())
 	} else if err != nil {
 		o.logger.Warn("cue.activate (render): failed to clear held-black flag", "surface_id", a.SurfaceID, "error", err)
 	}

@@ -1,9 +1,12 @@
 package agent
 
 import (
+	"bytes"
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -11,6 +14,7 @@ import (
 	"github.com/showmeshsystems/showmesh/internal/agent/heldcatalog"
 	"github.com/showmeshsystems/showmesh/internal/agent/receipt"
 	pkgaudio "github.com/showmeshsystems/showmesh/pkg/audio"
+	"github.com/showmeshsystems/showmesh/pkg/cuecatalog"
 	"github.com/showmeshsystems/showmesh/pkg/mqttproto"
 	"github.com/showmeshsystems/showmesh/pkg/multisync"
 	"github.com/showmeshsystems/showmesh/pkg/weatherdelay"
@@ -240,11 +244,26 @@ func TestSecondDelayStartDoesNotRefuseTheAlertStillLoading(t *testing.T) {
 	wantOnlyTheAlertPlaying(t, r.mgr)
 }
 
+// The cue has video and audio, and the node holds no alert sound: the delay
+// still refuses both outputs, with one reason.
 func TestDelayBlackoutBeatsACueStartStillLoading(t *testing.T) {
 	_, renderOps, clock, dir := newSurfaceRace(t)
 	holder := NewWeatherDelayHolder(dir, discardLogger())
 	renderOps.weatherDelay = holder
-	h := newCommandHandler(testNodeID, dir, "", nil, renderOps, nil, nil, nil, nil, heldcatalog.NewFileStore(dir), nil, nil, holder, clock.now, discardLogger())
+	t.Cleanup(weatherDelayBackground.Wait)
+	resetTriggerRegistry(t)
+	mgr, _ := newWeatherDelayTestManager(t, dir, clock)
+	store := heldcatalog.NewFileStore(dir)
+	held, ok, err := store.Load()
+	if err != nil || !ok {
+		t.Fatalf("load held catalog: %v, %v", ok, err)
+	}
+	song := writeAssetFixture(t, dir, "song.wav", []byte("pretend this is a song"))
+	held.Entries[0].Outputs.Audio = &cuecatalog.AudioOutput{Asset: "song", Filename: "song.wav", AssetHashes: []string{song}}
+	if err := store.Save(held); err != nil {
+		t.Fatal(err)
+	}
+	h := newCommandHandler(testNodeID, dir, "", nil, renderOps, nil, mgr, nil, nil, store, nil, nil, holder, clock.now, discardLogger())
 	black := surfaceHoldBlackSource{o: renderOps, surfaceID: "surface-1"}
 
 	file := holdFile(t, dir, "new.fseq")
@@ -257,7 +276,7 @@ func TestDelayBlackoutBeatsACueStartStillLoading(t *testing.T) {
 	waitForPublish(t, deliver(t, h, clock, blackoutCmd("delay-blackout", "surface-1")), 1)
 	file.release(t)
 	waitForPublish(t, start, 1)
-	wantStoppedReason(t, start)
+	wantWeatherRefusal(t, start)
 	if !black.HoldBlack() || !savedBlack(t, dir, "surface-1") {
 		t.Fatal("the cue start lit the surface during the delay")
 	}
@@ -339,4 +358,76 @@ func TestEveryDelayPathRefusesAnEarlierStart(t *testing.T) {
 		f.holder.alertStartMu.Lock()
 		f.holder.alertStartMu.Unlock() //nolint:staticcheck // waiting only
 	})
+}
+
+func TestNodeSilenceBeatsADelayAlertStillLoading(t *testing.T) {
+	for _, path := range []string{"signed HTTP start", "retained state message"} {
+		t.Run(path, func(t *testing.T) {
+			r := newStartRaceRig(t)
+			h, holder := weatherRaceHandler(t, r)
+			ops := &weatherDelayOperations{holder: holder, audioMgr: r.mgr, assetDir: r.op.assetDir}
+			started := make(chan struct{})
+			if path == "signed HTTP start" {
+				pub, priv, err := ed25519.GenerateKey(nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				f := &weatherDelayHTTPTestFixture{priv: priv}
+				body, err := json.Marshal(f.sign(t, weatherdelay.KindDelay, r.clock.now()))
+				if err != nil {
+					t.Fatal(err)
+				}
+				handler := newFPPConnectHandler(fakeFPPConnectView{}, "node-1", newTestFPPConnectHeldStore(t),
+					weatherDelayHTTPConfig{ops: ops, publicKey: pub}, r.clock.now, discardLogger())
+				go func() {
+					defer close(started)
+					handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, weatherDelayStartPath, bytes.NewReader(body)))
+				}()
+			} else {
+				msg := mqttproto.WeatherDelayMessage{Active: true, Kind: weatherdelay.KindDelay, Revision: 6, Plan: holder.Current().Plan}
+				ops.receiveState(context.Background(), msg, r.clock.now())
+				go func() {
+					defer close(started)
+					<-r.engine.loadStarted
+					holder.alertStartMu.Lock() // held by the start sequence until it ends
+					defer holder.alertStartMu.Unlock()
+				}()
+			}
+			waitDone(t, r.engine.loadStarted, "the alert's load")
+			stop := deliverSilence(t, h, r)
+			close(r.engine.release)
+			waitForPublish(t, stop, 1)
+			waitDone(t, started, "the delay's start sequence")
+			weatherDelayBackground.Wait()
+			if _, starts := r.engine.counts(); starts != 0 {
+				t.Fatalf("the engine was started %d time(s) after the silence, want 0", starts)
+			}
+			if got := sessionState(r, weatherDelayAlertSessionID); got == pkgaudio.StatePlaying {
+				t.Fatalf("the alert is %q after the silence, want it silent", got)
+			}
+		})
+	}
+}
+
+func TestAnOlderSilenceDoesNotStopTheAlertRepeating(t *testing.T) {
+	dir := t.TempDir()
+	t.Cleanup(weatherDelayBackground.Wait)
+	clock := &fakeClock{t: time.Date(2026, 9, 19, 20, 0, 0, 0, time.UTC)}
+	mgr, _ := newWeatherDelayTestManagerWithDecoder(t, dir, clock, weatherDelayDurationDecoder{})
+	h := newCommandHandler(testNodeID, dir, "", nil, nil, nil, mgr, nil, nil, nil, nil, nil, newAlertHolder(t, dir), clock.now, discardLogger())
+	wantConfirmed(t, deliver(t, h, clock, nodeSilenceCmd("older")))
+	startDelay(t, h, clock)
+
+	clock.advance(weatherDelayTestItemDuration + time.Second)
+	ticks := make(chan time.Time, 1)
+	ticks <- clock.now()
+	close(ticks)
+	mgr.RunWatcher(context.Background(), ticks)
+
+	for _, snap := range mgr.Snapshot(context.Background()) {
+		if snap.ID == weatherDelayAlertSessionID && (snap.ItemIndex != 1 || snap.State != pkgaudio.StatePlaying) {
+			t.Fatalf("the alert is %q at item %d, want playing at item 1", snap.State, snap.ItemIndex)
+		}
+	}
+	wantOnlyTheAlertPlaying(t, mgr)
 }
