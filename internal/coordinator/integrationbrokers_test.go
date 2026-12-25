@@ -1,13 +1,16 @@
 package coordinator
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -77,6 +80,7 @@ func (f *fakeLoginFiles) Provision(u string) (string, func() error, error) {
 
 type memLoginStore struct {
 	values   map[string]string
+	getErr   error
 	setErr   error
 	enrolled bool
 	node     *store.NodeRecord
@@ -93,7 +97,7 @@ func newMemLoginStore(password string) *memLoginStore {
 
 func (m *memLoginStore) GetCredential(_ context.Context, kind, id, field string) (string, bool, error) {
 	v, ok := m.values[kind+"/"+id+"/"+field]
-	return v, ok, nil
+	return v, ok, m.getErr
 }
 func (m *memLoginStore) SetCredential(_ context.Context, kind, id, field, value string) error {
 	if m.setErr != nil {
@@ -124,6 +128,7 @@ type fakeMQTTBroker struct {
 	mu        sync.Mutex
 	refuseAll bool
 	conns     map[string]net.Conn
+	attempts  map[string]int
 	evicted   int
 	published int
 }
@@ -134,7 +139,7 @@ func startFakeMQTTBroker(t *testing.T, files *fakeLoginFiles) *fakeMQTTBroker {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &fakeMQTTBroker{url: "tcp://" + ln.Addr().String(), files: files, conns: map[string]net.Conn{}}
+	f := &fakeMQTTBroker{url: "tcp://" + ln.Addr().String(), files: files, conns: map[string]net.Conn{}, attempts: map[string]int{}}
 	t.Cleanup(func() { _ = ln.Close() })
 	go func() {
 		for {
@@ -160,6 +165,7 @@ func (f *fakeMQTTBroker) serve(c net.Conn) {
 			ack := packets.NewControlPacket(packets.CONNACK)
 			ok, _ := f.files.PasswordMatches(m.Username, string(m.Password))
 			f.mu.Lock()
+			f.attempts[m.ClientID]++
 			if !ok || f.refuseAll {
 				ack.Content.(*packets.Connack).ReasonCode = packets.ConnackNotAuthorized
 			} else {
@@ -212,6 +218,12 @@ func (f *fakeMQTTBroker) publishCount() int {
 	return f.published
 }
 
+func (f *fakeMQTTBroker) attemptsBy(clientID string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.attempts[clientID]
+}
+
 func (f *fakeMQTTBroker) accepted() (clientIDs []string, evicted int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -248,9 +260,8 @@ func newTestBrokerSet(t *testing.T, cfg config.Config, files *fakeLoginFiles, lo
 	t.Helper()
 	st, _ := newTestAssetSettingsSyncDeps(t)
 	ctx, cancel := context.WithCancel(context.Background())
-	s := newIntegrationBrokerSet(ctx, st, "test", newBuiltInLogin(cfg, files, login, discardLogger()), cfg.IntegrationBrokers, fallback, discardLogger())
 	clock := &testClock{at: time.Date(2026, 12, 1, 18, 0, 0, 0, time.UTC)}
-	s.now = clock.now
+	s := newIntegrationBrokerSet(ctx, st, "test", newBuiltInLogin(cfg, files, login, discardLogger()), cfg.IntegrationBrokers, fallback, clock.now, discardLogger())
 	t.Cleanup(func() {
 		cancel()
 		closeCtx, done := context.WithTimeout(context.Background(), 100*time.Millisecond)
@@ -426,6 +437,124 @@ func TestRejectedLoginThatMatchesIsNotRewrittenAndIsReported(t *testing.T) {
 	}
 }
 
+func TestRejectedBuiltInConnectionRecoversSoonAfterTheBrokerAccepts(t *testing.T) {
+	files := newFakeLoginFiles(map[string]string{"integration": "stored"})
+	mqtt := startFakeMQTTBroker(t, files)
+	mqtt.refuseAll = true
+	s, _, clock := newTestBrokerSet(t, builtInCfgAt(mqtt.url), files, newMemLoginStore("stored"), nil)
+	if s.reconnectLimit != time.Minute {
+		t.Fatalf("a rejected connection waits up to %v between attempts, want a minute", s.reconnectLimit)
+	}
+	s.reconnectLimit = 20 * time.Millisecond
+	ctx := context.Background()
+	s.reconcile(ctx)
+	waitForBroker(t, "the login is rejected", func() bool { return brokerState(s, "built-in").Rejected })
+	for range 5 {
+		s.reconcile(ctx)
+		clock.at = clock.at.Add(builtInLoginRetryInterval)
+	}
+	if n := s.Notices(); !slices.Equal(n, []string{builtInLoginRefusedNotice}) {
+		t.Fatalf("notices = %q", n)
+	}
+
+	mqtt.mu.Lock()
+	mqtt.refuseAll = false
+	mqtt.mu.Unlock()
+	waitForBroker(t, "the connection recovers", func() bool { return brokerState(s, "built-in").Connected })
+	s.reconcile(ctx)
+	if n := s.Notices(); len(n) != 0 {
+		t.Fatalf("notices = %q, want none after recovery", n)
+	}
+	if password, provisioned := files.get("integration"); password != "stored" || provisioned != 0 {
+		t.Fatalf("a matching password was rewritten %d times", provisioned)
+	}
+	if ids, _ := mqtt.accepted(); !slices.Equal(ids, []string{"test-integration-built-in"}) {
+		t.Fatalf("client ids = %v, want the same connection retried", ids)
+	}
+}
+
+func TestOnlyTheBuiltInBrokerIsRetriedEveryMinute(t *testing.T) {
+	files := newFakeLoginFiles(map[string]string{"integration": "stored"})
+	mqtt := startFakeMQTTBroker(t, files)
+	mqtt.refuseAll = true
+	s, st, _ := newTestBrokerSet(t, builtInCfgAt(mqtt.url), files, newMemLoginStore("stored"), nil)
+	s.reconnectLimit = 20 * time.Millisecond
+	putStoredBroker(t, st, "ha", mqtt.url, 1)
+	s.reconcile(context.Background())
+	waitForBroker(t, "both are tried and built-in is tried again", func() bool {
+		return mqtt.attemptsBy("test-integration-ha") > 0 && mqtt.attemptsBy("test-integration-built-in") >= 5
+	})
+	if n := mqtt.attemptsBy("test-integration-ha"); n != 1 {
+		t.Fatalf("the other broker was tried %d times at the built-in broker's pace, want once", n)
+	}
+}
+
+func TestFailedLoginSetupAtStartupIsReportedAndRetried(t *testing.T) {
+	broken := errors.New("broken")
+	for name, tc := range map[string]struct {
+		passwords map[string]string
+		stored    string
+		fail      func(*fakeLoginFiles, *memLoginStore, error)
+		writes    int
+	}{
+		"files unreadable, login matches": {map[string]string{"integration": "stored"}, "stored", func(f *fakeLoginFiles, _ *memLoginStore, err error) { f.checkErr = err }, 0},
+		"store unreadable, login matches": {map[string]string{"integration": "stored"}, "stored", func(_ *fakeLoginFiles, m *memLoginStore, err error) { m.getErr = err }, 0},
+		"files not writable":              {map[string]string{}, "", func(f *fakeLoginFiles, _ *memLoginStore, err error) { f.provisionErr = err }, 1},
+		"login cannot be saved":           {map[string]string{}, "", func(_ *fakeLoginFiles, m *memLoginStore, err error) { m.setErr = err }, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			files, login := newFakeLoginFiles(tc.passwords), newMemLoginStore(tc.stored)
+			tc.fail(files, login, broken)
+			s, _, clock := newTestBrokerSet(t, builtInCfg, files, login, nil)
+			ctx := context.Background()
+			check := func(when string, offered bool, notices ...string) {
+				t.Helper()
+				s.reconcile(ctx)
+				if _, ok := s.BuiltIn(); ok != offered || !slices.Equal(s.Notices(), notices) {
+					t.Fatalf("%s: offered = %v, notices = %q", when, ok, s.Notices())
+				}
+			}
+			check("after the failed start", false, builtInLoginNotSetUpNotice)
+			clock.at = clock.at.Add(builtInLoginRetryInterval)
+			check("after a failed retry", false, builtInLoginNotSetUpNotice)
+
+			tc.fail(files, login, nil)
+			_, before := files.get("integration")
+			clock.at = clock.at.Add(builtInLoginRetryInterval - time.Second)
+			check("fixed, before the next retry", false, builtInLoginNotSetUpNotice)
+			clock.at = clock.at.Add(time.Second)
+			check("fixed, at the next retry", true)
+
+			password, after := files.get("integration")
+			if b, _ := s.BuiltIn(); after-before != tc.writes || b.Password != password || (tc.writes == 0 && password != "stored") {
+				t.Fatalf("wrote the login %d times, want %d; offered password matches the file = %v", after-before, tc.writes, b.Password == password)
+			}
+		})
+	}
+}
+
+func TestRepeatedLoginSetupFailureIsLoggedOnce(t *testing.T) {
+	var log bytes.Buffer
+	files := newFakeLoginFiles(map[string]string{})
+	files.checkErr = errors.New("cause one")
+	login := newBuiltInLogin(builtInCfg, files, newMemLoginStore(""), slog.New(slog.NewTextHandler(&log, nil)))
+	for range 3 {
+		login.ensure(context.Background())
+	}
+	files.checkErr = errors.New("cause two")
+	login.ensure(context.Background())
+	if one, two := strings.Count(log.String(), "cause one"), strings.Count(log.String(), "cause two"); one != 1 || two != 1 {
+		t.Fatalf("logged the first cause %d times and the second %d times, want once each", one, two)
+	}
+	files.checkErr = nil
+	login.ensure(context.Background())
+	files.checkErr = errors.New("cause two")
+	login.ensure(context.Background())
+	if two := strings.Count(log.String(), "cause two"); two != 2 {
+		t.Fatalf("logged a cause that came back after a recovery %d times, want twice", two)
+	}
+}
+
 func TestBuiltInLoginRewritesAreLimited(t *testing.T) {
 	files := newFakeLoginFiles(map[string]string{"integration": "stored"})
 	mqtt := startFakeMQTTBroker(t, files)
@@ -491,8 +620,8 @@ func TestIntegrationLoginOfANodeIsLeftAlone(t *testing.T) {
 			files.checkErr = errors.New("not mounted")
 			clock.at = clock.at.Add(builtInLoginRetryInterval)
 			s.reconcile(ctx)
-			if n := s.Notices(); !slices.Equal(n, []string{tc.notice}) {
-				t.Fatalf("notices = %q, want the notice kept while the files cannot be read", n)
+			if n := s.Notices(); !slices.Equal(n, []string{builtInLoginNotSetUpNotice}) {
+				t.Fatalf("notices = %q, want the unreadable files reported", n)
 			}
 			files.checkErr = nil
 			clock.at = clock.at.Add(builtInLoginRetryInterval)
@@ -523,7 +652,7 @@ func TestVariableNamingBuiltInKeepsActionsOffTheBuiltInBroker(t *testing.T) {
 	check := func(t *testing.T, fallback []config.IntegrationBroker) {
 		t.Helper()
 		files := newFakeLoginFiles(map[string]string{"integration": "stored"})
-		s := newIntegrationBrokerSet(ctx, st, "test", newBuiltInLogin(cfg, files, newMemLoginStore("stored"), discardLogger()), env, fallback, discardLogger())
+		s := newIntegrationBrokerSet(ctx, st, "test", newBuiltInLogin(cfg, files, newMemLoginStore("stored"), discardLogger()), env, fallback, time.Now, discardLogger())
 		s.reconcile(ctx)
 		if got := s.registry.IDs(); !slices.Equal(got, []string{"ha"}) {
 			t.Fatalf("registered %v, want only ha", got)

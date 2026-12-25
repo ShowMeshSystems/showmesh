@@ -261,7 +261,7 @@ func writeFileAtomic(dir, name string, data []byte, mode fs.FileMode) error {
 	fail := func(what string, err error) error {
 		_ = tmp.Close()
 		cleanup()
-		return unavailable("The coordinator could not %s %s: %v. Check its owner, mode and free space.", what, filepath.Join(dir, name), err)
+		return unavailable("The coordinator could not %s %s: %v. Check its owner, mode and free space.", what, filepath.Join(dir, name), withoutTempName(err))
 	}
 	if _, err := tmp.Write(data); err != nil {
 		return fail("write", err)
@@ -274,16 +274,30 @@ func writeFileAtomic(dir, name string, data []byte, mode fs.FileMode) error {
 	}
 	if err := tmp.Close(); err != nil {
 		cleanup()
-		return unavailable("The coordinator could not write %s: %v. Check its owner, mode and free space.", filepath.Join(dir, name), err)
+		return unavailable("The coordinator could not write %s: %v. Check its owner, mode and free space.", filepath.Join(dir, name), withoutTempName(err))
 	}
 	if err := os.Rename(tmpName, filepath.Join(dir, name)); err != nil {
 		cleanup()
-		return unavailable("The coordinator could not replace %s: %v. Check its owner and mode.", filepath.Join(dir, name), err)
+		return unavailable("The coordinator could not replace %s: %v. Check its owner and mode.", filepath.Join(dir, name), withoutTempName(err))
 	}
 	if err := syncDir(dir); err != nil {
 		return unavailable("The coordinator replaced %s but could not flush %s: %v. Check the disk, then try again.", filepath.Join(dir, name), dir, err)
 	}
 	return nil
+}
+
+// withoutTempName drops the random temporary file name from a file error, so
+// the same cause always reads the same.
+func withoutTempName(err error) error {
+	var path *fs.PathError
+	var link *os.LinkError
+	switch {
+	case errors.As(err, &path):
+		return path.Err
+	case errors.As(err, &link):
+		return link.Err
+	}
+	return err
 }
 
 // syncDir flushes dir so a rename into it survives a power loss.

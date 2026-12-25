@@ -173,7 +173,8 @@ The shipped `mosquitto.conf` loads every `*.conf` file in `mosquitto/conf.d`, an
 If you already run Mosquitto (or another MQTT broker) elsewhere on the show network, point the coordinator at it instead of the bundled one:
 
 1. Set `SHOWMESH_MQTT_BROKER=tcp://<host>:<port>` in `.env`.
-2. Remove or comment out the `mosquitto` service and its `depends_on` reference in `docker-compose.yml`, and drop the `mosquitto-data`/`mosquitto-log` volumes if unused.
+2. Set `SHOWMESH_BROKER_MODE=external` in `.env`. Without it the coordinator tries to manage logins in the bundled broker's files, and Settings, MQTT brokers shows a notice that it cannot. On a bundle that is already running, `docker compose up -d` applies the change.
+3. Remove or comment out the `mosquitto` service and its `depends_on` reference in `docker-compose.yml`, and drop the `mosquitto-data`/`mosquitto-log` volumes if unused.
 
 ## Where data lives
 

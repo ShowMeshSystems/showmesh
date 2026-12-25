@@ -4230,7 +4230,7 @@ export interface paths {
         };
         /**
          * The MQTT brokers an mqtt action may name
-         * @description Requires `config:write`. The built-in broker comes first, with `builtIn` true, whenever this coordinator manages the built-in broker's logins; it connects with its own `integration` login and its actions must use topics that start with `topicPrefix`. The stored brokers follow, sorted by id. Passwords are never returned. `editsBlocked` is empty when brokers can be edited, and otherwise says why they cannot. `notices` holds a message for each broker problem an operator must act on. While a node or `SHOWMESH_INTEGRATION_BROKERS` claims the built-in broker's login or id, the built-in broker is not listed and a notice says why.
+         * @description Requires `config:write`. The built-in broker comes first, with `builtIn` true, whenever this coordinator manages the built-in broker's logins; it connects with its own `integration` login and its actions must use topics that start with `topicPrefix`. The stored brokers follow, sorted by id. Passwords are never returned. `editsBlocked` is empty when brokers can be edited, and otherwise says why they cannot. `notices` holds a message for each broker problem an operator must act on. While a node or `SHOWMESH_INTEGRATION_BROKERS` claims the built-in broker's login or id, or the coordinator cannot set that login up, the built-in broker is not listed and a notice says why.
          */
         get: operations["listIntegrationBrokers"];
         put?: never;
