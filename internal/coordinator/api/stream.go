@@ -1288,6 +1288,11 @@ func (h *Hub) unsubscribe(id uint64) {
 	delete(h.subscribers, id)
 }
 
+// streamCheckPassLimit bounds one pass over every stream's credential. It is
+// under half the 5 second tick, so live updates still go out between passes
+// when the database stalls; a healthy check is one or two indexed reads.
+const streamCheckPassLimit = 2 * time.Second
+
 // revalidateSubscribers re-presents every credential-bearing subscriber's
 // original secret to h.identitySvc and, for any that no longer
 // authenticates (revoked, generation bumped, disabled principal, idle-
@@ -1324,6 +1329,8 @@ func (h *Hub) revalidateSubscribers(ctx context.Context, now time.Time) {
 	}
 	h.mu.Unlock()
 
+	passCtx, cancel := context.WithTimeout(ctx, streamCheckPassLimit)
+	defer cancel()
 	for _, c := range checks {
 		var err error
 		switch c.cred.form {
@@ -1341,9 +1348,13 @@ func (h *Hub) revalidateSubscribers(ctx context.Context, now time.Time) {
 			// device case it exists to catch, while also writing one
 			// UPDATE per tick per open connection for no attribution
 			// benefit.
-			_, err = h.identitySvc.RevalidateSession(ctx, c.cred.secret, now)
+			_, err = checkCredential(passCtx, func(ctx context.Context) (identity.Authenticated, error) {
+				return h.identitySvc.RevalidateSession(ctx, c.cred.secret, now)
+			})
 		case identity.FormToken:
-			_, err = h.identitySvc.RevalidateToken(ctx, c.cred.secret)
+			_, err = checkCredential(passCtx, func(ctx context.Context) (identity.Authenticated, error) {
+				return h.identitySvc.RevalidateToken(ctx, c.cred.secret)
+			})
 		default:
 			// Unreachable: [Hub.ServeHTTP] only ever constructs a
 			// streamCredential from an authContext whose Form is one of
@@ -1354,14 +1365,15 @@ func (h *Hub) revalidateSubscribers(ctx context.Context, now time.Time) {
 		if err == nil {
 			continue
 		}
-		// Not checked is not invalid: keep the stream and check again at the
-		// next tick, which closes it if the credential was revoked meanwhile.
+		// Not checked is not invalid: keep every stream and end the pass, so a
+		// failing database costs one read per tick. Map order varies, so one
+		// unreadable row cannot hide the other streams for good.
 		if errors.Is(err, identity.ErrCredentialNotChecked) {
 			if ctx.Err() == nil && h.notCheckedWarnings.allow(now, credentialNotCheckedLogInterval) {
 				h.logger.Warn("stream hub: could not check a stream's credential because the database read failed; keeping the connection",
 					"subscriber", c.id, "error", err)
 			}
-			continue
+			return
 		}
 
 		h.mu.Lock()
@@ -1421,8 +1433,11 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// connection opened with no credential at all (ac.ok is false), which
 	// is the ordinary case while reads are open.
 	var cred *streamCredential
-	if ac := authFromContext(r.Context()); ac.ok {
+	switch ac := authFromContext(r.Context()); {
+	case ac.ok:
 		cred = &streamCredential{form: ac.result.Form, secret: ac.raw}
+	case ac.notChecked != nil:
+		cred = &streamCredential{form: ac.form, secret: ac.raw}
 	}
 
 	flusher, ok := w.(http.Flusher)

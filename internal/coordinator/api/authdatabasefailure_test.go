@@ -1,17 +1,21 @@
 package api
 
 import (
+	"bufio"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
 	"io/fs"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unicode/utf8"
 
@@ -25,8 +29,37 @@ import (
 type authAuditRecorder struct {
 	identity.Service
 	hasAnyErr error
-	mu        sync.Mutex
-	entries   []identity.AuditEntry
+	// stall, when set, holds every credential check until it is closed,
+	// ignoring the context, and then reports the credential as valid.
+	stall   chan struct{}
+	checks  atomic.Int32
+	mu      sync.Mutex
+	entries []identity.AuditEntry
+}
+
+func (r *authAuditRecorder) check(real func() (identity.Authenticated, error)) (identity.Authenticated, error) {
+	r.checks.Add(1)
+	if r.stall != nil {
+		<-r.stall
+		return identity.Authenticated{Principal: identity.Principal{ID: "late", Role: identity.RoleAdmin}, Form: identity.FormToken}, nil
+	}
+	return real()
+}
+
+func (r *authAuditRecorder) AuthenticateToken(ctx context.Context, token string) (identity.Authenticated, error) {
+	return r.check(func() (identity.Authenticated, error) { return r.Service.AuthenticateToken(ctx, token) })
+}
+
+func (r *authAuditRecorder) AuthenticateSession(ctx context.Context, secret string, now time.Time) (identity.Authenticated, error) {
+	return r.check(func() (identity.Authenticated, error) { return r.Service.AuthenticateSession(ctx, secret, now) })
+}
+
+func (r *authAuditRecorder) RevalidateToken(ctx context.Context, token string) (identity.Authenticated, error) {
+	return r.check(func() (identity.Authenticated, error) { return r.Service.RevalidateToken(ctx, token) })
+}
+
+func (r *authAuditRecorder) RevalidateSession(ctx context.Context, secret string, now time.Time) (identity.Authenticated, error) {
+	return r.check(func() (identity.Authenticated, error) { return r.Service.RevalidateSession(ctx, secret, now) })
 }
 
 func (r *authAuditRecorder) HasAnyPrincipal(ctx context.Context) (bool, error) {
@@ -433,6 +466,167 @@ func TestBootstrapClaimIsRefusedWhenTheDatabaseFails(t *testing.T) {
 			f.renameTable(t, "away", table)
 			if n := accounts(t, f); n != 0 {
 				t.Errorf("accounts = %d, want 0", n)
+			}
+		})
+	}
+}
+
+// subscribeStreams opens n subscriptions that all hold the token.
+func (f *authDatabaseFixture) subscribeStreams(t *testing.T, n int) {
+	t.Helper()
+	cred := &streamCredential{form: identity.FormToken, secret: strings.TrimPrefix(f.credential["token"]["Authorization"], "Bearer ")}
+	for range n {
+		id, _ := f.api.Hub.subscribe(false, cred)
+		t.Cleanup(func() { f.api.Hub.unsubscribe(id) })
+	}
+}
+
+func TestStreamRevalidationStopsThePassAtTheFirstFailedRead(t *testing.T) {
+	f := newAuthDatabaseFixture(t, Options{})
+	f.subscribeStreams(t, 5)
+	f.renameTable(t, "principals", "principals_away")
+	for pass := int32(1); pass <= 2; pass++ {
+		f.api.Hub.revalidateSubscribers(context.Background(), testNow)
+		if n := f.audit.checks.Load(); n != pass {
+			t.Fatalf("checks after pass %d = %d, want one per pass", pass, n)
+		}
+	}
+	f.renameTable(t, "principals_away", "principals")
+	f.audit.checks.Store(0)
+	f.api.Hub.revalidateSubscribers(context.Background(), testNow)
+	if n := f.audit.checks.Load(); n != 5 {
+		t.Errorf("checks once the database answers = %d, want 5", n)
+	}
+}
+
+func TestStreamRevalidationPassHasADeadline(t *testing.T) {
+	f := newAuthDatabaseFixture(t, Options{})
+	f.subscribeStreams(t, 5)
+	synctest.Test(t, func(t *testing.T) {
+		stall := make(chan struct{})
+		f.audit.stall = stall
+		time.AfterFunc(time.Minute, func() { close(stall) })
+		start := time.Now()
+		f.api.Hub.revalidateSubscribers(context.Background(), testNow)
+		if took := time.Since(start); took != 2*time.Second {
+			t.Errorf("a pass over a stalled database took %v, want 2s", took)
+		}
+		if n := f.audit.checks.Load(); n != 1 {
+			t.Errorf("checks = %d, want 1", n)
+		}
+		time.Sleep(time.Minute)
+	})
+}
+
+// A stream opened while its credential could not be checked still carries
+// that credential, so the first working check can close it.
+func TestStreamOpenedDuringADatabaseFailureIsCheckedLater(t *testing.T) {
+	for _, form := range []string{"token", "session"} {
+		t.Run(form, func(t *testing.T) {
+			ctx := context.Background()
+			f := newAuthDatabaseFixture(t, Options{})
+			srv := httptest.NewServer(f.api.Handler)
+			defer srv.Close()
+			f.renameTable(t, "principals", "principals_away")
+
+			req, err := http.NewRequest(http.MethodGet, srv.URL+"/api/v1/stream", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for k, v := range f.credential[form] {
+				req.Header.Set(k, v)
+			}
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = resp.Body.Close() }()
+			r := bufio.NewReader(resp.Body)
+			if event, data := readEventWithTimeout(t, r, 5*time.Second); event != "stream.start" {
+				t.Fatalf("first event = %q, want stream.start; data: %s", event, data)
+			}
+			checks := f.audit.checks.Load()
+			f.api.Hub.revalidateSubscribers(ctx, testNow)
+			if n := f.audit.checks.Load() - checks; n != 1 {
+				t.Fatalf("checks of the open stream = %d, want 1", n)
+			}
+
+			f.renameTable(t, "principals_away", "principals")
+			f.api.Hub.revalidateSubscribers(ctx, testNow)
+			if err := f.audit.RevokeAllSessions(ctx, f.principal.ID); err != nil {
+				t.Fatal(err)
+			}
+			f.api.Hub.revalidateSubscribers(ctx, testNow)
+			event, data := readEventWithTimeout(t, r, 5*time.Second)
+			if event != "stream.reset" || !strings.Contains(data, "credential_invalidated") {
+				t.Errorf("event = %q, data = %s, want one credential_invalidated reset", event, data)
+			}
+		})
+	}
+}
+
+// The read ignores its deadline and later reports a valid credential: the
+// request is refused on time and the late answer signs nobody in.
+func TestAuthStalledReadIsRefusedInsideTheLimit(t *testing.T) {
+	for _, form := range []string{"token", "session"} {
+		t.Run(form, func(t *testing.T) {
+			f := newAuthDatabaseFixture(t, Options{})
+			synctest.Test(t, func(t *testing.T) {
+				stall := make(chan struct{})
+				f.audit.stall = stall
+				time.AfterFunc(time.Minute, func() { close(stall) })
+				start := time.Now()
+				resp, body := f.send(t, http.MethodGet, "/api/v1/principals", f.credential[form])
+				if took := time.Since(start); took != 3*time.Second {
+					t.Errorf("the request took %v, want 3s", took)
+				}
+				assertSignInNotChecked(t, resp, body)
+				time.Sleep(time.Minute)
+				if got := f.audit.recorded(); len(got) != 0 {
+					t.Errorf("audit entries = %+v, want none", got)
+				}
+				if d := f.delay(t); d != 0 {
+					t.Errorf("delay = %v, want 0", d)
+				}
+			})
+		})
+	}
+}
+
+// The store's only connection is held by a write, so the real credential
+// read waits for it.
+func TestAuthReadBlockedInTheStoreIsRefusedInsideTheLimit(t *testing.T) {
+	for _, form := range []string{"token", "session"} {
+		t.Run(form, func(t *testing.T) {
+			t.Parallel()
+			f := newAuthDatabaseFixture(t, Options{})
+			held, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			go func() {
+				defer close(done)
+				_ = f.audit.AuditedWrite(context.Background(), func(context.Context, *store.Tx) (identity.AuditEntry, error) {
+					close(held)
+					<-release
+					return identity.AuditEntry{}, errors.New("roll back")
+				})
+			}()
+			<-held
+			timer := time.AfterFunc(8*time.Second, func() { close(release) })
+			start := time.Now()
+			resp, body := f.send(t, http.MethodGet, "/api/v1/principals", f.credential[form])
+			took := time.Since(start)
+			if timer.Stop() {
+				close(release)
+			}
+			<-done
+			if took >= 8*time.Second {
+				t.Errorf("the request took %v, want an answer while the store was still held", took)
+			}
+			assertSignInNotChecked(t, resp, body)
+			if got := f.audit.recorded(); len(got) != 0 {
+				t.Errorf("audit entries = %+v, want none", got)
+			}
+			if d := f.delay(t); d != 0 {
+				t.Errorf("delay = %v, want 0", d)
 			}
 		})
 	}

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -213,8 +214,10 @@ type authContext struct {
 
 	// notChecked is set when a credential was presented and the database
 	// could not be read to judge it. ok is then false, and a route that
-	// needs sign-in answers 503, never 401.
+	// needs sign-in answers 503, never 401. form and raw then hold what was
+	// presented, only so a stream can have it checked later.
 	notChecked error
+	form       identity.CredentialForm
 
 	// raw is the exact secret that authenticated this request — the
 	// cookie value or the bearer token — kept ONLY so GET /api/v1/stream
@@ -257,14 +260,18 @@ type credentialFailure struct {
 }
 
 func resolveCredential(ctx context.Context, svc identity.Service, r *http.Request, now time.Time) (authContext, *credentialFailure) {
+	ctx, cancel := context.WithTimeout(ctx, credentialReadLimit)
+	defer cancel()
 	if h := r.Header.Get("Authorization"); h != "" {
 		tok, ok := bearerToken(h)
 		if !ok {
 			return authContext{}, &credentialFailure{form: identity.FormToken, reason: "malformed_authorization"}
 		}
-		auth, err := svc.AuthenticateToken(ctx, tok)
+		auth, err := checkCredential(ctx, func(ctx context.Context) (identity.Authenticated, error) {
+			return svc.AuthenticateToken(ctx, tok)
+		})
 		if errors.Is(err, identity.ErrCredentialNotChecked) {
-			return authContext{notChecked: err}, nil
+			return authContext{notChecked: err, form: identity.FormToken, raw: tok}, nil
 		}
 		if err != nil {
 			return authContext{}, &credentialFailure{form: identity.FormToken, reason: "invalid_token"}
@@ -279,14 +286,53 @@ func resolveCredential(ctx context.Context, svc identity.Service, r *http.Reques
 	if err != nil || c.Value == "" {
 		return authContext{}, &credentialFailure{form: identity.FormSession, reason: "malformed_session_cookie"}
 	}
-	auth, aerr := svc.AuthenticateSession(ctx, c.Value, now)
+	auth, aerr := checkCredential(ctx, func(ctx context.Context) (identity.Authenticated, error) {
+		return svc.AuthenticateSession(ctx, c.Value, now)
+	})
 	if errors.Is(aerr, identity.ErrCredentialNotChecked) {
-		return authContext{notChecked: aerr}, nil
+		return authContext{notChecked: aerr, form: identity.FormSession, raw: c.Value}, nil
 	}
 	if aerr != nil {
 		return authContext{}, &credentialFailure{form: identity.FormSession, reason: "invalid_session"}
 	}
 	return authContext{result: auth, ok: true, raw: c.Value}, nil
+}
+
+// credentialReadLimit bounds one request's credential read. The server drops
+// a response after 10 seconds, so this leaves time to send the 503, or to run
+// the handler after a read that was only slow.
+const credentialReadLimit = 3 * time.Second
+
+// checkCredential runs check and stops waiting when ctx ends, because a read
+// on a stalled disk can ignore its context. A result that comes later is
+// dropped, so it never signs anyone in.
+func checkCredential(ctx context.Context, check func(context.Context) (identity.Authenticated, error)) (identity.Authenticated, error) {
+	type outcome struct {
+		auth     identity.Authenticated
+		err      error
+		panicked any
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		var o outcome
+		// A panic here would end the coordinator, so the caller raises it.
+		defer func() {
+			if p := recover(); p != nil {
+				o = outcome{panicked: p}
+			}
+			done <- o
+		}()
+		o.auth, o.err = check(ctx)
+	}()
+	select {
+	case o := <-done:
+		if o.panicked != nil {
+			panic(o.panicked)
+		}
+		return o.auth, o.err
+	case <-ctx.Done():
+		return identity.Authenticated{}, fmt.Errorf("%w: %w", identity.ErrCredentialNotChecked, ctx.Err())
+	}
 }
 
 // credentialNotCheckedLogInterval is the least time between two warnings that
