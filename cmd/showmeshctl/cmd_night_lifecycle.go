@@ -67,13 +67,14 @@ func cmdNightLifecycleStatus(args []string, stdout, stderr io.Writer, clock func
 // minNightReadinessClientTimeout overrides --timeout's global default
 // (10s) for "run-readiness" only: the server's own worst case is two
 // sequential FPP playlist reads at up to 5s each (nightPlaylistReadTimeout,
-// internal/coordinator/api/nightasset.go) plus lighter work, already at or
-// past 10s, so the client must not abort before the server can answer.
-// 15s is that budget plus headroom — the same reconciliation
+// internal/coordinator/api/nightasset.go), then up to 4s for nodes to report
+// their track lengths (nightTrackLengthWait, nighttracklength.go), plus
+// lighter work, so the client must not abort before the server can answer.
+// 20s is that budget plus headroom, the same reconciliation
 // minFPPCommandClientTimeout uses one file over (cmd_fpp_command.go),
 // including its caveat: a hand-copied literal, not derived, so it can only
 // drift stale, never silently disagree with an import.
-const minNightReadinessClientTimeout = 15 * time.Second
+const minNightReadinessClientTimeout = 20 * time.Second
 
 // minNightPrepareSiteStopClientTimeout is the budget for prepare-site with
 // --stop-fpp-playback: the coordinator waits one FPP confirmation deadline
