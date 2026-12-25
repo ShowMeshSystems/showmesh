@@ -341,20 +341,9 @@ func surfaceContentObservations(nodeID string, res observation.ResourceRef, sf m
 	return obs
 }
 
-// surfaceDrawStateObservations renders finding 7's four new fields: what
-// this surface is actually drawing, not just whether its pipeline reports
-// "running" (build contract: "the process is up" is not "frames are
-// arriving somewhere"). sf.Drawing == "" means this surface has no active
-// FrameWriter at all — a Track B seam B2a test-pattern-only pipeline with
-// no FSEQ assigned, so all five signals are NotCollected together with
-// one reason, rather than a fabricated empty string or zero position.
-//
-// observedAt is sf.FramesObservedAt (the frame writer's own sampling-window
-// close, passed in by the caller), NOT sf.ObservedAt. The timeline swaps
-// between stopped and playing on a cue activation without the pipeline
-// transitioning, so judging it against sf.ObservedAt made a live surface
-// read as a day stale. See surfaceReportObservations' framesObservedAt
-// comment.
+// surfaceDrawStateObservations renders what a surface draws; with no FrameWriter all five are
+// NotCollected with a reason. observedAt is sf.FramesObservedAt, not sf.ObservedAt: a cue
+// activation swaps the timeline without a pipeline transition.
 func surfaceDrawStateObservations(nodeID string, res observation.ResourceRef, sf mqttproto.RenderSurfaceReport, observedAt time.Time, rep report) []observation.Observation {
 	if sf.Drawing == "" {
 		reason := "No sequence playing on this surface. Timeline unavailable."
@@ -442,31 +431,9 @@ func nodeMultiSyncObservations(nodeID string, rep report) []observation.Observat
 	}
 }
 
-// buildValue stamps ObservedAt from the caller's own per-field,
-// NODE-REPORTED evidence timestamp (sf.ObservedAt for a pipeline-lifecycle
-// surface field, sf.FramesObservedAt for the four frame-counter surface
-// fields, rep.payload.MultiSyncObservedAt for a node field), unlike
-// fppmqtt.Collector.buildObservation one package over: FPP sends no sample
-// time on its own wire, so that collector has only rep.retained to reason
-// about age. This agent stamps every field it reports at the moment of a
-// genuine transition or sample ([runner.setState]/setFrameCounts/
-// setDrawState), so buildValue trusts THAT timestamp instead — the same
-// invariant finding 2 established inside the agent's own Supervisor, now
-// carried through to the observation layer (finding 2/finding 3/finding 7).
-//
-//   - observedAt.IsZero(): the node reported no evidence timestamp at all —
-//     [observation.MeasuredUnknownAge], ObservedAt left nil rather than
-//     defaulted to rep.receivedAt.
-//   - otherwise: [observation.Measured] with observedAt, whichever caller
-//     already chose it to be. Ordinary staleness (WithValidFor) still
-//     applies once ObservedAt ages past DefaultValidFor.
-//
-// CollectedAt is always rep.receivedAt: when this package's cache actually
-// recorded the evidence (Store.Put), never the node's own clock and never
-// the later moment Poll happens to run — a receiving side's own bookkeeping
-// timestamp per pkg/observation's doc comment. Source is [SourceFor]
-// (nodeID), not [SourceName] directly — see that function's doc comment for
-// why.
+// buildValue trusts the node's own evidence time, never substituting rep.receivedAt: a zero
+// observedAt is MeasuredUnknownAge. CollectedAt is rep.receivedAt, when the cache recorded
+// the evidence, and Source is [SourceFor](nodeID).
 func buildValue(nodeID string, res observation.ResourceRef, sig observation.SignalID, value any, observedAt time.Time, rep report) observation.Observation {
 	source := SourceFor(nodeID)
 	opts := []observation.Option{

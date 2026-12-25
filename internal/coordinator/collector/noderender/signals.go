@@ -47,11 +47,8 @@ const (
 	// "unavailable."
 	SignalSurfaceTransportReason observation.SignalID = "surface.transport.reason"
 
-	// Four signals minted 2026-08-17 for the review's finding 7
-	// (docs/build/IDENTIFIER-REGISTER.md): what a surface is actually
-	// drawing, not just whether its pipeline reports "running". One
-	// [mqttproto.RenderSurfaceReport] field each, mirroring
-	// TimelineState/TimelinePositionMS/Drawing/IdleMode.
+	// What a surface is actually drawing, not just whether its pipeline reports "running",
+	// one [mqttproto.RenderSurfaceReport] field each (docs/build/IDENTIFIER-REGISTER.md).
 	SignalSurfaceTimelineState      observation.SignalID = "surface.timeline.state"
 	SignalSurfaceTimelinePositionMS observation.SignalID = "surface.timeline.position_ms"
 	SignalSurfaceOutputMode         observation.SignalID = "surface.output.mode"
@@ -113,11 +110,8 @@ const (
 	SignalSurfaceContentGeneration observation.SignalID = "surface.content.generation"
 )
 
-// Two more signals minted alongside the four above, but under the "node"
-// resource kind, not "surface": one MultiSync listener serves every
-// surface on a node, so attributing its failure to a surface would report
-// one fact N times and imply N independent faults (the review's own
-// correction). See [nodeMultiSyncObservations].
+// MultiSync signals sit under "node", not "surface": one listener serves every surface, so
+// a per-surface failure would imply N independent faults. See [nodeMultiSyncObservations].
 const (
 	SignalNodeMultiSyncListening observation.SignalID = "node.multisync.listening"
 	SignalNodeMultiSyncReason    observation.SignalID = "node.multisync.reason"

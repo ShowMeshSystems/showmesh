@@ -15,10 +15,8 @@ import (
 // of tests below build a small literal resolumecomp.Composition instead,
 // when the scenario is not already present in that fixture.
 
-// TestLayerLabelByIndexAgreesWithBuildTrackedCompositionOnDuplicateIndex is
-// review finding 9: BuildTrackedComposition's own layerIndexToID is a plain
-// map write and so keeps the LAST layer for a duplicate index; pkg/resolumecomp's
-// LayerLabelByIndex must agree, not silently pick the first.
+// BuildTrackedComposition keeps the last layer for a duplicate index, and
+// pkg/resolumecomp's LayerLabelByIndex must agree rather than pick the first.
 func TestLayerLabelByIndexAgreesWithBuildTrackedCompositionOnDuplicateIndex(t *testing.T) {
 	comp := &resolumecomp.Composition{
 		Layers: []resolumecomp.Layer{
@@ -275,14 +273,9 @@ func TestResolveClipRequiresExactlyOneOfDeckOrPersistent(t *testing.T) {
 	}
 }
 
-// compWithMixedClipCollision is neither all-distinct
-// (compWithDuplicateClipNames) nor all-shared
-// (compWithSharedLayerClipCollision): three clips named "Snow" on one
-// deck, one on Layer A and TWO on Layer B — review finding 1's own
-// reproduction. A candidate set like this must still advise adding a
-// layer, since Layer A alone resolves it right now; only a bug that
-// refuses whenever ANY pair in the matched set shares a layer (rather than
-// when EVERY candidate does) gets this one wrong.
+// compWithMixedClipCollision has three clips named "Snow": one on Layer A, two on Layer B.
+// A refusal must still advise adding a layer, since Layer A alone resolves it; only when
+// every candidate shares a layer is renaming the advice.
 func compWithMixedClipCollision() *resolumecomp.Composition {
 	return &resolumecomp.Composition{
 		Decks: []resolumecomp.Deck{{ID: "1", Name: "Main"}},
@@ -298,11 +291,8 @@ func compWithMixedClipCollision() *resolumecomp.Composition {
 	}
 }
 
-// TestResolveClipMixedCollisionStillAdvisesAddingALayer is review finding
-// 1: the rename branch must fire only when EVERY matched candidate shares
-// one layer, not when any pair among them does — one colliding pair must
-// not poison the advice for a candidate a layer would actually
-// disambiguate.
+// The rename advice applies only when every matched candidate shares one layer; one
+// colliding pair must not hide that a layer disambiguates another candidate.
 func TestResolveClipMixedCollisionStillAdvisesAddingALayer(t *testing.T) {
 	tc := buildTrackedComposition(t, compWithMixedClipCollision())
 
@@ -430,11 +420,8 @@ func compWithUnresolvableClipLayers() *resolumecomp.Composition {
 	}
 }
 
-// TestResolveClipUnresolvedLayerIsNeverAMatchableReference is review
-// finding 2: a clip whose layer could not be resolved has no label a
-// "layer" reference could ever equal — not even the literal prose a
-// refusal renders for it — and two such clips are never thereby treated as
-// sharing a layer, since neither's actual layer is known.
+// A clip with an unresolved layer matches no "layer" reference, not even the refusal's
+// own prose, and two such clips are never treated as sharing a layer.
 func TestResolveClipUnresolvedLayerIsNeverAMatchableReference(t *testing.T) {
 	// Half A: on a composition with exactly one unresolved-layer clip, a
 	// reference naming the exact prose a refusal would render for it must

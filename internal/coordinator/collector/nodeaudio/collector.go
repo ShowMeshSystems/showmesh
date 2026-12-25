@@ -555,12 +555,9 @@ func engineRestoreObservations(nodeID string, p mqttproto.AudioPayload, observed
 	return obs
 }
 
-// ltcStateObservation derives node.audio.ltc.state from live
-// LTCGeneratorState, not the startup-probed LTCAvailable (finding 2).
-// "stopped" counts as usable: an unbound channel reports unsupported, not
-// stopped, so stopped already proves the node can drive LTC. Do not
-// tighten this to running-only: LTC is idle before a show starts on
-// every capable node, and that would reintroduce the pre-show wrong answer.
+// ltcStateObservation uses live LTCGeneratorState, not the startup-probed LTCAvailable.
+// "stopped" is usable: an unbound channel reports unsupported, and LTC is idle before a
+// show on every capable node, so never tighten this to running-only.
 func ltcStateObservation(nodeID string, p mqttproto.AudioPayload, observedAt *time.Time, rep report) observation.Observation {
 	state := StateUnavailable
 	if p.LTCGeneratorState == "running" || p.LTCGeneratorState == "stopped" {

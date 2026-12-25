@@ -114,18 +114,8 @@ func TestRunnerPollsImmediatelyOnStart(t *testing.T) {
 	}
 }
 
-// TestRunnerPollsOnCadence proves Run polls its collector repeatedly, not
-// only once.
-//
-// Step 3 review finding 4.8: this used to sleep a fixed 150ms at a 20ms
-// cadence and then assert at least 3 calls happened — a wall-clock ratio
-// with only a little slack, which fails identically on a loaded CI runner
-// (too slow to reach 3 calls in 150ms) and on an actually-broken cadence
-// (stopped polling after the first call), reading as flake either way. The
-// fix waits for a call count to be reached with a generous bound instead of
-// asserting a count reached within a fixed sleep: it never fails merely for
-// being slow, and it still fails (by timing out) if polling genuinely never
-// repeats.
+// TestRunnerPollsOnCadence proves Run polls repeatedly. It waits for the call count with a
+// generous bound, not a fixed sleep, so a loaded CI runner is not failed for being slow.
 func TestRunnerPollsOnCadence(t *testing.T) {
 	c := &countingCollector{id: "test"}
 	sink := &fakeSink{}
@@ -388,16 +378,8 @@ func TestRunnerNudgeUnknownIDIsSuppressedNotAnError(t *testing.T) {
 	}
 }
 
-// TestRunnerNudgeRateLimitedPerID is this task's own required proof: a
-// second nudge for the SAME id inside [DefaultNudgeMinInterval] (here,
-// [WithNudgeMinInterval]'s override) is suppressed, produces no extra
-// poll, and — critically — is not an error: the collector's own scheduled
-// cadence remains exactly what would confirm a command whose own nudge got
-// suppressed. [WithNudgeClock] decouples the RATE LIMIT's clock from the
-// real wall-clock timers driving each collector's own poll loop (already
-// proven correct, with no fake clock at all, by TestRunnerPollsOnCadence
-// and friends above), so the rate-limit boundary itself can be asserted
-// deterministically rather than raced against a real 2-second sleep.
+// TestRunnerNudgeRateLimitedPerID: a second nudge for one id inside the minimum interval
+// is suppressed without error, because scheduled polling still confirms the command.
 func TestRunnerNudgeRateLimitedPerID(t *testing.T) {
 	c := &countingCollector{id: "test"}
 	sink := &fakeSink{}
@@ -491,16 +473,8 @@ func TestRunnerNudgeReturnsImmediatelyWhileCollectorPollIsInFlight(t *testing.T)
 	<-done
 }
 
-// TestRunnerAddAfterRunStartsPolling covers the half of the 2026-08-14
-// dynamic-registry change that a naive reading would call the easy one and
-// that is actually the dangerous one to get wrong.
-//
-// Add used to be documented as "must be called before Run", and adding
-// afterwards silently did nothing. Silently is the problem: nothing
-// errored, nothing logged, and the endpoint appeared in the API while no
-// poll ever happened, so every command dispatched to it would confirm
-// nothing and read as broken hardware rather than as configuration that
-// had not landed.
+// TestRunnerAddAfterRunStartsPolling: an endpoint added after Run is polled. A silently
+// ignored one would confirm no command and read as broken hardware.
 func TestRunnerAddAfterRunStartsPolling(t *testing.T) {
 	early := &countingCollector{id: "early"}
 	late := &countingCollector{id: "late"}
