@@ -1759,6 +1759,15 @@ describe('Node detail · Audio test', () => {
     expect(button(root, 'Silence')).toBeEnabled()
   })
 
+  it('does not show a ready state beside an unconfirmed stop', async () => {
+    ready(unconfirmed)
+    renderScreen([reported('ready')], audio)
+    const root = await section()
+
+    expect(await within(root).findByText('Stop not confirmed')).toBeInTheDocument()
+    expect(within(root).queryByText('ready')).not.toBeInTheDocument()
+  })
+
   it('keeps the row, with Stop and Silence usable, when Play is pressed', async () => {
     ready(unconfirmed)
     renderScreen([audioNode()], audio)
@@ -1834,7 +1843,7 @@ describe('Node detail · Audio test', () => {
 
     fireEvent.click(button(root, 'Play'))
 
-    expect(await within(root).findByText(`${message} The test may be playing.`)).toBeInTheDocument()
+    expect(await within(root).findByText(message)).toBeInTheDocument()
     expect(within(root).getByText('Not confirmed')).toBeInTheDocument()
     expect(within(root).queryByText('Not done')).not.toBeInTheDocument()
   })

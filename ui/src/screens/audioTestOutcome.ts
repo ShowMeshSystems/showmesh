@@ -19,6 +19,8 @@ export function errorNote(err: unknown): CommandNote {
   const status = err instanceof ApiError ? err.status : undefined
   // This 409 is a stop the coordinator sent and the node did not answer, so sound may still be on.
   const unanswered = status === 409 && describeApiError(err).includes('did not confirm that it stopped')
-  if (!unanswered && status !== undefined && status >= 400 && status < 500) return { label: 'Not done', fact: describeApiError(err) }
+  // Its wording already gives the fact and then the action.
+  if (unanswered) return { label: 'Not confirmed', fact: describeApiError(err) }
+  if (status !== undefined && status >= 400 && status < 500) return { label: 'Not done', fact: describeApiError(err) }
   return { label: 'Not confirmed', fact: `${describeApiError(err)} ${MAY_BE_PLAYING}` }
 }

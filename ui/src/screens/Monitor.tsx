@@ -199,7 +199,8 @@ export function Monitor() {
               items.map((item) => {
                 const testNode = model.nodes.find((n) => n.nodeId === item.audioTestNodeId)
                 if (testNode !== undefined) {
-                  return <AudioTestStopWarning key={item.key} node={testNode} gate={audioGate} link />
+                  const stop = item.audioTestStopReason === undefined ? null : { reason: item.audioTestStopReason, since: null }
+                  return <AudioTestStopWarning key={item.key} node={testNode} stop={stop} gate={audioGate} link />
                 }
                 const participationSentence =
                   item.participation === 'absent' ? null : PARTICIPATION_SENTENCE[item.participation]

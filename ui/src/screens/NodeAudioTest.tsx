@@ -62,9 +62,9 @@ type Playback =
 
 /**
  * `sinceMs` is when the last command from this tab settled, or null while one that can start sound is running.
- * `stopClear` is whether the coordinator has just said no stop is unconfirmed: without it nothing reads as over.
+ * `stop` is 'clear' only when the coordinator has just said no stop is unconfirmed: otherwise nothing reads as over.
  */
-function testPlayback(node: Node, nowMs: number, sinceMs: number | null, stopClear: boolean): Playback {
+function testPlayback(node: Node, nowMs: number, sinceMs: number | null, stop: 'clear' | 'unread' | 'unconfirmed'): Playback {
   const status = nodePlaybackStatus(node, nowMs)
   const row = [...status.sessions, ...status.unusedSessions].find((r) => r.sessionId === NODE_AUDIO_TEST_SESSION_ID)
   const entry = testSessionState(node)
@@ -75,12 +75,15 @@ function testPlayback(node: Node, nowMs: number, sinceMs: number | null, stopCle
   if (entry !== undefined && word !== null && !isTestOver(word)) {
     // A reading no newer than the last command describes the test as it was before it.
     if (row === undefined || reportedAt(entry) <= since) return { kind: 'unknown', fact: NOT_REPORTED }
-    return { kind: 'active', state: word === 'playing' || word === 'paused' ? word : 'other', word, row }
+    const state = word === 'playing' || word === 'paused' ? word : 'other'
+    // "ready" and the like would read as quiet beside an unconfirmed stop.
+    if (state === 'other' && stop === 'unconfirmed') return { kind: 'unknown', fact: NOT_REPORTED }
+    return { kind: 'active', state, word, row }
   }
   const report = testReport(node, since, nowMs)
   if (report === 'old') return { kind: 'stale', word }
   if (report !== 'over') return { kind: 'unknown', fact: NOT_REPORTED }
-  if (!stopClear) return { kind: 'unknown', fact: STOP_NOT_READ }
+  if (stop !== 'clear') return { kind: 'unknown', fact: STOP_NOT_READ }
   if (word !== 'failed') {
     const seen = entry ?? engineReading(node)
     return { kind: 'idle', ageMs: seen === undefined ? 0 : Math.max(0, nowMs - reportedAt(seen)) }
@@ -163,8 +166,8 @@ export function NodeAudioTest({
   const commandAt = lastAudioTestCommand(node.nodeId)
   const sinceMs = commandAt === null ? 0 : nowMs - (Date.now() - commandAt)
   const stop = unconfirmedStop(test)
-  const stopClear = state.kind === 'loaded' && state.stale === null && stop === null
-  const playback = testPlayback(node, nowMs, starting ? null : sinceMs, stopClear)
+  const stopRead = stop !== null ? 'unconfirmed' : state.kind === 'loaded' && state.stale === null ? 'clear' : 'unread'
+  const playback = testPlayback(node, nowMs, starting ? null : sinceMs, stopRead)
 
   const run = (verb: Verb, command: () => Promise<{ outcome: string; reason: string }>) => {
     setRunning((prev) => new Set(prev).add(verb))

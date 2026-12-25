@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { FPPInstance, Node, ResolumeInstance } from '../api'
+import type { Event, FPPInstance, Node, ResolumeInstance } from '../api'
 import { initialModel } from '../api/domain'
 import {
   attentionItems,
@@ -289,6 +289,27 @@ describe('attentionItems ordering', () => {
       'fpp:fpp-unknown',
       'fpp:fpp-absent',
     ])
+  })
+})
+
+describe('attentionItems audio test', () => {
+  const event = (seq: number, category: string) =>
+    ({ seq: BigInt(seq), category, summary: `summary ${seq}`, resource: { kind: 'node', id: 'garage' } }) as unknown as Event
+  const playing = {
+    ...node('garage', 'unknown', undefined),
+    controlPlane: { state: 'online', reason: null } as Node['controlPlane'],
+    audio: [
+      { resource: { kind: 'audio_session', id: 'node-test' }, signal: 'audio_session.state', value: 'playing', state: 'current', observedAt: null, validForSeconds: null },
+    ] as unknown as Node['audio'],
+  }
+  const testRows = (events: Event[]) => attentionItems({ ...initialModel(), nodes: [playing], events }, null).filter((i) => i.audioTestNodeId !== undefined)
+
+  it('lists a playing node whose stop was not confirmed, with the event summary', () => {
+    expect(testRows([event(1, 'audio.test.stop_unconfirmed')]).map((i) => i.detail)).toEqual(['summary 1'])
+  })
+
+  it('does not list it once a later event says the test stopped', () => {
+    expect(testRows([event(1, 'audio.test.stop_unconfirmed'), event(2, 'audio.test.stopped')])).toEqual([])
   })
 })
 

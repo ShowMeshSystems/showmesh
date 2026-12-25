@@ -70,18 +70,29 @@ export function unconfirmedStop(test: NodeAudioTestResponse | null): Unconfirmed
   }
 }
 
+function latestTestStopEvent(model: Model, nodeId: string): Model['events'][number] | null {
+  let latest: Model['events'][number] | null = null
+  for (const event of model.events) {
+    if (event.resource.kind !== 'node' || event.resource.id !== nodeId) continue
+    if (event.category !== UNCONFIRMED && event.category !== CONFIRMED) continue
+    if (latest === null || BigInt(event.seq) > BigInt(latest.seq)) latest = event
+  }
+  return latest
+}
+
+/** The coordinator's reason for an unconfirmed stop that no later event here has ended, for screens that do not read each node. */
+export function unconfirmedStopSummary(model: Model, nodeId: string): string | null {
+  const latest = latestTestStopEvent(model, nodeId)
+  return latest?.category === UNCONFIRMED ? latest.summary : null
+}
+
 /** Nodes whose last report had the test on and has gone old, so nothing has shown it over. */
 export function nodesSilentDuringTest(model: Model, nowIso: string | null): Node[] {
   const nowMs = parseIsoMs(nowIso) ?? Date.now()
   return model.nodes.filter((node) => {
     const state = testSessionState(node)
     if (state === undefined || state.value === null || OVER_STATES.has(String(state.value)) || !isOld(state, nowMs)) return false
-    let latest: Model['events'][number] | null = null
-    for (const event of model.events) {
-      if (event.resource.kind !== 'node' || event.resource.id !== node.nodeId) continue
-      if (event.category !== UNCONFIRMED && event.category !== CONFIRMED) continue
-      if (latest === null || BigInt(event.seq) > BigInt(latest.seq)) latest = event
-    }
+    const latest = latestTestStopEvent(model, node.nodeId)
     // A stop the coordinator confirmed after that last reading settles it.
     return !(latest?.category === CONFIRMED && (parseIsoMs(latest.occurredAt ?? latest.recordedAt) ?? 0) > reportedAt(state))
   })
