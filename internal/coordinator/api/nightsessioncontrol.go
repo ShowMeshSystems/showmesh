@@ -318,9 +318,9 @@ func (h *handlers) handleNightCommand(w http.ResponseWriter, r *http.Request) {
 	_ = http.NewResponseController(w).SetWriteDeadline(now.Add(h.nightCommandHTTPWriteDeadline()))
 	ctx := r.Context()
 	cmd := r.PathValue("command")
-	var resumeStarted int64
-	if cmd == nightCommandResumeShow {
-		resumeStarted = h.nightStops().startResume()
+	var asked int64 // the number of a command that starts the show
+	if cmd == nightCommandResumeShow || cmd == nightCommandStartNight {
+		asked = h.nightStops().askStart()
 	}
 	if !validNightCommands[cmd] {
 		writeProblem(w, h.logger, now, invalidParameterProblem("That is not a night command. Check its spelling against the night command list."))
@@ -398,14 +398,11 @@ func (h *handlers) handleNightCommand(w http.ResponseWriter, r *http.Request) {
 		// before entering its own transaction; see
 		// [handlers.nightStartNightCommand]'s own doc comment for when and
 		// why.
-		out, problem, opErr = h.nightStartNightCommand(ctx, now, issuer, interlockOverrides, callerHasOverrideScope, skipEnterShowLead)
+		out, problem, opErr = h.nightStartNightCommand(ctx, now, asked, issuer, interlockOverrides, callerHasOverrideScope, skipEnterShowLead)
 	case cmd == nightCommandResumeShow:
 		out, problem, opErr = h.nightRunGated(ctx, now, cmd, issuer, nightRecordApplied, func(ctx context.Context, tx *store.Tx, current *store.NightSessionRecord) (nightCommandOutcome, *v1.Problem, error) {
-			return h.nightResumeShowTx(ctx, tx, now, resumeStarted, current)
+			return h.nightResumeShowTx(ctx, tx, now, asked, current)
 		})
-		if opErr == nil && problem == nil {
-			h.nightStops().resumed(resumeStarted)
-		}
 	case cmd == nightCommandPowerDownPresentation:
 		// Its own phase="power-down-presentation" interlock evidence is
 		// dispatched live, outside any transaction; see
@@ -427,6 +424,9 @@ func (h *handlers) handleNightCommand(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
+	if asked != 0 && opErr == nil && problem == nil && out.outcome == nightOutcomeApplied {
+		h.nightStops().started(asked)
+	}
 	if opErr != nil {
 		h.writeInternalError(w, now, "apply night command "+cmd, opErr)
 		return
@@ -1112,12 +1112,18 @@ func (h *handlers) nightStartPreshow(ctx context.Context, tx *store.Tx, now time
 // late night without waiting out the enterShow lead (see boundaryE
 // below): an announcement still dispatches, but the show itself launches
 // immediately rather than the usual lead later.
-func (h *handlers) nightStartNightTx(ctx context.Context, tx *store.Tx, now time.Time, current *store.NightSessionRecord, interlockOverrides []nightInterlockOverrideRequest, callerHasOverrideScope bool, skipEnterShowLead bool) (nightCommandOutcome, *v1.Problem, error) {
+//
+// asked is the command's number: a stop pressed after it wins.
+func (h *handlers) nightStartNightTx(ctx context.Context, tx *store.Tx, now time.Time, asked int64, current *store.NightSessionRecord, interlockOverrides []nightInterlockOverrideRequest, callerHasOverrideScope bool, skipEnterShowLead bool) (nightCommandOutcome, *v1.Problem, error) {
 	if p := nightStartNightStateRefusal(current); p != nil {
 		return nightCommandOutcome{}, p, nil
 	}
 	switch current.State {
 	case nightStatePreshow:
+		if h.nightStops().stoppedSince(asked) {
+			p := nightStateRejectedProblem(nightStartNightStoppedDetail)
+			return nightCommandOutcome{}, &p, nil
+		}
 		if p, err := h.nightPinnedShowRefusal(ctx, tx, *current); err != nil || p != nil {
 			return nightCommandOutcome{}, p, err
 		}
@@ -1207,7 +1213,7 @@ func (h *handlers) nightStartNightTx(ctx context.Context, tx *store.Tx, now time
 // way nightPrepareSiteTx's own doc comment already names and accepts:
 // nightStartNightTx re-reads both, inside its own transaction, before
 // acting on either.
-func (h *handlers) nightStartNightCommand(ctx context.Context, now time.Time, issuer identity.AuditEntry, interlockOverrides []nightInterlockOverrideRequest, callerHasOverrideScope bool, skipEnterShowLead bool) (nightCommandOutcome, *v1.Problem, error) {
+func (h *handlers) nightStartNightCommand(ctx context.Context, now time.Time, asked int64, issuer identity.AuditEntry, interlockOverrides []nightInterlockOverrideRequest, callerHasOverrideScope bool, skipEnterShowLead bool) (nightCommandOutcome, *v1.Problem, error) {
 	current, hasCurrent, err := h.deps.NightSessions.GetCurrentNightSession(ctx)
 	if err != nil {
 		return nightCommandOutcome{}, nil, err
@@ -1232,7 +1238,7 @@ func (h *handlers) nightStartNightCommand(ctx context.Context, now time.Time, is
 		if p := nightDegradedRefusal(cur); p != nil {
 			return nightCommandOutcome{}, p, nil
 		}
-		return h.nightStartNightTx(ctx, tx, now, cur, interlockOverrides, callerHasOverrideScope, skipEnterShowLead)
+		return h.nightStartNightTx(ctx, tx, now, asked, cur, interlockOverrides, callerHasOverrideScope, skipEnterShowLead)
 	})
 }
 

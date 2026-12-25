@@ -8117,7 +8117,9 @@ paths:
         nodes over MQTT only, never HTTP. It also clears any pending
         automatic-trigger decision as a dismiss: nothing starts from it
         afterwards, and the same source and warning stay quiet for the
-        dismiss quiet period.
+        dismiss quiet period. When an emergency stop was pressed after the
+        resume was requested, the weather delay still ends, but the night's
+        `stopHold` stays, no show is started, and `message` says so.
       requestBody:
         required: true
         content:
@@ -10195,6 +10197,9 @@ paths:
         with `409` in `preshow`, where `start-night` has not run; in
         `preshow`, `start-night` clears the hold when it runs. It is audited
         as `show.night.resume_show` and takes no `interlockOverrides`.
+        `start-night` is refused with `409` (`night-state-rejected`) in
+        `preshow` when a stop was pressed after it was requested, including
+        during its readiness pass.
         Answers `202`, never `200`: accepted and applied, or recognized as
         an idempotent duplicate - this layer holds no downstream
         confirmation loop.
@@ -19877,8 +19882,10 @@ components:
         message:
           type: string
           description: >-
-            Start only. Present when the night was already cancelled: the
-            cancel was sent again and nothing was changed to a delay.
+            On start, present when the night was already cancelled: the
+            cancel was sent again and nothing was changed to a delay. On
+            resume, present when a stop pressed after the resume was
+            requested kept the show from starting.
     WeatherDelayActionResponse:
       type: object
       description: The body of POST /weather-delay/start and /weather-delay/resume.

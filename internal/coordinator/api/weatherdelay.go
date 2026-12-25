@@ -547,6 +547,7 @@ func (h *handlers) weatherDelayRunStartOrChange(ctx context.Context, now time.Ti
 // operation, which goes to every node over MQTT only.
 func (h *handlers) handleWeatherDelayResume(w http.ResponseWriter, r *http.Request) {
 	now := h.now()
+	asked := h.nightStops().askStart()
 	_ = http.NewResponseController(w).SetWriteDeadline(now.Add(weatherDelayHandlerWriteDeadline()))
 	ctx := context.WithoutCancel(r.Context())
 
@@ -570,12 +571,15 @@ func (h *handlers) handleWeatherDelayResume(w http.ResponseWriter, r *http.Reque
 
 	// The night session is rewound while the delay still holds the night
 	// loop. Clearing a cancelled night never touches the night session.
-	nightOutcome := "untouched: no weather delay was active"
+	nightOutcome, message := "untouched: no weather delay was active", ""
 	switch {
 	case current.Active && current.Kind == weatherdelay.KindCancelNight:
 		nightOutcome = "untouched: clearing a cancelled night does not restart or touch the night session"
 	case current.Active:
-		nightOutcome = h.weatherDelayResumeNightSession(ctx, now)
+		var stopped bool
+		if nightOutcome, stopped = h.weatherDelayResumeNightSession(ctx, now, asked); stopped {
+			message = weatherDelayResumeStoppedMessage
+		}
 	}
 
 	clearedKind := current.Kind
@@ -621,7 +625,11 @@ func (h *handlers) handleWeatherDelayResume(w http.ResponseWriter, r *http.Reque
 		Action: identity.AuditActionShowWeatherDelayResume, Target: "resume", IdempotencyKey: idempotencyKey,
 		Kind: identity.AuditOutcome, Params: map[string]any{"targets": len(targets), "revision": rec.Revision, "wasActive": current.Active, "nightSession": nightOutcome},
 	})
-	h.appendWeatherDelayChangedEvent(ctx, now, "resumed")
+	if message != "" {
+		h.appendWeatherDelayEvent(ctx, now, message)
+	} else {
+		h.appendWeatherDelayChangedEvent(ctx, now, "resumed")
+	}
 	if current.Active {
 		event := "resumed"
 		if clearedKind == weatherdelay.KindCancelNight {
@@ -633,7 +641,7 @@ func (h *handlers) handleWeatherDelayResume(w http.ResponseWriter, r *http.Reque
 
 	jsonWrite(w, v1.WeatherDelayActionResponse{ServerTime: formatTime(now), Result: v1.WeatherDelayActionResult{
 		Kind: "resume", IdempotencyKey: idempotencyKey, Active: false, Revision: rec.Revision,
-		Targets: targets,
+		Targets: targets, Message: message,
 	}})
 }
 
@@ -694,25 +702,31 @@ func (h *handlers) weatherDelayResumeNodeIDs(ctx context.Context, now time.Time,
 // live show; resume starts that show again from the top as a new cycle.
 const weatherDelayInterruptedCycleReason = "A weather delay stopped the show before its last sequence played. The show starts again from the top when the delay ends."
 
+const weatherDelayResumeStoppedMessage = "The weather delay ended, but a stop kept the show from starting, so check the night's state and run Resume show if it is still held."
+
 // weatherDelayResumeNightSession returns an active night session to where
 // it should be after a delay: a show that was live or about to start goes
 // back to the start of its transition into the show, as start-night enters
 // it; preshow and resting restart their resting playlist from the top.
-// Other states and degraded sessions are left alone.
-func (h *handlers) weatherDelayResumeNightSession(ctx context.Context, now time.Time) string {
+// Other states and degraded sessions are left alone. asked is the resume's number:
+// a stop pressed after it leaves the session and its hold as they are, and stopped is true.
+func (h *handlers) weatherDelayResumeNightSession(ctx context.Context, now time.Time, asked int64) (result string, stopped bool) {
 	var (
-		result       string
 		closeCycle   int64
 		closeCycleID string
 	)
 	err := h.nightSessionInTx(ctx, func(ctx context.Context, tx *store.Tx, withEvents bool) error {
-		closeCycle, closeCycleID = 0, ""
+		closeCycle, closeCycleID, stopped = 0, "", false
 		cur, ok, err := tx.GetCurrentNightSession(ctx)
 		if err != nil {
 			return err
 		}
 		if !ok {
 			result = "none"
+			return nil
+		}
+		if stopped = h.nightStops().stoppedSince(asked); stopped {
+			result = "untouched: a stop was pressed after this resume"
 			return nil
 		}
 		// One resume clears a stop hold the delay superseded (ADR-054).
@@ -754,14 +768,17 @@ func (h *handlers) weatherDelayResumeNightSession(ctx context.Context, now time.
 	})
 	if err != nil {
 		h.logWarn("weather delay resume: failed to return the night session to its show transition", "error", err)
-		return "failed: " + err.Error()
+		return "failed: " + err.Error(), stopped
+	}
+	if !stopped {
+		h.nightStops().started(asked)
 	}
 	if closeCycleID != "" {
 		if err := h.deps.NightSessions.CloseNightCycleOutcome(ctx, closeCycleID, closeCycle, now, store.NightCycleOutcomeInterrupted, weatherDelayInterruptedCycleReason); err != nil && err != store.ErrNightCycleOutcomeNotFound {
 			h.logWarn("weather delay resume: failed to close the interrupted night cycle outcome", "sessionId", closeCycleID, "cycle", closeCycle, "error", err)
 		}
 	}
-	return result
+	return result, stopped
 }
 
 func (h *handlers) clearStopHoldOnly(ctx context.Context, tx *store.Tx, cur store.NightSessionRecord, held bool, now time.Time, withEvents bool) error {
@@ -1106,6 +1123,10 @@ func weatherDelayWireOutcomes(in []v1.EmergencyStopInstanceOutcome) []v1.Weather
 // effort: a failure to append is logged and never turns a successful
 // start/resume into an error.
 func (h *handlers) appendWeatherDelayChangedEvent(ctx context.Context, now time.Time, summary string) {
+	h.appendWeatherDelayEvent(ctx, now, "weather delay "+summary)
+}
+
+func (h *handlers) appendWeatherDelayEvent(ctx context.Context, now time.Time, summary string) {
 	if h.deps.WeatherDelayEvents == nil {
 		return
 	}
@@ -1113,7 +1134,7 @@ func (h *handlers) appendWeatherDelayChangedEvent(ctx context.Context, now time.
 		Source:   "weather-delay",
 		Resource: observation.ResourceRef{Kind: observation.ResourceCoordinator, ID: "weather-delay"},
 		Category: v1.EventKindWeatherDelayChanged, Severity: "info",
-		Summary: "weather delay " + summary, OccurredAt: &now,
+		Summary: summary, OccurredAt: &now,
 	})
 	if err != nil {
 		h.logWarn("weather delay: failed to append change-stream event", "error", err)

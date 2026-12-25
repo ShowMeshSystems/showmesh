@@ -228,7 +228,7 @@ func TestNightChangeEvents_WeatherDelayResume(t *testing.T) {
 		t.Run(tc.state, func(t *testing.T) {
 			r := newResumeHarness(t)
 			r.createSession(store.NightSessionRecord{State: tc.state, StateEnteredAt: r.now.Add(-time.Minute), Cycle: 3})
-			r.h.weatherDelayResumeNightSession(context.Background(), r.now)
+			r.h.weatherDelayResumeNightSession(context.Background(), r.now, r.h.nightStops().askStart())
 			assertNightSummaries(t, r.st, eventCategoryNightStateChanged, tc.want)
 		})
 	}

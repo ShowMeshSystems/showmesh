@@ -28,6 +28,21 @@ func TestCmdWeatherDelayStatusPrintsHeldPlayers(t *testing.T) {
 	}
 }
 
+func TestCmdWeatherDelayResumePrintsThatAStopKeptTheShowStopped(t *testing.T) {
+	const msg = "The weather delay ended, but a stop kept the show from starting, so check the night's state and run Resume show if it is still held."
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"serverTime":"2026-10-31T20:30:00Z","result":{"kind":"resume","idempotencyKey":"k","active":false,"revision":2,"targets":[],"message":%q}}`, msg)
+	}))
+	defer srv.Close()
+
+	var stdout, stderr bytes.Buffer
+	code := cmdWeatherDelay([]string{"resume", "--server", srv.URL, "--token", "smsh_test"}, &stdout, &stderr, time.Now)
+	if code != exitOK || !strings.Contains(stdout.String(), msg) {
+		t.Fatalf("exit code = %d, stdout = %q, want exitOK and the sentence; stderr=%s", code, stdout.String(), stderr.String())
+	}
+}
+
 func TestCmdWeatherDelayStatusPrintsStartedByNameAndNotifyError(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

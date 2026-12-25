@@ -213,7 +213,8 @@ type WeatherDelayActionResult struct {
 	// coordinator process still holds it. NotSavedMessage says so.
 	NotSaved        bool   `json:"notSaved,omitempty"`
 	NotSavedMessage string `json:"notSavedMessage,omitempty"`
-	// Message is set when a start found the night already cancelled.
+	// Message is set when a start found the night already cancelled, or when a stop
+	// pressed during a resume kept the show from starting.
 	Message string `json:"message,omitempty"`
 }
 
