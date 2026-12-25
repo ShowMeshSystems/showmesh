@@ -117,15 +117,8 @@ const cueCatalogGetResponseBody = `{
 	"acknowledgedAt":"2026-08-16T20:00:00Z"
 }`
 
-// TestCmdCueCatalogGetReportsAcknowledgement reproduces the defect: a
-// node's held acknowledgement (acknowledgedStatus/acknowledgedRevision/
-// acknowledgedAt) must survive both output modes. Against the struct
-// before this fix, cueCatalogResponse declares none of these three
-// fields, so json.Unmarshal silently drops them and -output json
-// re-marshals a body missing three fields api/openapi.yaml marks
-// present on the wire — this test fails on that code with the table
-// output missing the acknowledgement line and the JSON output missing
-// all three keys.
+// TestCmdCueCatalogGetReportsAcknowledgement: a node's acknowledgedStatus, acknowledgedRevision and
+// acknowledgedAt must survive both output modes, so the CLI's struct has to declare all three.
 func TestCmdCueCatalogGetReportsAcknowledgement(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -190,14 +183,8 @@ const cueCatalogGetRenderResponseBody = `{
 	"acknowledgedStatus":"catalog-unacknowledged"
 }`
 
-// TestCmdCueCatalogGetReportsRenderFilename proves render.filename
-// survives BOTH output modes, not merely the text line. Against the
-// struct before this fix, cueCatalogRenderOutputRecord declared no
-// Filename field at all, so json.Unmarshal silently dropped it on decode
-// and -output json (which re-marshals the CLI's own decoded struct,
-// never the raw response body) printed a render object with no filename
-// key at all, exactly where an operator reaching for the whole truth
-// would look for it.
+// TestCmdCueCatalogGetReportsRenderFilename: render.filename must survive both output modes, since
+// --output json re-marshals the CLI's decoded struct and drops undeclared fields.
 func TestCmdCueCatalogGetReportsRenderFilename(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

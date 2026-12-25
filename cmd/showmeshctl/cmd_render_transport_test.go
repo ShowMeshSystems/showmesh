@@ -116,15 +116,8 @@ func TestCmdRenderTransportNotCollectedExits22(t *testing.T) {
 	}
 }
 
-// TestCmdRenderTransportStaleExits22 is Finding 17: a
-// surface.transport.available=true row that has aged into "stale" must
-// NOT exit 0. Before the fix, interpretTransportObservations's collapse
-// covered only not_collected/collection_failed, so this aged "true"
-// reading fell through to Probed: true and renderTransportExitCode
-// returned exitOK — a script trusting the exit code would have believed
-// NDI was usable off evidence ADR-011 calls unknown, never healthy.
-// Revert the `available.State != stateCurrent` gate in
-// interpretTransportObservations and this test fails with exit 0.
+// TestCmdRenderTransportStaleExits22: an available=true row that has aged to "stale" must not exit 0,
+// because stale is unknown, never healthy (ADR-011).
 func TestCmdRenderTransportStaleExits22(t *testing.T) {
 	body := `{"serverTime":"2026-08-17T00:00:00Z","observations":[
 		{"signal":"surface.transport.available","value":true,"unit":null,"state":"stale","reason":null,
@@ -144,9 +137,7 @@ func TestCmdRenderTransportStaleExits22(t *testing.T) {
 	}
 }
 
-// TestCmdRenderTransportUnknownAgeExits22 is Finding 17's second named
-// case: "unknown_age" must collapse the same way "stale" does, for the
-// same ADR-011 reason.
+// TestCmdRenderTransportUnknownAgeExits22: "unknown_age" collapses like "stale" (ADR-011).
 func TestCmdRenderTransportUnknownAgeExits22(t *testing.T) {
 	body := `{"serverTime":"2026-08-17T00:00:00Z","observations":[
 		{"signal":"surface.transport.available","value":true,"unit":null,"state":"unknown_age","reason":null,

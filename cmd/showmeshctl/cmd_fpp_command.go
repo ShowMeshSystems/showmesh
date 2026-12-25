@@ -11,88 +11,17 @@ import (
 	"time"
 )
 
-// This file is Step 8's own shared plumbing. Step 7 seam C built the
-// request/response core for exactly one "showmeshctl fpp <verb>" write
-// subcommand (stop-playlist, cmd_fpp_stop_playlist.go). Step 8 adds seven
-// more (start-playlist, stop-playlist-gracefully, pause-playlist,
-// resume-playlist, next-playlist-item, prev-playlist-item, set-volume) —
-// docs/bench/fpp-command-vocabulary.md section 4's full eight-primitive
-// registry — and every one of them dispatches exactly one action against
-// POST /api/v1/fpp/{instanceId}/commands and reports its outcome under the
-// identical honesty rules ADR-003 and ADR-020 require. That plumbing lived
-// entirely inside cmd_fpp_stop_playlist.go through Step 7; it moved here,
-// generalized, so the other seven subcommand files are each a flag
-// definition plus a params map, not eight independent copies of this
-// file's own history. cmd_fpp_stop_playlist.go's own behavior, wire shape,
-// and exit codes are UNCHANGED by this move — see that file's own doc
-// comment.
+// Shared plumbing for every "showmeshctl fpp <verb>" write subcommand: each dispatches one action to
+// POST /api/v1/fpp/{instanceId}/commands and reports the outcome under the same honesty rules
+// (ADR-003, ADR-020), so each subcommand file is only flags and a params map.
 
-// minFPPCommandClientTimeout is EVERY "fpp <verb>" write subcommand's own
-// minimum request budget, overriding --timeout's global default (10s) when
-// it is smaller. This is Step 7 seam C review defect 1's fix
-// (cmd_fpp_stop_playlist.go's original, narrower version of this same
-// constant was named minStopPlaylistClientTimeout): the coordinator's own
-// default confirmation deadline (pkg/command.DefaultFPPCommandConfirmDeadline,
-// 20s) already exceeds --timeout's 10s default, so a command-dispatch
-// subcommand — unlike a plain snapshot read, which really is fast — must
-// never abort via context deadline before the coordinator can answer
-// "unconfirmed" with a reason. Generalized to cover all eight primitives
-// because docs/bench/fpp-command-vocabulary.md section 4's registry gives
-// every one of them the identical confirmation-deadline base
-// (internal/coordinator/api/fppcommand_primitives.go's
-// fppConfirmDeadlineUnchanged, and pkg/command.MaxFPPCommandConfirmDeadline's
-// own doc comment: "today this equals DefaultFPPCommandConfirmDeadline,
-// because Step 8's own registry gives every primitive the identical
-// ConfirmDeadline function"). There is exactly one deadline today, not
-// eight, so exactly one client-side minimum is correct here too.
-//
-// This is a SECOND, independently chosen literal — this program
-// deliberately does not import pkg/command for its own minting/decoding
-// (see importgraph_test.go's forbiddenImports comment), so it cannot be
-// DERIVED from pkg/command.MinClientTimeoutForConfirmation(
-// pkg/command.MaxFPPCommandConfirmDeadline) the way
-// internal/coordinator/api's own server-side deadline now is. It is
-// instead RECONCILED against the server's real value the only way two
-// independent literals safely can be: test/integration's
-// TestCLIStopPlaylistTimeoutSurvivesServerConfirmDeadline runs the real
-// coordinator (with its real default) and the real showmeshctl binary
-// together and fails if this value is ever too small for that default
-// again — a unit test comparing two hand-copied literals could not catch
-// the two silently disagreeing, only that one can.
-//
-// 35s = MaxFPPCommandConfirmDeadline's own value today (20s) + a 15s
-// margin for the round trip itself (SHOWMESH HYPOTHESIS, NOT MEASURED —
-// mirrors pkg/command.ClientTimeoutMargin's identical reasoning and value,
-// chosen independently here for the reason above).
+// minFPPCommandClientTimeout is the smallest request budget for "fpp <verb>": it must outlast the server's
+// 20s confirmation deadline, or "unconfirmed" is never seen. It is a separate literal (no pkg/command
+// import), checked by TestCLIStopPlaylistTimeoutSurvivesServerConfirmDeadline. 15s margin NOT MEASURED.
 const minFPPCommandClientTimeout = 35 * time.Second
 
-// effectiveFPPCommandTimeout returns the request budget an "fpp <verb>"
-// write subcommand actually uses: flagTimeout (the --timeout flag) when it
-// is already at least [minFPPCommandClientTimeout], and
-// minFPPCommandClientTimeout otherwise. An operator who explicitly asks for
-// MORE than the minimum (e.g. a slow or high-latency link) is still
-// honored; only a budget too small to ever observe the server's own
-// confirmation deadline is raised — matching
-// cmd_fpp_stop_playlist.go's own pre-existing, already-tested behavior
-// exactly (see TestCmdFPPStopPlaylistSurvivesAResponseSlowerThanTheExplicitTimeoutFlag,
-// which asserts an explicit --timeout well below this floor still
-// succeeds rather than being refused outright as a usage error): the
-// too-small VALUE is refused as the effective budget and replaced, but the
-// command itself is not refused, matching precedent this task was told
-// not to diverge from ("check what the existing command does and be
-// consistent").
-//
-// The raise itself is NOT silent, as it was through Step 8's own review
-// (finding 2): [dispatchFPPCommand] prints a stderr note naming both the
-// requested value and the floor it was raised to whenever this function
-// actually changes flagTimeout, because an operator who explicitly passed
-// a too-small --timeout and then waits out the full floor with no
-// explanation reads that silence as "my flag was honored and the
-// coordinator is pathologically slow" — the opposite of the truth (the
-// coordinator holds an unresolved command open for its own confirmation
-// deadline regardless of what this client asked for). See
-// TestDispatchFPPCommandNotesTimeoutFloorOnStderr and
-// TestDispatchFPPCommandSaysNothingWhenTimeoutFlagAlreadyMeetsTheFloor.
+// effectiveFPPCommandTimeout returns flagTimeout, raised to [minFPPCommandClientTimeout] when smaller.
+// A too-small --timeout is raised, not refused, and [dispatchFPPCommand] says so on stderr.
 func effectiveFPPCommandTimeout(flagTimeout time.Duration) time.Duration {
 	if flagTimeout < minFPPCommandClientTimeout {
 		return minFPPCommandClientTimeout
@@ -134,15 +63,8 @@ func newIdempotencyKey() (string, error) {
 // OUTBOUND request rather than the coordinator's inbound decode.
 func dispatchFPPCommand(stdout, stderr io.Writer, clock func() time.Time, g *globalFlags, cmdLabel, instanceID, action string, params map[string]any) int {
 	timeout := effectiveFPPCommandTimeout(g.timeout)
-	// Finding 2 (Step 8 client-side review): the floor above is silent —
-	// it raises too-small a --timeout to minFPPCommandClientTimeout
-	// without saying so, so an operator running e.g. "--timeout 200ms"
-	// waits out the full 35s and is told nothing, and reads that silence
-	// as "my flag was honored and the coordinator is pathologically
-	// slow" — the opposite of the truth. The floor itself stays (it is
-	// what makes "unconfirmed" observable at all against a coordinator
-	// that legitimately holds a confirmation response for its own
-	// deadline), but it must never be silent about having fired.
+	// Say so when the floor fires. A silent wait reads as "the flag was honored and
+	// the coordinator is very slow".
 	if timeout != g.timeout {
 		_, _ = fmt.Fprintf(stderr,
 			"showmeshctl %s: --timeout %s is below this command's own minimum request budget of %s; using %s "+

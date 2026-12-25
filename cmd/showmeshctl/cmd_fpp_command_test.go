@@ -11,22 +11,12 @@ import (
 	"time"
 )
 
-// This file tests cmd_fpp_command.go's shared plumbing directly, rather
-// than through one particular subcommand — cmd_fpp_stop_playlist_test.go
-// and each of Step 8's seven new cmd_fpp_*_test.go files still exercise
-// this machinery end to end through their own subcommand, which is what
-// actually proves each one is WIRED to it; these tests are the fast,
-// isolated half.
+// This file tests cmd_fpp_command.go's shared plumbing directly. Each subcommand's own tests
+// prove it is wired to it.
 
-// TestEffectiveFPPCommandTimeoutNeverBelowMinimum is Step 7 seam C review
-// defect 1's guard, generalized: the fast, pure half (the slow, real half
-// is test/integration's TestCLIStopPlaylistTimeoutSurvivesServerConfirmDeadline,
-// which runs the real coordinator and the real showmeshctl binary
-// together). This test alone cannot catch minFPPCommandClientTimeout
-// itself being set too small relative to the SERVER's default — no unit
-// test can, since the two are two independent literals by design (see that
-// constant's own doc comment) — it only proves --timeout can never
-// override the constant downward, which is this function's entire job.
+// TestEffectiveFPPCommandTimeoutNeverBelowMinimum proves --timeout cannot override the floor downward.
+// Whether the floor exceeds the server's deadline needs the integration test
+// TestCLIStopPlaylistTimeoutSurvivesServerConfirmDeadline.
 func TestEffectiveFPPCommandTimeoutNeverBelowMinimum(t *testing.T) {
 	cases := []struct {
 		name string
@@ -48,15 +38,9 @@ func TestEffectiveFPPCommandTimeoutNeverBelowMinimum(t *testing.T) {
 	}
 }
 
-// TestReportFPPCommandResultSurfacesReasonOnConfirmedOutcome is capture
-// section 3.3/4's own CLI-side requirement: stopPlaylistGracefully can be
-// CONFIRMED while FPP has only entered a stopping state and the show is
-// STILL RUNNING, and the server's own outcomeReason says so explicitly. A
-// bare "confirmed: ..." line with no reason would let an operator read
-// that as "the show stopped." Broken to verify this test would catch it:
-// reverting reportFPPCommandResult's confirmed branch to always print the
-// two-argument form (never surfacing OutcomeReason) makes this test fail —
-// see this task's report.
+// TestReportFPPCommandResultSurfacesReasonOnConfirmedOutcome: stopPlaylistGracefully can be confirmed
+// while the show is still running (capture section 3.3/4), so the reason is printed with "confirmed"
+// lest it read as "the show stopped".
 func TestReportFPPCommandResultSurfacesReasonOnConfirmedOutcome(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	result := fppCommandResult{
@@ -101,17 +85,8 @@ func TestReportFPPCommandResultOmitsEmptyReasonOnConfirmedOutcome(t *testing.T) 
 	}
 }
 
-// TestDispatchFPPCommandNotesTimeoutFloorOnStderr is Finding 2 (Step 8
-// client-side review): before this fix, effectiveFPPCommandTimeout's
-// floor fired SILENTLY, so an operator who explicitly passed a too-small
-// --timeout and then waited out the real 35s minimum was told nothing —
-// they read that silence as "my flag was honored and the coordinator is
-// pathologically slow," which is backwards, since the coordinator holds a
-// dispatched command's response open for its own confirmation deadline
-// regardless of what this client asked for. Broken to verify: deleting
-// the `if timeout != g.timeout { ... }` block in dispatchFPPCommand (or
-// just its fmt.Fprintf call) makes this test fail — see this task's
-// report.
+// TestDispatchFPPCommandNotesTimeoutFloorOnStderr: raising a too-small --timeout is announced on stderr,
+// so the longer wait is not mistaken for a slow coordinator.
 func TestDispatchFPPCommandNotesTimeoutFloorOnStderr(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

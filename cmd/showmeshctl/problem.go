@@ -179,23 +179,9 @@ const (
 	// conflict, so a fresh key will not help; the remedy is in stderr.
 	exitActionRefused = 13
 
-	// exitFollowStillWatching: "macro run --follow" and "run show --follow"
-	// stopped watching because the idle window elapsed with no run event
-	// and no successful poll — never because a total duration was exceeded
-	// (STEP-9-SPEC.md section 9: "a total timeout is forbidden: it
-	// reintroduces exactly the client/server timeout inversion Step 7
-	// shipped as a defect"). The request itself never failed, and the run
-	// may still be in progress or may already have finished; this program
-	// does not know and says so rather than guessing. A script can tell "I
-	// stopped watching" (this code) apart from "the run is done" (exitOK,
-	// exitCommandUnconfirmed, or exitMacroRunAborted below, all only ever
-	// returned once a run has reached a terminal state).
-	//
-	// Numbered 14 rather than 11: this and exitMacroRunAborted were issued
-	// as 11 and 12 on the step-9-wave-3 branch while the three action codes
-	// above were issued with the same numbers on main. Renumbered here on
-	// the merge, 2026-08-15. Nothing outside this repository had consumed
-	// either set: origin/main topped out at exit 10.
+	// exitFollowStillWatching: --follow stopped because the idle window passed, never a total duration
+	// (STEP-9-SPEC.md section 9). The run may be running or finished, so it differs from every
+	// terminal-state exit code.
 	exitFollowStillWatching = 14
 
 	// exitMacroRunAborted: a macro run reached its terminal state with
@@ -228,22 +214,9 @@ const (
 	// reason in the first place).
 	exitAssetsUnknown = 21
 
-	// exitRenderUnavailable: either "render status" found no SURFACE
-	// render evidence for the requested node — never published a render
-	// report at all, or published one naming no surfaces yet (a node's
-	// node.multisync.* facts, finding 7, are published as soon as it
-	// connects and do not by themselves count: they say nothing about
-	// whether any surface is rendering) — distinct from a node that HAS
-	// reported surface evidence and is simply stale/unknown/failed, which
-	// prints normally and exits 0), or
-	// "render transport" found the surface's transport unavailable —
-	// either a real probe confirmed it (Track B seam B4,
-	// [pipeline.ProbeNDISend]) or no probe evidence exists yet. All three
-	// are "cannot tell the operator this works right now," which is what
-	// an operator running either command actually wants to know; a script
-	// that needs to distinguish the exact cause should pass --output json
-	// and read the observation state directly rather than branching on
-	// this exit code alone.
+	// exitRenderUnavailable: "render status" found no surface evidence (node.multisync.* alone does not
+	// count), or "render transport" found no available transport. Both mean "cannot confirm this works";
+	// --output json gives the exact cause.
 	exitRenderUnavailable = 22
 
 	// exitRenderPipelineDown: a "render apply"/"render clear"/

@@ -59,11 +59,8 @@ import (
 // exercises).
 const minMacroClientTimeout = 5 * time.Second
 
-// effectiveMacroClientTimeout is [effectiveFPPCommandTimeout]'s sibling for
-// the macro/action/run surface: flagTimeout when it already meets
-// [minMacroClientTimeout], the floor otherwise. Never silent about firing —
-// see dispatchMacroRun/followMacroRun's own stderr notes, matching
-// dispatchFPPCommand's established posture (Step 8 review finding 2).
+// effectiveMacroClientTimeout returns flagTimeout, raised to [minMacroClientTimeout] when smaller.
+// Callers say so on stderr when the floor fires.
 func effectiveMacroClientTimeout(flagTimeout time.Duration) time.Duration {
 	if flagTimeout < minMacroClientTimeout {
 		return minMacroClientTimeout
@@ -239,30 +236,9 @@ func printMacroRunFollowIdleNotice(stdout io.Writer, g *globalFlags, cmdLabel, r
 	_, _ = fmt.Fprintln(stdout, msg)
 }
 
-// renderMacroRunProgress prints run's current state (JSON or text, per
-// --output) and returns the fingerprint of what this call rendered, which
-// the caller feeds back in as lastRendered on the next poll.
-//
-// JSON mode prints one object per poll UNCONDITIONALLY — each is a
-// complete, self-describing snapshot a scripted consumer can line-diff
-// itself, per this function's own established doc comment — and uses
-// printJSONCompact (one line, no indent) rather than [printJSON]'s
-// multi-line pretty form: a follow stream is many objects concatenated
-// over time, and a multi-line encoding of each one is not line-diffable
-// at all, which was this function's own claim about itself and was false
-// until this fix.
-//
-// TEXT mode is genuinely deduplicated: run is rendered, and lastRendered
-// is updated, ONLY when its fingerprint differs from lastRendered passed
-// in. A prior version of this function always printed and returned a
-// fingerprint the CALLER then compared to its own separate lastRendered
-// variable and then did nothing with the result — an unchanging run
-// printed once per poll regardless, measured at 11 identical lines for 11
-// polls of one unchanging run (roughly 180 identical lines for a six
-// minute run at the shipped defaults). Text mode is deduplicated (unlike
-// JSON) because it exists for a human watching a terminal, who benefits
-// from silence meaning "nothing changed"; a scripted JSON consumer wants
-// the opposite — a steady heartbeat proving the loop is still alive.
+// renderMacroRunProgress prints run and returns its fingerprint, which the caller passes back as
+// lastRendered. JSON prints one compact line on every poll, as a line-diffable heartbeat.
+// Text prints only when the fingerprint changes, so silence means nothing changed.
 func renderMacroRunProgress(stdout io.Writer, g *globalFlags, run macroRun, lastRendered string) string {
 	if g.output == outputJSON {
 		_ = printJSONCompact(stdout, run)

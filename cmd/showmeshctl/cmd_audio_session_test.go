@@ -11,12 +11,8 @@ import (
 	"time"
 )
 
-// TestCmdAudioSessionDefaultRevisionIsNonZero proves finding 22's fix: a
-// dispatch that omits --revision must still work for a brand-new session,
-// whose pkg/audio.RevisionState starts at 0 and refuses any requested
-// revision that is not STRICTLY greater than the current one. The
-// pre-fix default of the literal 0 was refused even on a session's very
-// first command.
+// TestCmdAudioSessionDefaultRevisionIsNonZero: a dispatch without --revision must work on a new session,
+// which starts at revision 0 and accepts only a strictly greater one.
 func TestCmdAudioSessionDefaultRevisionIsNonZero(t *testing.T) {
 	var gotBody map[string]any
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -164,11 +160,8 @@ func TestReportAudioSessionCommandResultKnownOutcomeExitsOK(t *testing.T) {
 	}
 }
 
-// TestReportAudioSessionCommandResultUnknownOutcomeExitsAPIError proves
-// finding 11's CLI half: an outcome string this program does not
-// recognize must never be treated as success (exitOK), which is what the
-// prior unconditional "default: exitOK" did for ANY value outside the
-// four explicitly-handled ones.
+// TestReportAudioSessionCommandResultUnknownOutcomeExitsAPIError: an outcome string this program does
+// not recognize is never treated as success.
 func TestReportAudioSessionCommandResultUnknownOutcomeExitsAPIError(t *testing.T) {
 	var buf bytes.Buffer
 	code := reportAudioSessionCommandResult(&buf, "audio session stop", audioSessionCommandResult{Outcome: "some-future-outcome-this-binary-predates"})

@@ -33,16 +33,9 @@ import (
 // key-name match list that a file named "credential" is not on.
 const credentialDir = "/etc/showmesh-fpp-plugin"
 
-// credentialDirOverride exists ONLY for this package's own tests. It is
-// never read from a flag, an environment variable, or any file, and
-// nothing in main.go or run.go ever sets it — it can only be assigned by
-// a _test.go file in this same package, which is the only thing able to
-// see an unexported package-level variable. This is a deliberate choice
-// over adding an operator-facing override: the coordinator's own
-// instruction was "prefer not to, since a configurable credential path is
-// one more way to aim it somewhere world readable" — a Go test seam
-// carries none of that risk, because there is no runtime input that can
-// ever set it in a shipped binary.
+// credentialDirOverride is a test-only seam: no flag, environment variable or file ever sets it.
+// A configurable credential path is one more way to aim the secret somewhere world readable,
+// so production has no runtime input for it.
 var credentialDirOverride string
 
 // resolveCredentialDir returns credentialDirOverride when a test has set

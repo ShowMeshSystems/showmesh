@@ -200,9 +200,8 @@ func TestCmdNightStatusIsAnOpenRead(t *testing.T) {
 	}
 }
 
-// TestCmdNightEndSessionSendsExpectedPath proves "night end-session" POSTs
-// the expected path: the one command reachable against a degraded
-// session (finding 1).
+// TestCmdNightEndSessionSendsExpectedPath proves "night end-session", which stays accepted on a
+// degraded session, POSTs the expected path.
 func TestCmdNightEndSessionSendsExpectedPath(t *testing.T) {
 	var gotPath string
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -338,13 +337,8 @@ func TestCmdNightStatusPrintsTheSpeakersNotPlayingTheBackgroundMusic(t *testing.
 	}
 }
 
-// TestCmdNightStatusPrintsPinnedMaxGainConfiguredButNotStarted proves
-// finding 4's reconciliation directly: a non-nil pinnedMaxGainDb is proof
-// the pinned revision DOES configure background audio, so the "not
-// configured, or never started this cycle" header (which reads as
-// possibly-not-configured) must not print alongside it - only "never
-// started this cycle" is still a possible reading once a pinned ceiling
-// is on the screen.
+// TestCmdNightStatusPrintsPinnedMaxGainConfiguredButNotStarted: a pinned ceiling proves background audio
+// is configured, so the "not configured, or never started this cycle" header must not print with it.
 func TestCmdNightStatusPrintsPinnedMaxGainConfiguredButNotStarted(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

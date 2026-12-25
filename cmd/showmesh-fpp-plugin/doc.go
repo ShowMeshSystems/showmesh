@@ -32,13 +32,9 @@
 // credentialDir) and is never a command argument, a URL query parameter,
 // or set in a child process's environment.
 //
-// That fixed location is deliberate and survived a correction: an earlier
-// version of this plugin put the credential under FPP's own config
-// directory (<config-dir>/credential, alongside config.json and this
-// plugin's other state). FPP's config directory is not a safe place for a
-// secret, and this was checked against the running bench FPP's own PHP
-// source and by driving it, not assumed:
-//
+// The credential never lives under FPP's own config directory, which is
+// not a safe place for a secret (checked against the bench FPP's PHP
+// source and by driving it):
 //   - GET /api/configfile/** resolves a URL-supplied filename against the
 //     config directory and serves it with NO allowlist and NO
 //     authentication. A file one level down in a subdirectory returned

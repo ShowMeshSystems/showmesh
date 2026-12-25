@@ -75,15 +75,9 @@ type renderCommandResult struct {
 	OutcomeState  string `json:"outcomeState"`
 	OutcomeReason string `json:"outcomeReason"`
 
-	// PipelineFailed mirrors v1.RenderCommandResult.PipelineFailed
-	// (Finding 15): true only when this outcome's own evidence is the
-	// pipeline's own reported "failed" state. OutcomeState above can
-	// never equal "failed" — it only ever carries
-	// pkg/observation's six-value evidence-state vocabulary
-	// (current/stale/unknown_age/not_collected/collection_failed/
-	// unsupported) — so this field, not a comparison against OutcomeState
-	// or a parse of OutcomeReason's free text, is what makes
-	// [exitRenderPipelineDown] below reachable.
+	// PipelineFailed mirrors v1.RenderCommandResult.PipelineFailed: the pipeline itself
+	// reported "failed". OutcomeState is the evidence-state vocabulary and never holds that,
+	// so only this field reaches [exitRenderPipelineDown].
 	PipelineFailed bool `json:"pipelineFailed"`
 
 	DispatchedAt string  `json:"dispatchedAt"`
@@ -141,18 +135,9 @@ func dispatchRenderCommand(stdout, stderr io.Writer, clock func() time.Time, g *
 	return reportRenderCommandResult(stdout, cmdLabel, resp.Command)
 }
 
-// reportRenderCommandResult prints result's outcome honestly to stdout and
-// returns the exit code it maps to, mirroring reportFPPCommandResult's own
-// honesty rule: exitOK only for "confirmed", never inferred from a bare
-// 200. "unconfirmed" splits further than the FPP case: PipelineFailed —
-// direct evidence the pipeline is down, not merely absent — gets its own
-// [exitRenderPipelineDown] rather than sharing [exitCommandUnconfirmed]
-// with every other unconfirmed cause (a deadline that simply elapsed, or
-// stale/unknown evidence). Finding 15: this used to compare OutcomeState
-// against a "failed" literal, which OutcomeState can never actually hold
-// (it is pkg/observation's six-value evidence-state vocabulary, never a
-// pipeline state), making exitRenderPipelineDown unreachable from any real
-// coordinator response.
+// reportRenderCommandResult prints the outcome and returns its exit code: exitOK only for "confirmed".
+// An unconfirmed result with PipelineFailed gets [exitRenderPipelineDown]; other causes get
+// [exitCommandUnconfirmed]. OutcomeState is evidence state, never pipeline state.
 func reportRenderCommandResult(stdout io.Writer, cmdLabel string, result renderCommandResult) int {
 	if result.Replay {
 		_, _ = fmt.Fprintf(stdout, "showmeshctl %s: this idempotency key was already used; "+

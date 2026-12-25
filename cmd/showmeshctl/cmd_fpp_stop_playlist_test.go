@@ -54,11 +54,8 @@ func TestCmdFPPStopPlaylistConfirmedExitsOK(t *testing.T) {
 	}
 }
 
-// TestCmdFPPStopPlaylistUnconfirmedExitsNonZero is this command's own
-// version of ADR-003: a 200 HTTP response carrying outcome=unconfirmed
-// must not exit 0. This is the test that would pass against a defective
-// implementation treating any 2xx as success — see this task's report for
-// the mutation run against it.
+// TestCmdFPPStopPlaylistUnconfirmedExitsNonZero: a 200 carrying outcome=unconfirmed must not
+// exit 0 (ADR-003).
 func TestCmdFPPStopPlaylistUnconfirmedExitsNonZero(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -175,29 +172,11 @@ func TestCmdFPPStopPlaylistRequiresInstanceID(t *testing.T) {
 	}
 }
 
-// --- Step 7 seam C review defect 1: this subcommand's own request budget
-// must never be smaller than what the coordinator's own confirmation
-// deadline needs, regardless of --timeout's global default. The fast, pure
-// unit test for this guard (TestEffectiveFPPCommandTimeoutNeverBelowMinimum)
-// now lives in cmd_fpp_command_test.go, alongside effectiveFPPCommandTimeout
-// itself, since Step 8 generalized both to every "fpp <verb>" subcommand,
-// not only this one. This subcommand keeps its own end-to-end
-// reproduction below, because it is the one that first found the defect. ---
+// --- this subcommand's request budget must cover the coordinator's confirmation deadline ---
 
-// TestCmdFPPStopPlaylistSurvivesAResponseSlowerThanTheExplicitTimeoutFlag
-// is this defect's own reproduction, fixed, kept fast by using an
-// explicit small --timeout rather than waiting out the real 35s minimum:
-// with --timeout set to 200ms (well below
-// [minFPPCommandClientTimeout]), a fake coordinator that takes 400ms to
-// answer must still be reached successfully. Before this fix, this
-// subcommand used --timeout directly as both the *http.Client's own
-// Timeout and the request context's deadline, so a 400ms response against
-// a 200ms budget would abort as a bare transport timeout — exactly what a
-// real coordinator's confirmation wait does routinely against the old 10s
-// global default. Broken to verify: reverting effectiveFPPCommandTimeout
-// to `return flagTimeout` (ignoring the minimum entirely) makes this test
-// fail with a context-deadline-exceeded transport error instead of
-// "confirmed" — see this task's report.
+// TestCmdFPPStopPlaylistSurvivesAResponseSlowerThanTheExplicitTimeoutFlag: a small --timeout (200ms)
+// must still reach a coordinator that answers after 400ms, because the floor
+// [minFPPCommandClientTimeout] applies.
 func TestCmdFPPStopPlaylistSurvivesAResponseSlowerThanTheExplicitTimeoutFlag(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(400 * time.Millisecond)

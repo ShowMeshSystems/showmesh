@@ -23,14 +23,8 @@ import (
 
 // --- resolumeRecoveryResponse.ResolumeConfigured ---
 
-// TestResolumeConfiguredAbsentFallsThroughToOrdinaryToggle is the ABSENT
-// case (Finding 1's own regression test): a coordinator that predates this
-// field omits "resolumeConfigured" from the body entirely, never sends it
-// false. Before this fix, that decoded resp.ResolumeConfigured to the Go
-// bool zero value (false) and printResolumeRecoveryStatus's early return
-// on !resp.ResolumeConfigured rendered "not configured" about a
-// coordinator this program has no evidence is unconfigured -- exactly the
-// harm the field exists to prevent, inverted.
+// TestResolumeConfiguredAbsentFallsThroughToOrdinaryToggle: a coordinator may omit "resolumeConfigured".
+// Absent must not decode as false and render "not configured", which nothing has established.
 func TestResolumeConfiguredAbsentFallsThroughToOrdinaryToggle(t *testing.T) {
 	const body = `{"serverTime":"2026-08-16T00:00:00Z","autoRestoreEnabled":true,"autoRestoreConfigured":true,
 		"settleDelaySeconds":8,"record":[],"lastRestore":null}`
@@ -75,13 +69,9 @@ func TestResolumeConfiguredNullDecodesLikeAbsent(t *testing.T) {
 	}
 }
 
-// TestResolumeConfiguredFalseRendersNotConfiguredButKeepsRecordAndLastRestore
-// is the POPULATED=false case (Finding 1's positive control -- an explicit
-// false must still render "not configured") and Finding 2's own
-// regression test: record and lastRestore are separately required fields
-// in the same schema, and an unconfigured coordinator can still hold a
-// stored recovery record and a previous restore outcome from before it
-// lost its Resolume instance, so this proves neither is discarded.
+// TestResolumeConfiguredFalseRendersNotConfiguredButKeepsRecordAndLastRestore: explicit false renders
+// "not configured" but still shows record and lastRestore, which are separate required fields that can
+// outlive the Resolume instance.
 func TestResolumeConfiguredFalseRendersNotConfiguredButKeepsRecordAndLastRestore(t *testing.T) {
 	const body = `{"serverTime":"2026-08-16T00:00:00Z","resolumeConfigured":false,"autoRestoreEnabled":true,
 		"autoRestoreConfigured":true,"settleDelaySeconds":8,
@@ -116,14 +106,8 @@ func TestResolumeConfiguredFalseRendersNotConfiguredButKeepsRecordAndLastRestore
 
 // --- snapshot.AuditStore ---
 
-// TestSnapshotAuditStoreAbsentRendersNotReported is the ABSENT case: a
-// coordinator that predates this field omits "auditStore" entirely. A
-// bare (non-pointer) auditStoreStatus here decoded that as state="",
-// which is not a member of the {usable, unusable} enum and printed
-// exactly like a real report -- the same class of bug this package
-// already fixed once for snapshot.AudioConfigPush (types.go's own doc
-// comment on audioConfigPushState). AuditStore is now *auditStoreStatus
-// for the identical reason.
+// TestSnapshotAuditStoreAbsentRendersNotReported: an omitted "auditStore" must stay nil, not decode to
+// state "", which is outside the {usable, unusable} enum and prints like a real report.
 func TestSnapshotAuditStoreAbsentRendersNotReported(t *testing.T) {
 	const body = `{"serverTime":"2026-08-10T21:00:00Z","latestEventSeq":0,"nodes":[],
 		"fpp":{"instances":[]},"collectors":[],"macroRuns":[],"resolume":[]}`
@@ -430,11 +414,8 @@ func TestObservationEntryResourceAbsentDecodesZeroValue(t *testing.T) {
 	}
 }
 
-// TestObservationEntryResourcePopulatedReachesJSONRendering is the
-// POPULATED case, proving decoded Resource reaches --output json (the
-// GET /observations item shape) distinctly from the absent case above --
-// closing the exact gap this issue named: none of the six original
-// mutation proofs exercised a decoded value reaching rendering.
+// TestObservationEntryResourcePopulatedReachesJSONRendering proves a decoded, populated Resource
+// reaches --output json, distinctly from the absent case above.
 func TestObservationEntryResourcePopulatedReachesJSONRendering(t *testing.T) {
 	const body = `{"serverTime":"2026-08-27T00:00:00Z","observations":[
 		{"resource":{"kind":"surface","id":"garage"},"signal":"surface.transport.available","value":true,"unit":null,

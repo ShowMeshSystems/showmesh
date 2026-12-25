@@ -121,18 +121,9 @@ type renderTransportResult struct {
 	State string `json:"state"`
 }
 
-// interpretTransportObservations finds surface.transport.available (and,
-// alongside it, surface.transport.reason) in obs and turns them into one
-// verdict. Probed is true ONLY for state "current" — every other state
-// (absent, not_collected, collection_failed, stale, unknown_age,
-// unsupported) collapses to Probed: false, per ADR-011: "stale = unknown,
-// never healthy." Finding 17: this used to collapse only not_collected and
-// collection_failed, so a `surface.transport.available = true` row aged
-// into stale or unknown_age still reported Probed: true carrying that aged
-// boolean, and renderTransportExitCode exited 0 on it — the human-readable
-// line said "(stale)" but the exit code, which scripts actually read,
-// lied. --output json's State field preserves the discarded distinction
-// for a caller that wants it.
+// interpretTransportObservations reduces surface.transport.available and .reason to one verdict. Probed is
+// true only for state "current": stale or unknown is never healthy (ADR-011), so the exit code must not
+// be 0 on an aged "true". State keeps the distinction for --output json.
 func interpretTransportObservations(obs []observationEntry) renderTransportResult {
 	var available *evidence
 	var reason *evidence
