@@ -42,38 +42,15 @@ export const PROBLEM_TYPE = {
   // resending with `override: true`. NodeDetail.tsx dispatches its
   // "Deploy anyway" affordance on this, not on `detail` prose.
   cueCatalogClaimConflict: 'https://showmesh.dev/problems/cue-catalog-claim-conflict',
-  // Step 8's own three additions, all scoped to
-  // POST /fpp/{instanceId}/commands. fppCommandRefusedAuditUnavailable
-  // (503, ADR-024 decision 11's fail-closed default) has no dedicated
-  // error class either, for the same reason `conflict` above does not —
-  // the coordinator's own `detail` is already the full actionable
-  // message. fppStartPlaylistEvidenceNotCurrent and fppStartPlaylistBusy
-  // DO need to be dispatchable: both used to share `conflict`'s own type
-  // (first with each other, then — after a first fix split
-  // evidenceNotCurrent out — fppStartPlaylistBusy alone still shared
-  // `conflict` with the idempotency-key-reuse case, a review finding's own
-  // "half-applied" catch), distinguishable only by matching a substring of
-  // the server's own English `detail` text (FPPStartPlaylistControl.tsx's
-  // own former defect) — these two entries are what let that component
-  // branch on `type` instead. The two remedies are opposites: "resend with
-  // ifBusy: replace" (busy) versus "mint a fresh key" (a plain `conflict`
-  // idempotency reuse) — a client that cannot tell them apart by `type`
-  // has no way to pick the right one programmatically.
+  // FPP command problems. The two start-playlist types are separate from `conflict` so a client can branch on
+  // `type`: busy means resend with `ifBusy: "replace"`, an idempotency `conflict` means mint a fresh key.
+  // The audit-unavailable refusal needs no error class: its `detail` is the whole message.
   fppCommandRefusedAuditUnavailable: 'https://showmesh.dev/problems/fpp-command-refused-audit-unavailable',
   fppStartPlaylistEvidenceNotCurrent: 'https://showmesh.dev/problems/fpp-start-playlist-evidence-not-current',
   fppStartPlaylistBusy: 'https://showmesh.dev/problems/fpp-start-playlist-busy',
-  // Step 9 (STEP-9-SPEC.md section 6.2, ADR-031 decisions 2 and 6): the
-  // macro run surface's own three conflicts, all 409, all DISTINCT from
-  // `conflict` and from each other on purpose — a client that must offer
-  // "go look at the run that's already running" (macroRunAlreadyInFlight)
-  // versus "mint a fresh idempotency key" (the other two) needs to branch
-  // on `type`, not parse `detail` prose, matching every other dispatchable
-  // problem in this file. `detail` (and, where present, the sibling
-  // `Problem.conflictingRunId` extension field — see errors.ts's
-  // ApiError.conflictingRunId) names the run in question; this client
-  // never re-derives it from a substring match, the exact defect
-  // FPPStartPlaylistControl.tsx's own history in this file already
-  // records once.
+  // Macro run conflicts, all 409 and distinct so a client branches on `type`, never on `detail` text:
+  // macroRunAlreadyInFlight means look at the running run (ApiError.conflictingRunId), the others
+  // mean mint a fresh idempotency key.
   macroRunAlreadyInFlight: 'https://showmesh.dev/problems/macro-run-already-in-flight',
   macroRunIdempotencyMacroConflict: 'https://showmesh.dev/problems/macro-run-idempotency-macro-conflict',
   macroRunIdempotencyRevisionConflict: 'https://showmesh.dev/problems/macro-run-idempotency-revision-conflict',

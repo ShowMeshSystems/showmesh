@@ -70,45 +70,9 @@ export interface JsonRequestInit {
 const DEFAULT_REQUEST_TIMEOUT_MS = 15_000
 
 /**
- * Step 7 seam C review defect 1: the request budget for
- * `POST /fpp/{instanceId}/commands` (store.ts's `stopFPPPlaylist`) must
- * not be [DEFAULT_REQUEST_TIMEOUT_MS] — a command dispatch is a long
- * request BY DESIGN (the coordinator waits out its own confirmation
- * deadline, `internal/coordinator/api`'s `defaultFPPCommandConfirmDeadline`,
- * 20s, before answering) and sharing a snapshot read's 15s budget made
- * the coordinator's own honest "unconfirmed" outcome unreachable: this
- * client aborted first, every time, rendering a transport-timeout error
- * for what was a successful conversation with a healthy coordinator —
- * the exact inverted failure direction ADR-024 decision 7 exists to
- * name.
- *
- * A THIRD independently chosen literal, deliberately: this is
- * TypeScript and cannot import
- * `pkg/command.DefaultFPPCommandConfirmDeadline`/`MinClientTimeoutForConfirmation`
- * (the Go module boundary is absolute here, not a style choice), so — like
- * cmd/showmeshctl's own `minFPPCommandClientTimeout`, chosen
- * independently for the identical reason — this cannot be DERIVED from the
- * server's value, only reconciled against it: `client.test.ts`'s
- * `describe('FPP_COMMAND_REQUEST_TIMEOUT_MS', ...)` block does that
- * reconciliation two ways — a static assertion against
- * [MIN_FPP_COMMAND_CLIENT_TIMEOUT_MS] below that fails the build the day
- * this constant is ever set too small again, and a behavioral test
- * (`'actually waits this long: a response arriving just before the
- * deadline still succeeds'`) that proves this client does not abort a
- * slow-but-healthy response early. Both were verified non-vacuous by
- * setting this constant to 6_000 (a value that previously made 389/389
- * tests pass, typecheck, lint, and build all green — Step 8 client-side
- * review finding 1) and confirming both fail, then restoring it. The
- * acceptance criteria for the ORIGINAL fix (Step 7 seam C) were also
- * verified against the running stack (CLAUDE.md's own standing rule)
- * rather than trusted from three numbers that merely look consistent on
- * paper.
- *
- * 35s = the coordinator's 20s default confirmation deadline + a 15s
- * margin for the round trip itself — the same value and reasoning as
- * cmd/showmeshctl's `minFPPCommandClientTimeout` and
- * `pkg/command.ClientTimeoutMargin`, chosen independently here rather than
- * shared, for the reason above.
+ * The coordinator holds an FPP command until its 20s confirmation deadline, so this budget must exceed it or the
+ * client aborts a healthy request: 20s plus 15s margin. TypeScript cannot import the Go values, so
+ * `client.test.ts` holds it to [MIN_FPP_COMMAND_CLIENT_TIMEOUT_MS].
  */
 export const FPP_COMMAND_REQUEST_TIMEOUT_MS = 35_000
 
@@ -126,22 +90,8 @@ export const NIGHT_PREPARE_SITE_STOP_REQUEST_TIMEOUT_MS = FPP_COMMAND_REQUEST_TI
 export const NIGHT_READINESS_REQUEST_TIMEOUT_MS = 230_000
 
 /**
- * The reconciliation TARGET for [FPP_COMMAND_REQUEST_TIMEOUT_MS] — never
- * itself the value a request uses. A FOURTH independently chosen literal,
- * for the identical module-boundary reason that constant's own doc
- * comment gives: this is `pkg/command.MinClientTimeoutForConfirmation(
- * pkg/command.DefaultFPPCommandConfirmDeadline)` reconciled by hand, not
- * imported, deliberately kept as two named, commented components (rather
- * than one opaque `35_000`) so a reviewer can check each half against the
- * Go source directly instead of trusting that two unrelated-looking
- * numbers happen to add up.
- *
- * Exists ONLY so `client.test.ts` has something fixed, independent of
- * [FPP_COMMAND_REQUEST_TIMEOUT_MS] itself, to assert that constant is
- * still at least as large as — see that constant's own doc comment for
- * why a self-referential check would not have caught Finding 1 (Step 8
- * client-side review): the constant under test was set to 6_000 and the
- * whole suite still passed, because nothing compared it to anything.
+ * Test target only, never a request budget: the Go minimum client timeout for a confirmed command,
+ * copied by hand as deadline plus margin. A budget compared only with itself would catch nothing.
  */
 const SERVER_FPP_COMMAND_CONFIRM_DEADLINE_MS = 20_000 // pkg/command.DefaultFPPCommandConfirmDeadline
 const CLIENT_TIMEOUT_MARGIN_MS = 15_000 // pkg/command.ClientTimeoutMargin
@@ -296,49 +246,15 @@ export class ApiClient {
   ) {
     this.baseUrl = baseUrl
     this.clock = clock
-    // Bound to the global, and this is load-bearing rather than defensive.
-    // `this.fetchImpl(...)` invokes with `this` set to the ApiClient
-    // instance. A real browser's `fetch` is a WebIDL operation on Window
-    // and rejects any other receiver with
-    // "Failed to execute 'fetch' on 'Window': Illegal invocation", so
-    // without this bind the client cannot make a single request in a
-    // browser. Node's fetch does not check its receiver, so the entire
-    // unit suite, including the tests that drive a real node:http server,
-    // passes either way. This was found only by loading the built image
-    // in a browser, and it is the reason the acceptance criteria are
-    // verified against a running stack rather than against the suite.
+    // Load-bearing: a browser's `fetch` rejects any receiver but Window ("Illegal invocation"), so an unbound
+    // call fails every request there. Node's `fetch` does not check, so unit tests cannot catch it.
     this.fetchImpl = fetchImpl.bind(globalThis)
     this.requestTimeoutMs = requestTimeoutMs
   }
 
   /**
-   * Performs the request and returns the raw Response on success (2xx).
-   * Throws a typed error otherwise.
-   *
-   * `init.method`/`init.body` exist for `POST /session`, `DELETE
-   * /session`, and `POST /bootstrap` (ADR-024) — every other route this
-   * client calls is a bare `GET`, so `init` defaults to that and every
-   * existing call site (store.ts) is unaffected. `init.body`, when
-   * present, is JSON-encoded and paired with `Content-Type:
-   * application/json`; a body-less request (every `GET`, and `DELETE
-   * /session` with no `sessionId`) sends neither.
-   *
-   * `credentials: 'same-origin'` is set explicitly on every request
-   * rather than relied on as `fetch`'s default. The default already
-   * matches (browsers omit credentials only for `'omit'`/cross-origin
-   * cases), but ADR-024 decision 5's whole session model depends on the
-   * `showmesh_session` cookie actually attaching to same-origin requests,
-   * and Step 4's own lesson (client.ts's constructor comment, `this`
-   * receiver binding) is that an assumption about `fetch` unverified in a
-   * browser is not a fact about `fetch` in a browser. Being explicit also
-   * makes this an assertion a test can read off the constructed request
-   * rather than a behavior only a browser can confirm.
-   *
-   * timeoutMs overrides `this.requestTimeoutMs` for this ONE call — Step 7
-   * seam C review defect 1: `POST /fpp/{instanceId}/commands` is a long
-   * request by design and must not share every other route's short
-   * snapshot-read budget (see [FPP_COMMAND_REQUEST_TIMEOUT_MS]). Defaults
-   * to the instance-wide value, so every existing call site is unaffected.
+   * Returns the raw Response on 2xx and throws a typed error otherwise. `credentials: 'same-origin'` is
+   * explicit so the session cookie attaches. `timeoutMs` overrides the budget for long requests.
    */
   async request(
     path: string,
@@ -442,12 +358,7 @@ export class ApiClient {
     return parseJsonResponse<T>(response)
   }
 
-  /**
-   * `POST` with a JSON body, expecting a JSON response — `POST /session`,
-   * `POST /bootstrap`, `POST /fpp/{instanceId}/commands`. timeoutMs
-   * overrides the instance-wide default for this one call — see
-   * [ApiClient.request]'s own doc comment (Step 7 seam C review defect 1).
-   */
+  /** `POST` with a JSON body, expecting a JSON response. `timeoutMs` overrides the default for long requests. */
   async postJson<T>(path: string, body: unknown, signal: AbortSignal, timeoutMs?: number): Promise<T> {
     const response = await this.request(path, signal, { method: 'POST', body }, timeoutMs)
     return parseJsonResponse<T>(response)

@@ -12,73 +12,12 @@ import (
 	"time"
 )
 
-// This file is cmd/showmeshctl's own timeout-floor reconciliation test for
-// the macro/action/run surface (Step 9 wave 3), the same shape as
-// fpp_command_test.go's TestCLIStopPlaylistTimeoutSurvivesServerConfirmDeadline
-// one file over, adapted to a materially different contract.
-//
-// What THIS test proves, stated plainly because it is easy to misread by
-// analogy with its sibling: cmd/showmeshctl's minMacroClientTimeout (5s,
-// cmd/showmeshctl/macro_client.go) is NOT sized to survive a long
-// server-side hold the way minFPPCommandClientTimeout (35s) is — a macro
-// run is accepted asynchronously (ADR-031 decision 1: POST
-// /macros/{id}/runs answers 202 before any step ever dispatches, from a
-// background goroutine the HTTP response does not wait on). So there is no
-// server-side wait for a client floor to "survive" here.
-//
-// The PRIMARY proof below is STRUCTURAL, not a wall-clock race. Review
-// finding 6 (Step 9 wave 3) showed the original elapsed-time-only version
-// was the weaker of two available proofs: it passed no --timeout, so the
-// operative budget was the 10s global default and minMacroClientTimeout
-// was never actually exercised; the regression it names (submission
-// blocking on step dispatch) costs roughly 15-20s by section 6.3's own
-// arithmetic, which already blows past a 10s budget and fails earlier than
-// the elapsed-time assertion ever gets to run; and a wall-clock bound on a
-// machine that may be concurrently hosting containers is exactly the kind
-// of test this project has already caught flaking for reasons unrelated to
-// correctness (see LESSONS.md, "a test can be a coin flip, and platform is
-// the usual disguise").
-//
-// This test's fixture dispatches a real stopPlaylist step against a live
-// FPP, so it calls requireLiveFPPForWrites (fpp_write_guard_test.go), not
-// requireLiveFPP: non-loopback targets are refused unless
-// SHOWMESH_TEST_FPP_ALLOW_NONLOCAL_WRITES names that exact host, which is
-// what keeps this file off the deployed fleet.
-//
-// internal/coordinator/macro/submit.go's SubmitRun captures the run and
-// its step records BEFORE launching background execution ("Start
-// background execution and answer 202-shaped: the run's initial state,
-// never a completed result"), so the 202 body is a deterministic
-// pre-dispatch snapshot: state "running", every step "pending", no step's
-// dispatchedAt set. This test decodes that snapshot via --output json and
-// asserts exactly that shape. This is true on every machine, at any
-// speed, and names the regression directly — a future change that made
-// submission wait on the first step's dispatch would flip a step's own
-// state away from "pending" (or set its dispatchedAt), which this
-// assertion catches regardless of how fast or slow the box is.
-//
-// A LOOSE wall-clock ceiling is kept alongside the structural assertion,
-// deliberately far inside the 10s default budget, purely as a sanity
-// check and because acceptance criterion 1 wants the measured number as
-// evidence — see this function's own final t.Logf. It is not the
-// mechanism that proves the regression is absent; the structural
-// assertion above is.
-//
-// Driven through the REAL showmeshctl binary as a subprocess (runShowmeshctl,
-// cli_test.go), not an in-process call — the same reason
-// TestCLIStopPlaylistTimeoutSurvivesServerConfirmDeadline does, and BUILD-PLAN
-// Step 3's acceptance criterion (a): "the API is exercised end to end by a
-// non-UI client."
+// A macro run is accepted with 202 before any step dispatches, so the client's floor need not outlast a server wait.
+// The proof is structural (the 202 body shows "running" with every step pending); wall-clock time is only a loose
+// sanity check. It dispatches a real stopPlaylist, so writes are guarded by requireLiveFPPForWrites.
 
-// putRawWithToken is postRawWithToken's (fpp_command_test.go) PUT sibling:
-// no such helper existed for PUT before this file, because nothing under
-// test/integration issued a PUT until this test needed to author a
-// show.action/show.macro fixture. Deliberately its own http.Client with a
-// generous, fixed timeout (mirrors commandRequestClient one file over)
-// rather than coord.client (5s, sized for a plain snapshot GET per
-// startCoordinatorWithConfig's own comment) — a config write is local work
-// only, but there is no reason to risk the same "budget sized for a
-// different endpoint" mistake that endpoint's own doc comment warns about.
+// putRawWithToken is postRawWithToken's PUT sibling. It has its own generous timeout because
+// coord.client's 5s budget is sized for a plain snapshot GET.
 var putRequestClient = &http.Client{Timeout: 15 * time.Second}
 
 func putRawWithToken(t *testing.T, coord *testCoordinator, path, token string, body any) (status int, respBody []byte) {
@@ -203,14 +142,8 @@ func TestCLIMacroRunSubmitTimeoutFloorCoversRealSubmissionLatency(t *testing.T) 
 			code, stdout, stderr)
 	}
 
-	// The STRUCTURAL proof (this file's own doc comment explains why this,
-	// not the elapsed-time check below, is what actually pins the
-	// regression): SubmitRun captures the run and its steps BEFORE
-	// launching background execution, so a 202 response reporting
-	// anything OTHER than "running" with every step still "pending" and
-	// no step's dispatchedAt set means submission waited on dispatch —
-	// exactly the Step 7-shaped regression ADR-031 decision 1 exists to
-	// prevent. True on any machine, at any speed.
+	// The structural proof, true at any machine speed: a 202 reporting anything but "running" with every
+	// step "pending" and no dispatchedAt means submission waited on dispatch, which ADR-031 decision 1 forbids.
 	var resp macroRunSubmitResponseForTest
 	if err := json.Unmarshal([]byte(stdout), &resp); err != nil {
 		t.Fatalf("decoding --output json stdout as a macro run submission: %v; stdout=%q", err, stdout)

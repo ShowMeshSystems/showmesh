@@ -221,10 +221,8 @@ export type ConfigShowMacroStep = components['schemas']['ConfigShowMacroStep']
 export type ConfigShowMacro = components['schemas']['ConfigShowMacro']
 export type ShowMacroConfigResponse = components['schemas']['ShowMacroConfigResponse']
 export type ConfigRevisionsResponseKind = ConfigRevisionsResponse['kind']
-// Finding 16 (Track B surface fixes): show.surface reads, so the UI can
-// discover a configured-but-not-yet-applied surface the same way
-// showmeshctl already can. Aliased for the identical reason as every
-// type above.
+// show.surface reads, so the UI can discover a configured but not yet applied surface,
+// as showmeshctl can.
 export type ConfigShowSurface = components['schemas']['ConfigShowSurface']
 export type ShowSurfaceConfigResponse = components['schemas']['ShowSurfaceConfigResponse']
 // Track H seam H6: show.cue authoring. Aliased for the identical reason as
@@ -546,13 +544,8 @@ export type FPPPlaylistDefinitionEntry = components['schemas']['FPPPlaylistDefin
 export type FPPPlaylistDefinitionEntriesResponse = components['schemas']['FPPPlaylistDefinitionEntriesResponse']
 export type FPPDefinitionRepublishResponse = components['schemas']['FPPDefinitionRepublishResponse']
 
-// TRACK-H-H2-SPEC.md §5.1's show-night observation-sequence reset: the
-// stored playlist-entry observation an operator reviews before clearing
-// it. Aliased, not re-declared, same as the types above, but unlike
-// them, this one is now also PART of `Model` (see
-// `Model.fppPlaylistEntryObservations`'s own comment): the on-demand
-// `listFPPPlaylistEntryObservations` side call below still exists
-// unchanged for FPPResetObservationSequenceControl.tsx's own use.
+// The stored playlist-entry observation an operator reviews before clearing it (TRACK-H-H2-SPEC.md §5.1).
+// It is part of `Model`, and `listFPPPlaylistEntryObservations` also serves FPPResetObservationSequenceControl.
 export type FPPPlaylistEntryObservation = components['schemas']['FPPPlaylistEntryObservation']
 export type FPPPlaylistEntryObservationsResponse = components['schemas']['FPPPlaylistEntryObservationsResponse']
 

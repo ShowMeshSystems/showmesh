@@ -10,25 +10,9 @@ import (
 	"time"
 )
 
-// This file scrutinizes the Step 3 review's finding 3.4 fix, per finding
-// 4.12: that fix wraps the node lister (apiwiring.go's
-// livenessObservingNodeLister) so every Snapshot call feeds liveness back
-// into inventory.Manager's transition-recording path, closing the gap
-// where a node whose heartbeats simply stopped — no further message, no
-// last will — never got its offline transition into event history. That
-// makes a read endpoint cause a write, which is a smell, chosen because it
-// guarantees the rendered state and the event history can never disagree.
-//
-// Its correctness rests on two properties nobody had checked:
-//
-//  1. A staleness-driven transition is recorded even if no client ever
-//     calls the API — the SSE hub's own render tick must be sufficient on
-//     its own. This is the load-bearing test: if it is not sufficient,
-//     the event history depends on somebody happening to look, which is
-//     worse than the gap the fix was closing.
-//  2. Concurrent readers do not double-record: several simultaneous GET
-//     /api/v1/nodes requests across one transition must produce exactly
-//     one event, not one per reader.
+// A node that simply stops sending must still get its offline transition into event history, so reads of the
+// node list record transitions. Two properties: the SSE hub's render tick records it with no API client at all,
+// and concurrent readers of one transition record exactly one event.
 
 // TestStalenessDrivenTransitionRecordedByHubTickAloneNoAPICallEver is
 // property 1, the load-bearing one.
@@ -76,16 +60,8 @@ func TestStalenessDrivenTransitionRecordedByHubTickAloneNoAPICallEver(t *testing
 	}
 
 	events := controlPlaneEventsFor(t, body, nodeID)
-	// waitOnline's own message-driven online transition already recorded
-	// one control_plane event (the "was online" baseline this test's own
-	// doc comment names) — that event existing is expected and proves
-	// nothing about the staleness path this test actually cares about. A
-	// first, decoy version of this test checked only "at least one
-	// control_plane event exists for this node", which that baseline event
-	// alone always satisfies regardless of whether the hub's tick ever did
-	// anything at all — confirmed by mutation: disabling the hub's own
-	// tick-triggered render left that version green. The real assertion
-	// needs a SECOND event whose recorded liveness differs from "online".
+	// waitOnline already recorded one control_plane event (the online baseline), so "at least one"
+	// proves nothing. A second event with a liveness other than "online" is required.
 	if len(events) < 2 {
 		t.Fatalf("only %d control_plane event(s) recorded for node %s (want 2: the online baseline plus a later staleness-driven change) — "+
 			"the SSE hub's own render tick must be sufficient on its own to detect and record the second transition, and this test called no "+
@@ -130,22 +106,9 @@ func controlPlaneEventsFor(t *testing.T, body []byte, nodeID string) []rawContro
 	return out
 }
 
-// TestConcurrentReadersDoNotDoubleRecordATransition is property 2: several
-// simultaneous GET /api/v1/nodes requests, all racing to observe the same
-// staleness-driven transition via livenessObservingNodeLister.Snapshot,
-// must still produce exactly one recorded event — inventory.Manager's
-// lastLiveness bookkeeping (observeLiveness) is the thing that has to be
-// safe under concurrent callers for this to hold, since every one of the
-// N concurrent readers below computes the same new Liveness independently
-// and feeds it back.
-//
-// This test again freezes the agent with SIGSTOP (see the previous test's
-// doc comment for why that — not a kill — is the honest way to produce
-// "heartbeats simply stopped, no last will"), but this time deliberately
-// fires a burst of concurrent GET /api/v1/nodes requests right as
-// staleness should be tipping over, instead of relying on the hub's own
-// serialized tick, specifically to create the race the fix's own
-// correctness depends on not losing.
+// TestConcurrentReadersDoNotDoubleRecordATransition freezes the agent with SIGSTOP and fires concurrent
+// GET /api/v1/nodes requests as staleness tips over, racing inventory.Manager's lastLiveness bookkeeping
+// to prove that one transition records exactly one event.
 func TestConcurrentReadersDoNotDoubleRecordATransition(t *testing.T) {
 	requireBroker(t)
 	coord := startCoordinator(t, t.TempDir(), "coord-"+uniqueSuffix())
@@ -184,17 +147,8 @@ func TestConcurrentReadersDoNotDoubleRecordATransition(t *testing.T) {
 		t.Fatalf("GET /api/v1/events: status %d, body: %s", status, body)
 	}
 
-	// Exactly 2, not 1: waitOnline's own message-driven online transition
-	// is one event on its own (the baseline), and the staleness-driven
-	// transition the burst above raced to observe is the second. A first,
-	// decoy version of this test asserted "exactly 1 total", which is
-	// simply wrong given the baseline event always exists — that version
-	// could not have told a correctly-deduplicated single record apart
-	// from the staleness transition never having been recorded at all,
-	// since both cases equally satisfy "exactly 1". If the fix
-	// double-recorded, this list would have more than 2 entries (one per
-	// racing reader that won); if the tick/notify path never recorded the
-	// staleness transition at all, this list would still show only 1.
+	// Exactly 2: the online baseline plus the staleness transition. More means readers double-recorded;
+	// only 1 means the transition was never recorded.
 	events := controlPlaneEventsFor(t, body, nodeID)
 	if len(events) != 2 {
 		t.Fatalf("control_plane events recorded for node %s = %d, want exactly 2 (the online baseline, then exactly one staleness-driven change, "+

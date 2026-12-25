@@ -250,7 +250,7 @@ type SchemaConfigShowAction = components['schemas']['ConfigShowAction']
 type SchemaShowActionConfigResponse = components['schemas']['ShowActionConfigResponse']
 type SchemaConfigShowMacro = components['schemas']['ConfigShowMacro']
 type SchemaShowMacroConfigResponse = components['schemas']['ShowMacroConfigResponse']
-// Finding 16: show.surface's own read response, same aliasing pattern.
+// show.surface's own read response, same aliasing pattern.
 type SchemaShowSurfaceConfigResponse = components['schemas']['ShowSurfaceConfigResponse']
 // Track H seam H6: show.cue authoring, same aliasing pattern.
 type SchemaConfigShowCue = components['schemas']['ConfigShowCue']
@@ -598,19 +598,8 @@ export class ApiStore {
   }
 
   // -- ADR-024: sessions ------------------------------------------------
-  //
-  // These three are deliberately NOT folded into the read loop's ERROR
-  // handling above: a wrong password submitted at the sign-in form is a
-  // fact about ONE request, to be shown next to that form, and must never
-  // flip the whole app's connection banner to "unauthorized". Each method
-  // here lets its error propagate to the caller — the form component —
-  // to render; only fetchSession (the background refresh) swallows its
-  // own failures, because nothing is waiting synchronously on it.
-  //
-  // A SUCCESSFUL call is different: login/logout/claimBootstrap all end
-  // by calling wakeReadLoop(), deliberately reaching into the read loop's
-  // state — see that method's own comment for the real-browser-only
-  // defect this exists to fix.
+  // Errors from these propagate to the form that asked and never flip the app-wide connection state;
+  // only fetchSession swallows its own. A success ends in wakeReadLoop().
 
   // -- Dashboard video previews (docs/build/TRACK-PREVIEW-WALL.md).
 
@@ -814,31 +803,8 @@ export class ApiStore {
   }
 
   /**
-   * Found only by loading this in a real browser against a coordinator
-   * running with reads closed (`SHOWMESH_API_CLOSE_READS=true`) — the
-   * exact class of defect this project's own standing lesson names: a
-   * unit suite exercising `login()` in isolation has no read loop sitting
-   * in `unauthorized` to fail to wake, so it cannot see this.
-   *
-   * Without this, a cookie-authenticated `login()`/`claimBootstrap()`
-   * success updates `model.session` correctly, but the READ loop
-   * (runLoop) — if it was already parked in `{ kind: 'unauthorized' }`
-   * because reads are closed and this browser had no credential yet — has
-   * no way to learn a credential now exists: it is sitting in
-   * `waitUntilAborted(signal)`, and the only two things that have ever
-   * aborted that wait are `submitToken`/`clearToken`. The persistent
-   * session banner would then show "Signed in as ..." while the rest of
-   * the dashboard stayed stuck on "Waiting for the first response from
-   * the coordinator" indefinitely — an operator who just proved their
-   * identity, looking at a UI that still won't show them anything.
-   *
-   * Mirrors submitToken/clearToken's own unconditional `attempt = 0` +
-   * abort exactly, including firing even when the loop was NOT parked
-   * waiting (the ordinary case: reads open, the stream never needed a
-   * credential at all) — that costs one harmless extra reconnect
-   * (isAbortError's "retry immediately, no backoff" branch), the same
-   * accepted cost submitToken already pays on every call, and is
-   * simpler and more robust than trying to detect which case applies.
+   * Call after a successful sign-in: with reads closed, the read loop is parked in `unauthorized` and
+   * would not otherwise learn a credential exists. It also fires when not parked, at the cost of one reconnect.
    */
   private wakeReadLoop(): void {
     this.attempt = 0
@@ -2902,15 +2868,8 @@ export class ApiStore {
   }
 
   /**
-   * `GET /api/v1/config/show.surface?node=<nodeId>` — server-side
-   * filtered, so this is how the Operator UI learns which show.surface
-   * objects are assigned to nodeId (payload.node) without a per-row
-   * detail fetch. Replaces the earlier approach of calling
-   * [listConfigObjects]('show.surface') and then [getShowSurface] once
-   * per candidate to read its node field (an external review of PR #14
-   * caught that as O(M) HTTP calls per render for a node with M
-   * configured surfaces — api.go's showobjects.go now filters server-side
-   * instead).
+   * `GET /api/v1/config/show.surface?node=<nodeId>`: the surfaces assigned to a node, filtered
+   * server-side to avoid one detail request per configured surface.
    */
   async listShowSurfacesForNode(nodeId: string): Promise<SchemaConfigObjectsListResponse> {
     const controller = this.beginSideCall()
@@ -4030,57 +3989,8 @@ export class ApiStore {
   }
 
   /**
-   * `POST /api/v1/fpp/{instanceId}/commands` (Step 7 seam C, Step 8,
-   * ADR-001/ADR-003) — the one dispatch path every FPP primitive control
-   * (docs/bench/fpp-command-vocabulary.md section 4's eight-member
-   * registry) shares. Mints a fresh idempotency key per call via
-   * `randomUUIDv4()` (./uuid.ts) — NOT a bare `crypto.randomUUID()` call,
-   * which is secure-context-only and is simply absent (not thrown, not
-   * caught) on the plain `http://` origin this UI actually deploys to
-   * (ADR-022; see uuid.ts's own doc comment for the full story) —
-   * (RES-015 section 7.3: FPP supplies nothing a coordinator could derive
-   * one from, so the CALLER mints it — the same rule showmeshctl's own
-   * subcommands follow independently).
-   *
-   * `request` is the generated per-action union, so a misspelled or extra
-   * param fails to compile.
-   *
-   * `params` is OMITTED from the request body entirely (not sent as
-   * `{}`) whenever the caller's own object literal does not set it —
-   * capture section 1.4/spec section 2's own rule, "absent, null, and
-   * empty are three different things," applies to THIS client's own
-   * outbound request exactly as much as to the server it is calling: a
-   * zero-argument primitive (stopPlaylist, pausePlaylist, resumePlaylist,
-   * nextPlaylistItem, prevPlaylistItem) has never sent a `params` key at
-   * all (unchanged from Step 7 — `NoParamsFPPCommandRequest.params` is
-   * generated OPTIONAL, so the callers below simply never set it), and
-   * this method keeps that exact wire shape rather than switching to
-   * `params: {}` merely because a generated type could now express it.
-   *
-   * Returns the decoded `command` object as-is — including its own
-   * `outcome` field, which is "confirmed", "unconfirmed", or (the one
-   * accepted replay race) empty, NEVER inferred from this call's own
-   * success: a resolved `Promise` here means the HTTP round trip
-   * succeeded, not that the command's effect was confirmed. Every caller
-   * (the FPP*Control components) is responsible for rendering outcome
-   * honestly, matching ADR-003 exactly the way the CLI's own
-   * `reportFPPCommandResult` does. Unlike login/logout/claimBootstrap,
-   * this does NOT call `wakeReadLoop()` — a command dispatch is not a
-   * credential change, and has no reason to interrupt the SSE connection.
-   *
-   * FPP_COMMAND_REQUEST_TIMEOUT_MS, never the default request budget
-   * every other call here uses (Step 7 seam C review defect 1): this is a
-   * long request by design, since the coordinator waits out its own
-   * confirmation deadline before answering — see that constant's own doc
-   * comment. Every primitive shares ONE client-side budget here because
-   * client.ts cannot import the Go per-primitive `ConfirmDeadline`
-   * functions (module boundary, see FPP_COMMAND_REQUEST_TIMEOUT_MS's own
-   * comment) and — per fppcommand_primitives.go's own
-   * `fppConfirmDeadlineUnchanged` — every registered primitive uses the
-   * SAME server-side deadline today; the day a primitive's own deadline
-   * diverges, this client's budget still bounds it correctly because
-   * FPP_COMMAND_REQUEST_TIMEOUT_MS was derived from the coordinator's
-   * configured base plus margin, not from any one primitive's number.
+   * The one dispatch path for FPP commands. Resolving means only that the HTTP call succeeded: read `outcome`
+   * ("confirmed", "unconfirmed", or empty on a replay race). Unset `params` is omitted, never sent as `{}`.
    */
   private async dispatchFPPCommand(
     instanceId: string,
@@ -4090,8 +4000,11 @@ export class ApiStore {
     try {
       const body: SchemaFPPCommandRequest = {
         ...request,
+        // The caller mints the key; crypto.randomUUID is absent on plain http origins.
         idempotencyKey: randomUUIDv4(),
       } as SchemaFPPCommandRequest
+      // No wakeReadLoop(): a command is not a credential change. The long budget covers the
+      // coordinator's confirmation wait.
       const resp = await this.client.postJson<SchemaFPPCommandResponse>(
         `/fpp/${encodeURIComponent(instanceId)}/commands`,
         body,
@@ -4104,7 +4017,7 @@ export class ApiStore {
     }
   }
 
-  /** `{"action":"stopPlaylist"}` — unchanged from Step 7. See [dispatchFPPCommand]. */
+  /** `{"action":"stopPlaylist"}`. See [dispatchFPPCommand]. */
   async stopFPPPlaylist(instanceId: string): Promise<FPPCommandResult> {
     return this.dispatchFPPCommand(instanceId, { action: 'stopPlaylist' })
   }
@@ -5113,21 +5026,8 @@ export class ApiStore {
       // is this coordinator's own live, current signal, never a delta this
       // store needs to merge.
       auditStore: snapshot.auditStore,
-      // Review finding 9: `Snapshot` carries no `nightSession` field
-      // (domain.ts's own comment on Model.nightSession), so unlike every
-      // field above this one is not being refreshed here, it is being
-      // INVALIDATED. `applySnapshot` runs on every resnapshot — the
-      // initial connect, every reconnect, and every `stream.reset` — each
-      // of which is a generation boundary this store cannot vouch for
-      // continuity across. The coordinator's stream hub keys change
-      // detection on its own hub-wide "last rendered" map (stream.go), so
-      // a freshly (re)connected client gets no `nightSession.changed`
-      // frame at all until the session's state next actually moves —
-      // without this, a stale, possibly wrong-session value from BEFORE
-      // the reconnect would keep rendering as current indefinitely. Null
-      // forces the view back to its own GET (views/NightSession.tsx) to
-      // re-establish ground truth rather than trusting a value this
-      // connection has no evidence still holds.
+      // `Snapshot` has no `nightSession`, and a reconnected client gets no frame until the state next changes.
+      // Every resnapshot therefore clears it, so a stale value cannot read as current and the view refetches.
       nightSession: null,
       // Same "invalidate, do not carry forward" posture as `nightSession`
       // immediately above, and for the identical reason: this is not part
@@ -5176,28 +5076,8 @@ export class ApiStore {
   }
 
   /**
-   * `macroRun.changed` (STEP-9-SPEC.md section 6.6): a run's own state
-   * transition, carrying [MacroRunSummary]'s fields minus everything a
-   * summary knows but a transition event does not (macroRevision, show,
-   * trigger, issuer, createdAt) — structurally a DELTA, not "this run's
-   * complete current representation" the way `fpp.changed` is for an FPP
-   * instance. If `runId` is already present in `model.macroRuns` (it
-   * arrived via the last snapshot, or via [submitMacroRun]'s own
-   * optimistic upsert), update those five fields in place. If it is NOT
-   * present — a run this connection has never been told about by an
-   * authoritative source — the frame is DROPPED rather than synthesizing
-   * a partial MacroRunSummary with invented values for the fields this
-   * event does not carry: exactly [applyFppObservationsChanged]'s own
-   * posture for the identical reason (that method's own comment), and
-   * for the identical reason [applyFppChanged] does NOT drop for a new
-   * FPP instance — its `fpp.changed` frame carries the instance's WHOLE
-   * representation, so there is something real to add; this event does
-   * not. A run started by another client (the CLI, the FPP plugin,
-   * another browser tab) while this connection is live therefore only
-   * appears here once its FIRST transition after this connection already
-   * knows it — practically: after the next reconnect/re-snapshot, which
-   * ADR-020 decision 3's snapshot inclusion already bounds. Recorded here
-   * rather than silently accepted as a gap, per this task's own report.
+   * `macroRun.changed` is a delta: it updates a known run and is dropped for an unknown `runId`, rather than
+   * inventing the missing summary fields. Such a run appears at the next snapshot.
    */
   private applyMacroRunChanged(event: SchemaMacroRunChangedEvent): void {
     const idx = this.model.macroRuns.findIndex((r) => r.id === event.runId)
@@ -5211,17 +5091,8 @@ export class ApiStore {
       confirmed: event.confirmed,
       reason: event.reason,
       attributionDegraded: event.attributionDegraded,
-      // [MacroRunChangedEvent] carries no finishedAt (see the type alias
-      // above and its own doc comment) — the transition tells this store
-      // THAT the run finished, never WHEN. Substituting the event's
-      // `serverTime` here would be a fabricated fact stored as though the
-      // coordinator had reported it (this task's own finding 6; CLAUDE.md's
-      // standing rule that absent evidence is stated, never invented), and
-      // it would be silently WRONG by however long this SSE frame took to
-      // arrive after the actual finish. Left exactly as `existing` held it
-      // (null, unless a fuller fetch already populated it) — a consumer
-      // wanting the real value calls `getMacroRun`, which returns the
-      // coordinator's own authoritative `finishedAt` for this run.
+      // The event carries no finishedAt, and its `serverTime` is not one. Keep the held value;
+      // `getMacroRun` returns the coordinator's own.
       finishedAt: existing.finishedAt,
     }
     const macroRuns = replaceAt(this.model.macroRuns, idx, updated)

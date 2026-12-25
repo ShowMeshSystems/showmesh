@@ -50,13 +50,8 @@ func assertRawHeartbeatIsUnknownAge(t *testing.T, body []byte) {
 	}
 }
 
-// assertRawControlPlaneState is assertRawHeartbeatIsUnknownAge's sibling
-// for node.controlPlane.state: Step 3 review finding 4.4 named this field
-// specifically as a load-bearing case that, everywhere else in this
-// package, was only ever asserted through [v1.Node]'s own decoded struct
-// (view.ControlPlane.State) — exactly the struct-round-trip pattern
-// contract section 1 warns proves nothing about a JSON tag rename. body is
-// a raw GET /api/v1/nodes/{id} response.
+// assertRawControlPlaneState checks node.controlPlane.state on a raw GET /api/v1/nodes/{id} body,
+// because a decoded [v1.Node] would not catch a JSON tag rename.
 func assertRawControlPlaneState(t *testing.T, body []byte, want string) {
 	t.Helper()
 	var raw map[string]any
@@ -143,17 +138,9 @@ func TestCoordinatorRestartRestoresInventoryFromRetainedTopics(t *testing.T) {
 	waitOnline(t, coord2, nodeID)
 }
 
-// TestRetainedHeartbeatReplayNeverReadsHealthy is not one of BUILD-PLAN's
-// three acceptance criteria, but per the Step 2 round 2 shared contract and
-// the Step 3 contract's section 3.3 it matters more than any of them: a
-// dead node's last heartbeat replaying into a fresh coordinator subscription
-// must never read as healthy — and, per Step 3's own addition, must render
-// on the wire as observedAt: null and state: "unknown_age", not as a
-// fabricated freshness. This is the one test in this package that a broken
-// implementation could pass by accident if it only checked liveness once at
-// the wrong moment, so the assertion loop below polls continuously across a
-// window sized to outlast the staleness window rather than sampling a
-// single point in time — see the loop's own comment for why.
+// TestRetainedHeartbeatReplayNeverReadsHealthy: a dead node's replayed heartbeat must never read as healthy,
+// and renders as observedAt null, state "unknown_age". It polls across a window longer than the staleness
+// window, because a single sample could pass by accident.
 func TestRetainedHeartbeatReplayNeverReadsHealthy(t *testing.T) {
 	requireBroker(t)
 

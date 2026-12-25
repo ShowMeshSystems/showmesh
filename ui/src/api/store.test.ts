@@ -81,19 +81,8 @@ function respondProblem(res: import('node:http').ServerResponse, status: number,
 
 describe('ApiStore: snapshot-before-delta ordering (case 1)', () => {
   it('never applies a stream delta before the snapshot fetch has completed and been applied', async () => {
-    // The /snapshot response is deliberately delayed until AFTER the
-    // node.changed frame has already been written to the stream. This
-    // test's earlier version only checked FINAL contents, which stays
-    // green even under the bug it names: eager delta application PLUS a
-    // merging (rather than replacing) applySnapshot produces the exact
-    // same final ['n-delta', 'n0'] either way. What actually
-    // distinguishes "hold the delta back until the snapshot resolves and
-    // is applied" from "apply it eagerly" is the state at a point in
-    // time strictly between the two — so this test now samples the
-    // model mid-flight, while the /snapshot response is still
-    // deliberately withheld, and requires "n-delta" to be absent there.
-    // See the `streamRes` comment elsewhere in this file for why `as`
-    // rather than a `: T | null` annotation is needed here.
+    // /snapshot is withheld until after the node.changed frame is written. Final contents cannot tell holding
+    // a delta from applying it early, so the model is sampled mid-flight, where "n-delta" must be absent.
     let heldSnapshotRes = null as import('node:http').ServerResponse | null
     const s = await server((req, res) => {
       if (req.url?.startsWith('/stream')) {
@@ -1024,10 +1013,8 @@ describe('ApiStore: initial /events fetch requests a recent window derived from 
     const eventsReq = s.requestsFor('/events')[0]
     expect(eventsReq).toBeDefined()
     const params = new URLSearchParams(eventsReq?.url.split('?')[1] ?? '')
-    // latestEventSeq (250) minus the window (100, INITIAL_EVENTS_WINDOW in
-    // store.ts) — NOT since=0, which is what an un-derived call to
-    // GET /events would send and which returns the OLDEST retained page
-    // once history exceeds one page (D1's actual defect).
+    // latestEventSeq (250) minus INITIAL_EVENTS_WINDOW (100). since=0 would instead return
+    // the oldest retained page once history exceeds one page.
     expect(params.get('since')).toBe('150')
     expect(params.get('limit')).toBe('100')
   })
@@ -1522,22 +1509,15 @@ describe('ApiStore: stream idle timeout (D2)', () => {
       res.writeHead(404).end()
     })
 
-    // A FakeClock (test-support/fake-clock.ts) rather than a fast real
-    // timeout: the deadline is now a virtual one this test advances
-    // itself, so it can no longer be raced by real scheduling jitter —
-    // this exact test used to fail intermittently under machine load
-    // (see clock.ts's header comment) because it and the production
-    // idle-deadline both used comparably-sized real setTimeout calls.
+    // A FakeClock, so the deadline is virtual: a real timer comparable to the idle deadline
+    // races scheduling jitter under load.
     const clock = new FakeClock()
     const store = makeStore(s.baseUrl, { clock, streamIdleTimeoutMs: 40 })
     store.connect()
 
     await waitFor(() => store.getSnapshot().connection.kind === 'live')
 
-    // Deterministically cross the idle deadline. The server above never
-    // writes anything else on the first attempt, so nothing real can
-    // resolve the pending read before this fires — there is no race to
-    // lose here, unlike the real-timer version this replaced.
+    // Deterministically cross the idle deadline; the server writes nothing more on this attempt.
     clock.advance(40)
 
     await waitFor(() => streamAttempt >= 2, {
@@ -1572,12 +1552,8 @@ describe('ApiStore: stream idle timeout (D2)', () => {
       res.writeHead(404).end()
     })
 
-    // A FakeClock (test-support/fake-clock.ts): virtual time only
-    // advances when this test calls clock.advance() below, so the
-    // deadline can never fire from real scheduling delay alone. This
-    // replaces the previous version's real 15ms-comment-interval vs.
-    // real 40ms-deadline race, which is exactly the pairing that was
-    // reproduced flaking under machine load (see clock.ts).
+    // A FakeClock: virtual time advances only on clock.advance(), so scheduling delay alone
+    // can never fire the deadline.
     const clock = new FakeClock()
     const store = makeStore(s.baseUrl, { clock, streamIdleTimeoutMs: 40 })
     store.connect()
@@ -1949,25 +1925,8 @@ describe('ApiStore: observation deltas (ADR-023)', () => {
       throw new Error(`fixture missing ${droppedSignal}`)
     }
 
-    // The `fpp.changed` frame used to be written on a fixed 20ms
-    // `setTimeout`, racing this test's own "live, then assert the
-    // pre-frame baseline" sequence, which waits on however many HTTP
-    // round trips reloadSnapshot needs (snapshot, events, and — since
-    // ADR-024 — session). Under load those round trips can take LONGER
-    // than 20ms, and by the time `waitFor(live)` below notices, the
-    // frame's bytes are already sitting in the client's socket buffer:
-    // nothing stops `runConnectionAttempt`'s read loop from draining
-    // them and applying the frame in the same tick, before this test's
-    // own poll even gets a turn — flipping `health` to 'degraded' before
-    // the "positive: the pre-frame baseline still has it" assertion
-    // below runs, which is exactly the flake this comment is warning
-    // about (this project's Step 4 lesson: do not race a clock).
-    //
-    // Fixed structurally rather than retuned: the frame is not written
-    // to the stream socket AT ALL until this test explicitly releases
-    // it, below, immediately after making and checking that baseline
-    // assertion. There is no wall-clock quantity left to guess, on
-    // either macOS or Linux CI.
+    // The fpp.changed frame is written only when this test releases it, after the baseline assertion.
+    // On a timer, the client could apply it before that assertion ran.
     let releaseFrame: (() => void) | undefined
     const frameReleased = new Promise<void>((resolve) => {
       releaseFrame = resolve
@@ -2263,42 +2222,8 @@ describe('ApiStore: ADR-024 sessions', () => {
   })
 
   it('sessionFetchFailed becomes true from a REAL failing GET /session and clears from a REAL succeeding one (ADR-024 decision 12)', async () => {
-    // The trap this test is named for: a fixture that just SETS
-    // `sessionFetchFailed` (as app/session.test.ts and
-    // ScopedButton.test.tsx legitimately do, to test what the flag DOES
-    // once it's true) proves nothing about whether the STORE itself ever
-    // produces or clears it. Deleting the `this.setModel({ ...,
-    // sessionFetchFailed: true })` assignment in store.ts, or pinning it
-    // permanently true, both pass every other test in this suite — this
-    // one drives two real GET /session round trips against a real
-    // node:http server, one failing and one succeeding, and watches the
-    // flag move both ways.
-    //
-    // connect() fires TWO /session fetches during one connect-to-live
-    // sequence: an immediate, independent one (this store's connect(),
-    // fired synchronously with no preceding request) and a second one
-    // from reloadSnapshot, which cannot happen until AFTER the stream
-    // handshake plus /snapshot plus /events have all round-tripped. That
-    // ordering is structural (the second attempt requires strictly more
-    // preceding network round trips than the first, which requires none),
-    // and this test's first draft relied on exactly that to decide which
-    // attempt gets the failing response — confirmed, by instrumentation,
-    // to hold reliably across many runs.
-    //
-    // That draft was still flaky, though, for a DIFFERENT reason worth
-    // recording: on a fast loopback connection, both requests can
-    // complete within a couple of milliseconds of each other, so
-    // `sessionFetchFailed` is true for LESS TIME than waitFor's own 10ms
-    // poll interval — a poll can step from "not yet set" straight to
-    // "already cleared" and never sample the true value in between, even
-    // though the flag genuinely did become true. Confirmed by
-    // instrumenting store.ts directly: the failing fetch set the flag,
-    // and the succeeding one cleared it, 2ms later — not slow, not
-    // reordered, just too brief for a poll to catch reliably. So per this
-    // project's Step 4 lesson (do not race a clock; construct the
-    // ordering structurally), the SECOND /session response is held open
-    // on the server until this test has explicitly observed and asserted
-    // the failure, exactly as finding 6's fpp.changed fix does.
+    // Real /session round trips prove the store itself sets and clears sessionFetchFailed. The second response is
+    // held until the failure is observed, because both can finish within waitFor's poll interval.
     let sessionAttempts = 0
     let releaseSecondSession: (() => void) | undefined
     const secondSessionReleased = new Promise<void>((resolve) => {
@@ -2438,31 +2363,16 @@ describe('ApiStore: ADR-024 sessions', () => {
     expect(JSON.parse(capturedBody)).toEqual({ name: 'alice', password: 'secret123', deviceLabel: 'porch tablet' })
     expect(store.getSnapshot().session?.authenticated).toBe(true)
     expect(store.getSnapshot().session?.principal?.name).toBe('alice')
-    // login() now deliberately wakes the read loop (wakeReadLoop, added
-    // after a real-browser finding — see that method's own comment), so
-    // an already-live connection may pass through a brief reconnect
-    // before settling back to 'live'; this waits it out rather than
-    // asserting the synchronous value immediately after the await, which
-    // would be racing microtask ordering rather than testing behavior.
+    // login() wakes the read loop, so a live connection may briefly reconnect;
+    // wait for it to settle rather than asserting immediately.
     await waitFor(() => store.getSnapshot().connection.kind === 'live', {
       message: 'connection never returned to live after the post-login reconnect',
     })
   })
 
   it('login() wakes a read loop parked in "unauthorized" (reads closed), so a cookie-authenticated sign-in actually reaches "live" — found only against a real browser and a coordinator running with reads closed', async () => {
-    // The regression this guards: login()/claimBootstrap() used to only
-    // update model.session, never touch the read loop. Against a
-    // coordinator with SHOWMESH_API_CLOSE_READS=true, that loop sits in
-    // `{ kind: 'unauthorized' }`, parked on `waitUntilAborted(signal)`
-    // (store.ts's runLoop) — and the only two things that had ever woken
-    // it were submitToken/clearToken. A cookie-authenticated login left
-    // the dashboard showing "Signed in as ..." in the persistent banner
-    // while the rest of the page stayed stuck on "waiting for the first
-    // response," forever. No unit test targeting login() in isolation
-    // could see this, because it has no read loop sitting in
-    // 'unauthorized' to fail to wake — this test constructs exactly that
-    // loop first, the same way the real browser session that found the
-    // bug did.
+    // With reads closed the read loop parks in `unauthorized`, and a successful sign-in must wake it.
+    // The test builds that parked loop first; login() in isolation cannot show the failure.
     let authenticated = false
     const s = await server((req, res) => {
       if (req.url?.startsWith('/stream')) {
@@ -2612,15 +2522,8 @@ describe('ApiStore: ADR-024 sessions', () => {
   })
 
   it('login() clears a stored break-glass token on success, so a stale token cannot permanently shadow the cookie it just proved valid', async () => {
-    // Finding: client.ts's Authorization header always wins over the
-    // cookie (ADR-024 decision 6, "an Authorization header, if present at
-    // all, is the only credential path considered") -- with no
-    // fallthrough to the cookie when it is invalid. Left in storage, a
-    // token from a PREVIOUS (now revoked, or simply wrong) credential
-    // would keep shadowing every request this store makes after login(),
-    // including its own next GET /session, so the coordinator would keep
-    // answering "unauthenticated" and the persistent sign-in banner would
-    // never reflect a login this test just watched succeed.
+    // A stored token always wins over the cookie (ADR-024 decision 6), so a stale one would keep
+    // every later request unauthenticated unless a successful sign-in clears it.
     setStoredToken('stale-shadowing-token')
     expect(getStoredToken()).toBe('stale-shadowing-token') // sanity: the setup actually took
 
@@ -2663,16 +2566,8 @@ describe('ApiStore: ADR-024 sessions', () => {
     })
 
     const store = makeStore(s.baseUrl)
-    // Deliberately NOT calling store.connect(): claimBootstrap() makes its
-    // own independent POST /bootstrap request, so no /stream connection
-    // is needed to exercise it — and skipping one sidesteps a real
-    // confound this test's first draft had. With a token already stored,
-    // an UNRELATED 401 from /stream (used there to simulate reads-closed)
-    // would ALSO clear the token via runLoop's own "a rejected token must
-    // be cleared" path (spec section 5.6) — which made that draft pass
-    // even with claimBootstrap()'s own clearShadowingToken() call
-    // deleted. Confirmed by breaking claimBootstrap()'s call and watching
-    // this version fail while that draft did not.
+    // No connect(): a 401 on /stream would clear the stored token by itself and hide whether
+    // claimBootstrap() cleared it.
     await store.claimBootstrap('the-code', 'root', 'secret123', 'porch tablet')
 
     expect(getStoredToken()).toBeNull()
@@ -3193,19 +3088,8 @@ describe('Resolume composition (Track D seam D-2a, ADR-032)', () => {
   })
 })
 
-// CLAUDE.md DEFECT 2: before this block, runDiscovery/declareNode/
-// deleteNodeDeclaration had NO test asserting the actual HTTP method,
-// path, or request body — every one of the 331 tests already passing
-// could not have noticed a wrong path (`/discovery/runsXX`), a wrong
-// body key (`{labelX, notesX}`), or the missing-required `confirm: true`
-// on the delete. views/NodesList.test.tsx mocks all three at the '../api'
-// boundary (isolating its OWN branching, correctly — see that file's own
-// comment), which means nothing anywhere proved these methods issue the
-// request the server actually expects. Same style as the seam A block
-// immediately above: real path/method/body assertions against a real
-// node:http server, no store.connect() needed since none of these three
-// touch the read loop (see store.ts's own "Step 7 seam B" section
-// comment for why).
+// Asserts the real method, path and body of discovery, declare and delete against a node:http server.
+// views/NodesList.test.tsx mocks these at the '../api' boundary, so only this checks the requests.
 describe('ApiStore: Step 7 seam B (RES-008 D2/D6) — discovery and declaration', () => {
   it('runDiscovery() POSTs to /discovery/runs with no body and returns the run and proposals as-is', async () => {
     let gotMethod = ''
@@ -3454,16 +3338,8 @@ describe('ApiStore: Step 7 seam C — stopFPPPlaylist (this application\'s first
     expect(seenKeys[0]).not.toBe(seenKeys[1])
   })
 
-  // The actual defect this project shipped (CLAUDE.md's DEFECT 1):
-  // `crypto.randomUUID()` is `[SecureContext]`-gated and is simply
-  // ABSENT — not thrown, not caught — on the plain http:// origin this
-  // UI deploys to (ADR-022, deploy/README.md's http://<host>:8081). Node
-  // exposes it unconditionally, so this test removes it from the global
-  // explicitly to simulate exactly what a real browser on that origin
-  // already does on its own, and proves the write still goes out with a
-  // well-formed v4 idempotency key via the getRandomValues fallback
-  // (uuid.ts) rather than throwing `TypeError: crypto.randomUUID is not
-  // a function` and never leaving the browser at all.
+  // `crypto.randomUUID` is absent on the plain http:// origin this UI deploys to (ADR-022). Node always
+  // has it, so the test removes it and requires a valid v4 key from the getRandomValues fallback.
   it('still sends a valid v4 idempotencyKey when crypto.randomUUID is unavailable (secure-context restriction)', async () => {
     let gotBody: { idempotencyKey?: string } = {}
     const s = await server((req, res) => {
@@ -3525,13 +3401,8 @@ describe('ApiStore: Step 7 seam C — stopFPPPlaylist (this application\'s first
     await expect(store.stopFPPPlaylist('bench-fpp')).rejects.toThrow(/fpp:command/)
   })
 
-  // Step 7 seam C review defect 1: stopFPPPlaylist must use
-  // FPP_COMMAND_REQUEST_TIMEOUT_MS (35s), never the store's own shorter
-  // default request budget — a command dispatch is a long request by
-  // design (the coordinator waits out its own confirmation deadline
-  // before answering) and sharing every other route's short snapshot-read
-  // timeout made the coordinator's honest "unconfirmed" outcome
-  // unreachable: this client aborted first, every time.
+  // stopFPPPlaylist must use FPP_COMMAND_REQUEST_TIMEOUT_MS: the default budget is shorter than
+  // the coordinator's confirmation wait and would abort first.
   it('uses FPP_COMMAND_REQUEST_TIMEOUT_MS, not the store-wide default request budget, for this call', async () => {
     // A mutable holder object, not a bare reassigned `let`: this file's
     // pattern of a nested async closure assigning into an outer variable
@@ -3759,36 +3630,8 @@ describe('ApiStore: dispatchNightCommand force', () => {
   })
 })
 
-// Step 8, ADR-015: FPPCommandRequest.params used to be generated as
-// Record<string, never> (api/openapi.yaml declared it as a bare object
-// with no JSON Schema `properties`), a type no non-empty object
-// satisfies — so nothing anywhere could ever have caught a misspelled
-// param name; the entire request shape was checked exactly once, at
-// runtime, server-side. api/openapi.yaml now models it as a discriminated
-// `oneOf` on `action` (StartPlaylistCommandRequest and its seven
-// siblings), and dispatchFPPCommand (store.ts) uses that generated type
-// directly (FPPCommandDispatchArgs) rather than a hand-typed
-// `Record<string, unknown>`. This block proves the generated type
-// actually rejects what it claims to, not merely that it compiles for the
-// one shape a hand-written call site happens to use.
-//
-// This is a COMPILE-TIME-only check: vitest runs this file through
-// esbuild's stripped transform (see the "uses
-// FPP_COMMAND_REQUEST_TIMEOUT_MS..." test above, same file), which does
-// not type-check at all — `npm test` passing proves nothing about this
-// block. Only `npm run typecheck` (tsc --noEmit) does. Verified by hand
-// for this task, per CLAUDE.md's "a test's name is a claim": with the
-// `@ts-expect-error` comment below temporarily REMOVED, `npm run
-// typecheck` fails with three real compiler errors on the `params:`
-// line — `error TS2322: Type 'string' is not assignable to type
-// 'never'.` (and the same for `false`/`"refuse"`), because once
-// `paylist` fails to match ANY oneOf member, TypeScript's discriminated
-// union resolution has nothing left to narrow to and falls back to
-// `never` for every sibling property in that same object literal — not
-// a silent pass. The comment is restored below; a `@ts-expect-error`
-// that stops being necessary (the type regresses back to something
-// permissive) is ITSELF a `typecheck` failure ("Unused '@ts-expect-error'
-// directive"), so this check cannot silently rot into a no-op either.
+// Type-level only (ADR-015): vitest does not type-check, so only `npm run typecheck` proves this block.
+// The `@ts-expect-error` below fails the typecheck if the generated params type ever turns permissive.
 describe('FPPCommandRequest params (type-level only, Step 8/ADR-015)', () => {
   it('accepts a real startPlaylist params object, and the generated type rejects a misspelled one at compile time', () => {
     type FPPCommandRequest = components['schemas']['FPPCommandRequest']
@@ -3982,13 +3825,7 @@ describe('ApiStore: macro runs (Step 9, STEP-9-SPEC.md section 6.6)', () => {
     // "replace with a partial object".
     expect(updated?.macroRevision).toBe(run.macroRevision)
     expect(updated?.issuerPrincipalName).toBe(run.issuerPrincipalName)
-    // Regression guard for this task's finding 6: MacroRunChangedEvent
-    // carries no finishedAt at all (unlike serverTime, which every frame
-    // has) — a state transition to "finished" must never manufacture one
-    // from the event's own serverTime. finishedAt stays whatever the run
-    // already held (here: null, from makeMacroRunSummary's own default),
-    // until a full GET /macro-runs/{id} supplies the coordinator's real
-    // value.
+    // MacroRunChangedEvent has no finishedAt, so a "finished" transition must not make one from serverTime.
     expect(updated?.finishedAt).toBeNull()
   })
 
@@ -4477,11 +4314,8 @@ describe('ApiStore: macro runs (Step 9, STEP-9-SPEC.md section 6.6)', () => {
 
 describe('ApiStore: exact int64 audio session revisions', () => {
   /**
-   * The defect this guards: a cue-activation session's desired_revision
-   * is UnixNano-scale and exceeds Number.MAX_SAFE_INTEGER. Sending it as
-   * a JS `number` either rounds it or (via a naive JSON.stringify of a
-   * bigint) throws; the wire contract (api/openapi.yaml: `revision`,
-   * `format: int64`) needs a bare, exact JSON number literal.
+   * A cue-activation desired_revision exceeds Number.MAX_SAFE_INTEGER, and the API needs an exact bare
+   * JSON number: a `number` rounds it and JSON.stringify throws on a bigint.
    */
   it('pauseAudioSession() sends an oversized revision as a bare, exact JSON number literal, never a rounded number or a quoted string', async () => {
     const bigRevision = 1788358834726046721n
@@ -4517,10 +4351,8 @@ describe('ApiStore: exact int64 audio session revisions', () => {
   })
 
   /**
-   * The other half of the defect: `response.json()` rounds an oversized
-   * integer the moment it parses it, before the UI ever sees it. This
-   * asserts listObservations() preserves the exact digits instead,
-   * matching what was actually observed on a rehearsal coordinator.
+   * `response.json()` rounds an oversized integer as it parses, so
+   * listObservations() must preserve the exact digits.
    */
   it('listObservations() preserves an observed desired_revision beyond Number.MAX_SAFE_INTEGER as an exact decimal string', async () => {
     const s = await server((req, res) => {

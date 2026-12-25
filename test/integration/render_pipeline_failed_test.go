@@ -14,27 +14,9 @@ import (
 	"github.com/showmeshsystems/showmesh/pkg/mqttproto"
 )
 
-// This file is Finding 15's own acceptance proof: showmeshctl's
-// exitRenderPipelineDown (23) must be reachable through the REAL
-// coordinator dispatch/confirm path (renderdispatch.go's
-// evaluateRenderSurfaceState), never through a fabricated
-// {"outcomeState":"failed"} response a real coordinator could never send —
-// OutcomeState only ever carries pkg/observation's State vocabulary
-// (current/stale/unknown_age/not_collected/collection_failed/unsupported),
-// and "failed" is a surface.pipeline.state VALUE, which used to be visible
-// only inside the free-text OutcomeReason.
-//
-// No real agent process runs here: like agent_command_test.go plays the
-// coordinator's role with a raw MQTT client to prove the agent's own
-// behavior, this test plays the AGENT's role with a raw MQTT client
-// (credentialed via provisionAgentCredential, exactly the access a real
-// agent would hold — the "coordinator" role has no write grant on any
-// observed/# topic, so this could not be faked with the fixed role used
-// elsewhere in this package) to prove the coordinator's own confirm logic
-// against a render report that never claims to be anything but data on
-// the wire. The dispatch itself goes through the real HTTP endpoint via
-// the real showmeshctl binary — nothing here calls coordinator code
-// directly.
+// showmeshctl's exitRenderPipelineDown (23) must be reachable through the real dispatch and confirm path:
+// "failed" is a surface.pipeline.state value, never an OutcomeState. The test plays the agent over MQTT
+// with a real agent credential, because the coordinator role cannot write observed/# topics.
 func TestRenderRestartUnconfirmedWithFailedPipelineExits23(t *testing.T) {
 	requireBroker(t)
 	dataDir := t.TempDir()

@@ -10,19 +10,9 @@ import (
 	"github.com/eclipse/paho.golang/paho"
 )
 
-// This file proves Track B seam B4's transport probe end to end, against a
-// REAL showmesh-agent subprocess on THIS machine (a genuine
-// missing-NDI-runtime node: no NDI SDK is installed here, confirmed by
-// reproducing the gst-inspect/gst-launch split by hand before this test was
-// written — see the seam's own report), a REAL Mosquitto broker, a REAL
-// showmesh-coordinator, and the REAL showmeshctl binary run as its own
-// subprocess (matching cli_test.go's own reasoning for why that must be a
-// process over a socket, never an in-process call).
-//
-// There is no coordinator-side dispatcher for render.transport.probe yet
-// (a later seam's scope, matching render_test.go's identical note for
-// render.surface.apply/clear) — this test plays the dispatcher's role
-// itself via a raw MQTT publish to the agent's own cmd topic.
+// The transport probe end to end with a real agent, broker, coordinator and showmeshctl, on a machine with no
+// NDI runtime. The coordinator has no dispatcher for render.transport.probe, so the test publishes it
+// to the agent's cmd topic itself.
 func TestRenderTransportProbeReachesObservationsAndCLI(t *testing.T) {
 	dataDir := t.TempDir()
 	coord := startCoordinator(t, dataDir, "coord-"+uniqueSuffix())
@@ -36,22 +26,12 @@ func TestRenderTransportProbeReachesObservationsAndCLI(t *testing.T) {
 
 	awaitAgentReceivingCommands(t, cli, w, nodeID)
 
-	// Finding 18: render.transport.probe now refuses a surface this node
-	// has never applied (Supervisor.SetTransportProbe no longer creates a
-	// runner on demand — a typo'd or stale surface id used to manufacture
-	// a permanent phantom `surface` resource with no discoverable removal
-	// path). "garage" must exist first, exactly the way render_test.go's
-	// own TestRenderReportReachesObservationsAndNodeAPI applies it, before
-	// this test's probe against it can mean anything.
+	// render.transport.probe refuses a surface this node has never applied, so that a mistyped
+	// or stale id cannot create a phantom surface. "garage" is applied first.
 	applyCmd := echoCmd(nodeID, "cmd-transport-apply-1", "idem-transport-apply-1", "")
 	applyCmd.Action = "render.surface.apply"
-	// This test plays the coordinator's own dispatcher role (this file's
-	// own doc comment), and every real dispatch sends a surface's complete
-	// geometry regardless of whether a sequence is assigned yet
-	// (internal/coordinator/api/renderdispatch.go); buildFSEQAssignment
-	// now refuses a bare or partial-geometry apply outright rather than
-	// silently accepting the "not yet consumed" shape this hand-rolled
-	// payload used to send.
+	// A real dispatch always sends complete surface geometry, with or without a sequence, and
+	// buildFSEQAssignment refuses a bare or partial-geometry apply.
 	applyCmd.Params = map[string]any{
 		"surfaceId":    "garage",
 		"channelRange": map[string]any{"startChannel": 1, "channelCount": 12},
