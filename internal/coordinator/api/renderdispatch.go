@@ -700,6 +700,8 @@ func renderRequestIdentityFor(in renderDispatchInput) renderRequestIdentity {
 // means "the request was refused"; a non-nil error means "something this
 // coordinator cannot attribute to the caller went wrong" (rendered as a
 // 500 by the caller).
+// A blackout is the exception to that order: it is published first and recorded
+// while it waits for the node's result.
 func (h *handlers) executeRenderDispatch(ctx context.Context, now time.Time, in renderDispatchInput) (v1.RenderCommandResult, *v1.Problem, error) {
 	if h.deps.Commands == nil {
 		return v1.RenderCommandResult{}, nil, errors.New("no command store is configured")
@@ -719,6 +721,14 @@ func (h *handlers) executeRenderDispatch(ctx context.Context, now time.Time, in 
 		return v1.RenderCommandResult{}, nil, fmt.Errorf("encode render request identity: %w", err)
 	}
 
+	// A blackout is a stop: it is sent first and recorded after (ADR-024 decision 11).
+	isBlackout := in.Action == "render.surface.blackout"
+	if isBlackout {
+		if existing := h.earlierStop(ctx, in.IdempotencyKey); existing != nil {
+			return h.replayBlackout(ctx, now, in, *existing)
+		}
+	}
+
 	commandID := uuid.NewString()
 	rec := store.CommandRecord{
 		ID: commandID, IdempotencyKey: in.IdempotencyKey, Action: in.Action,
@@ -727,14 +737,15 @@ func (h *handlers) executeRenderDispatch(ctx context.Context, now time.Time, in 
 		CallerIntent:       store.FormatCallerIntent(store.CallerIntentRenderRequest, string(identityJSON)),
 		ConfirmationMethod: "evidence", State: "pending",
 	}
-	inserted, err := h.deps.Commands.InsertCommand(ctx, rec)
-	if err != nil {
-		var dup *store.DuplicateCommandError
-		if errors.As(err, &dup) {
-			result, problem, rerr := h.resolveRenderCommandReplay(ctx, now, in, dup.Existing)
-			return result, problem, rerr
+	if !isBlackout {
+		if _, err := h.deps.Commands.InsertCommand(ctx, rec); err != nil {
+			var dup *store.DuplicateCommandError
+			if errors.As(err, &dup) {
+				result, problem, rerr := h.resolveRenderCommandReplay(ctx, now, in, dup.Existing)
+				return result, problem, rerr
+			}
+			return v1.RenderCommandResult{}, nil, fmt.Errorf("insert command: %w", err)
 		}
-		return v1.RenderCommandResult{}, nil, fmt.Errorf("insert command: %w", err)
 	}
 
 	topic, err := mqttproto.CmdTopic(in.NodeID)
@@ -758,11 +769,9 @@ func (h *handlers) executeRenderDispatch(ctx context.Context, now time.Time, in 
 		return v1.RenderCommandResult{}, nil, fmt.Errorf("marshal cmd envelope: %w", err)
 	}
 
-	// From here on, every write is on bgCtx: the command is already
-	// durably recorded and about to be dispatched, and a caller walking
-	// away (an abandoned HTTP client) must not be able to abort the
-	// dispatch, the confirmation poll, or the post-dispatch bookkeeping —
-	// matching audiodispatch.go's identical bgCtx cutover.
+	// From here on, every write is on bgCtx: a caller walking away (an
+	// abandoned HTTP client) must not be able to abort the dispatch, the
+	// confirmation poll, or the post-dispatch bookkeeping.
 	bgCtx := context.WithoutCancel(ctx)
 
 	dispatchedAt := now
@@ -770,7 +779,6 @@ func (h *handlers) executeRenderDispatch(ctx context.Context, now time.Time, in 
 	// Every render command waits for the node's own result for this command
 	// id: it is the primary evidence and wins over any signal reading.
 	// nodeResult stays nil when none arrived or it did not decode.
-	isBlackout := in.Action == "render.surface.blackout"
 	awaitDeadline := renderCommandConfirmDeadline
 	if isBlackout {
 		awaitDeadline = renderBlackoutResultAwaitDeadline
@@ -784,7 +792,7 @@ func (h *handlers) executeRenderDispatch(ctx context.Context, now time.Time, in 
 	// awaitUnanswered is true only when the node sent no reply at all; an
 	// undecodable reply means the node is reachable and still gets the poll.
 	var awaitUnanswered bool
-	msg, awaitErr := h.deps.RenderPublisher.AwaitResponse(bgCtx, broker.ResponseRequest{
+	request := broker.ResponseRequest{
 		PublishTopic: topic, PublishPayload: rawEnv,
 		PublishQoS: mqttproto.CmdDeliveryPolicy.QoS, PublishRetain: mqttproto.CmdDeliveryPolicy.Retain,
 		ResponseTopic: resultTopic, ResponseQoS: mqttproto.ResultDeliveryPolicy.QoS,
@@ -792,14 +800,42 @@ func (h *handlers) executeRenderDispatch(ctx context.Context, now time.Time, in 
 		Match: func(m broker.Message) bool {
 			return renderResultCorrelates(m.Payload, in.NodeID, commandID, in.IdempotencyKey, in.Action)
 		},
-	})
+	}
+	send := func(ctx context.Context) (broker.Message, error) {
+		return h.deps.RenderPublisher.AwaitResponse(ctx, request)
+	}
+	var (
+		msg      broker.Message
+		awaitErr error
+		replay   *store.CommandRecord
+		// recorded and recordLost only ever change for a blackout.
+		recorded, recordLost = true, false
+	)
+	if isBlackout {
+		msg, awaitErr = sendStopThenRecord(bgCtx, send, func(unsent error) {
+			failureNote := ""
+			if unsent != nil {
+				failureNote = "publish failed: " + unsent.Error()
+			} else {
+				rec.DispatchedAt, rec.State = &dispatchedAt, "dispatched"
+			}
+			replay, recorded, recordLost = h.recordSentStop(bgCtx, now, rec, renderAuditEntry(now, identity.AuditDispatch, in, commandID, failureNote), nil)
+		})
+		if replay != nil {
+			return h.replayBlackout(bgCtx, now, in, h.latestStop(bgCtx, *replay))
+		}
+	} else {
+		msg, awaitErr = send(bgCtx)
+	}
 	switch {
 	case awaitErr == nil:
 		nodeResult = renderNodeResult(msg.Payload)
 	case errors.Is(awaitErr, broker.ErrResponseFailedBeforePublish), errors.Is(awaitErr, errRenderPublisherNotConfigured):
 		// Nothing reached the wire. The command row stays "pending": an
 		// honest record of a dispatch that could not reach the broker.
-		h.writeRenderAudit(bgCtx, now, identity.AuditDispatch, in, inserted, "publish failed: "+awaitErr.Error())
+		if !isBlackout {
+			h.writeRenderAudit(bgCtx, now, identity.AuditDispatch, in, commandID, "publish failed: "+awaitErr.Error())
+		}
 		return v1.RenderCommandResult{}, nil, fmt.Errorf("publish command: %w", awaitErr)
 	default:
 		awaitUnanswered = errors.Is(awaitErr, broker.ErrResponseDeadlineExceeded)
@@ -807,12 +843,12 @@ func (h *handlers) executeRenderDispatch(ctx context.Context, now time.Time, in 
 	if isBlackout {
 		// A blackout's short result wait does not eat into its signal poll.
 		confirmUntil = time.Now().Add(renderCommandConfirmDeadline)
+	} else {
+		_ = h.updateCommandOutcomeBounded(bgCtx, commandID, store.CommandOutcomeUpdate{
+			DispatchedAt: &dispatchedAt, State: strPtr("dispatched"),
+		})
+		h.writeRenderAudit(bgCtx, now, identity.AuditDispatch, in, commandID, "")
 	}
-
-	_ = h.updateCommandOutcomeBounded(bgCtx, commandID, store.CommandOutcomeUpdate{
-		DispatchedAt: &dispatchedAt, State: strPtr("dispatched"),
-	})
-	h.writeRenderAudit(bgCtx, now, identity.AuditDispatch, in, inserted, "")
 
 	var confirmed bool
 	var outcomeState, outcomeReason string
@@ -877,10 +913,18 @@ func (h *handlers) executeRenderDispatch(ctx context.Context, now time.Time, in 
 		outcome = "confirmed"
 	}
 	resultJSON, _ := json.Marshal(commandResultPayload{Outcome: outcome, PipelineFailed: pipelineFailed})
-	_ = h.updateCommandOutcomeBounded(bgCtx, commandID, store.CommandOutcomeUpdate{
+	resolution := store.CommandOutcomeUpdate{
 		ResolvedAt: &resolvedAt, State: strPtr("resolved"),
 		ResultJSON: strPtr(string(resultJSON)), OutcomeState: &outcomeState, OutcomeReason: &outcomeReason,
-	})
+	}
+	switch {
+	case !isBlackout:
+		_ = h.updateCommandOutcomeBounded(bgCtx, commandID, resolution)
+	case recorded:
+		if err := h.updateStopOutcome(bgCtx, commandID, resolution); err != nil {
+			h.logWarn("failed to record a blackout's outcome", "commandId", commandID, "error", err)
+		}
+	}
 
 	entry := identity.AuditEntry{
 		Timestamp: h.now(), PrincipalID: in.IssuerID, PrincipalName: in.IssuerName,
@@ -889,7 +933,19 @@ func (h *handlers) executeRenderDispatch(ctx context.Context, now time.Time, in 
 		IdempotencyKey: in.IdempotencyKey, Kind: identity.AuditOutcome, CommandID: commandID,
 		Outcome: outcome, OutcomeState: outcomeState, OutcomeReason: outcomeReason,
 	}
-	if h.deps.Identity != nil {
+	if isBlackout {
+		if saved := h.writeStopAudit(bgCtx, now, entry); !saved || recordLost {
+			h.logWarn("a blackout was sent but its record is missing or incomplete", "commandId", commandID, "outcome", outcome, "reason", outcomeReason)
+			switch {
+			case nodeOutcome == mqttproto.OutcomeFailed || nodeOutcome == mqttproto.OutcomeRefused:
+				// The node's own reason matters more to the operator than the lost record.
+			case confirmed:
+				outcomeReason = blackoutUnsavedReason
+			default:
+				outcomeReason = blackoutUnconfirmedUnsavedReason
+			}
+		}
+	} else if h.deps.Identity != nil {
 		if err := h.deps.Identity.WriteAudit(bgCtx, entry); err != nil {
 			// The event this entry records already happened and cannot be
 			// un-recorded; refusing the response here would only deny the
@@ -928,22 +984,41 @@ func idleOutputFromParams(params map[string]any) string {
 // to stop a surface from rendering, which this project's reliability goal
 // forbids for anything short of the ADR-024 decision-11 fail-closed
 // class (config:write, principal:write) render commands are not part of.
-func (h *handlers) writeRenderAudit(ctx context.Context, now time.Time, kind identity.AuditKind, in renderDispatchInput, cmd store.CommandRecord, failureNote string) {
+func (h *handlers) writeRenderAudit(ctx context.Context, now time.Time, kind identity.AuditKind, in renderDispatchInput, commandID, failureNote string) {
 	if h.deps.Identity == nil {
 		return
 	}
+	if err := h.deps.Identity.WriteAudit(ctx, renderAuditEntry(now, kind, in, commandID, failureNote)); err != nil {
+		h.logWarn("render command dispatch audit write failed", "commandId", commandID, "error", err)
+	}
+}
+
+func renderAuditEntry(now time.Time, kind identity.AuditKind, in renderDispatchInput, commandID, failureNote string) identity.AuditEntry {
 	entry := identity.AuditEntry{
 		Timestamp: now, PrincipalID: in.IssuerID, PrincipalName: in.IssuerName,
 		Form: in.Form, CredentialID: in.CredentialID, ClientAddr: in.ClientAddr,
 		Action: in.Action, Target: "node:" + in.NodeID + "/surface:" + in.SurfaceID,
-		IdempotencyKey: in.IdempotencyKey, Kind: kind, CommandID: cmd.ID,
+		IdempotencyKey: in.IdempotencyKey, Kind: kind, CommandID: commandID,
 	}
 	if failureNote != "" {
 		entry.Params = map[string]any{"dispatchFailure": failureNote}
 	}
-	if err := h.deps.Identity.WriteAudit(ctx, entry); err != nil {
-		h.logWarn("render command dispatch audit write failed", "commandId", cmd.ID, "error", err)
-	}
+	return entry
+}
+
+// These replace a blackout's own reason when its record was lost, unless the node
+// refused or failed it.
+const (
+	blackoutUnsavedReason            = "The blackout was confirmed, but its record is missing or incomplete. Check the disk space on the coordinator."
+	blackoutUnconfirmedUnsavedReason = "The blackout was sent but not confirmed, and its record is missing or incomplete. Check the surface, then the disk space on the coordinator."
+)
+
+// replayBlackout answers a blackout whose key is already recorded, within the limit
+// of a write that follows a stop.
+func (h *handlers) replayBlackout(ctx context.Context, now time.Time, in renderDispatchInput, existing store.CommandRecord) (v1.RenderCommandResult, *v1.Problem, error) {
+	ctx, cancel := context.WithTimeout(ctx, stopHistoryWriteLimit)
+	defer cancel()
+	return h.resolveRenderCommandReplay(ctx, now, in, existing)
 }
 
 // confirmRenderCommand polls surface.pipeline.state for evidence dated at
@@ -1473,7 +1548,7 @@ func renderCommandReplayIdentityConflictProblem(existingID, action, nodeID strin
 func (h *handlers) resolveRenderCommandReplay(ctx context.Context, now time.Time, in renderDispatchInput, existing store.CommandRecord) (v1.RenderCommandResult, *v1.Problem, error) {
 	if existing.Action != in.Action || existing.TargetID != in.NodeID {
 		p := renderCommandReplayConflictProblem(existing.ID, existing.Action, existing.TargetID, in.Action, in.NodeID)
-		h.writeRenderAudit(ctx, now, identity.AuditReplay, in, store.CommandRecord{ID: existing.ID}, "")
+		h.writeRenderAudit(ctx, now, identity.AuditReplay, in, existing.ID, "")
 		return v1.RenderCommandResult{}, &p, nil
 	}
 
@@ -1492,11 +1567,11 @@ func (h *handlers) resolveRenderCommandReplay(ctx context.Context, now time.Time
 	}
 	if !matched {
 		p := renderCommandReplayIdentityConflictProblem(existing.ID, in.Action, in.NodeID, got.SurfaceID, got.SequenceID, want.SurfaceID, want.SequenceID)
-		h.writeRenderAudit(ctx, now, identity.AuditReplay, in, store.CommandRecord{ID: existing.ID}, "")
+		h.writeRenderAudit(ctx, now, identity.AuditReplay, in, existing.ID, "")
 		return v1.RenderCommandResult{}, &p, nil
 	}
 
-	h.writeRenderAudit(ctx, now, identity.AuditReplay, in, store.CommandRecord{ID: existing.ID}, "")
+	h.writeRenderAudit(ctx, now, identity.AuditReplay, in, existing.ID, "")
 	return renderCommandResultFromRecord(existing, true), nil, nil
 }
 
