@@ -1693,6 +1693,10 @@ categories predate this section and are not yet listed.
 | `night.recovered` | shipped | the night left degraded |
 | `audio.test.stop_unconfirmed` | shipped | Node audio test: a node did not confirm that its test stopped, so it may still be playing |
 | `audio.test.stopped` | shipped | Node audio test: a node confirmed the stop after an earlier one went unconfirmed |
+| `fpp.lost` | shipped | an FPP player stopped answering |
+| `fpp.returned` | shipped | that FPP player answers again |
+| `resolume.lost` | shipped | a Resolume instance stopped answering |
+| `resolume.returned` | shipped | that Resolume instance answers again |
 
 ## Research record numbers
 

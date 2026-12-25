@@ -40,6 +40,7 @@ import (
 	"github.com/showmeshsystems/showmesh/internal/coordinator/identity"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/oscfade"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/store"
+	"github.com/showmeshsystems/showmesh/pkg/observation"
 )
 
 // errResolumeManagerNotConfigured is returned by a write-shaped method
@@ -157,6 +158,7 @@ type resolumeManager struct {
 	identitySvc      identity.Service
 	logger           *slog.Logger
 	notify           func()
+	connections      *connectionEvents
 
 	mu     sync.Mutex
 	bundle *resolumeBundle
@@ -306,6 +308,7 @@ func (m *resolumeManager) stopCurrentLocked() {
 		m.bundle.osc.Close()
 	}
 	m.runner.Remove(m.bundle.instance.ID)
+	m.connections.Forget(observation.ResourceResolume, m.bundle.instance.ID)
 	m.bundle = nil
 }
 

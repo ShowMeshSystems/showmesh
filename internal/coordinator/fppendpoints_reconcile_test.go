@@ -162,3 +162,30 @@ func TestReservedCollectorIDsMatchTheRealRegistrations(t *testing.T) {
 			fppMQTTCollectorSourceID)
 	}
 }
+
+func TestReconcileFPPCollectorsReportsRemovedAndRepointedEndpoints(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	runner := collector.NewRunner(discardSink{}, logger)
+	source := &mutableFPPEndpoints{endpoints: []config.FPPEndpoint{{ID: "main", URL: "http://127.0.0.1:8090"}}}
+	runner.Add(stubCollector{id: "main"}, time.Hour)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	removed := make(chan string, 8)
+	go reconcileFPPCollectors(ctx, runner, source,
+		func(id, _ string) (collector.Collector, error) { return stubCollector{id: id}, nil },
+		time.Millisecond, logger, func(id string) { removed <- id })
+
+	source.waitForSeed(t)
+	for _, next := range [][]config.FPPEndpoint{{{ID: "main", URL: "http://127.0.0.1:8091"}}, nil} {
+		source.set(next)
+		select {
+		case id := <-removed:
+			if id != "main" {
+				t.Fatalf("removed %q, want main", id)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("removal was not reported")
+		}
+	}
+}

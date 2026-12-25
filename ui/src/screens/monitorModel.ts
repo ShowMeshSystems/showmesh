@@ -874,6 +874,8 @@ function auditOutcomeInfo(outcome: string): { tone: Tone; label: string } | null
 const EVENT_SOURCE_LABEL: ReadonlyMap<string, string> = new Map([
   ['night', 'Night'],
   ['night-loop', 'Night'],
+  ['fpp-connection', 'FPP players'],
+  ['resolume-connection', 'Resolume'],
   ['weather-delay', 'Weather delay'],
   ['mqtt-inventory', 'Nodes'],
   ['asset-sync', 'File sync'],

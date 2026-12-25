@@ -519,7 +519,8 @@ func Run() int {
 			IdleConnTimeout:     90 * time.Second,
 		},
 	}
-	fppRunner := collector.NewRunner(&fppSink{st: st, notify: notifyHub, logger: logger}, logger)
+	connections := newConnectionEvents(st, notifyHub, logger)
+	fppRunner := collector.NewRunner(&fppSink{st: st, notify: notifyHub, logger: logger, connections: connections}, logger)
 
 	// Track B seam B2b: renderStore (built above, already wired into inv)
 	// gets its own read side here — a Collector sharing this same
@@ -638,6 +639,7 @@ func Run() int {
 	// even for a coordinator that connects Resolume later with no restart.
 	ensureResolumeRecoveryPrincipal(ctx, identitySvc, logger)
 	resolumeMgr := newResolumeManager(cfg, fppRunner, resolumeCompositionWire.store, st, identitySvc, logger, notifyHub)
+	resolumeMgr.connections = connections
 	// The FIRST reconcile runs synchronously, here, BEFORE the HTTP server
 	// (further down) ever opens its listener — see resolumeMgr.Run's own
 	// doc comment for why: a request served the instant the listener opens
@@ -1324,7 +1326,8 @@ func Run() int {
 	newFPPCollector := func(id, url string) (collector.Collector, error) {
 		return fpp.New(id, url, fpp.Options{HTTPClient: fppHTTPClient})
 	}
-	go reconcileFPPCollectors(ctx, fppRunner, fppEndpoints, newFPPCollector, fppCollectorReconcileInterval, logger)
+	go reconcileFPPCollectors(ctx, fppRunner, fppEndpoints, newFPPCollector, fppCollectorReconcileInterval, logger,
+		func(id string) { connections.Forget(observation.ResourceFPP, id) })
 
 	// The brightness collectors follow the same endpoint list through a
 	// second pass of the same loop: it keys everything by the collector id
@@ -1530,6 +1533,9 @@ func Run() int {
 	// fppRunner.Run.
 	spawnBackground(func() {
 		fppMQTTRunner.Run(ctx)
+	})
+	spawnBackground(func() {
+		connections.Run(ctx)
 	})
 
 	// resolumeMgr.Run owns Track G seam G-2's own reconcile loop: it keeps
