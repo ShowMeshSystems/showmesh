@@ -55,11 +55,9 @@ func TestSupervisorApplyReachesRunning(t *testing.T) {
 	}
 }
 
-// TestSupervisorClearStopsAndDoesNotRestart proves a commanded Clear does
-// not trigger the crash-restart path — the seam's core "distinguish a
-// crash from a commanded stop" requirement. Mutation check: removing
-// stopCurrent's synchronous drain (making Clear's kill visible to the
-// crash-handling branch instead) makes this test fail, confirmed by hand.
+// TestSupervisorClearStopsAndDoesNotRestart proves a commanded Clear does not trigger the
+// crash-restart path. It fails if stopCurrent's synchronous drain is removed, which lets
+// the crash-handling branch see Clear's kill.
 func TestSupervisorClearStopsAndDoesNotRestart(t *testing.T) {
 	clock := newFakeClock(time.Now())
 	fs := &fakeStarter{}
@@ -110,13 +108,9 @@ func snapshotAllHas(sup *Supervisor, surfaceID string) bool {
 	return false
 }
 
-// TestSupervisorClearedSurfaceExcludedFromSnapshotAll proves the fix for a
-// cleared surface reporting StateStopped forever (CLAUDE.md Track B seam
-// B2b review finding): SnapshotAll — the render report publisher's own
-// source (internal/agent/renderreport.go) — must stop naming a surface
-// once it has been cleared, not keep reporting it as Stopped. Snapshot
-// (used by AwaitState to confirm the clear itself) is unaffected: it must
-// still see the Stopped transition.
+// TestSupervisorClearedSurfaceExcludedFromSnapshotAll proves SnapshotAll, the render report's
+// source, stops naming a cleared surface, while Snapshot, which AwaitState uses to confirm
+// the clear, still sees StateStopped.
 func TestSupervisorClearedSurfaceExcludedFromSnapshotAll(t *testing.T) {
 	clock := newFakeClock(time.Now())
 	fs := &fakeStarter{}
@@ -205,11 +199,9 @@ func TestSupervisorCrashTriggersRestart(t *testing.T) {
 		t.Fatalf("never reached running")
 	}
 
-	// Simulate a crash by exiting the underlying fake process directly
-	// (never through Supervisor.Clear). SawRunningMarker: true records
-	// that this attempt actually reached PLAYING before dying, which is
-	// what resets consecFails per loop()'s policy (F11) rather than a
-	// wall-clock window.
+	// Simulate a crash by exiting the fake process directly (never through Supervisor.Clear).
+	// SawRunningMarker: true records that this attempt reached PLAYING, which is what
+	// resets consecFails.
 	code := 1
 	proc.exitNow(ExitResult{ExitCode: &code, StderrTail: "boom", SawRunningMarker: true})
 
@@ -241,13 +233,9 @@ var fastTestPolicy = restartPolicy{
 	maxBackoff:                 20 * time.Millisecond,
 }
 
-// TestSupervisorFastFailureLockout proves the seam's named acceptance
-// criterion: repeated immediate crashes stop being retried after
-// maxConsecutiveFastFailures and report StateFailed instead of looping
-// forever. Mutation check: with maxConsecutiveFastFailures raised
-// arbitrarily high (or the lockout check removed), this test fails because
-// the callCount bound below is violated — confirmed by hand during
-// development.
+// TestSupervisorFastFailureLockout proves repeated immediate crashes stop being retried after
+// maxConsecutiveFastFailures and report StateFailed. It fails on the callCount bound below
+// if the lockout is removed.
 func TestSupervisorFastFailureLockout(t *testing.T) {
 	clock := newFakeClock(time.Now())
 	fs := &fakeStarter{}
@@ -285,22 +273,15 @@ func TestSupervisorFastFailureLockout(t *testing.T) {
 	}
 }
 
-// TestSupervisorSlowRepeatedFailureStillLocksOut is the F11 regression
-// test: a pipeline that never reaches PLAYING must eventually lock out even
-// if every individual crash takes longer than the old fixed wall-clock
-// window used to require for the lockout to engage — the fake clock here
-// advances well past that old 3s figure before each crash. Before the fix,
-// any exit at or past that window reset the consecutive-failure counter to
-// 0 unconditionally, so a pipeline crashing just outside the window
-// restarted forever and never reached StateFailed.
+// TestSupervisorSlowRepeatedFailureStillLocksOut proves a pipeline that never reaches PLAYING
+// locks out however long each attempt takes to crash: elapsed time never resets the
+// consecutive-failure counter.
 func TestSupervisorSlowRepeatedFailureStillLocksOut(t *testing.T) {
 	clock := newFakeClock(time.Now())
 	fs := &fakeStarter{}
 	fs.onStart = func(p *fakeProcess, _ func()) {
-		// Never call onRunningMarker — this attempt does not reach
-		// PLAYING — and advance the clock well past the old fixed
-		// fast-failure window before exiting, on its own goroutine so
-		// Start can return first.
+		// Never call onRunningMarker (this attempt does not reach PLAYING) and advance the clock
+		// well before exiting, on its own goroutine so Start can return first.
 		go func() {
 			clock.Advance(10 * time.Second)
 			code := 1
@@ -336,16 +317,9 @@ func TestSupervisorSlowRepeatedFailureStillLocksOut(t *testing.T) {
 	}
 }
 
-// TestSupervisorStaleRunningMarkerCannotOverwriteFailed is the F10
-// regression test: onRunningMarker fires from the process's own goroutine
-// with no ordering guarantee against the runner's loop already having
-// processed that same process's exit. Here the marker is captured but
-// deliberately not invoked until well after the runner has already entered
-// the fast-failure lockout with no restart scheduled — the scenario the
-// finding names as the worst case, because StateFailed has no further
-// transition to correct a wrongly-applied StateRunning. Without the
-// generation check, the stale marker stamps StateRunning, permanently
-// hiding a locked-out pipeline.
+// TestSupervisorStaleRunningMarkerCannotOverwriteFailed proves a marker arriving after its
+// process exited is ignored. After a lockout no further transition would correct a wrongly
+// applied StateRunning, hiding the failed pipeline.
 func TestSupervisorStaleRunningMarkerCannotOverwriteFailed(t *testing.T) {
 	clock := newFakeClock(time.Now())
 	fs := &fakeStarter{}
@@ -370,9 +344,8 @@ func TestSupervisorStaleRunningMarkerCannotOverwriteFailed(t *testing.T) {
 		t.Fatalf("never reached StateFailed")
 	}
 
-	// The stale marker arrives long after the lockout — the exact ordering
-	// F10 makes unreachable-by-construction in the old fake, since it used
-	// to call onRunningMarker synchronously inside Start.
+	// The stale marker arrives long after the lockout: onRunningMarker has no ordering
+	// guarantee against the loop, so the fake must be able to call it late.
 	if staleMarker == nil {
 		t.Fatalf("test setup bug: onRunningMarker was never captured")
 	}
@@ -420,14 +393,9 @@ func (notFoundErr) Error() string { return "executable file not found in $PATH" 
 
 var errNotFoundForTest = notFoundErr{}
 
-// TestSupervisorConfirmationEvidencePostDatesDispatch proves the exact
-// requirement named in the seam spec: AwaitState only reports found=true
-// for a snapshot whose ObservedAt is at or after the dispatch time it was
-// given, never off a stale pre-dispatch reading. Mutation check: reverting
-// [runner.Snapshot] to stamp ObservedAt from the current clock read (rather
-// than returning the stored evidence time) makes this test fail — that
-// exact regression was caught by hand while writing this test, before this
-// fix was made.
+// TestSupervisorConfirmationEvidencePostDatesDispatch proves AwaitState confirms only a snapshot
+// observed at or after the dispatch time. It fails if [runner.Snapshot] restamps ObservedAt
+// from the clock instead of returning the stored evidence time.
 func TestSupervisorConfirmationEvidencePostDatesDispatch(t *testing.T) {
 	clock := newFakeClock(time.Now())
 	fs := &fakeStarter{}
@@ -452,11 +420,8 @@ func TestSupervisorConfirmationEvidencePostDatesDispatch(t *testing.T) {
 	clock.Advance(time.Hour)
 	dispatchTime := clock.Now()
 
-	// The state matches (StateRunning) but the evidence backing it predates
-	// dispatchTime, so a bounded poll must time out with found=false rather
-	// than accepting the stale match — this is the exact shape of the
-	// project's own prior defect (a command "confirmed" 179 microseconds
-	// after its own dispatch off a pre-dispatch reading).
+	// The state matches (StateRunning) but its evidence predates dispatchTime, so a bounded
+	// poll must time out with found=false rather than accept the stale match.
 	shortCtx, shortCancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
 	defer shortCancel()
 	if snap, found := sup.AwaitState(shortCtx, "s1", []State{StateRunning}, dispatchTime, -1, 5*time.Millisecond); found {
@@ -484,16 +449,9 @@ func TestSupervisorConfirmationEvidencePostDatesDispatch(t *testing.T) {
 	}
 }
 
-// TestSetTransportProbeNeverMovesStateObservedAt is the cross-seam
-// invariant the coordinator's own render-command confirmation now depends
-// on directly: "a fresh ObservedAt on the pipeline state means the state
-// actually moved," with no exceptions. SetTransportProbe is real,
-// legitimate evidence, but it is evidence about the TRANSPORT, not about
-// whether pipeline lifecycle state transitioned — it must land on its own
-// TransportObservedAt field and never touch the shared State/ObservedAt
-// pair (finding 2's actual defect: an earlier version of this method
-// stamped the shared ObservedAt too, which let a stale "running" snapshot
-// get reconfirmed by an unrelated probe).
+// TestSetTransportProbeNeverMovesStateObservedAt proves a probe lands on TransportObservedAt
+// only. A fresh ObservedAt must mean pipeline state moved, or a stale "running" snapshot
+// could be reconfirmed by an unrelated probe.
 func TestSetTransportProbeNeverMovesStateObservedAt(t *testing.T) {
 	clock := newFakeClock(time.Now())
 	fs := &fakeStarter{}
@@ -530,13 +488,9 @@ func TestSetTransportProbeNeverMovesStateObservedAt(t *testing.T) {
 	}
 }
 
-// TestSetFrameCountsNeverMovesStateObservedAt is this issue's own
-// regression test, the same shape as TestSetTransportProbeNeverMovesState
-// ObservedAt one seam up: the frame writer's counters are a continuously
-// sampled evidence stream, not a pipeline lifecycle transition, so
-// SetFrameCounts must land its own timestamp on FramesObservedAt only and
-// never touch the shared State/ObservedAt pair the coordinator's own
-// render-command confirmation fences on.
+// TestSetFrameCountsNeverMovesStateObservedAt proves frame counters land their timestamp on
+// FramesObservedAt only, never on the State/ObservedAt pair that the coordinator's
+// render-command confirmation relies on.
 func TestSetFrameCountsNeverMovesStateObservedAt(t *testing.T) {
 	clock := newFakeClock(time.Now())
 	fs := &fakeStarter{}
@@ -577,12 +531,9 @@ func TestSetFrameCountsNeverMovesStateObservedAt(t *testing.T) {
 	}
 }
 
-// TestRestartOnNeverAppliedSurfaceErrorsAndCreatesNoPhantom is Finding 18:
-// a typo'd or stale surface id passed to Restart must be refused, and must
-// never manufacture a runner that SnapshotAll then reports forever with no
-// discoverable removal path. Revert Restart's runnerForExisting guard back
-// to runnerFor and this test's error assertion fails (Restart returns nil)
-// while the SnapshotAll assertion also fails (the phantom appears).
+// TestRestartOnNeverAppliedSurfaceErrorsAndCreatesNoPhantom proves Restart refuses a mistyped or
+// stale surface id and creates no runner that SnapshotAll would then report with no
+// discoverable way to remove it.
 func TestRestartOnNeverAppliedSurfaceErrorsAndCreatesNoPhantom(t *testing.T) {
 	clock := newFakeClock(time.Now())
 	fs := &fakeStarter{}
@@ -600,11 +551,9 @@ func TestRestartOnNeverAppliedSurfaceErrorsAndCreatesNoPhantom(t *testing.T) {
 	}
 }
 
-// TestSetTransportProbeOnNeverAppliedSurfaceReturnsFalseAndCreatesNoPhantom
-// is Finding 18's other half: SetTransportProbe against a surface id this
-// node has never applied must report false (recorded nothing) and must
-// never manufacture a runner — renderops.go's probeTransport is what turns
-// that false into an honest refusal instead of a silently-discarded probe.
+// TestSetTransportProbeOnNeverAppliedSurfaceReturnsFalseAndCreatesNoPhantom proves the probe
+// records nothing and creates no runner for an unknown surface; renderops.go's probeTransport
+// turns that false into a refusal.
 func TestSetTransportProbeOnNeverAppliedSurfaceReturnsFalseAndCreatesNoPhantom(t *testing.T) {
 	clock := newFakeClock(time.Now())
 	fs := &fakeStarter{}

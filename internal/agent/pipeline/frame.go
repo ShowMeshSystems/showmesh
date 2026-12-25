@@ -265,18 +265,12 @@ type FrameWriter struct {
 	loggedWriteErr bool
 	loggedStale    bool
 
-	// lastTickTime anchors finding 13's ticker-drop detection: Go's
-	// time.Ticker silently drops ticks when the receiver falls behind
-	// (never queues them), so a gap between consecutive tickTime values
-	// wider than one stepTime means one or more ticks never arrived at all.
-	// Touched only by writeOneFrame, which runs exclusively on Run's own
-	// goroutine — same single-goroutine rule as currentRate below.
+	// lastTickTime anchors ticker-drop detection: a gap wider than one stepTime between tickTimes
+	// means ticks never arrived. Touched only by writeOneFrame, on Run's own goroutine.
 	lastTickTime time.Time
 
-	// timelineState, timelinePositionMS, drawing, and idleModeNow are this
-	// tick's draw evidence (finding 7 — see [Supervisor.SetDrawState]),
-	// touched only by writeOneFrame for the same single-goroutine reason as
-	// currentRate.
+	// timelineState, timelinePositionMS, drawing and idleModeNow are this tick's draw evidence
+	// (see [Supervisor.SetDrawState]), touched only by writeOneFrame, like currentRate.
 	timelineState      string
 	timelinePositionMS *int64
 	contentDurationMS  *int64
@@ -332,13 +326,8 @@ type FrameWriter struct {
 // see [FrameWriter.sequenceFilename] for what it is compared against and
 // why.
 func NewFrameWriter(sup *Supervisor, surfaceID string, source FrameSource, timeline TimelineSource, sequenceFilename string, channelStart, channelCount, width, height int, idleOutput string, showMode ShowModeSource, holdBlack HoldBlackSource, logger Logger) (*FrameWriter, error) {
-	// A source with no frames cannot cover any channel range, so the
-	// construction-time probe below has nothing to prove and every tick
-	// this writer would ever run is already known to fail. Refused here,
-	// with the count stated, rather than started so it can discover the
-	// same thing 40 times a second: skipping the probe for this case is
-	// how a broken assignment used to reach the runtime fallback instead
-	// of being refused up front.
+	// A source with no frames covers no channel range, so every tick would fail. Refused here, with
+	// the count stated, so a broken assignment is rejected up front rather than at runtime.
 	if source.FrameCount() <= 0 {
 		return nil, fmt.Errorf("pipeline: surface %q: the assigned sequence has %d frames, so channels %d..%d can never be extracted from it",
 			surfaceID, source.FrameCount(), channelStart+1, channelStart+channelCount)
@@ -585,10 +574,9 @@ func (fw *FrameWriter) Counts() (written, late, dropped int64) {
 	return fw.written.Load(), fw.late.Load(), fw.dropped.Load()
 }
 
-// writeOneFrame is one tick's worth of work: detect any ticks the scheduler
-// itself dropped, sample the timeline, select content or idle output, write
-// it to the pipeline's stdin, and record what actually happened as evidence
-// (finding 7) — regardless of whether the write succeeded.
+// writeOneFrame is one tick: count ticks the scheduler dropped, sample the timeline, select
+// content or idle output, write it to the pipeline's stdin, and record what happened as
+// evidence whether or not the write succeeded.
 func (fw *FrameWriter) writeOneFrame(tickTime time.Time) {
 	start := time.Now()
 
@@ -616,35 +604,9 @@ func (fw *FrameWriter) writeOneFrame(tickTime time.Time) {
 		idleMode = fw.idleOutput
 		outBuf = fw.idleOutputFor(tickTime)
 	} else if !fw.holdsSequence(snap.Filename) {
-		// The timeline says something is playing, but not the sequence
-		// this writer holds nor the one queued as next: FPP has moved on
-		// to a sequence this surface was never assigned, and sync is
-		// still arriving. Before this check, Playing plus "whatever FSEQ
-		// this surface holds" was drawn unconditionally, with nothing ever
-		// re-checking that the held file was still the right one.
-		//
-		// An empty snap.Filename is deliberately NOT a mismatch: it means
-		// MultiSync has not reported a filename yet, the same "nothing to
-		// compare against" reading internal/agent/cueactivationrender.go's
-		// activateSurfaceRender already gives it (ADR-043 decision 6) — a
-		// writer must never blank a surface for lack of evidence, only for
-		// evidence that actually disagrees.
-		//
-		// This deliberately does NOT fall through to idleOutputFor: a
-		// [IdleOutputHold] writer's fw.buf is the last frame extracted
-		// from the WRONG sequence, and drawing it here would reproduce the
-		// exact bug being fixed under a different name. Black is the one
-		// output this writer can put on the wall that is not a
-		// content claim about anything, forced the same way a coverage-gap
-		// extraction failure already forces its own output regardless of
-		// the operator's configured idle mode.
-		//
-		// Not counted as a dropped frame: extraction never even ran, and a
-		// real frame (idleBuf) reaches the pipeline's stdin just as
-		// successfully as an ordinary idle tick's does. dropped means a
-		// frame failed to reach the pipeline at all (build contract
-		// ruling 3); this frame reaches it, it is just deliberately not
-		// content.
+		// Playing a sequence this writer neither holds nor has queued draws black, never held content.
+		// An empty filename is NOT a mismatch: blank only on evidence that disagrees (ADR-043
+		// decision 6). Not a dropped frame: the black frame still reaches the pipeline.
 		if !fw.loggedStale {
 			fw.loggedStale = true
 			fw.logger.Warn("frame writer: timeline is reporting a different sequence than this surface holds; this surface has stopped drawing content until it recovers",
@@ -665,25 +627,9 @@ func (fw *FrameWriter) writeOneFrame(tickTime time.Time) {
 					"surface_id", fw.surfaceID, "frame", frameIdx,
 					"failure_output", failureOutputFor(fw.behavesAsShow()), "error", err)
 			}
-			// A coverage-gap fallback is an extraction FAILURE, not a
-			// deliberate idle transition, and it is reported as its own
-			// drawing state so a broken assignment can never be
-			// mislabelled as a normal operator-chosen idle cycle. It used
-			// to report idle-with-black for that reason, which kept the
-			// EVIDENCE honest and left the WALL saying nothing was wrong:
-			// black is exactly what a healthy idle looks like to the
-			// person standing in front of it.
-			//
-			// So the mode decides what reaches the wall, read HERE, on the
-			// failing frame, never captured at construction (ADR-036
-			// decision 1): an unmistakable alert field in Program Mode,
-			// black in Show Mode. Red in front of an audience is worse
-			// than black; black in front of an operator who is
-			// programming is worse than useless, and this failure is
-			// essentially only reachable at configuration time. A node
-			// that has never been told the mode reads unknown, which
-			// behaves as show (ADR-033 decision 5), so the conservative
-			// side is also the default.
+			// An extraction failure is its own drawing state, never idle. The show mode is read on the
+			// failing frame, not at construction (ADR-036 decision 1): an alert field in Program Mode,
+			// black in Show Mode or when unknown (ADR-033 decision 5).
 			drawing = DrawingFailure
 			idleMode = ""
 			failureOutput = failureOutputFor(fw.behavesAsShow())
@@ -774,15 +720,9 @@ func (fw *FrameWriter) behavesAsShow() bool {
 	return fw.showMode.BehavesAsShow()
 }
 
-// countTickerDrops detects ticks Run's time.Ticker itself silently dropped
-// (finding 13): a Go ticker never queues a missed tick for a slow receiver,
-// it simply never sends it, so a writer running behind schedule produces NO
-// call to writeOneFrame for the ticks it missed — nothing to measure lateness
-// on. Comparing this tick's own scheduled instant (tickTime) against the
-// previous one recovers that: a gap of more than one stepTime means at
-// least one tick never arrived. Counted as dropped frames, the same counter
-// a failed write or a missing process uses — a ticker-dropped tick never got
-// a chance to render or write either, so it belongs in the same evidence.
+// countTickerDrops counts ticks the time.Ticker silently dropped. A Go ticker never queues a
+// missed tick, so only a gap over one stepTime between tickTimes reveals it. Counted as dropped
+// frames: a dropped tick never rendered or wrote.
 func (fw *FrameWriter) countTickerDrops(tickTime time.Time) {
 	if !fw.lastTickTime.IsZero() {
 		if gap := tickTime.Sub(fw.lastTickTime); gap > fw.stepTime {
@@ -794,30 +734,18 @@ func (fw *FrameWriter) countTickerDrops(tickTime time.Time) {
 	fw.lastTickTime = tickTime
 }
 
-// recordTick finishes one tick: lateness (delivered ticks only), the
-// achieved-rate sample, and the draw-state/counter report — called on
-// every path through writeOneFrame, success or failure, so a stalled
-// pipeline's evidence keeps moving instead of freezing at its last good
-// value (finding 8).
+// recordTick finishes one tick: lateness (delivered ticks only), rate sample and report. It runs
+// on every path, success or failure, so a stalled pipeline's evidence keeps moving.
 func (fw *FrameWriter) recordTick(start, tickTime time.Time, delivered bool) {
 	if delivered {
-		// Scheduling lateness (finding 13): how far behind THIS TICK'S OWN
-		// scheduled instant delivery actually finished — not merely how
-		// long this call itself took to run. time.Since(start) alone is
-		// blind to a writer running at half rate, because the ticks it
-		// never got a chance to process (see countTickerDrops) never
-		// generated a call to measure in the first place; tickTime is the
-		// real scheduling reference and is handed in for exactly this.
+		// Lateness is measured from this tick's SCHEDULED instant, not from start: a writer running
+		// behind would otherwise look on time, since dropped ticks never call this.
 		if lateness := time.Since(tickTime); lateness > fw.stepTime {
 			fw.late.Add(1)
 		}
 	}
-	// Always sampled from the CUMULATIVE written counter, on every tick,
-	// not only on a successful one: a stalled pipeline stops incrementing
-	// fw.written, so the window's frame delta naturally falls to zero and
-	// the achieved rate converges to a real, measured 0.0 within one
-	// frameRateWindow — never the stale last-good value this counter used
-	// to freeze at forever (finding 8).
+	// Sampled on every tick, successful or not, from the cumulative written counter, so a stalled
+	// pipeline's rate converges to a measured 0.0 within one frameRateWindow.
 	fw.sampleRate(start, fw.written.Load())
 	fw.reportCounts()
 }
@@ -924,26 +852,9 @@ func (fw *FrameWriter) fillDiagnosticColumn(col int, fill byte) {
 // a few seconds rather than minutes.
 const frameRateWindow = 5 * time.Second
 
-// sampleRate updates the achieved-rate measurement from a successful
-// write's own timestamp and cumulative written count. The first call after
-// construction (or after a window closes) only anchors the window; a rate
-// is reported starting from the window after that, computed strictly from
-// wall-clock elapsed time and frames actually written in it — never from
-// fw.stepTime or any other configured/target value, which is what keeps
-// this an achieved measurement rather than the target echoed back.
-//
-// framesObservedAt is stamped here, at window close, to now, and this is
-// the evidence timestamp reportCounts later attaches to ALL FOUR counters
-// (FramesWritten/FramesLate/FramesDropped/FramesRate), not only FramesRate.
-// FramesWritten/Late/Dropped are cumulative and actually change on every
-// tick, so a window-close stamp can lag their true sample instant by up to
-// frameRateWindow (5s), well inside the 45s DefaultValidFor a stale
-// pipeline.Supervisor.Snapshot.ObservedAt this issue is fixing gets judged
-// against. A per-tick stamp would be more precise, but it would also be
-// indistinguishable from a heartbeat: this issue is about the counters
-// carrying a REAL measurement instant, and the rate window is the only
-// place in this writer that already represents one. Sharing it is a
-// deliberate choice, not an oversight.
+// sampleRate measures the achieved rate from the cumulative written count over wall-clock time,
+// never the configured rate. framesObservedAt, set at window close, timestamps all four counters:
+// a real measurement instant (lag up to frameRateWindow), not a per-tick heartbeat.
 func (fw *FrameWriter) sampleRate(now time.Time, written int64) {
 	if fw.rateWindowStart.IsZero() {
 		fw.rateWindowStart = now

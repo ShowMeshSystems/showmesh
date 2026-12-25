@@ -581,16 +581,9 @@ func (o *renderOperations) stopFrameWriter(surfaceID string) {
 	o.closeTakenQueue(h, h.fw.TakeQueued())
 }
 
-// hasRunningFrameWriter reports whether surfaceID currently has a live
-// entry in o.writers — the actual running state a swap either left in
-// place or, on a startFrameWriter failure, never installed. This is the
-// ground truth cueactivationrender.go's surfaceAlreadyActivated must
-// consult rather than only the persisted assignment: store.Upsert runs
-// BEFORE the old writer stops and the new one starts (activateSurfaceRender
-// finding 15's own ordering), so a startFrameWriter failure leaves a dark
-// surface whose persisted assignment already names the new file — a store-
-// only check would then read that surface as "already activated" and skip
-// repairing it forever.
+// hasRunningFrameWriter reports whether surfaceID has a live writer. cue activation must check it,
+// not just the persisted assignment: that is stored before the writer starts, so a failed start
+// leaves a dark surface a store-only check would never repair.
 func (o *renderOperations) hasRunningFrameWriter(surfaceID string) bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -790,16 +783,9 @@ type fseqAssignment struct {
 	leadMS          int
 }
 
-// requireObject, requireString, and requireInt look up key in params (the
-// map's own field name, e.g. "startChannel") and report errors using label
-// (the full dotted path an operator would recognize, e.g.
-// "channelRange.startChannel") — the two differ for any nested field, since
-// params here is already the inner object's own map, not the top-level
-// params map. Passing key as its own label (the top-level-field case) is
-// fine; conflating the two for a NESTED field was this function's own
-// bug once (a lookup for "channelRange.startChannel" against a map whose
-// only keys are "startChannel"/"channelCount" always misses) — kept as two
-// parameters specifically so that mistake cannot recur silently.
+// requireObject, requireString and requireInt look up key in params and report errors using
+// label, the full dotted path. They differ for nested fields: params is then the inner object,
+// so looking up the label there would always miss.
 func requireObject(action string, params map[string]any, key, label string) (map[string]any, error) {
 	raw, ok := params[key]
 	if !ok {
@@ -994,14 +980,8 @@ func (o *renderOperations) applySurface(ctx context.Context, params map[string]a
 
 	executedAt := now()
 
-	// buildAssignedSpec BEFORE persisting (finding 10): it is the step that
-	// actually validates this assignment (content-hash check, FSEQ open,
-	// FSEQSourceSpec's geometry/pixel-format checks). Persisting first meant
-	// a REJECTED apply still overwrote the surface's last known-good
-	// assignment on disk — the running pipeline stayed up and the operator
-	// was told the apply failed, so nothing looked wrong, but the next boot
-	// would resume the broken one (or fail per finding 9) with the good one
-	// permanently gone. Validate, then persist only what actually passed.
+	// Validate (buildAssignedSpec) BEFORE persisting: a rejected apply must not overwrite the
+	// last known-good assignment, which the next boot resumes.
 	spec, f, a, sinkOutcome, err := buildAssignedSpec(action, o.assetDir, surfaceID, params, o.hashCache, o.logger)
 	if err != nil {
 		return OperationResult{}, err
@@ -1021,11 +1001,8 @@ func (o *renderOperations) applySurface(ctx context.Context, params map[string]a
 		return OperationResult{}, fmt.Errorf("%s: persisting assignment: %w", action, err)
 	}
 
-	// Read the surface's current process-attempt generation BEFORE
-	// dispatching Apply, so awaitAndReport can require the confirmed
-	// StateRunning to describe a strictly later attempt than whatever was
-	// running (or not) before this call — see [pipeline.Supervisor.
-	// AwaitState]'s doc comment on the race this closes (finding 2).
+	// Capture the generation BEFORE Apply, so only a strictly later attempt can confirm
+	// (see [pipeline.Supervisor.AwaitState]).
 	baseline := o.sup.Generation(surfaceID)
 
 	if err := o.sup.Apply(spec); err != nil {
@@ -1340,9 +1317,8 @@ func (o *renderOperations) restartPipeline(ctx context.Context, params map[strin
 
 	executedAt := now()
 
-	// Same race as applySurface (finding 2): Restart also kills the current
-	// process and starts a new one, so the confirmed StateRunning must
-	// describe the new attempt, not the one just killed.
+	// Restart also kills the current process, so only a strictly later attempt may confirm
+	// StateRunning.
 	baseline := o.sup.Generation(surfaceID)
 
 	if err := o.sup.Restart(surfaceID); err != nil {
@@ -1373,14 +1349,9 @@ func (o *renderOperations) probeTransport(ctx context.Context, params map[string
 		return OperationResult{}, err
 	}
 
-	// Finding 18: refuse cleanly BEFORE running the probe process at all
-	// when this node has never applied surfaceID — otherwise the probe
-	// still ran, and [pipeline.Supervisor.SetTransportProbe] would have
-	// silently discarded its own result (it no longer creates a runner on
-	// demand), reporting Confirmed off evidence nothing kept. A typo'd or
-	// stale surface id gets an honest, named refusal instead of a phantom
-	// `surface` resource that persists on the dashboard forever with no
-	// discoverable removal path.
+	// Refuse a surface never applied here BEFORE running the probe:
+	// [pipeline.Supervisor.SetTransportProbe] records nothing for it, so there would be no
+	// evidence to confirm and the operator needs to be told the id is unknown.
 	if _, ok := o.sup.Snapshot(surfaceID); !ok {
 		return OperationResult{}, fmt.Errorf("%s: surface %q has never been applied on this node; nothing to probe", action, surfaceID)
 	}
@@ -1410,16 +1381,9 @@ func (o *renderOperations) probeTransport(ctx context.Context, params map[string
 	}, nil
 }
 
-// awaitAndReport polls the supervisor for evidence, dated at or after
-// executedAt AND from a process-attempt generation strictly after
-// afterGeneration (finding 2 — see [pipeline.Supervisor.AwaitState]'s doc
-// comment; pass -1 to disable the generation check for a caller with no
-// analogous risk), that surfaceID reached one of want, bounded by
-// renderConfirmDeadline (and ctx). It never returns a non-nil error for
-// "did not confirm in time" — that is Confirmed: false, per
-// [OperationResult]'s own Confirmed doc comment: the operation was
-// dispatched successfully; whether the read-back evidence corroborates it
-// is a separate question.
+// awaitAndReport waits up to renderConfirmDeadline for one of want, observed at or after
+// executedAt from a generation after afterGeneration (-1 disables). Not confirming in time is
+// Confirmed: false, never an error: dispatch succeeded.
 func (o *renderOperations) awaitAndReport(ctx context.Context, surfaceID string, want []pipeline.State, executedAt time.Time, afterGeneration int64) (OperationResult, error) {
 	awaitCtx, cancel := context.WithTimeout(ctx, renderConfirmDeadline)
 	defer cancel()

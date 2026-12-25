@@ -204,16 +204,9 @@ func TestApplySurfaceWithFSEQRefusesUncoveredChannelRange(t *testing.T) {
 	}
 }
 
-// TestApplySurfaceRejectedAssignmentDoesNotClobberPersistedGoodOne is
-// finding 10's regression test. applySurface used to persist the incoming
-// assignment BEFORE buildAssignedSpec validated it, so a rejected re-apply
-// (a content-hash mismatch here, which an interrupted asset sync causes
-// routinely) still overwrote the last known-good assignment on disk — the
-// running pipeline stayed up and the operator was told the apply failed, so
-// nothing looked wrong, but the good assignment was already gone from
-// storage. Revert the persist-after-validate reordering in applySurface to
-// see this fail: the reloaded store would show the REJECTED assignment's
-// filename instead of the original good one.
+// TestApplySurfaceRejectedAssignmentDoesNotClobberPersistedGoodOne proves a rejected re-apply
+// (here a content-hash mismatch, as an interrupted asset sync causes) leaves the last
+// known-good assignment on disk.
 func TestApplySurfaceRejectedAssignmentDoesNotClobberPersistedGoodOne(t *testing.T) {
 	dir := t.TempDir()
 	goodPath := writeSynthFSEQ(t, dir, "good.fseq", 12, 10, 25)
@@ -266,11 +259,8 @@ func TestApplySurfaceRejectedAssignmentDoesNotClobberPersistedGoodOne(t *testing
 	}
 }
 
-// TestApplySurfaceSetsSharedTimelineStepTimeFromFSEQ is finding 6's
-// regression test: SetStepTime was never called in production, so the
-// shared Timeline ran permanently at multisync.DefaultStepTime (25ms)
-// regardless of what the assigned FSEQ actually specified. Remove the
-// applyTimelineStepTime call in applySurface to see this fail.
+// TestApplySurfaceSetsSharedTimelineStepTimeFromFSEQ proves an apply sets the shared Timeline's
+// step time from the assigned FSEQ, not multisync.DefaultStepTime.
 func TestApplySurfaceSetsSharedTimelineStepTimeFromFSEQ(t *testing.T) {
 	dir := t.TempDir()
 	const nonDefaultStepMS = 50 // multisync.DefaultStepTime is 25ms; this must be visibly different
@@ -291,11 +281,9 @@ func TestApplySurfaceSetsSharedTimelineStepTimeFromFSEQ(t *testing.T) {
 		t.Fatalf("applySurface: %v", err)
 	}
 
-	// Timeline has no direct StepTime getter; drive it through OPEN/START/
-	// SYNC with SecondsElapsed deliberately unusable (0), which forces
-	// positionFromPacket's FrameNumber*stepTime fallback — the exact path
-	// this defect corrupts (see pkg/multisync/timeline.go's own doc
-	// comment on why the first second of every show hits it).
+	// Timeline has no StepTime getter; drive it through OPEN/START/SYNC with SecondsElapsed
+	// unusable (0), forcing positionFromPacket's FrameNumber*stepTime fallback, which the first
+	// second of every show uses (see pkg/multisync/timeline.go).
 	openPkt := multisync.SyncPacket{Action: multisync.SyncActionOpen, Filename: "show.fseq", FileType: multisync.SyncFileTypeSequence}
 	timeline.Observe(openPkt, "master-1")
 	startPkt := multisync.SyncPacket{Action: multisync.SyncActionStart, Filename: "show.fseq", FileType: multisync.SyncFileTypeSequence, FrameNumber: 10, SecondsElapsed: 0}
@@ -308,14 +296,9 @@ func TestApplySurfaceSetsSharedTimelineStepTimeFromFSEQ(t *testing.T) {
 	}
 }
 
-// TestResumeAssignmentFailureReportsFailedNotSilence is finding 9's
-// regression test: a persisted assignment that fails to resume at boot
-// (here, a content-hash mismatch — the file changed on disk since it was
-// applied) used to be logged and then completely dropped: no runner
-// existed for the surface, so SnapshotAll (the render report's source)
-// omitted it entirely and the coordinator could not tell "never assigned"
-// apart from "assigned and broken." Revert agent.go's MarkResumeFailed call
-// to see this fail: sup.Snapshot would report ok=false.
+// TestResumeAssignmentFailureReportsFailedNotSilence proves a persisted assignment that fails to
+// resume at boot (here a changed content hash) stays in the supervisor's snapshot, so the
+// coordinator can tell "assigned and broken" from "never assigned".
 func TestResumeAssignmentFailureReportsFailedNotSilence(t *testing.T) {
 	dir := t.TempDir()
 	writeSynthFSEQ(t, dir, "surface-1.fseq", 12, 10, 25)
@@ -335,8 +318,7 @@ func TestResumeAssignmentFailureReportsFailedNotSilence(t *testing.T) {
 		t.Fatalf("ResumeAssignment with a mismatched content hash: want error, got nil")
 	}
 
-	// This is the exact call agent.go's boot-resume loop makes on a
-	// ResumeAssignment error (finding 9's fix).
+	// This is the exact call agent.go's boot-resume loop makes on a ResumeAssignment error.
 	sup.MarkResumeFailed("surface-1", "held a persisted assignment at boot but could not resume it: "+err.Error())
 
 	snap, ok := sup.Snapshot("surface-1")
@@ -365,18 +347,9 @@ func TestResumeAssignmentFailureReportsFailedNotSilence(t *testing.T) {
 	}
 }
 
-// TestApplySurfaceConfirmationRequiresNewGenerationNotStaleRunning is
-// finding 2's regression test: AwaitState used to confirm off ObservedAt
-// freshness alone, which [Supervisor.SetTransportProbe] can legitimately
-// refresh on a snapshot whose State has not actually moved — so a re-apply
-// could confirm off the STALE "running" snapshot describing the pipeline
-// just killed, not the new one. This drives the exact race: apply once,
-// wait for real Running evidence, then race a synthetic stale-refresh
-// (SetTransportProbe, dated after the second apply's dispatch) against the
-// second apply's own AwaitState poll, and requires the confirmed snapshot's
-// Generation to have actually moved past the pre-dispatch baseline. Revert
-// the Generation check in Supervisor.AwaitState (or applySurface/
-// restartPipeline's baseline capture) to see this become flaky/fail.
+// TestApplySurfaceConfirmationRequiresNewGenerationNotStaleRunning proves a re-apply confirms
+// only from a later generation, never the "running" snapshot of the pipeline just killed, even
+// while SetTransportProbe records newer evidence.
 func TestApplySurfaceConfirmationRequiresNewGenerationNotStaleRunning(t *testing.T) {
 	dir := t.TempDir()
 	path := writeSynthFSEQ(t, dir, "surface-1.fseq", 12, 10, 25)
@@ -401,10 +374,8 @@ func TestApplySurfaceConfirmationRequiresNewGenerationNotStaleRunning(t *testing
 		t.Fatalf("Generation after first apply = %d, want > %d", afterFirst, firstGen)
 	}
 
-	// Race a stale-refresh (exactly what recordDegradedTransportEvidence /
-	// SetTransportProbe does for real) against the second apply's own
-	// confirmation poll — before the fix this alone was enough to produce
-	// a false confirm off the generation being replaced.
+	// Race a transport probe (what recordDegradedTransportEvidence does for real) against the
+	// second apply's confirmation poll: it must not confirm the generation being replaced.
 	stop := make(chan struct{})
 	go func() {
 		for {
@@ -534,16 +505,9 @@ func TestBuildFSEQAssignmentCarriesGeometryWhenNoSequence(t *testing.T) {
 	}
 }
 
-// TestApplySurfaceEstablishWithNoSequenceDrawsIdleHonestly proves
-// buildAssignedSpec's no-FSEQ-content fallback starts a REAL, continuously
-// reporting frame writer ([pipeline.NewIdleFrameWriter]) rather than a
-// content-free pipeline with no frame writer at all. Before this fix,
-// surface.output.mode had no evidence stream here whatsoever (Drawing ==
-// ""), which is indistinguishable from "the collector has not reported
-// yet" and, worse, left any PRIOR real content's stale Drawing/TimelineState
-// snapshot in place after a swap away from it. An established surface with
-// no sequence assigned must report Drawing == idle, visibly, with a real
-// idle output named.
+// TestApplySurfaceEstablishWithNoSequenceDrawsIdleHonestly proves the no-FSEQ fallback runs a
+// real frame writer ([pipeline.NewIdleFrameWriter]) reporting Drawing == idle with a named idle
+// output; with no draw evidence, a previous surface's content state would linger.
 func TestApplySurfaceEstablishWithNoSequenceDrawsIdleHonestly(t *testing.T) {
 	dir := t.TempDir()
 	clock := &fakeClock{t: time.Now()}

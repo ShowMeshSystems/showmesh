@@ -125,16 +125,9 @@ func TestRealProcessKillMinusNineIsDetectedAndSupervisorRestarts(t *testing.T) {
 	}
 }
 
-// TestRealProcessRepeatedPlayingTransitionFailureReachesLockout is finding
-// 1's reproduction and regression test: a pipeline whose PAUSED->PLAYING
-// transition always FAILS still has gst-launch-1.0 print "Setting pipeline
-// to PLAYING ..." before every attempt (see process.go's runningStateMarker
-// doc comment for the measured transcript). Before the fix, that string was
-// treated as proof of reaching PLAYING, so [SawRunningMarker] was true on
-// every crash and the fast-failure counter reset to 0 every time —
-// StateFailed was never reached and this test would time out waiting for
-// it. Revert runningStateMarker to "Setting pipeline to PLAYING" to see it
-// fail.
+// TestRealProcessRepeatedPlayingTransitionFailureReachesLockout proves a pipeline whose
+// PAUSED->PLAYING always fails reaches StateFailed. It fails if runningStateMarker is a string
+// gst-launch prints before attempting the transition (see process.go).
 func TestRealProcessRepeatedPlayingTransitionFailureReachesLockout(t *testing.T) {
 	requireGstLaunch(t)
 
@@ -146,16 +139,9 @@ func TestRealProcessRepeatedPlayingTransitionFailureReachesLockout(t *testing.T)
 	sup := newSupervisorWithPolicy(time.Now, nil, testLogger{}, policy)
 	shutdownSupervisor(t, sup)
 
-	// fakesink's state-error=paused-to-playing property forces the
-	// PAUSED->PLAYING transition to fail every single time, real GStreamer
-	// behaviour reproduced by hand for process.go's doc comment. NOT
-	// is-live: with a live source this same forced error is reported
-	// asynchronously and "New clock:" prints anyway (measured by hand: a
-	// live pipeline's failing sink still reaches the clock-selection point
-	// before its bus error arrives). Without is-live the source blocks in
-	// PREROLL, so the PAUSED->PLAYING failure is synchronous and "New
-	// clock:" never prints — the case this test needs to reproduce finding
-	// 1's actual defect.
+	// state-error=paused-to-playing fails that transition every time. NOT is-live: a live source
+	// reports the error asynchronously and "New clock:" prints anyway; without it the source
+	// blocks in PREROLL, the failure is synchronous and "New clock:" never prints.
 	spec := Spec{
 		SurfaceID: "lockout-test",
 		Stages: []Stage{

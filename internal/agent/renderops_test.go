@@ -15,10 +15,8 @@ import (
 	"github.com/showmeshsystems/showmesh/pkg/multisync"
 )
 
-// newTestRenderOperations builds a renderOperations against dir, a fresh
-// timeline driven by clock, and a discarding logger — every call site below
-// used to call newRenderOperations(sup, store) directly before B3 added the
-// asset dir / timeline / logger parameters.
+// newTestRenderOperations builds a renderOperations against dir, a fresh timeline driven
+// by clock, and a discarding logger.
 func newTestRenderOperations(sup *pipeline.Supervisor, store *pipeline.AssignmentStore, dir string, clock *fakeClock) *renderOperations {
 	return newRenderOperations(sup, store, pipeline.NewHoldBlackStore(dir), dir, multisync.NewTimeline(clock.now, multisync.Config{}), nil, "", discardLogger())
 }
@@ -417,16 +415,9 @@ func TestRenderOperationsRoundTripJSONParams(t *testing.T) {
 	}
 }
 
-// TestApplySurfaceWithUnsupportedTransportNeverReportsSilentRunning is this
-// seam's own regression test for the defect review found: a surface
-// configured for a transport this build cannot actually attach a real sink
-// for (hdmi — B4 implements ndi only) falls back to a diagnostic fakesink,
-// which genuinely reaches PLAYING, but that must NEVER read as a plain,
-// silent success (ADR-029). Both channels the review named must carry the
-// gap: pipeline.state's own Reason (non-empty even though state is
-// "running"), and surface.transport.available (false, with a stated
-// reason) — proactively, from the apply itself, with no explicit
-// render.transport.probe required.
+// TestApplySurfaceWithUnsupportedTransportNeverReportsSilentRunning proves a transport with no
+// real sink (hdmi) falls back to fakesink but never reads as plain success (ADR-029): the apply
+// itself gives a running Reason and an unavailable surface.transport with a reason.
 func TestApplySurfaceWithUnsupportedTransportNeverReportsSilentRunning(t *testing.T) {
 	dir := t.TempDir()
 	clock := &fakeClock{t: time.Date(2026, 8, 17, 12, 0, 0, 0, time.UTC)}
@@ -538,14 +529,9 @@ func fakeProbeStarter(result pipeline.ExitResult) pipeline.ProcessStarter {
 	}
 }
 
-// TestProbeTransportOnNeverAppliedSurfaceRefusesAndCreatesNoPhantom is
-// Finding 18: showmeshctl render probe <node> <typo'd-surface-id> used to
-// silently manufacture a permanent phantom `surface` resource (Supervisor.
-// SetTransportProbe's own runnerFor create-on-demand). probeTransport must
-// now refuse outright, naming the surface, WITHOUT even running the probe
-// process (the fake starter here would panic-free either way, but a real
-// gst-launch-1.0 subprocess should never spin up for a surface nobody
-// configured) and without leaving anything for sup.SnapshotAll to report.
+// TestProbeTransportOnNeverAppliedSurfaceRefusesAndCreatesNoPhantom proves probeTransport
+// refuses an unknown surface by name, without running the probe process and leaving nothing
+// for SnapshotAll to report.
 func TestProbeTransportOnNeverAppliedSurfaceRefusesAndCreatesNoPhantom(t *testing.T) {
 	t.Setenv("SHOWMESH_GST_LAUNCH", "/bin/true")
 
@@ -592,10 +578,8 @@ func TestProbeTransportAvailableRecordsOnSupervisorSnapshot(t *testing.T) {
 	renderOps := newTestRenderOperations(sup, store, dir, clock)
 	renderOps.probeStarter = fakeProbeStarter(pipeline.ExitResult{SawRunningMarker: true})
 
-	// Finding 18: probeTransport now refuses a surface this node has never
-	// applied, so this surface must exist first — matching every real
-	// caller (an operator can only ever probe a surface that has at least
-	// been assigned once).
+	// probeTransport refuses a surface this node has never applied, so apply it first, as
+	// every real caller has.
 	if err := sup.Apply(pipeline.DefaultTestPatternSpec("surface-1")); err != nil {
 		t.Fatalf("setup Apply: %v", err)
 	}
@@ -643,9 +627,8 @@ func TestProbeTransportUnavailableRecordsReason(t *testing.T) {
 		StderrTail:       "ERROR: from element ...: Failed loading NDI SDK\n",
 	})
 
-	// Finding 18: probeTransport now refuses a surface this node has never
-	// applied — see the identical setup step in
-	// TestProbeTransportAvailableRecordsOnSupervisorSnapshot.
+	// probeTransport refuses a surface never applied here, so apply it first (see
+	// TestProbeTransportAvailableRecordsOnSupervisorSnapshot).
 	if err := sup.Apply(pipeline.DefaultTestPatternSpec("surface-1")); err != nil {
 		t.Fatalf("setup Apply: %v", err)
 	}
@@ -692,9 +675,8 @@ func TestHandleMessageRenderTransportProbeFiresRenderTrigger(t *testing.T) {
 	renderOps := newTestRenderOperations(sup, store, dir, clock)
 	renderOps.probeStarter = fakeProbeStarter(pipeline.ExitResult{SawRunningMarker: true})
 
-	// Finding 18: probeTransport now refuses a surface this node has never
-	// applied — see the identical setup step in
-	// TestProbeTransportAvailableRecordsOnSupervisorSnapshot.
+	// probeTransport refuses a surface never applied here, so apply it first (see
+	// TestProbeTransportAvailableRecordsOnSupervisorSnapshot).
 	if err := sup.Apply(pipeline.DefaultTestPatternSpec("surface-1")); err != nil {
 		t.Fatalf("setup Apply: %v", err)
 	}

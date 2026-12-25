@@ -76,11 +76,9 @@ func runRenderReport(ctx context.Context, pub Publisher, nodeID string, sup *pip
 	}
 }
 
-// publishOneRenderReport snapshots every surface sup currently supervises,
-// plus store's persisted content identity for each surface, msStatus's
-// current MultiSync bind evidence (finding 7), fcStatus's current FPP
-// Connect HTTP listener evidence (ADR-044), and fcHeld's currently held
-// files and bounded evidence log, and publishes a single render report.
+// publishOneRenderReport publishes one render report: every supervised surface with its persisted
+// content identity, plus MultiSync bind evidence, FPP Connect listener evidence (ADR-044) and
+// the held files and bounded evidence log.
 func publishOneRenderReport(ctx context.Context, pub Publisher, topic, nodeID string, sup *pipeline.Supervisor, store *pipeline.AssignmentStore, heldBlack heldBlackLister, msStatus *multiSyncStatus, fcStatus *fppConnectHTTPStatus, fcHeld *fppConnectHeldStore, now func() time.Time, logger *slog.Logger) {
 	pubCtx, cancel := context.WithTimeout(ctx, renderReportPublishTimeout)
 	defer cancel()
@@ -160,14 +158,9 @@ func publishOneRenderReport(ctx context.Context, pub Publisher, topic, nodeID st
 		}
 	}
 
-	// heldRecords is the true total; held is what actually rides the wire,
-	// truncated separately (review round 3 finding 2: an unbounded list
-	// here could otherwise carry every render report past the envelope
-	// limit once enough files accumulate). Truncating BEFORE calling
-	// NewRenderEnvelope, not after, matters: that constructor calls
-	// RenderPayload.Validate itself and refuses to build an over-cap
-	// payload at all, so an untruncated list would not degrade the field,
-	// it would silently cancel the whole publish.
+	// heldTotal is the true count; the wire list is truncated to keep the report under the envelope
+	// limit. Truncate BEFORE NewRenderEnvelope, which refuses an over-cap payload and would cancel
+	// the whole publish.
 	heldRecords := fcHeld.Held()
 	heldTotal := len(heldRecords)
 	heldRecords = truncateHeldFilesForWire(heldRecords, renderWireHeldFilesCap)
@@ -203,14 +196,8 @@ func publishOneRenderReport(ctx context.Context, pub Publisher, topic, nodeID st
 		FPPConnectHeldEvents:      events,
 		FPPConnectHeldEventsTotal: heldEventsTotal,
 	}
-	// FPPConnectHeldEventsTotal is captured above, BEFORE either trim
-	// (the count cap just above, or shrinkRenderPayloadToFitEnvelope's own
-	// size-budget trim just below) ever touches
-	// renderPayload.FPPConnectHeldEvents (review round 8 finding 2): it
-	// states the true total regardless of which trim, if either, actually
-	// cuts the published list down, so a consumer can always tell
-	// "exactly this many" from "more than this many, cut to fit" by
-	// comparing it against len(FPPConnectHeldEvents).
+	// FPPConnectHeldEventsTotal is captured before either trim (count cap or size budget), so a
+	// consumer can compare it with len(FPPConnectHeldEvents) to tell that events were cut.
 	renderPayload = shrinkRenderPayloadToFitEnvelope(renderPayload, logger)
 
 	env, err := mqttproto.NewRenderEnvelope(now, nodeID, renderPayload)
@@ -266,37 +253,9 @@ func toRenderSurfaceReport(s pipeline.Snapshot) mqttproto.RenderSurfaceReport {
 	}
 }
 
-// applyContentIdentity stamps rep's six content-identity fields (the
-// original four, plus Show/Generation) from a, the assignment this
-// node actually PERSISTED for this surface, the same record
-// cueactivationrender.go and renderops.go read back at boot to resume
-// rendering, never from anything the coordinator most recently requested.
-// Leaves every field "" or 0 (already rep's zero value) when a's params
-// carry no fseqFilename, so an undecodable or content-less assignment
-// reports absence rather than propagating a decode failure into a
-// fabricated identity.
-//
-// A non-empty fseqFilename with an empty fseqContentHash is a second,
-// distinct failure mode: the apply path (renderops.go) always
-// persists a non-empty hash alongside a non-empty filename, so this shape
-// only reaches assignments.json by hand-editing or predating the
-// content-identity contract. Before this guard, that combination reached
-// the wire as-is, RenderPayload.Validate's both-empty-or-both-set
-// invariant rejected the whole envelope, and publishOneRenderReport's
-// failed-build path dropped this node's ENTIRE render report — every
-// surface, every tick — for as long as the malformed assignment persisted.
-// This function instead withholds the whole identity (never publishes a
-// filename with no hash to back it) and states why in
-// rep.ContentIdentityReason, so one malformed surface degrades alone.
-//
-// observedAt is this node's own read time for a — the caller's now() at
-// the moment it re-read the persisted assignment store, stamped onto
-// rep.ContentObservedAt only when a genuine identity is actually applied.
-// The store is re-read fresh on every report tick (publishOneRenderReport's
-// doc comment), so "when I read this" is a real, continuously refreshed
-// observation: a cue activation swaps the frame writer without
-// transitioning PipelineState, and a surface rendering the same content
-// steadily must not read stale merely because ObservedAt never moves.
+// applyContentIdentity stamps rep's content identity from the PERSISTED assignment, never the
+// requested one. A filename with no hash is withheld with a reason, since Validate would reject
+// the whole report. observedAt is this read time, so steady content does not read stale.
 func applyContentIdentity(rep *mqttproto.RenderSurfaceReport, a pipeline.Assignment, observedAt time.Time, logger *slog.Logger) {
 	var params map[string]any
 	if err := json.Unmarshal(a.RawParams, &params); err != nil {
@@ -339,25 +298,9 @@ func applyAheadIdentity(rep *mqttproto.RenderSurfaceReport, q queuedRender, obse
 	rep.ContentObservedAt = observedAt
 }
 
-// toRenderFPPConnectHeldFile converts one fppConnectHeldRecord
-// (fppconnectheld.go) to its wire type, field for field. Every string field
-// except ContentHash (a fixed-format computed hash, never attacker- or
-// coordinator-influenced length) is bounded with fppConnectBoundEventString,
-// its same cap and truncation marker (review round 5 finding 6 bounded Name
-// alone; review round 6 finding 5 extends this to the rest, since
-// RegistrationReason can embed a colliding competitor's own raw Name, up to
-// the identical Upload-Name-header-derived 16 KiB, and RegistrationAssetID
-// is coordinator-supplied with no local bound of its own). Name is copied
-// straight from the Upload-Name header, itself bounded only by
-// fppConnectMaxHeaderBytes (16 KiB), with no bound of its own on
-// fppConnectHeldRecord. Up to renderWireHeldFilesCap (256) of these, each
-// otherwise up to 16 KiB per string field, would make
-// shrinkRenderPayloadToFitEnvelope's one-record-at-a-time drop loop
-// re-marshal a multi-megabyte payload on every iteration it took to shrink
-// back under budget: quadratic in the number of entries dropped. Bounding
-// every string here keeps the whole payload within a small multiple of the
-// size budget even at the count cap, so the shrink loop never has more than
-// a few records left to drop.
+// toRenderFPPConnectHeldFile converts a held record to its wire type. Every string but the
+// fixed-format ContentHash is bounded: names and reasons can reach 16 KiB, and unbounded ones
+// make shrinkRenderPayloadToFitEnvelope's drop loop quadratic.
 func toRenderFPPConnectHeldFile(rec fppConnectHeldRecord) mqttproto.RenderFPPConnectHeldFile {
 	return mqttproto.RenderFPPConnectHeldFile{
 		Dir:                     fppConnectBoundEventString(rec.Dir),
@@ -397,31 +340,16 @@ func toRenderFPPConnectHeldEvent(ev fppConnectEvent) mqttproto.RenderFPPConnectH
 	}
 }
 
-// renderWireHeldFilesCap and renderWireHeldEventsCap mirror mqttproto's
-// own maxRenderHeldFiles/maxRenderHeldEvents (private constants in that
-// package): this defensive truncation exists so a change to either cap
-// can never, by itself, make a publish fail RenderPayload.Validate,
-// matching renderWireStderrCap's identical role one field over (review
-// round 3 finding 2).
+// renderWireHeldFilesCap and renderWireHeldEventsCap mirror mqttproto's private caps, so a
+// change to either cap can never by itself make a publish fail RenderPayload.Validate.
 const (
 	renderWireHeldFilesCap  = 256
 	renderWireHeldEventsCap = 64
 )
 
-// truncateHeldFilesForWire always reorders records unbound-first, cutting
-// down to at most cap entries when it must (review round 5 finding 4:
-// partitioning only inside the len(records) > maxEntries branch left the
-// dir-then-name order untouched whenever the count cap did not fire, so
-// shrinkRenderPayloadToFitEnvelope's own tail-drop, which assumes
-// unbound-first ordering to drop bound records before unbound ones, could
-// instead drop an unbound record first whenever a report was under the
-// count cap but still over the byte budget). Unbound records sort first:
-// those are the operator-actionable evidence ADR-044 decision 8 exists to
-// surface, so whether cut here or later by the byte-budget shrink, the
-// files still awaiting a claim are worth more than the ones already
-// resolved. records is already sorted by dir then name
-// (fppConnectHeldStore.Held); ordering within each of the two groups is
-// preserved.
+// truncateHeldFilesForWire always sorts unbound records first, keeping order within each group,
+// then caps. The byte-budget shrink drops from the tail even under the count cap, and unbound
+// files awaiting a claim must outlast resolved ones (ADR-044 decision 8).
 func truncateHeldFilesForWire(records []fppConnectHeldRecord, maxEntries int) []fppConnectHeldRecord {
 	var unbound, bound []fppConnectHeldRecord
 	for _, r := range records {
@@ -438,19 +366,9 @@ func truncateHeldFilesForWire(records []fppConnectHeldRecord, maxEntries int) []
 	return combined[:maxEntries]
 }
 
-// renderReportEnvelopeSizeBudget mirrors mqttproto's own maxEnvelopeSize
-// (256 KiB, an unexported constant in that package), with headroom kept
-// under it for the envelope wrapper's own fields (schema, messageId,
-// nodeId, sentAt) and this function's own json.Marshal call not being
-// byte-for-byte identical to the one NewRenderEnvelope performs on the
-// final Envelope: the last-resort backstop shrinkRenderPayloadToFitEnvelope
-// applies BEFORE calling NewRenderEnvelope (review round 4 finding 1).
-// Every cap above (renderWireHeldFilesCap, renderWireHeldEventsCap,
-// fppConnectMaxEventEntries, fppConnectMaxEventStringBytes) bounds one
-// field's own size, never the combined report, so a report carrying many
-// events or many held records, each individually within its own per-field
-// caps, could still exceed the envelope once everything else this report
-// carries is added in.
+// renderReportEnvelopeSizeBudget sits below mqttproto's 256 KiB maxEnvelopeSize, leaving room for
+// the envelope wrapper. The per-field caps never bound the combined report, so
+// shrinkRenderPayloadToFitEnvelope enforces this before NewRenderEnvelope.
 const renderReportEnvelopeSizeBudget = 240 * 1024
 
 // shrinkRenderPayloadToFitEnvelope drops the oldest event (FPPConnectHeldEvents
