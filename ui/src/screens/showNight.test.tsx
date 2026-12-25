@@ -803,6 +803,66 @@ describe('Show Night', () => {
     expect(calls).toBe(2)
   })
 
+  /** Refuses with each list of blocking checks in turn, then accepts; returns the overrides each call carried. */
+  async function renderBlocked(...refusals: string[][]) {
+    const sent: unknown[] = []
+    stubs.dispatchNightCommand = (...args: unknown[]) => {
+      const names = refusals[sent.length]
+      sent.push(args[2])
+      if (names === undefined) return Promise.resolve(commandResponse(args[0] as string, 'applied'))
+      return Promise.reject(new ApiError('Blocked.', 409, PROBLEM_TYPE.nightNotReady, undefined, names.map((name) => ({ name, reason: 'Not passed.' }))))
+    }
+    renderScreen({ nightSession: session(), session: { ...allowedSessionBase, scopes: ['night:command', 'night:override'] } as never })
+    fireEvent.click(screen.getByRole('button', { name: 'Start night' }))
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Start night' }))
+    await screen.findByLabelText('Safety check')
+    return sent
+  }
+  const retry = () => fireEvent.click(screen.getByRole('button', { name: 'Retry Start night with override' }))
+  const giveReason = (value: string) => fireEvent.change(screen.getByLabelText('Reason'), { target: { value } })
+
+  it('has the only blocking safety check already chosen, and sends its name unchanged', async () => {
+    const sent = await renderBlocked(['gate'])
+    expect(screen.getByLabelText('Safety check')).toHaveValue('gate')
+    giveReason('Gate checked by hand.')
+    retry()
+    await screen.findByText('Accepted')
+    expect(sent[1]).toEqual([{ rule: 'gate', reason: 'Gate checked by hand.' }])
+  })
+
+  it('asks which safety check to override when several blocked the command', async () => {
+    const sent = await renderBlocked(['gate', 'cooldown'])
+    const select = screen.getByLabelText<HTMLSelectElement>('Safety check')
+    expect(Array.from(select.options).map((option) => option.textContent)).toEqual(['Select a safety check…', 'gate', 'cooldown'])
+    expect(select).toHaveValue('')
+    giveReason('Lamp is cool.')
+    retry()
+    expect(await screen.findByText('Choose the safety check to override.')).toBeInTheDocument()
+    expect(sent).toHaveLength(1)
+    fireEvent.change(select, { target: { value: 'cooldown' } })
+    retry()
+    await screen.findByText('Accepted')
+    expect(sent[1]).toEqual([{ rule: 'cooldown', reason: 'Lamp is cool.' }])
+  })
+
+  it('does not carry a reason over to a different safety check after a second refusal', async () => {
+    await renderBlocked(['gate'], ['cooldown'])
+    giveReason('Gate checked by hand.')
+    retry()
+    await waitFor(() => expect(screen.getByLabelText('Safety check')).toHaveValue('cooldown'))
+    expect(screen.getByLabelText('Reason')).toHaveValue('')
+  })
+
+  it('takes a typed name when the refusal lists no safety check', async () => {
+    const sent = await renderBlocked([])
+    expect(screen.getByText('The refusal named no safety check. Type its name.')).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('Safety check'), { target: { value: 'gate' } })
+    giveReason('Checked.')
+    retry()
+    await screen.findByText('Accepted')
+    expect(sent[1]).toEqual([{ rule: 'gate', reason: 'Checked.' }])
+  })
+
   it('keeps the full cycle skeleton visible before the repeating cycle begins', () => {
     const rail = cycleRail(session({ state: 'preshow' }), '2026-08-28T21:07:00Z')
     expect(rail).toHaveLength(5)
@@ -1807,6 +1867,82 @@ describe('Show Night', () => {
     expect(captured.body?.interlocks).toEqual([
       { name: 'door-sensor', phase: 'prepare-site', posture: 'block', signal: 'door-check', freshnessSeconds: 30, failureText: 'Door sensor unreachable.', onUnavailable: 'block', overridePolicy: 'authorized-operator' },
     ])
+  })
+
+  type SignalTarget = { integration: string; expect?: { kind: string; value?: string } }
+  /** Opens Winter Ridge, whose block check is signalled by door-check, with these actions in the show. */
+  async function openWithActions(actions: Record<string, SignalTarget>, show = 'winter-ridge') {
+    mockListConfigObjects()
+    const list = stubs.listConfigObjects as (...args: unknown[]) => Promise<unknown>
+    stubs.listConfigObjects = ((kind: string, ...rest: unknown[]) =>
+      kind === 'show.action' ? Promise.resolve({ serverTime: '', kind, objects: Object.keys(actions).map((id) => ({ id })) }) : list(kind, ...rest)) as typeof stubs.listConfigObjects
+    stubs.getShowAction = ((id: string) => Promise.resolve({ id, payload: { show, label: 'Door', target: actions[id] } })) as never
+    stubs.getNightSessionConfig = () => Promise.resolve(fullDefinitionResponse('Winter Ridge'))
+    stubs.listAssets = () => Promise.resolve({ serverTime: '', assets: [audioAsset('asset-1', 'bed-seq', 'audio-01')] })
+    const put = vi.fn<(...args: unknown[]) => Promise<unknown>>(() => Promise.resolve(fullDefinitionResponse('Winter Ridge')))
+    stubs.putNightSessionConfig = put as never
+    renderDefinitions({ session: configWriteSession })
+    await openWinterRidgeDefinition()
+    return put
+  }
+  const signalOptions = () => Array.from(screen.getByLabelText<HTMLSelectElement>('Signal action').options).map((option) => option.textContent)
+  const savedSignal = (put: ReturnType<typeof vi.fn>) => (put.mock.calls[0]?.[1] as { interlocks: { signal: string }[] }).interlocks[0]?.signal
+
+  it('offers only the actions the coordinator accepts as a signal for the chosen mode', async () => {
+    const put = await openWithActions({
+      'door-check': { integration: 'mqtt', expect: { kind: 'boolean' } },
+      'door-match': { integration: 'mqtt', expect: { kind: 'match', value: '' } },
+      'door-number': { integration: 'mqtt', expect: { kind: 'number', value: '1' } },
+      'any-number': { integration: 'mqtt', expect: { kind: 'number' } },
+      'any-text': { integration: 'mqtt', expect: { kind: 'text' } },
+      'no-reply': { integration: 'mqtt', expect: { kind: 'none' } },
+      'fpp-stop': { integration: 'fpp' },
+    })
+    const blocking = ['Select an action…', 'Door · door-check', 'Door · door-match', 'Door · door-number']
+    expect(signalOptions()).toEqual(blocking)
+    expect(screen.getByLabelText('Signal action')).toHaveValue('door-check')
+    fireEvent.change(screen.getByLabelText('Mode'), { target: { value: 'observe' } })
+    expect(signalOptions()).toEqual([...blocking, 'Door · any-number', 'Door · any-text'])
+    fireEvent.change(screen.getByLabelText('Signal action'), { target: { value: 'any-text' } })
+    fireEvent.change(screen.getByLabelText('Mode'), { target: { value: 'block' } })
+    expect(screen.getByRole('option', { name: 'any-text, cannot be used here' })).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('Signal action'), { target: { value: 'door-match' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save definition' }))
+    await waitFor(() => expect(put).toHaveBeenCalled())
+    expect(savedSignal(put)).toBe('door-match')
+  })
+
+  it('does not offer an action that belongs to another show', async () => {
+    await openWithActions({ other: { integration: 'mqtt', expect: { kind: 'boolean' } } }, 'other-show')
+    expect(signalOptions()).toEqual(['Select an action…', 'door-check, not found'])
+  })
+
+  it('keeps a saved signal that no longer exists, marked, and saves it unchanged', async () => {
+    const put = await openWithActions({ 'door-match': { integration: 'mqtt', expect: { kind: 'match', value: 'shut' } } })
+    expect(signalOptions()).toEqual(['Select an action…', 'door-check, not found', 'Door · door-match'])
+    expect(screen.getByLabelText('Signal action')).toHaveValue('door-check')
+    fireEvent.click(screen.getByRole('button', { name: 'Save definition' }))
+    await waitFor(() => expect(put).toHaveBeenCalled())
+    expect(savedSignal(put)).toBe('door-check')
+  })
+
+  it('says which kind of action is needed when none can be a signal', async () => {
+    await openWithActions({ 'any-text': { integration: 'mqtt', expect: { kind: 'text' } } })
+    const needed = 'No MQTT action in this show can report a failure. Add one that expects true or false, a match, or a number with a value.'
+    expect(screen.getByText(needed)).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('Signal action'), { target: { value: '' } })
+    expect(within(screen.getByRole('group', { name: 'Signal action' })).getByText(needed)).toBeInTheDocument()
+  })
+
+  it('takes a typed signal when the actions cannot be read', async () => {
+    stubs.listConfigObjects = (() => Promise.reject(new Error('no route to host'))) as typeof stubs.listConfigObjects
+    renderDefinitions({ session: configWriteSession })
+    await screen.findByText(/no route to host/)
+    fireEvent.click(screen.getByRole('button', { name: 'New definition' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Add safety check' }))
+    expect(screen.getByText("The show's actions could not be read. Type the action id.")).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('Signal action'), { target: { value: 'door-check' } })
+    expect(screen.getByLabelText('Signal action')).toHaveValue('door-check')
   })
 
   it('blocks save when only one side of the background audio fade pair is set', async () => {
