@@ -1,16 +1,6 @@
-// Package inventory subscribes to the ADR-008 hello, last-will, and
-// observed-state topics and maintains the coordinator's view of node
-// inventory on top of internal/coordinator/store: it decodes and validates
-// incoming MQTT messages, applies the Step 2 round 2 shared design
-// contract's retained-versus-live and boot-ID/sequence rules, persists
-// evidence through store, and computes each node's liveness verdict on
-// read (see liveness.go).
-//
-// This package owns exactly one piece of state that store does not: the
-// interpretation of internal/coordinator/broker.Message.Retained into an
-// observation time and provenance (see classify). That decision — and
-// only that decision — is what the rest of this package, and store below
-// it, treats as ground truth about whether a delivery is proof of life.
+// Package inventory maintains node inventory from the ADR-008 hello, last-will and observed-state
+// topics, persisting through store and computing liveness on read. It alone decides what a
+// Retained flag means for observation time and provenance (see classify).
 package inventory
 
 import (
@@ -294,11 +284,8 @@ func WithClockSink(sink ClockSink) Option {
 	return func(m *Manager) { m.clockSink = sink }
 }
 
-// WithResyncIntentTrigger registers t to be notified after every fresh
-// asset inventory report handleAssetInventory stores, see
-// [Manager.resyncIntentTrigger] and [Manager.handleAssetInventory].
-// Optional: the default (no trigger registered) leaves a report's storage
-// exactly as before this option existed.
+// WithResyncIntentTrigger registers t to run after each fresh asset inventory report is stored.
+// Optional; see [Manager.handleAssetInventory].
 func WithResyncIntentTrigger(t ResyncIntentTrigger) Option {
 	return func(m *Manager) { m.resyncIntentTrigger = t }
 }
@@ -354,32 +341,9 @@ func (m *Manager) recordLivenessTransition(ctx context.Context, nodeID string) {
 	m.observeLiveness(ctx, nodeID, liveness, reason)
 }
 
-// RecordLivenessObservation feeds an already-computed Liveness verdict —
-// typically one a caller just got back from [Manager.Snapshot] — into the
-// same once-per-actual-transition event bookkeeping
-// [recordLivenessTransition] uses, without a second read of the node's
-// stored evidence.
-//
-// This exists to close a gap [recordLivenessTransition] alone leaves (Step
-// 3 review finding 3.4): that method runs only from HandleMessage's three
-// call sites, so it fires only when a hello, last-will, or heartbeat
-// message actually arrives. A node whose heartbeats simply stop — no
-// further message ever arrives, and no last will either — transitions
-// online -> offline by staleness alone, recomputed fresh every time
-// anything calls Snapshot against a later now; nothing on the
-// message-arrival path ever re-evaluates it, so the transition never
-// reaches event history even though GET /api/v1/nodes and the SSE stream
-// both correctly report the new state the moment enough time has passed.
-//
-// internal/coordinator/apiwiring.go's livenessObservingNodeLister is the
-// production caller: it wraps this package's NodeLister so every Snapshot
-// call — including the hub's own fixed render tick (contract section 6.5),
-// not only a direct API request — also calls this method for every
-// returned node, which is the point a staleness-driven transition is
-// actually detected, not merely the point a message happens to arrive.
-// Declared here, in this package, rather than left for a caller to
-// reimplement, because the once-per-actual-transition bookkeeping
-// ([Manager.lastLiveness]) is this package's own private state.
+// RecordLivenessObservation records each actual liveness transition once, for a verdict taken
+// from [Manager.Snapshot]. A node whose messages just stop changes state by staleness alone,
+// so callers of Snapshot must feed it here to get that into event history.
 func (m *Manager) RecordLivenessObservation(ctx context.Context, nodeID string, liveness Liveness, reason string) {
 	m.observeLiveness(ctx, nodeID, liveness, reason)
 }
@@ -481,20 +445,9 @@ func (m *Manager) Subscriptions() []broker.Subscription {
 	}
 }
 
-// classify turns an inbound broker.Message's Retained flag into the
-// observation time and provenance the store package's model requires. This
-// is the one place in this codebase, alongside broker.newPublishReceivedHandler
-// (which reads the RETAIN flag off the wire in the first place), that the
-// Step 2 round 2 shared contract's central rule is actually enforced:
-//
-//   - retained == true: ObservedAt is nil (age unknown) and provenance is
-//     ProvenanceRetainedBrokerState. m.now is deliberately NOT called here:
-//     stamping any receipt time on a retained delivery, even labeled
-//     somehow as "less trustworthy", would leave a real timestamp sitting
-//     in the store for a future refactor to accidentally start reading as
-//     freshness.
-//   - retained == false: ObservedAt is m.now() and provenance is
-//     ProvenanceAgentReport.
+// classify maps the Retained flag to observation time and provenance. A retained delivery has a
+// nil ObservedAt (age unknown) and ProvenanceRetainedBrokerState, never a receipt time.
+// A live one has m.now() and ProvenanceAgentReport.
 func (m *Manager) classify(retained bool) (*time.Time, store.Provenance) {
 	if retained {
 		return nil, store.ProvenanceRetainedBrokerState
@@ -637,24 +590,8 @@ func (m *Manager) handleLWT(ctx context.Context, nodeID string, msg broker.Messa
 		return
 	}
 
-	// The LWT topic goes through the exact same classify(msg.Retained) path
-	// as hello and health: a retained replay (e.g. what a just-restarted
-	// coordinator receives on subscribe) gets ObservedAt nil, never the
-	// coordinator's own receipt time, so a six-hour-old retained
-	// "online: true" can never be stamped as observed just now. See
-	// store.LWTRecord's doc comment for why the previous "always stamp
-	// receipt time, always ProvenanceBrokerLastWill" special case for this
-	// topic was itself the bug: there is no wire-level way to tell a
-	// broker-fired Will apart from the agent's own live publish to the same
-	// topic, so uniformly labeling every delivery "broker_last_will"
-	// mislabeled the agent's live "online: true" reports as something they
-	// are not.
-	//
-	// deriveLiveness's offline branch never reads LWT.ObservedAt (an
-	// uncontradicted offline is reported regardless of its age — see
-	// liveness.go), so this change does not alter today's liveness verdicts
-	// at all; it only stops a false freshness claim from sitting in the
-	// stored record for a future reader (e.g. Step 3's read API) to display.
+	// The LWT topic uses classify like any other: a fired Will cannot be told apart on the
+	// wire from the agent's own publish, and a retained replay must not look observed now.
 	observedAt, provenance := m.classify(msg.Retained)
 	rec := store.LWTRecord{
 		Online: lwt.Online, Reason: lwt.Reason,
@@ -692,22 +629,8 @@ func (m *Manager) handleHealth(ctx context.Context, nodeID string, msg broker.Me
 		return
 	}
 	if !accepted {
-		// Per the shared contract, a duplicate or reordered delivery within
-		// the same boot session is expected under QoS 1 redelivery, so this
-		// is Debug, not Warn: it is not an anomaly. Logged (Step 3 review
-		// finding 3.9: this line existed once and was lost) because it is
-		// the only trace that QoS-1 redelivery is actually occurring against
-		// this node — nothing else here distinguishes "the agent published
-		// twice" from "the agent has been silent". No notify() here: a
-		// duplicate/reorder that RecordHealth ignored did not necessarily
-		// change anything an API consumer would render differently — see
-		// [Manager.onChange]'s doc comment ("never ... ignored as a
-		// duplicate/reorder"). A live duplicate's observed_at refresh
-		// (RecordHealth's own doc comment) is a real change most of the
-		// time in wall-clock terms, but the hub's own tick already re-renders
-		// on a fixed interval regardless (contract section 6.5), so missing
-		// a prompt poke for this one case costs at most one tick's latency,
-		// not correctness.
+		// Expected under QoS 1 redelivery, so Debug; the log is its only trace. No notify():
+		// an ignored delivery changes nothing worth an immediate re-render.
 		m.logger.Debug("ignoring duplicate or reordered health heartbeat",
 			"node_id", nodeID, "boot_id", health.BootID, "sequence", health.Sequence)
 		return
@@ -744,22 +667,8 @@ func (m *Manager) reportWeatherDelay(nodeID string, report *mqttproto.HealthWeat
 	m.onWeatherDelayReport(nodeID, *report)
 }
 
-// handleAssetInventory ingests a node's asset inventory report (Track E
-// seam E5/E6; ADR-028) into store.ReplaceNodeAssetInventory.
-//
-// A RETAINED delivery — the subscribe-time replay this coordinator gets
-// on every (re)connect, per mqttproto.ObservedDeliveryPolicy — is
-// deliberately NOT persisted as a fresh report. hello/lwt/health handle
-// this identical situation via classify's nil ObservedAt ("age unknown");
-// store.NodeAssetReportRecord.ReportedAt is a plain time.Time, not a
-// *time.Time, so there is no equivalent "unknown" value to write here.
-// Stamping m.now() on a retained replay would manufacture freshness for a
-// report that may be hours old — exactly the "a retained MQTT message is
-// not a fresh one" defect Step 5's lessons name — so this delivery is
-// simply skipped: whatever row already exists (or none) is left exactly
-// as accurate as it was, and the agent's own periodic republish
-// (SHOWMESH_ASSET_INVENTORY_INTERVAL) supplies a genuinely live report
-// before that row's staleness window elapses.
+// A retained delivery is not persisted: ReportedAt cannot express "age unknown", and stamping now
+// would make an hours-old report look fresh. The agent's periodic republish supplies a live one.
 func (m *Manager) handleAssetInventory(ctx context.Context, nodeID string, msg broker.Message) {
 	if msg.Retained {
 		m.logger.Debug("ignoring retained asset inventory replay", "node_id", nodeID)

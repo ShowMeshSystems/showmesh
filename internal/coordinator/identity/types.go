@@ -410,16 +410,8 @@ const (
 	FormSession CredentialForm = "session"
 	FormToken   CredentialForm = "token"
 
-	// FormPassword marks an audit entry written by a request whose entire
-	// job is to CREATE a session or claim bootstrap from a name/password
-	// pair — POST /api/v1/session and POST /api/v1/bootstrap — rather than
-	// one that already presented a pre-existing FormSession/FormToken
-	// credential. Moved here from internal/coordinator/api's own
-	// package-local const (review finding: this package owns
-	// CredentialForm's vocabulary, and a caller growing it outside this
-	// package is exactly the drift the CSRF deny-list fix in auth.go's
-	// writeGuard depends on this type staying closed against — see that
-	// function's doc comment).
+	// FormPassword marks a request that creates a session or claims bootstrap from a name and
+	// password. CredentialForm stays closed to this package: auth.go's CSRF writeGuard relies on it.
 	FormPassword CredentialForm = "password"
 
 	// FormCLI marks an audit entry written by one of

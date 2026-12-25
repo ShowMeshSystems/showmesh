@@ -112,13 +112,8 @@ var nightInterlockPhaseRequiresOverride = map[string]bool{
 // not yet a runtime gate.
 const nightInterlockMaxFreshnessSeconds = 3600
 
-// nightInterlockMaxCount bounds night.session.interlocks the same way
-// nightPrerequisiteMaxCount bounds one power-off binding's prerequisites:
-// each configured rule is dispatched serially, and each rule's own
-// evaluation timeout can run up to mqttExpectMaxDeadlineSeconds, so an
-// unbounded count makes one HTTP request's own live-dispatch time
-// unbounded in practice (a reviewer-constructed 200-rule payload was the
-// finding this bound closes).
+// nightInterlockMaxCount bounds night.session.interlocks: rules are dispatched serially, each with
+// its own timeout, so an unbounded count makes one request's run time unbounded.
 const nightInterlockMaxCount = 20
 
 // NightInterlockSignalInfo is what an interlock's "signal" must resolve
@@ -307,18 +302,8 @@ func decodeNightInterlockRule(raw json.RawMessage, field, sessionShow string, re
 			Detail: fmt.Sprintf("signal %q must be an MQTT action that expects a response. Set an expected response on that action.", signal),
 		}
 	}
-	// A "block" rule that can never observe a negative answer can only
-	// ever withhold via onUnavailable, never via a real condition-false
-	// reading, found by review: "text" always confirms on any valid
-	// UTF-8 payload, and "number" with no configured expect.value
-	// confirms on any parseable number, so neither can ever produce
-	// mqttActionStateNegativeAnswer (classifyMQTTActionResult,
-	// nightinterlock.go). Checked here for every posture that reaches
-	// this point (observe and block both decode signal the same way);
-	// only block's own inability to ever say "no" is unsafe enough to
-	// refuse outright, since an observe rule that always reads healthy
-	// is merely uninformative, not misleading about a control effect
-	// that never fires.
+	// "text", and "number" with no expect.value, can never read false. A block rule using one
+	// is refused; an observe rule is merely uninformative.
 	if posture == NightInterlockPostureBlock && !nightInterlockSignalCanExpressFalse(info) {
 		return NightInterlockRule{}, &ValidationError{
 			Code: ValidationCodeInterlockSignalNoFalseAnswer, Field: field + ".signal",
@@ -370,13 +355,8 @@ func decodeNightInterlockRule(raw json.RawMessage, field, sessionShow string, re
 		if verr != nil {
 			return NightInterlockRule{}, verr
 		}
-		// A "block" rule on a phase that ends the night must always have
-		// a human exit. RESTING-MODE.md §10.4's own shutdown guarantee
-		// (orchestrator ruling, this review round): refuse the
-		// combination at write time rather than let an author configure
-		// a night that can withhold both fade-out-night and
-		// power-down-presentation with no override at all, discoverable
-		// only once the source genuinely goes unavailable during a show.
+		// A block rule on a phase that ends the night must keep a human exit, or an unavailable
+		// source could withhold shutdown with no override (RESTING-MODE.md section 10.4).
 		if overridePolicy == NightInterlockOverridePolicyNone && nightInterlockPhaseRequiresOverride[phase] {
 			return NightInterlockRule{}, &ValidationError{
 				Code: ValidationCodeInterlockShutdownPhaseRequiresOverride, Field: field + ".overridePolicy",

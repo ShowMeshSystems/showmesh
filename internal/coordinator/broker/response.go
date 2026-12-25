@@ -326,41 +326,9 @@ func (b *BrokerManager) dispatchToWaiters(m Message) {
 	}
 }
 
-// registerResponseWaiter subscribes to topic and adds a new [pendingWaiter]
-// to this BrokerManager's routing table, in that logical order but with the
-// routing-table insertion happening BEFORE the network SUBSCRIBE call is
-// issued.
-//
-// That ordering — not the reverse — is what makes registration race-free
-// against delivery. No live publish for topic can reach dispatchToWaiters
-// through this connection until the broker has processed a SUBSCRIBE from
-// it, and that SUBSCRIBE is not sent until after this function's insert
-// into respTopics has already completed. Registering only after Subscribe
-// returns would leave exactly the window this must close: between the
-// broker beginning to route matching publishes to this connection and this
-// goroutine getting back around to updating the map, a fast responder's
-// answer would arrive, find nothing registered, and be silently dropped —
-// the MQTT-side lost-wakeup this package's task specification calls the
-// sharpest trap in this step.
-//
-// Every waiter subscribes independently, even when another live waiter
-// already holds the same topic: MQTT re-subscribing to a topic you already
-// hold is a harmless, idempotent refresh, and sharing one waiter's
-// SUBSCRIBE outcome across others would mean a subscribe failure for THIS
-// waiter could roll back a topic another, already-successful waiter still
-// depends on. See releaseResponseWaiter for the matching reasoning on the
-// unsubscribe side.
-//
-// The whole call runs under topic's [BrokerManager.topicLock] — see that
-// method's doc comment for why: a released waiter's UNSUBSCRIBE for this
-// exact topic may be in flight right now, having already removed its
-// routing-table entry, and this call must not be allowed to insert a new
-// entry and SUBSCRIBE while that UNSUBSCRIBE is still outstanding, or the
-// UNSUBSCRIBE can land on the wire AFTER this call's SUBSCRIBE and silently
-// tear the new registration down. That is review finding 3 on commit
-// 9dcab74: reproduced with a gated fake client, the broker's own call order
-// came out subscribe/subscribe/unsubscribe, with the second (live) waiter
-// torn down by the first waiter's stale, in-flight unsubscribe.
+// registerResponseWaiter inserts the waiter before SUBSCRIBE, so a fast reply cannot be dropped.
+// It holds topic's [BrokerManager.topicLock] throughout, so an in-flight UNSUBSCRIBE cannot land
+// after this SUBSCRIBE. Every waiter subscribes itself, so one failure cannot affect another.
 func (b *BrokerManager) registerResponseWaiter(ctx context.Context, topic string, qos byte, match Matcher) (*pendingWaiter, error) {
 	if err := validateResponseTopic(topic); err != nil {
 		return nil, err
@@ -470,13 +438,8 @@ func (b *BrokerManager) removeWaiter(w *pendingWaiter) (lastWaiter bool) {
 	return false
 }
 
-// unsubscribeNow issues the best-effort MQTT UNSUBSCRIBE for topic, logging
-// rather than surfacing a failure to any caller — see releaseResponseWaiter's
-// doc comment for the reasoning. Every caller must hold topic's topicLock
-// for the duration of this call: that is what review finding 3 on commit
-// 9dcab74 needed, so a registerResponseWaiter for the same topic starting
-// concurrently cannot issue its own SUBSCRIBE while this UNSUBSCRIBE is
-// still outstanding on the wire.
+// unsubscribeNow sends a best-effort UNSUBSCRIBE, logging failure. Callers must hold topic's
+// topicLock, so a concurrent SUBSCRIBE for it cannot be issued while this is outstanding.
 func (b *BrokerManager) unsubscribeNow(topic string) {
 	ctx, cancel := context.WithTimeout(context.Background(), unsubscribeTimeout)
 	defer cancel()
@@ -486,40 +449,9 @@ func (b *BrokerManager) unsubscribeNow(topic string) {
 	}
 }
 
-// releaseResponseWaiter removes w from the routing table and, if it was the
-// last waiter on its topic, issues a best-effort MQTT UNSUBSCRIBE.
-//
-// This is always called from a defer in AwaitResponse (see that method),
-// so it runs on every exit path — completion, deadline, ctx cancellation,
-// and a failed registerResponseWaiter rolling itself back — per this
-// package's task specification: a leaked subscription or waiter is a slow
-// failure that only shows up during a show.
-//
-// The unsubscribe, when it happens, is logged rather than surfaced as an
-// error to any caller: by the time the last waiter releases, the caller
-// that registered it is already returning from AwaitResponse with its own
-// result, and an unsubscribe failure here changes nothing about that
-// result's correctness — it only means the broker keeps sending this
-// process traffic for a topic nothing is routing anymore, which
-// dispatchToWaiters already handles for free (it finds no registered
-// waiter and does nothing). This mirrors subscribeAll's own precedent: log
-// loudly, never fail the caller, for this class of housekeeping failure.
-//
-// Review finding 3 on commit 9dcab74: removeWaiter (map bookkeeping) and the
-// decision to actually unsubscribe used to happen under one respMu
-// critical section that ended BEFORE the network UNSUBSCRIBE call — so a
-// registerResponseWaiter for the same topic, arriving in the window between
-// this function's own unlock and its Unsubscribe call actually reaching the
-// broker, could insert a brand new entry and SUBSCRIBE, and then have this
-// call's stale UNSUBSCRIBE land afterward and tear it down. The fix is two
-// parts: removeWaiter no longer decides anything about the network call by
-// itself, and the network call (in unsubscribeNow) now runs under topic's
-// topicLock with a re-check of the routing table taken immediately before
-// it — so a registerResponseWaiter racing this release either completes
-// entirely before this function acquires topicLock (and the re-check below
-// sees it and skips the stale UNSUBSCRIBE), or blocks on topicLock until
-// this function's UNSUBSCRIBE has fully completed (and only then inserts
-// and SUBSCRIBEs, strictly after, never before or during).
+// releaseResponseWaiter removes w and, if it was the topic's last waiter, unsubscribes, logging
+// rather than returning a failure. It runs on every AwaitResponse exit path so nothing leaks.
+// The UNSUBSCRIBE runs under topicLock after a re-check, so it cannot tear down a new waiter.
 func (b *BrokerManager) releaseResponseWaiter(w *pendingWaiter) {
 	isLast := b.removeWaiter(w)
 	if !isLast || b.cm == nil {
@@ -530,14 +462,8 @@ func (b *BrokerManager) releaseResponseWaiter(w *pendingWaiter) {
 	topicMu.Lock()
 	defer topicMu.Unlock()
 
-	// Re-check immediately before issuing the network UNSUBSCRIBE, now that
-	// this goroutine holds topicMu: a registerResponseWaiter for this same
-	// topic that started after removeWaiter above but managed to acquire
-	// topicMu before this function did would already have completed its
-	// entire insert-and-SUBSCRIBE by the time this Lock() call returns. If
-	// the topic is live again, this UNSUBSCRIBE must not run — that stale
-	// UNSUBSCRIBE tearing down the new registration is exactly what finding
-	// 3 reproduced.
+	// Re-check under topicMu: a waiter registered since removeWaiter has already subscribed,
+	// and an UNSUBSCRIBE now would tear it down.
 	b.respMu.Lock()
 	_, stillWanted := b.respTopics[w.topic]
 	b.respMu.Unlock()
