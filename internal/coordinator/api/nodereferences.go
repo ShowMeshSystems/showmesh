@@ -14,12 +14,17 @@ import (
 	v1 "github.com/showmeshsystems/showmesh/internal/coordinator/api/v1"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/assetsync"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/config"
+	"github.com/showmeshsystems/showmesh/internal/coordinator/enrollment"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/store"
 )
 
 // nodeDeclarationObjectKind names the declaration in a delete plan. It is
 // not a stored configuration kind.
 const nodeDeclarationObjectKind = "node"
+
+// nodeEnrollmentObjectKind names an enrollment code in a delete plan. It is
+// always kept.
+const nodeEnrollmentObjectKind = "node-enrollment"
 
 // nodeDeleteSource is what a plan reads, from the store for a preview and
 // from the delete's own transaction for a delete.
@@ -30,6 +35,8 @@ type nodeDeleteSource struct {
 	}
 	assets       assetsync.AssetLister
 	declarations func(ctx context.Context) ([]store.NodeDeclarationRecord, error)
+	// enrollments are the node's own enrollment codes that still work.
+	enrollments []enrollment.Code
 }
 
 // nodeDeleteEntry is one object of a plan and the write that carries it out.
@@ -133,11 +140,17 @@ type nodeDeletePlanner struct {
 	view          *nodeDeleteView
 	before, after *handlers
 	declarations  []store.NodeDeclarationRecord
-	defaults      []string
-	audioNodes    []string
-	showsBefore   map[string][]string
-	showsAfter    map[string][]string
-	plan          nodeDeletePlan
+	// defaultsBefore and defaults are where audio that names no node plays
+	// before and after the delete.
+	defaultsBefore, defaults []string
+	// timecodeNodes are the nodes whose audio settings have an LTC output.
+	timecodeNodes map[string]bool
+	// silent holds the sequences an item is left naming with no audio file.
+	silent      map[string]bool
+	audioNodes  []string
+	showsBefore map[string][]string
+	showsAfter  map[string][]string
+	plan        nodeDeletePlan
 }
 
 // planNodeDelete computes what deleting node does. With full false only its
@@ -151,7 +164,8 @@ func planNodeDelete(ctx context.Context, src nodeDeleteSource, node string, full
 		before:      &handlers{deps: Dependencies{Config: unchanged, Assets: assets}},
 		after:       &handlers{deps: Dependencies{Config: view, Assets: assets}},
 		showsBefore: map[string][]string{}, showsAfter: map[string][]string{},
-		plan: nodeDeletePlan{node: node},
+		silent: map[string]bool{},
+		plan:   nodeDeletePlan{node: node},
 	}
 	steps := []func() error{p.settings, p.showObjects, p.cues, p.actions, p.beds, p.weatherDelay}
 	for _, step := range steps {
@@ -279,6 +293,11 @@ func (p *nodeDeletePlanner) settings() error {
 			loses: []string{"The node is no longer declared."},
 			after: []string{"Files uploaded for it stay in ShowMesh."},
 		})
+		for _, code := range p.src.enrollments {
+			p.add(nodeEnrollmentObjectKind, code.ID, "Enrollment code", "", v1.NodeDeleteOutcomeKept, 0, "", notes{
+				after: []string{"This unused code can still add the node again until it expires. Cancel it if the node should stay out."},
+			})
+		}
 	}
 
 	audio, err := p.src.config.GetConfigObject(p.ctx, config.AudioNodeConfigKind, p.node)
@@ -290,7 +309,11 @@ func (p *nodeDeletePlanner) settings() error {
 		return store.ErrConfigObjectNotFound
 	}
 	// Unreadable settings on the node being deleted must not stop the delete.
-	defaultBefore, beforeErr := assetsync.DefaultAudioNodes(p.ctx, p.src.config)
+	var beforeErr error
+	p.defaultsBefore, beforeErr = assetsync.DefaultAudioNodes(p.ctx, p.src.config)
+	if p.timecodeNodes, err = p.readTimecodeNodes(); err != nil {
+		return err
+	}
 	if hasAudio {
 		p.view.deleted[viewKey(config.AudioNodeConfigKind, p.node)] = true
 	}
@@ -306,7 +329,7 @@ func (p *nodeDeletePlanner) settings() error {
 		if !p.full {
 			n.then("Files uploaded for it stay in ShowMesh.")
 		}
-		if beforeErr != nil || !slices.Equal(defaultBefore, p.defaults) {
+		if beforeErr != nil || !slices.Equal(p.defaultsBefore, p.defaults) {
 			n.then(playsOn("Audio that names no node", p.defaults))
 		}
 		p.delete(config.AudioNodeConfigKind, p.node, name, "", audio.CurrentRevision, n)
@@ -345,12 +368,11 @@ func (p *nodeDeletePlanner) showObjects() error {
 	if err != nil {
 		return err
 	}
-	defaultBefore, _ := assetsync.DefaultAudioNodes(p.ctx, p.src.config)
 	for _, s := range shows {
 		left, changed := p.without(s.payload.AudioNodes)
 		p.showsBefore[s.id], p.showsAfter[s.id] = s.payload.AudioNodes, left
 		plays, _ := config.ResolveAudioNodes(nil, left, nil, p.defaults)
-		played, _ := config.ResolveAudioNodes(nil, s.payload.AudioNodes, nil, defaultBefore)
+		played, _ := config.ResolveAudioNodes(nil, s.payload.AudioNodes, nil, p.defaultsBefore)
 		if len(left) == 0 && (changed || len(plays) == 0 && len(played) > 0) {
 			p.plan.shows = append(p.plan.shows, v1.NodeDeleteShow{
 				ID: s.id, Name: nameOr(s.payload.Name, s.id),
@@ -405,6 +427,39 @@ func (p *nodeDeletePlanner) routing(what, show string, targets, excludes []strin
 	return newTargets, newExcludes, changed
 }
 
+// readTimecodeNodes skips settings it cannot read: only the deleted node's
+// may be unreadable, and reading the default node refuses any other.
+func (p *nodeDeletePlanner) readTimecodeNodes() (map[string]bool, error) {
+	objs, err := p.src.config.ListConfigObjects(p.ctx, config.AudioNodeConfigKind)
+	if err != nil {
+		return nil, err
+	}
+	nodes := map[string]bool{}
+	for _, obj := range objs {
+		if obj.CurrentRevision == 0 {
+			continue
+		}
+		rev, err := p.src.config.GetConfigRevision(p.ctx, config.AudioNodeConfigKind, obj.ID, obj.CurrentRevision)
+		if err != nil {
+			return nil, err
+		}
+		payload, verr := config.DecodeAudioNodePayload(rev.PayloadJSON)
+		nodes[obj.ID] = verr == nil && payload.LTCRoute != ""
+	}
+	return nodes, nil
+}
+
+// timecodePlaysOn returns the node a cue's timecode plays on, none when that
+// node has no LTC output.
+func (p *nodeDeletePlanner) timecodePlaysOn(target string, defaults []string) []string {
+	var explicit []string
+	if target != "" {
+		explicit = []string{target}
+	}
+	nodes, _ := config.ResolveAudioNodes(explicit, nil, nil, defaults)
+	return slices.DeleteFunc(slices.Clone(nodes), func(id string) bool { return !p.timecodeNodes[id] })
+}
+
 func (p *nodeDeletePlanner) cues() error {
 	cues, err := loadStored[config.ShowCuePayload](p, config.ShowCueConfigKind)
 	if err != nil {
@@ -428,13 +483,28 @@ func (p *nodeDeletePlanner) cues() error {
 		if o := c.payload.Outputs.Announcement; o != nil {
 			route("The announcement", &o.Targets, &o.ExcludeNodes)
 		}
-		if o := c.payload.Outputs.LTC; o != nil && o.Target == p.node {
-			o.Target, changed = "", true
-			n.lose("The timecode no longer names %s.", p.node)
-			nodes, _ := config.ResolveAudioNodes(nil, nil, nil, p.defaults)
-			n.then(playsOn("The timecode", nodes))
+		if o := c.payload.Outputs.LTC; o != nil {
+			named := o.Target == p.node
+			played := slices.Contains(p.timecodePlaysOn(o.Target, p.defaultsBefore), p.node)
+			switch {
+			case named:
+				o.Target, changed = "", true
+				n.lose("The timecode no longer names %s.", p.node)
+			case played:
+				n.lose("The timecode no longer plays on %s.", p.node)
+			}
+			if named || played {
+				nodes := p.timecodePlaysOn(o.Target, p.defaults)
+				n.then(playsOn("The timecode", nodes))
+				if len(nodes) == 0 {
+					n.then("Give another node an LTC output, or remove the timecode from the cue.")
+				}
+			}
 		}
 		if !changed {
+			if len(n.loses) > 0 {
+				p.add(config.ShowCueConfigKind, c.id, c.payload.Name, show, v1.NodeDeleteOutcomeKept, c.revision, "", n)
+			}
 			continue
 		}
 		payload, err := config.EncodeShowCuePayload(c.payload)
@@ -540,7 +610,7 @@ func (p *nodeDeletePlanner) beds() error {
 		}
 		if err := p.change(config.MediaPlaylistConfigKind, m.id, m.payload.Label, m.payload.Show, m.revision, m.raw, payload, n,
 			func(h *handlers, raw string) *config.ValidationError {
-				_, verr := config.DecodeMediaPlaylistPayload(raw, h.showExists(p.ctx), h.nightSessionAssetCurrent(p.ctx))
+				_, verr := config.DecodeMediaPlaylistPayload(raw, h.showExists(p.ctx), p.itemAssetCurrent(h))
 				return verr
 			}); err != nil {
 			return err
@@ -614,7 +684,7 @@ func (p *nodeDeletePlanner) itemFiles(refs []config.NightSessionAssetRef, ownIte
 	drop := ownItems && slices.ContainsFunc(refs, func(ref config.NightSessionAssetRef) bool {
 		return ref.Target != "" && !named(ref)
 	})
-	count := 0
+	count, silent := 0, 0
 	for i := range refs {
 		if !named(refs[i]) {
 			keep = append(keep, i)
@@ -624,6 +694,10 @@ func (p *nodeDeletePlanner) itemFiles(refs []config.NightSessionAssetRef, ownIte
 		if !drop {
 			refs[i].Target = ""
 			keep = append(keep, i)
+			if !p.after.nightSessionAssetCurrent(p.ctx)(refs[i].Show, refs[i].Sequence, "") {
+				silent++
+				p.silent[viewKey(refs[i].Show, refs[i].Sequence)] = true
+			}
 		}
 	}
 	switch {
@@ -634,15 +708,28 @@ func (p *nodeDeletePlanner) itemFiles(refs []config.NightSessionAssetRef, ownIte
 		n.then("The other items stay as they are.")
 	default:
 		n.lose("Items that used the copy uploaded for %s no longer name it: %d.", p.node, count)
-		n.then("Each of those items uses any uploaded copy of its sequence's audio.")
+		if silent < count {
+			n.then("Each of those items uses any uploaded copy of its sequence's audio.")
+		}
+		if silent > 0 {
+			n.then(fmt.Sprintf("Items left without audio: %d. Upload audio for their sequences, or remove the items.", silent))
+		}
 	}
 	return keep, true
 }
 
+// itemAssetCurrent accepts the items this delete leaves without audio, which
+// the preview lists and readiness fails.
+func (p *nodeDeletePlanner) itemAssetCurrent(h *handlers) config.AssetCurrent {
+	current := h.nightSessionAssetCurrent(p.ctx)
+	return func(show, sequence, target string) bool {
+		return target == "" && p.silent[viewKey(show, sequence)] || current(show, sequence, target)
+	}
+}
+
 // placeUntargeted gives a bed its own node list when an item names no node
-// and neither the bed nor the show lists any. It uses the nodes the other
-// items name, then the default node. With neither, the bed is stranded: it
-// keeps its items and readiness reports that they have nowhere to play.
+// and neither the bed nor the show lists any: the other items' nodes, else
+// the default node. With neither, the bed is stranded and readiness fails.
 func (p *nodeDeletePlanner) placeUntargeted(bed *config.NightSessionBackgroundAudio, items []config.NightSessionBackgroundAudioItem, show string) (moved, stranded bool) {
 	if !playsOwnItems(bed.Targets, p.showsAfter[show]) || !slices.ContainsFunc(items, func(i config.NightSessionBackgroundAudioItem) bool {
 		return i.Asset.Target == ""
@@ -701,7 +788,7 @@ func (p *nodeDeletePlanner) validateNight(night config.NightSessionPayload, stra
 		if stranded {
 			showNodes = nil
 		}
-		_, verr := config.DecodeNightSessionPayload(raw, endpoints, h.nightSessionAssetCurrent(p.ctx), h.nightSessionActionResolver(p.ctx),
+		_, verr := config.DecodeNightSessionPayload(raw, endpoints, p.itemAssetCurrent(h), h.nightSessionActionResolver(p.ctx),
 			h.nightInterlockSignalResolver(p.ctx), h.nightSessionMediaPlaylistCurrent(p.ctx), h.audioNodeExists(p.ctx), showNodes)
 		return verr
 	}

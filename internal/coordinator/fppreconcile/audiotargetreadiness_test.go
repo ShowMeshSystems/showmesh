@@ -444,3 +444,23 @@ func TestAudioTargetReadinessRefusesAnOutputOnceEveryAudioNodeIsDeleted(t *testi
 		t.Errorf("condition = %q, want %q", cond, ReadinessAudioTargetUnresolved)
 	}
 }
+
+func TestAudioTargetReadinessRefusesTimecodeOnANodeWithNoLTCRoute(t *testing.T) {
+	for name, target := range map[string]string{"named node": "pi", "default node": ""} {
+		t.Run(name, func(t *testing.T) {
+			st := openTestStore(t)
+			putShow(t, st, "show-1", "Show One")
+			putProgramOnlyAudioNode(t, st, "pi")
+			putCueWithOutputs(t, st, "cue-1", "show-1", config.ShowCueOutputs{
+				Audio: &config.ShowCueAudioOutput{Asset: "a"}, LTC: &config.ShowCueLTCOutput{Target: target},
+			})
+			cond, reason, _, err := audioTargetReadiness(context.Background(), st, nil, playlistWithCue("show-1", "cue-1"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cond != ReadinessAudioTargetUnresolved || !strings.Contains(reason, "node pi, which has no LTC output") {
+				t.Errorf("condition = %q (%s), want %q naming pi", cond, reason, ReadinessAudioTargetUnresolved)
+			}
+		})
+	}
+}

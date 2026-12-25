@@ -7,18 +7,26 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"time"
 
 	v1 "github.com/showmeshsystems/showmesh/internal/coordinator/api/v1"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/config"
+	"github.com/showmeshsystems/showmesh/internal/coordinator/currentrun"
+	"github.com/showmeshsystems/showmesh/internal/coordinator/enrollment"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/identity"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/store"
+	pkgaudio "github.com/showmeshsystems/showmesh/pkg/audio"
 	"github.com/showmeshsystems/showmesh/pkg/mqttproto"
+	"github.com/showmeshsystems/showmesh/pkg/observation"
 )
 
 const (
 	nodeDeleteNightOpenReason = "A night is open and still uses the settings it started with. End the night, then delete."
 	nodeDeleteDelayReason     = "A weather delay is active. Resume before deleting."
+	nodeDeleteFPPReason       = "FPP is playing. Stop it, then delete."
+	nodeDeleteAudioReason     = "Audio is playing or paused on this node. Stop it, then delete."
+	nodeDeleteAudioTestReason = "An audio test is playing or paused on this node. Stop it, then delete."
 )
 
 // errNodeDeleteRefused refuses a delete for what is running now, or because
@@ -27,14 +35,15 @@ type errNodeDeleteRefused struct{ title, detail string }
 
 func (e *errNodeDeleteRefused) Error() string { return e.detail }
 
-func nodeDeleteTxSource(tx *store.Tx) nodeDeleteSource {
-	return nodeDeleteSource{config: tx, assets: tx, declarations: tx.ListNodeDeclarations}
+func nodeDeleteTxSource(tx *store.Tx, codes []enrollment.Code) nodeDeleteSource {
+	return nodeDeleteSource{config: tx, assets: tx, declarations: tx.ListNodeDeclarations, enrollments: codes}
 }
 
 // nodeDeleteBlocked says why a delete cannot run now, or "". An open night
 // runs on the definition revision it was opened with, which a delete cannot
-// change, and reads its shows and playlists live.
-func nodeDeleteBlocked(plan nodeDeletePlan, night store.NightSessionRecord, nightFound bool, delayActive bool) string {
+// change, and reads its shows and playlists live. playing is the answer of
+// [handlers.nodeDeletePlaying].
+func nodeDeleteBlocked(plan nodeDeletePlan, night store.NightSessionRecord, nightFound bool, delayActive bool, playing string) string {
 	switch {
 	case !plan.changesConfig():
 		return ""
@@ -43,7 +52,63 @@ func nodeDeleteBlocked(plan nodeDeletePlan, night store.NightSessionRecord, nigh
 	case nightFound && night.State != nightStateStopped:
 		return nodeDeleteNightOpenReason
 	}
+	return playing
+}
+
+// nodeDeletePlaying says what is playing that a delete would put out of reach
+// of an emergency stop, or "". Only current evidence counts: stale, missing
+// or unreadable evidence never stops a dead node from being deleted.
+func (h *handlers) nodeDeletePlaying(ctx context.Context, now time.Time, node string) string {
+	views, err := h.deps.FPP.ListInstances(ctx)
+	if err != nil {
+		h.logWarn("node delete: failed to read fpp instances", "node_id", node, "error", err)
+	}
+	for _, view := range views {
+		for _, o := range view.Observations {
+			if o.Signal == fppStatusSignal && o.StateAt(now) == observation.StateCurrent && fppStatusIsPlaying(o.Value) {
+				return nodeDeleteFPPReason
+			}
+		}
+	}
+	// The projection behind current runs, without the stored playlists: one
+	// that cannot be read must not hide what is playing.
+	runs, snap := currentRunsReader{deps: h.deps}, currentrun.Snapshot{}
+	if err := errors.Join(runs.appendFPPRuns(ctx, now, &snap, nil), runs.appendAudioRuns(ctx, now, &snap, nil)); err != nil {
+		h.logWarn("node delete: failed to read what is playing", "node_id", node, "error", err)
+	}
+	for _, run := range snap.Runs {
+		playing, paused := run.Playback.State == string(pkgaudio.StatePlaying), run.Playback.State == string(pkgaudio.StatePaused)
+		switch {
+		case run.Freshness.State != string(observation.StateCurrent):
+		case run.Runner == currentrun.RunnerFPP && playing:
+			return nodeDeleteFPPReason
+		case run.Runner != currentrun.RunnerShowmeshAudio || !playing && !paused:
+		case run.ID == "showmesh-audio:"+node+":"+nodeAudioTestSessionID:
+			return nodeDeleteAudioTestReason
+		case slices.ContainsFunc(run.Targets, func(t currentrun.Target) bool { return t.ID == node }):
+			return nodeDeleteAudioReason
+		}
+	}
 	return ""
+}
+
+func fppStatusIsPlaying(value any) bool {
+	switch value {
+	case fppStatusValuePlaying, fppStatusValuePaused, fppStatusValueStoppingGracefully, fppStatusValueStoppingGracefullyAfterLoop:
+		return true
+	}
+	return false
+}
+
+// pendingEnrollments lists node's enrollment codes that still work.
+func (h *handlers) pendingEnrollments(ctx context.Context, now time.Time, node string) ([]enrollment.Code, error) {
+	if h.deps.NodeEnrollment == nil {
+		return nil, nil
+	}
+	codes, err := h.deps.NodeEnrollment.List(ctx, now)
+	return slices.DeleteFunc(codes, func(c enrollment.Code) bool {
+		return c.NodeID != node || c.State != enrollment.StatePending
+	}), err
 }
 
 func (h *handlers) handlePreviewNodeDelete(w http.ResponseWriter, r *http.Request) {
@@ -60,8 +125,13 @@ func (h *handlers) previewNodeDelete(w http.ResponseWriter, r *http.Request, nod
 		writeProblem(w, h.logger, now, invalidParameterProblem("The node id is not valid. Check it and try again."))
 		return
 	}
+	codes, err := h.pendingEnrollments(ctx, now, node)
+	if err != nil {
+		h.writeInternalError(w, now, "list enrollment codes for a node delete preview", err)
+		return
+	}
 	plan, err := planNodeDelete(ctx, nodeDeleteSource{
-		config: h.deps.Config, assets: h.deps.Assets, declarations: h.deps.Discovery.ListNodeDeclarations,
+		config: h.deps.Config, assets: h.deps.Assets, declarations: h.deps.Discovery.ListNodeDeclarations, enrollments: codes,
 	}, node, full)
 	if err != nil {
 		h.writeNodeDeleteError(w, now, node, err)
@@ -80,7 +150,7 @@ func (h *handlers) previewNodeDelete(w http.ResponseWriter, r *http.Request, nod
 	resp := v1.NodeDeletePreviewResponse{
 		ServerTime: formatTime(now), NodeID: node, Fingerprint: plan.fingerprint(),
 		Summary:       nodeDeleteSummary(plan, full),
-		BlockedReason: nodeDeleteBlocked(plan, night, found, delay.Active),
+		BlockedReason: nodeDeleteBlocked(plan, night, found, delay.Active, h.nodeDeletePlaying(ctx, now, node)),
 		Objects:       make([]v1.NodeDeleteObject, 0, len(plan.entries)), ShowsWithoutAudioNode: append([]v1.NodeDeleteShow{}, plan.shows...),
 	}
 	for _, e := range plan.entries {
@@ -135,15 +205,20 @@ func (h *handlers) deleteNode(r *http.Request, now time.Time, node string, full 
 	ac := authFromContext(r.Context())
 	// Read before the transaction, this covers a delay that could not be stored.
 	delay, _ := h.deps.WeatherDelay.GetWeatherDelayState(r.Context())
+	playing := h.nodeDeletePlaying(r.Context(), now, node)
+	codes, err := h.pendingEnrollments(r.Context(), now, node)
+	if err != nil {
+		return err
+	}
 	var plan nodeDeletePlan
-	err := h.deps.Identity.AuditedWrite(r.Context(), func(ctx context.Context, tx *store.Tx) (identity.AuditEntry, error) {
+	err = h.deps.Identity.AuditedWrite(r.Context(), func(ctx context.Context, tx *store.Tx) (identity.AuditEntry, error) {
 		if check != nil {
 			if err := check(ctx, tx); err != nil {
 				return identity.AuditEntry{}, err
 			}
 		}
 		var err error
-		if plan, err = planNodeDelete(ctx, nodeDeleteTxSource(tx), node, full); err != nil {
+		if plan, err = planNodeDelete(ctx, nodeDeleteTxSource(tx, codes), node, full); err != nil {
 			return identity.AuditEntry{}, err
 		}
 		night, found, err := tx.GetCurrentNightSession(ctx)
@@ -154,7 +229,7 @@ func (h *handlers) deleteNode(r *http.Request, now time.Time, node string, full 
 		if err != nil {
 			return identity.AuditEntry{}, err
 		}
-		if reason := nodeDeleteBlocked(plan, night, found, delay.Active || stored.Active); reason != "" {
+		if reason := nodeDeleteBlocked(plan, night, found, delay.Active || stored.Active, playing); reason != "" {
 			return identity.AuditEntry{}, &errNodeDeleteRefused{title: "Delete refused", detail: reason}
 		}
 		if fingerprint != "" && fingerprint != plan.fingerprint() {

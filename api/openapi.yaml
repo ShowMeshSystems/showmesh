@@ -403,8 +403,11 @@ paths:
         left alone, and the node itself is sent nothing. A reference never
         refuses the delete. Unless only the declaration would go, it is
         refused with `409` while a night is open, because an open night runs
-        on the definition it started with, and while a weather delay is
-        active. It is also refused with `409` when `previewFingerprint` is
+        on the definition it started with, while a weather delay is active,
+        and while current evidence shows FPP playing or an audio session or
+        audio test playing or paused on the node, because an emergency stop
+        would no longer reach it. Stale or missing evidence never refuses
+        it. It is also refused with `409` when `previewFingerprint` is
         sent and no longer matches. Requires an explicit
         `{"confirm":true}` body, so a mis-issued call cannot quietly remove
         inventory - a UI client's own confirmation dialog is in addition to
@@ -5767,7 +5770,8 @@ paths:
         weather alert that plays audio on it; its surfaces, clock settings
         and declaration stay. `GET /config/audio.node/{id}/delete-preview`
         lists exactly what will change. Refused with `409` while a night is
-        open or a weather delay is active, and when `previewFingerprint` is
+        open, a weather delay is active, or current evidence shows FPP
+        playing or audio playing or paused on the node, and when `previewFingerprint` is
         sent and no longer matches. Re-creating this id with
         a later PUT clears the tombstone and continues revision numbering
         from this object's true history; it never resets to 1 and never
@@ -13666,7 +13670,8 @@ components:
         kind:
           type: string
           description: >-
-            The configuration kind, or `node` for the node's declaration.
+            The configuration kind, `node` for the node's declaration, or
+            `node-enrollment` for an unused enrollment code.
         id:
           type: string
         name:
@@ -13678,8 +13683,10 @@ components:
           type: string
           enum: [deleted, changed, kept]
           description: >-
-            `kept` is a night session that still uses a file uploaded for the
-            node, because no other node has a copy. It is not written.
+            `kept` is not written: a night session that still uses a file
+            uploaded for the node because no other node has a copy, a cue
+            that names no node and whose timecode played on this one, or an
+            enrollment code for the node that still works.
         loses:
           type: array
           items:
@@ -22746,7 +22753,9 @@ components:
         "program+ltc"; a Cue output naming a target node that holds no
         audio.node object; and a Cue output naming no target where more
         than one audio.node exists and none holds role "program+ltc", so
-        there is no node for it to resolve to. An installation with no
+        there is no node for it to resolve to. A Cue LTC output that
+        resolves to a node with no LTC route is `audio-target-unresolved`
+        too. An installation with no
         audio.node at all is unchanged by these three: a Show declaring
         audio on a fleet with no audio node is reported exactly as it was
         before. `assets-missing` is a different question from those three:

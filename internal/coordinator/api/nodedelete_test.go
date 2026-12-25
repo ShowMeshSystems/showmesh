@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"path/filepath"
 	"reflect"
@@ -13,11 +14,15 @@ import (
 	"time"
 
 	v1 "github.com/showmeshsystems/showmesh/internal/coordinator/api/v1"
+	"github.com/showmeshsystems/showmesh/internal/coordinator/assetsync"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/config"
+	"github.com/showmeshsystems/showmesh/internal/coordinator/enrollment"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/fppreconcile"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/identity"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/inventory"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/store"
+	"github.com/showmeshsystems/showmesh/pkg/cuecatalog"
+	"github.com/showmeshsystems/showmesh/pkg/observation"
 )
 
 const (
@@ -49,6 +54,18 @@ type nodeDeleteTest struct {
 	st    *store.Store
 	dir   string
 	token string
+	fpp   *fakeFPPLister
+	audio *fakeNodeAudioLister
+}
+
+// pluginPlaying stores a player report that a playlist entry is playing.
+func (f nodeDeleteTest) pluginPlaying(at time.Time) {
+	f.t.Helper()
+	if err := f.st.PutFPPPlaylistEntryObservation(context.Background(), store.FPPPlaylistEntryObservationRecord{
+		InstanceUUID: "uuid-1", SchemaVersion: 1, Sequence: 1, ObservationJSON: `{}`, PlaylistName: "show", Action: "playing", ObservedAt: at, ReceivedAt: at,
+	}); err != nil {
+		f.t.Fatal(err)
+	}
 }
 
 // newNodeDeleteTest declares barn, shed and yard. barn is the program+LTC
@@ -58,9 +75,13 @@ func newNodeDeleteTest(t *testing.T) nodeDeleteTest {
 	svc, st, dir := newTestIdentityServiceWithStore(t, fixedClock(testNow))
 	token := mustIssueToken(t, svc, mustCreatePrincipal(t, svc, "admin-1", identity.RoleAdmin).ID)
 	deps := configTestDeps(svc, st)
-	deps.FPP = &fakeFPPLister{views: []FPPInstanceView{{InstanceID: "player", Endpoint: "http://10.0.1.20"}}}
+	fpp := &fakeFPPLister{views: []FPPInstanceView{{InstanceID: "player", Endpoint: "http://10.0.1.20"}}}
+	audio, nodes := &fakeNodeAudioLister{}, &fakeNodeLister{}
+	nodes.setViews([]inventory.NodeView{{NodeID: "barn"}, {NodeID: "shed"}, {NodeID: "yard"}})
+	deps.FPP, deps.Audio, deps.Nodes, deps.FPPObservations = fpp, audio, nodes, st
+	deps.NodeEnrollment = enrollment.NewService(st, svc, nil, enrollment.Config{})
 	deps.Discovery, deps.Assets, deps.NightSessions, deps.WeatherDelay = st, st, st, st
-	f := nodeDeleteTest{t: t, st: st, dir: dir, token: token, api: New(deps, Options{Clock: fixedClock(testNow), Logger: testLogger()})}
+	f := nodeDeleteTest{t: t, st: st, dir: dir, token: token, fpp: fpp, audio: audio, api: New(deps, Options{Clock: fixedClock(testNow), Logger: testLogger()})}
 	for _, id := range []string{"barn", "shed", "yard"} {
 		if _, err := st.DeclareNode(context.Background(), store.NodeDeclarationRecord{NodeID: id, DeclaredAt: testNow}); err != nil {
 			t.Fatal(err)
@@ -204,7 +225,7 @@ func TestDeleteNodeRemovesItFromEveryKind(t *testing.T) {
 		{name: "cue targets", kind: config.ShowCueConfigKind, id: "c1",
 			before: cuePayload(`"audio":{"asset":"a1","startOffsetMillis":5,"targets":["barn","shed"]},"ltc":{"startOffsetMillis":7,"target":"barn"}`),
 			after:  cuePayload(`"audio":{"asset":"a1","startOffsetMillis":5,"targets":["shed"]},"ltc":{"startOffsetMillis":7}`),
-			says:   "The timecode plays on shed."},
+			says:   "The timecode has no node to play on."},
 		{name: "cue announcement", kind: config.ShowCueConfigKind, id: "c1",
 			before: cuePayload(`"audio":{"asset":"a1","startOffsetMillis":0},"announcement":{"policy":"duck","duckGainDb":-9,"fadeMillis":200,"targets":["barn"]}`),
 			after:  cuePayload(`"audio":{"asset":"a1","startOffsetMillis":0},"announcement":{"policy":"duck","duckGainDb":-9,"fadeMillis":200}`),
@@ -592,6 +613,180 @@ func TestDeleteNodeRefusals(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// playing sets what FPP and barn report, as of at.
+func (f nodeDeleteTest) playing(at time.Time, fppStatus, session, state string) {
+	seen := func(kind observation.ResourceKind, id, signal, value string) observation.Observation {
+		return observation.Observation{Resource: observation.ResourceRef{Kind: kind, ID: id}, Signal: observation.SignalID(signal), Value: value,
+			ObservedAt: &at, CollectedAt: at, ValidFor: 45 * time.Second, Source: "test", Quality: observation.QualityDirect}
+	}
+	if fppStatus != "" {
+		f.fpp.views[0].Observations = []observation.Observation{seen(observation.ResourceFPP, "player", fppStatusSignal, fppStatus)}
+	}
+	if session != "" {
+		f.audio.setObservations("barn", []observation.Observation{seen(observation.ResourceAudioSession, session, "audio_session.state", state)})
+	}
+}
+
+func TestDeleteNodeWhileSomethingPlays(t *testing.T) {
+	stale := testNow.Add(-time.Hour)
+	for _, tc := range []struct {
+		name, blocked string
+		adjust        func(nodeDeleteTest)
+	}{
+		{"FPP playing", nodeDeleteFPPReason, func(f nodeDeleteTest) { f.playing(testNow, "playing", "", "") }},
+		{"FPP stopping", nodeDeleteFPPReason, func(f nodeDeleteTest) { f.playing(testNow, "stopping gracefully", "", "") }},
+		{"plugin reports playing", nodeDeleteFPPReason, func(f nodeDeleteTest) { f.pluginPlaying(testNow) }},
+		{"audio playing", nodeDeleteAudioReason, func(f nodeDeleteTest) { f.playing(testNow, "idle", "music", "playing") }},
+		{"audio paused", nodeDeleteAudioReason, func(f nodeDeleteTest) { f.playing(testNow, "", "music", "paused") }},
+		{"audio test playing", nodeDeleteAudioTestReason, func(f nodeDeleteTest) { f.playing(testNow, "", nodeAudioTestSessionID, "playing") }},
+		{"unreadable playlist hides nothing", nodeDeleteAudioReason, func(f nodeDeleteTest) {
+			f.put(config.ShowPlaylistConfigKind, "bad", `[]`)
+			f.playing(testNow, "", "music", "playing")
+		}},
+		{"nothing playing", "", func(f nodeDeleteTest) { f.playing(testNow, "idle", "music", "stopped") }},
+		{"unknown FPP status", "", func(f nodeDeleteTest) { f.playing(testNow, "unknown", "", "") }},
+		{"stale evidence", "", func(f nodeDeleteTest) {
+			f.playing(stale, "playing", "music", "playing")
+			f.pluginPlaying(stale)
+		}},
+		{"unreadable FPP", "", func(f nodeDeleteTest) { f.fpp.err = errors.New("down") }},
+	} {
+		for _, path := range []string{barnNodePath, barnAudioPath} {
+			t.Run(tc.name+" "+path, func(t *testing.T) {
+				f := newNodeDeleteTest(t)
+				tc.adjust(f)
+				if got := f.preview(path).BlockedReason; got != tc.blocked {
+					t.Errorf("preview blockedReason = %q, want %q", got, tc.blocked)
+				}
+				if tc.blocked == "" {
+					f.delete(path)
+					return
+				}
+				before := f.snapshot()
+				status, body := f.request(http.MethodDelete, path, `{"confirm":true}`)
+				if status != http.StatusConflict || !strings.Contains(string(body), tc.blocked) {
+					t.Errorf("status = %d, want 409 with %q; body: %s", status, tc.blocked, body)
+				}
+				if !reflect.DeepEqual(f.snapshot(), before) {
+					t.Error("a refused delete changed something")
+				}
+			})
+		}
+	}
+	t.Run("audio on another node", func(t *testing.T) {
+		f := newNodeDeleteTest(t)
+		f.playing(testNow, "", "music", "playing")
+		f.delete("/api/v1/nodes/shed/declaration")
+	})
+}
+
+func TestDeleteNodeListsTimecodeThatNamesNoNode(t *testing.T) {
+	for _, tc := range []struct{ name, shed, says string }{
+		{"no LTC output left", programAudioNode, "The timecode has no node to play on."},
+		{"another LTC output", `{"programRoute":"hw:0,0","ltcRoute":"hw:0,0","programChannels":[1,2],"ltcChannel":3,"role":"program"}`, "The timecode plays on shed."},
+	} {
+		for _, path := range []string{barnNodePath, barnAudioPath} {
+			t.Run(tc.name+" "+path, func(t *testing.T) {
+				f := newNodeDeleteTest(t)
+				f.put(config.AudioNodeConfigKind, "shed", tc.shed)
+				cue := cuePayload(`"audio":{"asset":"a1","startOffsetMillis":0},"ltc":{"startOffsetMillis":0}`)
+				f.put(config.ShowCueConfigKind, "c1", cue)
+				f.put(config.ShowPlaylistConfigKind, "p1", `{"show":"halloween","name":"Main","runner":"showmesh-audio","entries":[{"id":"e1","cue":"c1"}]}`)
+				got := previewObject(t, f.preview(path), config.ShowCueConfigKind, "c1")
+				if got.Outcome != v1.NodeDeleteOutcomeKept || !slices.Contains(got.After, tc.says) {
+					t.Errorf("preview says %+v, want it kept with %q", got, tc.says)
+				}
+				f.delete(path)
+				f.wantPayload(config.ShowCueConfigKind, "c1", cue)
+
+				catalog, err := assetsync.ResolveCueCatalog(context.Background(), f.st, assetsync.ActiveShow{Configured: true, ShowID: "halloween", Generation: 1}, "shed")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(catalog.Entries) != 1 {
+					t.Fatalf("shed's cue list = %+v, want c1", catalog.Entries)
+				}
+				plays := slices.ContainsFunc(catalog.Entries, func(e cuecatalog.Entry) bool { return e.Outputs.LTC != nil })
+				if want := strings.Contains(tc.says, "shed"); plays != want {
+					t.Errorf("shed's cue list has timecode = %v, want %v", plays, want)
+				}
+				cond, reason, _, err := fppreconcile.AudioTargetReadiness(context.Background(), f.st, testLogger(), config.ShowPlaylistPayload{
+					Show: "halloween", Entries: []config.ShowPlaylistEntry{{ID: "e1", Cue: "c1"}},
+				})
+				if err != nil || (cond == "") != plays {
+					t.Errorf("readiness = %q %q, %v; want a pass only when the timecode plays", cond, reason, err)
+				}
+			})
+		}
+	}
+}
+
+func TestDeleteNodeLeavesAnItemWithoutAudio(t *testing.T) {
+	const says = "Items left without audio: 1. Upload audio for their sequences, or remove the items."
+	item := func(target string) string {
+		return `{"items":[{"itemId":"i1","show":"halloween","sequence":"lights"` + target + `}]` + bedTail + `,"targets":["shed"]}`
+	}
+	list := func(target string) string {
+		return `{"label":"Bed","show":"halloween","items":[{"kind":"asset","show":"halloween","sequence":"lights"` + target + `}],"repeat":"playlist","resume":"resume","itemTransition":"sequential","maxGainDb":-6}`
+	}
+	for _, path := range []string{barnNodePath, barnAudioPath} {
+		f := newNodeDeleteTest(t)
+		f.upload("lights", "barn", "fseq")
+		f.upload("rest", "shed", "fseq")
+		f.put(config.NightSessionConfigKind, "n1", nightPayload("shed", item(`,"target":"barn"`)))
+		f.put(config.MediaPlaylistConfigKind, "m1", list(`,"target":"barn"`))
+		f.savesAgain(config.NightSessionConfigKind, "n1")
+		f.savesAgain(config.MediaPlaylistConfigKind, "m1")
+		preview := f.preview(path)
+		for kind, id := range map[string]string{config.NightSessionConfigKind: "n1", config.MediaPlaylistConfigKind: "m1"} {
+			if got := previewObject(t, preview, kind, id); !slices.Contains(got.After, says) {
+				t.Errorf("preview says %q, want it to include %q", got.After, says)
+			}
+		}
+		f.delete(path)
+		f.wantPayload(config.NightSessionConfigKind, "n1", nightPayload("shed", item("")))
+		f.wantPayload(config.MediaPlaylistConfigKind, "m1", list(""))
+	}
+}
+
+func TestDeleteNodeKeepsUnusedEnrollmentCodes(t *testing.T) {
+	f := newNodeDeleteTest(t)
+	add := func(id, node string, expires time.Time) {
+		t.Helper()
+		if err := f.st.InTx(context.Background(), func(ctx context.Context, tx *store.Tx) error {
+			return tx.InsertNodeEnrollmentCode(ctx, store.NodeEnrollmentCodeRecord{ID: id, NodeID: node, CodeHash: id, CreatedBy: "p", CreatedAt: testNow.Add(-time.Hour), ExpiresAt: expires})
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("unused", "barn", testNow.Add(time.Hour))
+	add("expired", "barn", testNow.Add(-time.Minute))
+	add("other", "shed", testNow.Add(time.Hour))
+
+	listed := func(p v1.NodeDeletePreviewResponse) (ids []string) {
+		for _, o := range p.Objects {
+			if o.Kind == nodeEnrollmentObjectKind && o.Outcome == v1.NodeDeleteOutcomeKept {
+				ids = append(ids, o.ID)
+			}
+		}
+		return ids
+	}
+	if got := listed(f.preview(barnAudioPath)); len(got) != 0 {
+		t.Errorf("an audio settings delete lists codes %q, want none", got)
+	}
+	preview := f.preview(barnNodePath)
+	if got := listed(preview); !slices.Equal(got, []string{"unused"}) {
+		t.Errorf("preview lists codes %q, want only the unused one", got)
+	}
+	if status, body := f.request(http.MethodDelete, barnNodePath, `{"confirm":true,"previewFingerprint":"`+preview.Fingerprint+`"}`); status != http.StatusNoContent {
+		t.Fatalf("status = %d; body: %s", status, body)
+	}
+	code, err := f.st.GetNodeEnrollmentCode(context.Background(), "unused")
+	if err != nil || code.CancelledAt != nil {
+		t.Errorf("the code after the delete = %+v, %v; want it untouched", code, err)
 	}
 }
 
