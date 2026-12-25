@@ -155,16 +155,16 @@ type audioNodeSilenceResultPayload struct {
 	Sessions      []v1.AudioNodeSilenceSessionResult `json:"sessions"`
 }
 
-// executeAudioNodeSilenceDispatch records the command and its ADR-024
+// sendAudioNodeSilence records the command and its ADR-024
 // dispatch audit entry atomically, publishes it to the node's cmd topic,
 // and awaits the command's own result on its result topic - the same
-// shape as executeAudioSessionDispatch (audiodispatch.go), narrowed to
+// shape as sendAudioSessionCommand (audiodispatch.go), narrowed to
 // this action's own node scope: no SessionID, no Revision, no
 // persistAudioSessionDesiredState call (audio.node.silence carries no
 // desired state of its own to persist). A nil error with a non-nil
 // problem means "the request was refused"; a non-nil error means an
 // internal failure this coordinator cannot attribute to the caller.
-func (h *handlers) executeAudioNodeSilenceDispatch(ctx context.Context, now time.Time, in AudioNodeSilenceDispatchInput) (v1.AudioNodeSilenceResult, *v1.Problem, error) {
+func (h *handlers) sendAudioNodeSilence(ctx context.Context, now time.Time, in AudioNodeSilenceDispatchInput) (v1.AudioNodeSilenceResult, *v1.Problem, error) {
 	if h.deps.Commands == nil {
 		return v1.AudioNodeSilenceResult{}, nil, errors.New("no command store is configured")
 	}

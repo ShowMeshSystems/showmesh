@@ -2330,7 +2330,9 @@ paths:
         report says it holds, and whether POST
         /nodes/{nodeId}/audio/test/play would be allowed now. The test itself
         is the playback session named by `sessionId`, so its state is in the
-        node's `audio_session.*` observations.
+        node's `audio_session.*` observations. When a stop was sent and the
+        node has not shown since that the test is over, the
+        `stopUnconfirmed` fields say so.
       parameters:
         - name: nodeId
           in: path
@@ -2545,9 +2547,13 @@ paths:
       description: >-
         Behind `audio:command`. Takes no body. Never refused for the show mode or an open night. The coordinator also
         stops a running test itself when a night opens or show mode turns on.
-        If a node does not confirm that stop, a warning event with category
-        `audio.test.stop_unconfirmed` is recorded, and the stop is sent again
-        when the node reconnects.
+        If a node does not confirm a stop, whoever asked for it, GET
+        /nodes/{nodeId}/audio/test reports `stopUnconfirmed` and a warning
+        event with category `audio.test.stop_unconfirmed` is recorded. Both
+        end, with an `audio.test.stopped` event, when the node confirms a
+        later stop or silence, or reports that the test is over. While a night
+        is open or show mode is on, the stop is sent again when the node
+        reconnects.
         Read `command.outcome` for what the node answered.
       parameters:
         - name: nodeId
@@ -15629,6 +15635,27 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/NodeAudioTestFile"
+        stopUnconfirmed:
+          type: boolean
+          description: >-
+            True when a stop was sent and the node has not shown since that the
+            test is over, so the test may still be playing. Absent otherwise,
+            with the three fields below. It is kept when the coordinator
+            restarts, and asking for a new test does not end it by itself.
+        stopUnconfirmedSince:
+          type: string
+          format: date-time
+          description: When the first stop that the node did not confirm was sent.
+        stopUnconfirmedBy:
+          type: string
+          enum: [operator, automatic]
+          description: >-
+            Who sent that stop: `operator` for a stop someone asked for,
+            `automatic` for one the coordinator sent because a night opened or
+            show mode turned on.
+        stopUnconfirmedReason:
+          type: string
+          description: The same fact as text to show, with what to do about it.
     NodeAudioTestPlayRequest:
       type: object
       description: The body of POST /nodes/{nodeId}/audio/test/play.

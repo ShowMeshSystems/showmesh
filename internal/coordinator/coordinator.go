@@ -377,7 +377,15 @@ func Run() int {
 		}
 	}
 
-	inv := inventory.New(st, logger, inventory.WithOnChange(notifyHub), inventory.WithOnHello(onHello), inventory.WithOnWeatherDelayReport(onWeatherDelayReport), inventory.WithRenderSink(renderStore), inventory.WithAudioSink(alignmentRecorder), inventory.WithClockSink(clockStore), inventory.WithFallbackSink(fallbackStore), inventory.WithResyncIntentTrigger(resyncIntentTrigger))
+	// A report that arrives before the API exists is only stored; the node's
+	// next one is checked.
+	audioReports := audioReportSink{AudioSink: alignmentRecorder, onReport: func(nodeID string) {
+		if a := helloAPI.Load(); a != nil {
+			a.NodeAudioReport(ctx, nodeID)
+		}
+	}}
+
+	inv := inventory.New(st, logger, inventory.WithOnChange(notifyHub), inventory.WithOnHello(onHello), inventory.WithOnWeatherDelayReport(onWeatherDelayReport), inventory.WithRenderSink(renderStore), inventory.WithAudioSink(audioReports), inventory.WithClockSink(clockStore), inventory.WithFallbackSink(fallbackStore), inventory.WithResyncIntentTrigger(resyncIntentTrigger))
 
 	// bm's OWN construction needs assetSync.HandleMessage
 	// wired in as part of the ONE process-wide message handler, the

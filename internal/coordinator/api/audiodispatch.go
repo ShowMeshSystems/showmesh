@@ -436,9 +436,13 @@ type AudioDispatchInput struct {
 	// nodeAudioTest is set only by the audio test itself, the one caller that
 	// may create or start the reserved test session.
 	nodeAudioTest bool
+
+	// nodeAudioTestAutomatic is set when the coordinator, not an operator,
+	// decided to stop the audio test.
+	nodeAudioTestAutomatic bool
 }
 
-// executeAudioSessionDispatch records the command and its ADR-024
+// sendAudioSessionCommand records the command and its ADR-024
 // dispatch audit entry atomically (idempotency-first, matching render's
 // own rule), publishes it to the node's cmd topic, and awaits the
 // command's own result on its result topic — see this file's doc comment
@@ -446,7 +450,7 @@ type AudioDispatchInput struct {
 // error with a non-nil problem means "the request was refused"; a
 // non-nil error means an internal failure this coordinator cannot
 // attribute to the caller.
-func (h *handlers) executeAudioSessionDispatch(ctx context.Context, now time.Time, in AudioDispatchInput) (v1.AudioSessionCommandResult, *v1.Problem, error) {
+func (h *handlers) sendAudioSessionCommand(ctx context.Context, now time.Time, in AudioDispatchInput) (v1.AudioSessionCommandResult, *v1.Problem, error) {
 	if h.deps.Commands == nil {
 		return v1.AudioSessionCommandResult{}, nil, errors.New("no command store is configured")
 	}

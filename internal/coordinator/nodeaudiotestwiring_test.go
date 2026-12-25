@@ -43,7 +43,7 @@ func TestRunPassesNodeHellosToTheAudioTestStop(t *testing.T) {
 		}
 	}
 	inRun := calls(file)
-	for _, call := range []string{"inventory.WithOnHello(onHello)", "helloAPI.Store(apiInst)", "apiInst.StopNodeAudioTestsIfClosed(ctx)"} {
+	for _, call := range []string{"inventory.WithOnHello(onHello)", "helloAPI.Store(apiInst)", "inventory.WithAudioSink(audioReports)", "a.NodeAudioReport(ctx, nodeID)", "apiInst.StopNodeAudioTestsIfClosed(ctx)"} {
 		if !inRun[call] {
 			t.Errorf("coordinator.go does not call %s", call)
 		}
