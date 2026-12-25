@@ -326,7 +326,7 @@ func TestActivateRenderSurfaceApplyValidateBeforeStopDirectly(t *testing.T) {
 	act := testActivation("act-direct-bad-new-fseq", "cue-3", 1, "halloween-2026", 3, "rev-a", 0)
 	out := cuecatalog.RenderOutput{Sequence: "seq-new", Filename: "new.fseq", AssetHashes: []string{wrongHash}}
 
-	if err := renderOps.activateRender(act, out, clock.now); err == nil {
+	if err := renderOps.activateRender(context.Background(), act, out, clock.now); err == nil {
 		t.Fatalf("activateRender accepted a content-hash-mismatched new FSEQ")
 	}
 
@@ -386,7 +386,7 @@ func TestActivateRenderRepairsADarkSurfaceEvenWhenTheStoreAlreadyMatches(t *test
 	}
 
 	// The store already matches but the surface is dark, so this activation must repair it.
-	if err := renderOps.activateRender(act, out, clock.now); err != nil {
+	if err := renderOps.activateRender(context.Background(), act, out, clock.now); err != nil {
 		t.Fatalf("activateRender did not repair the dark surface: %v", err)
 	}
 	if !renderOps.hasRunningFrameWriter("surface-1") {
@@ -442,7 +442,7 @@ func TestActivateRenderMultiSyncFilenameMismatchRefusesToSwitch(t *testing.T) {
 	act := testActivation("act-mismatch", "cue-4", 1, "halloween-2026", 3, "rev-a", 0)
 	out := cuecatalog.RenderOutput{Sequence: "seq-new", Filename: "new.fseq", AssetHashes: []string{newHash}}
 
-	err = renderOps.activateRender(act, out, clock.now)
+	err = renderOps.activateRender(context.Background(), act, out, clock.now)
 	if err == nil {
 		t.Fatalf("activateRender switched content despite a MultiSync filename disagreement")
 	}
@@ -543,7 +543,7 @@ func currentFrameWriter(o *renderOperations, surfaceID string) *pipeline.FrameWr
 // start from.
 func establishRenderUnderAuth(t *testing.T, renderOps *renderOperations, act cueactivation.Activation, out cuecatalog.RenderOutput, clock *fakeClock) {
 	t.Helper()
-	if err := renderOps.activateRender(act, out, clock.now); err != nil {
+	if err := renderOps.activateRender(context.Background(), act, out, clock.now); err != nil {
 		t.Fatalf("establishing activation under %+v: %v", act, err)
 	}
 	if !renderOps.hasRunningFrameWriter("surface-1") {
@@ -580,7 +580,7 @@ func TestActivateRenderCatalogDeployWithUnchangedContentSkipsRestart(t *testing.
 	// this Cue's content untouched.
 	clock.advance(5 * time.Second)
 	deployAct := testActivation("act-deploy-second", "cue-7", 1, "halloween-2026", 3, "rev-b", 0)
-	if err := renderOps.activateRender(deployAct, out, clock.now); err != nil {
+	if err := renderOps.activateRender(context.Background(), deployAct, out, clock.now); err != nil {
 		t.Fatalf("activateRender after unchanged-content deploy: %v", err)
 	}
 
@@ -633,7 +633,7 @@ func TestActivateRenderCatalogDeployWithChangedContentStillSwaps(t *testing.T) {
 	secondOut := cuecatalog.RenderOutput{Sequence: "seq-second", Filename: "second.fseq", AssetHashes: []string{secondHash}}
 	clock.advance(5 * time.Second)
 	secondAct := testActivation("act-deploy-changed-second", "cue-8", 1, "halloween-2026", 3, "rev-b", 0)
-	if err := renderOps.activateRender(secondAct, secondOut, clock.now); err != nil {
+	if err := renderOps.activateRender(context.Background(), secondAct, secondOut, clock.now); err != nil {
 		t.Fatalf("activateRender after changed-content deploy: %v", err)
 	}
 
@@ -680,7 +680,7 @@ func TestActivateRenderDifferentShowStillSwapsDespiteIdenticalContent(t *testing
 	// resolved filename/hash: must still swap.
 	clock.advance(5 * time.Second)
 	otherShowAct := testActivation("act-show-second", "cue-9", 1, "winter-2026", 3, "rev-a", 0)
-	if err := renderOps.activateRender(otherShowAct, out, clock.now); err != nil {
+	if err := renderOps.activateRender(context.Background(), otherShowAct, out, clock.now); err != nil {
 		t.Fatalf("activateRender under a different Show: %v", err)
 	}
 
@@ -717,7 +717,7 @@ func TestActivateRenderDifferentGenerationStillSwapsDespiteIdenticalContent(t *t
 	// resolved filename/hash: must still swap.
 	clock.advance(5 * time.Second)
 	otherGenAct := testActivation("act-gen-second", "cue-10", 1, "halloween-2026", 4, "rev-a", 0)
-	if err := renderOps.activateRender(otherGenAct, out, clock.now); err != nil {
+	if err := renderOps.activateRender(context.Background(), otherGenAct, out, clock.now); err != nil {
 		t.Fatalf("activateRender under a different Generation: %v", err)
 	}
 
@@ -776,7 +776,7 @@ func TestActivateRenderBothHashesEmptyRefusesRatherThanVacuouslyMatches(t *testi
 	secondAct := testActivation("act-hash-both-second", "cue-11", 1, "halloween-2026", 3, "rev-b", 0)
 	secondOut := cuecatalog.RenderOutput{Sequence: "seq-no-hash-shared", Filename: "no-hash-shared.fseq", AssetHashes: nil}
 
-	err = renderOps.activateRender(secondAct, secondOut, clock.now)
+	err = renderOps.activateRender(context.Background(), secondAct, secondOut, clock.now)
 	if err == nil {
 		t.Fatalf("activateRender succeeded (or silently skipped) with no resolved content hash on either side; want a stated refusal")
 	}
@@ -839,7 +839,7 @@ func TestActivateRenderPersistedHashMissingStillSwaps(t *testing.T) {
 	clock.advance(5 * time.Second)
 	secondAct := testActivation("act-hash-persisted-second", "cue-12", 1, "halloween-2026", 3, "rev-b", 0)
 	out := cuecatalog.RenderOutput{Sequence: "seq-legacy-shared", Filename: "legacy-shared.fseq", AssetHashes: []string{sharedHash}}
-	if err := renderOps.activateRender(secondAct, out, clock.now); err != nil {
+	if err := renderOps.activateRender(context.Background(), secondAct, out, clock.now); err != nil {
 		t.Fatalf("activateRender against a persisted assignment with no recorded hash: %v", err)
 	}
 
@@ -895,7 +895,7 @@ func TestActivateRenderRefreshedAssignmentSurvivesBootResumeWhereStaleWouldNot(t
 	// CatalogRevision up to "rev-new".
 	clock.advance(5 * time.Second)
 	deployAct := testActivation("act-boot-second", "cue-13", 1, "halloween-2026", 3, "rev-new", 0)
-	if err := renderOps.activateRender(deployAct, out, clock.now); err != nil {
+	if err := renderOps.activateRender(context.Background(), deployAct, out, clock.now); err != nil {
 		t.Fatalf("activateRender after unchanged-content deploy: %v", err)
 	}
 	reloadedAfterDeploy, err := assignmentStore.Load()

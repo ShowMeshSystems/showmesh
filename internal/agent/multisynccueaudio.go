@@ -14,6 +14,7 @@ import (
 	"github.com/showmeshsystems/showmesh/internal/agent/audio"
 	agentclock "github.com/showmeshsystems/showmesh/internal/agent/clock"
 	"github.com/showmeshsystems/showmesh/internal/agent/heldcatalog"
+	"github.com/showmeshsystems/showmesh/internal/agent/receipt"
 	pkgaudio "github.com/showmeshsystems/showmesh/pkg/audio"
 	"github.com/showmeshsystems/showmesh/pkg/cueactivation"
 	"github.com/showmeshsystems/showmesh/pkg/cuecatalog"
@@ -363,6 +364,7 @@ func (c *multiSyncCueAudioTrigger) HandleSequencePacket(ctx context.Context, pkt
 // HandleSequencePacketAt is HandleSequencePacket for a packet read off the
 // socket at receivedAt, which may be well before this call.
 func (c *multiSyncCueAudioTrigger) HandleSequencePacketAt(ctx context.Context, pkt multisync.SyncPacket, receivedAt time.Time) {
+	ctx = receipt.With(ctx, receivedAt)
 	if pkt.FileType != multisync.SyncFileTypeSequence {
 		// Belt and suspenders: the caller (multisync.go) already filters
 		// to sequence packets before calling here, but this method's own

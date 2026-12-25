@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/showmeshsystems/showmesh/internal/agent/pipeline"
+	"github.com/showmeshsystems/showmesh/internal/agent/receipt"
 	"github.com/showmeshsystems/showmesh/pkg/fseq"
 	"github.com/showmeshsystems/showmesh/pkg/multisync"
 )
@@ -272,6 +273,10 @@ type renderOperations struct {
 	// false alike.
 	holdBlack map[string]bool
 
+	// blackoutReceivedAt is when each surface's newest blackout was received.
+	// A start received before it does not light the surface. Guarded by mu.
+	blackoutReceivedAt map[string]time.Time
+
 	// fades holds each surface's current render.surface.fade, guarded by mu.
 	// Memory only: a restarted node draws at full level.
 	fades map[string]pipeline.Fade
@@ -464,6 +469,63 @@ func (o *renderOperations) clearHeldBlack(surfaceID string) error {
 	}
 	o.setHeldBlack(surfaceID, false)
 	return nil
+}
+
+// blackOutReceived holds surfaceID black in memory and records when the
+// blackout under ctx was received, as one step.
+func (o *renderOperations) blackOutReceived(ctx context.Context, surfaceID string) {
+	at, ok := receipt.At(ctx)
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.holdBlack[surfaceID] = true
+	if ok && at.After(o.blackoutReceivedAt[surfaceID]) {
+		if o.blackoutReceivedAt == nil {
+			o.blackoutReceivedAt = make(map[string]time.Time)
+		}
+		o.blackoutReceivedAt[surfaceID] = at
+	}
+}
+
+// blackedOutSinceReceived reports whether surfaceID was blacked out by a
+// command received after the start under ctx.
+func (o *renderOperations) blackedOutSinceReceived(ctx context.Context, surfaceID string) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.blackedOutSinceReceivedLocked(ctx, surfaceID)
+}
+
+func (o *renderOperations) blackedOutSinceReceivedLocked(ctx context.Context, surfaceID string) bool {
+	at, ok := receipt.At(ctx)
+	return ok && o.blackoutReceivedAt[surfaceID].After(at)
+}
+
+// lightForStart is clearHeldBlack for the start under ctx, except that
+// a blackout received after that start keeps the surface black, in memory and
+// on disk, and is reported as stopped.
+func (o *renderOperations) lightForStart(ctx context.Context, surfaceID string) (stopped bool, err error) {
+	if o.blackedOutSinceReceived(ctx, surfaceID) {
+		return true, nil
+	}
+	if err := o.materializeHeldBlackDefaultOnFirstWrite(); err != nil {
+		return false, fmt.Errorf("clearing held-black flag for surface %q: %w", surfaceID, err)
+	}
+	if err := o.holdBlackStore.Set(surfaceID, false); err != nil {
+		return o.blackedOutSinceReceived(ctx, surfaceID), err
+	}
+	o.mu.Lock()
+	stopped = o.blackedOutSinceReceivedLocked(ctx, surfaceID)
+	if !stopped {
+		o.holdBlack[surfaceID] = false
+	}
+	o.mu.Unlock()
+	if stopped {
+		// The blackout may have been saved before the write above undid it.
+		if err := o.holdBlackStore.Set(surfaceID, true); err != nil {
+			o.logger.Warn("a stopped surface is black, but that could not be saved", "surface_id", surfaceID, "error", err)
+		}
+		return true, nil
+	}
+	return false, nil
 }
 
 // surfaceHoldBlackSource implements [pipeline.HoldBlackSource] for one
@@ -1034,7 +1096,8 @@ func (o *renderOperations) applySurface(ctx context.Context, params map[string]a
 	// an authorized cue.activate swap or confirmation (cueactivationrender.go).
 	// No restart follows this: the frame writer just started above already
 	// draws whatever this apply assigned.
-	if err := o.clearHeldBlack(surfaceID); err != nil {
+	// A blackout received after this apply keeps the surface black.
+	if _, err := o.lightForStart(ctx, surfaceID); err != nil {
 		return OperationResult{}, fmt.Errorf("%s: clearing held-black flag: %w", action, err)
 	}
 
@@ -1160,7 +1223,7 @@ func (o *renderOperations) blackoutSurface(ctx context.Context, params map[strin
 	// can still fail, but that must never leave the flag unset — a stop
 	// that fails lit because its own bookkeeping write failed is the exact
 	// hazard this ordering closes.
-	o.setHeldBlack(surfaceID, true)
+	o.blackOutReceived(ctx, surfaceID)
 	// materializeHeldBlackDefaultOnFirstWrite runs AFTER the target
 	// surface's own in-memory flag is already set (never fails lit), but
 	// BEFORE persisting it: it is the one chance to persist every OTHER

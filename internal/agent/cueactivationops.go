@@ -6,11 +6,13 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/showmeshsystems/showmesh/internal/agent/audio"
 	"github.com/showmeshsystems/showmesh/internal/agent/heldcatalog"
+	"github.com/showmeshsystems/showmesh/internal/agent/receipt"
 	pkgaudio "github.com/showmeshsystems/showmesh/pkg/audio"
 	"github.com/showmeshsystems/showmesh/pkg/cueactivation"
 	"github.com/showmeshsystems/showmesh/pkg/cueauth"
@@ -316,7 +318,7 @@ func (o *cueActivationOperation) activate(ctx context.Context, params map[string
 	if entry.Outputs.Render != nil {
 		if o.render == nil {
 			applyErrs = append(applyErrs, "This Cue needs a render surface, but none are configured on this node.")
-		} else if err := o.render.activateRender(act, *entry.Outputs.Render, now); err != nil {
+		} else if err := o.render.activateRender(ctx, act, *entry.Outputs.Render, now); err != nil {
 			o.logOutputFailure("render", act.CueID, err)
 			applyErrs = append(applyErrs, operatorReason("cue.activate (render)", err))
 		}
@@ -340,7 +342,13 @@ func (o *cueActivationOperation) activate(ctx context.Context, params map[string
 			applyErrs = append(applyErrs, concurrentAnnouncementReason)
 		} else if reason, trigger, err := activateAudio(ctx, o.audioMgr, o.assetDir, act, *entry.Outputs.Audio, entry.Outputs.LTC, entry.Outputs.Announcement, now); err != nil {
 			o.logOutputFailure("audio", act.CueID, err)
-			applyErrs = append(applyErrs, operatorReason("cue.activate", err))
+			reason := operatorReason("cue.activate", err)
+			if o.audioMgr.StoppedSinceReceived(ctx) {
+				reason = receipt.StoppedReason
+			}
+			if !slices.Contains(applyErrs, reason) {
+				applyErrs = append(applyErrs, reason)
+			}
 		} else {
 			unalignedReason = reason
 			startTrigger = trigger

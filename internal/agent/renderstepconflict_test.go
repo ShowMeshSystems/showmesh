@@ -331,7 +331,7 @@ func TestCueActivationConflictingWithASurfaceOutsideTheSetRefusesEverything(t *t
 	act := testActivation("act-1", "cue-1", 1, "show-1", 1, "rev-a", 0)
 	before := f.savedFilename("left")
 	fds := openFDCount(t)
-	err := f.ops.activateRender(act, out, f.clock.now)
+	err := f.ops.activateRender(context.Background(), act, out, f.clock.now)
 	if err == nil || !strings.Contains(err.Error(), `surface "left": This sequence is 50 ms per frame but surface right`) {
 		t.Fatalf("error = %v, want a refusal that names surface left", err)
 	}
@@ -368,7 +368,7 @@ func TestPartialCueHoldsBlackASurfaceLeftAtADifferentStepTime(t *testing.T) {
 	f.breakSavedAssignment("right")
 	out := f.renderOutput("new.fseq", 25)
 	act := testActivation("act-1", "cue-1", 1, "show-1", 1, "rev-a", 0)
-	err := f.ops.activateRender(act, out, f.clock.now)
+	err := f.ops.activateRender(context.Background(), act, out, f.clock.now)
 	if err == nil || !strings.Contains(err.Error(), "Surface right could not switch") || !strings.Contains(err.Error(), "Surface right is black: its sequence is 50 ms per frame and the show is 25 ms") {
 		t.Fatalf("error = %v, want it to name surface right and say it is black", err)
 	}
@@ -395,7 +395,7 @@ func TestPartialCueLeavesASurfaceAtTheSameStepTimePlaying(t *testing.T) {
 	f.breakSavedAssignment("right")
 	out := f.renderOutput("new.fseq", 25)
 	act := testActivation("act-1", "cue-1", 1, "show-1", 1, "rev-a", 0)
-	err := f.ops.activateRender(act, out, f.clock.now)
+	err := f.ops.activateRender(context.Background(), act, out, f.clock.now)
 	if err == nil || !strings.Contains(err.Error(), "Surface right could not switch") || strings.Contains(err.Error(), "black") {
 		t.Fatalf("error = %v, want it to name surface right without holding it black", err)
 	}
@@ -444,7 +444,7 @@ func TestCueActivationMovesAllSurfacesToANewStepTimeTogether(t *testing.T) {
 	}
 	out := f.renderOutput("new.fseq", 50)
 	act := testActivation("act-1", "cue-1", 1, "show-1", 1, "rev-a", 0)
-	if err := f.ops.activateRender(act, out, f.clock.now); err != nil {
+	if err := f.ops.activateRender(context.Background(), act, out, f.clock.now); err != nil {
 		t.Fatalf("activateRender: %v", err)
 	}
 	for _, id := range []string{"left", "right"} {

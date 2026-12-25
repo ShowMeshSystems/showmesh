@@ -146,6 +146,10 @@ type Manager struct {
 	// The timecode test's timings, fixed by NewManager and shortened only by
 	// this package's own tests.
 	ltcTestLimit, ltcTestConfirm, ltcTestStopRetry time.Duration
+
+	// silenceReceivedAt is when the newest node silence was received. A
+	// start received before it does not play. Guarded by mu.
+	silenceReceivedAt time.Time
 }
 
 // NewManager builds a Manager. decoder is [RealDecoder]{} in production
@@ -602,6 +606,9 @@ func (m *Manager) start(ctx context.Context, id pkgaudio.SessionID, invocation p
 
 	res := s.dispatch(invocation, revision, func() pkgaudio.OutcomeResult {
 		timing.queued = lap()
+		if refused, stopped := m.refuseStoppedStartLocked(ctx, s); stopped {
+			return refused
+		}
 		if startPoint != nil {
 			if err := s.applyResumePointLocked(*startPoint); err != nil {
 				return pkgaudio.OutcomeResult{Outcome: pkgaudio.OutcomeRefused, Reason: err.Error()}
@@ -725,6 +732,9 @@ func (m *Manager) start(ctx context.Context, id pkgaudio.SessionID, invocation p
 		}
 
 		timing.duck = lap()
+		if refused, stopped := m.refuseStoppedStartLocked(ctx, s); stopped {
+			return refused
+		}
 		dispatchedAt := m.now()
 		// This call can still fail for a real engine reason
 		// (ClassifyFault below covers those), but never with
@@ -979,6 +989,9 @@ func (m *Manager) promote(ctx context.Context, fromID, toID pkgaudio.SessionID, 
 			}
 		}
 
+		if refused, stopped := m.refuseStoppedStartLocked(ctx, to); stopped {
+			return refused
+		}
 		dispatchedAt := m.now()
 		obs, err := to.mgr.engine.Start(ctx, to.handle, position)
 		if err != nil {
