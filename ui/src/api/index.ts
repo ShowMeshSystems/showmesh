@@ -182,6 +182,7 @@ export type {
   ObservationsResponse,
   // The first audio-dispatch slice: pause/resume/stop/output.mute/output.unmute.
   AlignedAudioStartResult,
+  AudioSessionApplyParams,
   AudioSessionCommandResult,
   // Track D seam D-4: Resolume as an observability resource and the
   // seven-action vocabulary.
@@ -551,6 +552,7 @@ export {
   listPrincipals,
   createPrincipal,
   setPrincipalRole,
+  deletePrincipal,
   disablePrincipal,
   enablePrincipal,
   resetPrincipalPassword,

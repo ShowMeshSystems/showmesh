@@ -550,6 +550,7 @@ Commands:
   principal list                       list every principal (requires principal:read)
   principal create -name -kind -role [--password|--password-stdin]
                            create a principal (write, requires principal:write)
+  principal delete --confirm <id>     delete a principal and its tokens (write)
   principal disable <id>              disable a principal (write; refused 409 if this
                                        is the last enabled administrator, ADR-039)
   principal enable <id>               enable a principal (write)

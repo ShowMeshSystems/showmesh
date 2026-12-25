@@ -834,6 +834,19 @@ export function Specimen() {
           >
             <p className="sm-small sm-muted">Deleting a cue removes only this object; nothing else in the reference graph names a cue id.</p>
           </DeletePanel>
+          <DeletePanel
+            title="Delete this user"
+            confirmValue="old-laptop"
+            confirmNoun="the user's name"
+            actionLabel="Delete user"
+            deleting={false}
+            error={null}
+            allowed={true}
+            onDelete={() => {}}
+            onCancel={() => {}}
+          >
+            <p className="sm-small sm-muted">A panel opened from a button carries its own Cancel beside the delete button.</p>
+          </DeletePanel>
         </SpecSection>
 
         <SpecSection

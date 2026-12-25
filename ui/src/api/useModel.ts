@@ -85,6 +85,7 @@ import type {
   PrincipalResponse,
   PrincipalsResponse,
   AlignedAudioStartResult,
+  AudioSessionApplyParams,
   AudioSessionCommandResult,
   RenderCommandResult,
   RenderSettingsConfigResponse,
@@ -779,7 +780,7 @@ export function applyAudioSession(
   nodeId: string,
   sessionId: string,
   revision: bigint,
-  params?: Record<string, unknown>,
+  params?: AudioSessionApplyParams,
 ): Promise<AudioSessionCommandResult> {
   return store.applyAudioSession(nodeId, sessionId, revision, params)
 }
@@ -1030,6 +1031,10 @@ export function createPrincipal(payload: CreatePrincipalRequest): Promise<Princi
 
 export function setPrincipalRole(id: string, payload: SetPrincipalRoleRequest): Promise<PrincipalResponse> {
   return store.setPrincipalRole(id, payload)
+}
+
+export function deletePrincipal(id: string): Promise<void> {
+  return store.deletePrincipal(id)
 }
 
 export function disablePrincipal(id: string): Promise<PrincipalResponse> {
