@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	v1 "github.com/showmeshsystems/showmesh/internal/coordinator/api/v1"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/identity"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/store"
 	"github.com/showmeshsystems/showmesh/pkg/observation"
@@ -188,11 +189,93 @@ func TestStopStep_ALateHoldDoesNotHoldAShowResumedSince(t *testing.T) {
 	if code, body := r.post("/api/v1/night/commands/resume-show", ``); code != 202 {
 		t.Fatalf("resume-show: %d %s", code, body)
 	}
-	if out, _ := r.api.h.nightEmergencyStopHold(context.Background(), stoppedAt, r.api.h.emergencyStopIssuer(stoppedAt, authContext{}, "")); out.Error != "" {
+	if out, _ := r.api.h.nightEmergencyStopHold(context.Background(), stoppedAt, r.api.h.emergencyStopIssuer(stoppedAt, authContext{}, ""), true); out.Error != "" {
 		t.Fatalf("late hold: %+v", out)
 	}
 	if got := mustGetCurrentSession(t, r.st); got.StopHold != nil {
 		t.Fatalf("hold = %+v, want none after the resume", got.StopHold)
+	}
+}
+
+func TestStopStep_AClockSetBackDoesNotSkipTheHold(t *testing.T) {
+	r := newResumeHarness(t)
+	r.createLiveSession()
+	r.levelOneStop()
+	if code, body := r.post("/api/v1/night/commands/resume-show", ``); code != 202 {
+		t.Fatalf("resume-show: %d %s", code, body)
+	}
+	r.now = r.now.Add(-time.Minute)
+	if code, body := r.post("/api/v1/emergency-stop/stop", `{"idempotencyKey":"stop-2"}`); code != 200 {
+		t.Fatalf("stop: %d %s", code, body)
+	}
+	if got := mustGetCurrentSession(t, r.st); got.StopHold == nil {
+		t.Fatal("the stop after the resume did not hold the night")
+	}
+}
+
+// The player's stop is never confirmed here, so the answer is seconds away when
+// the step is checked.
+func TestStopStep_TheStepIsSavedWithoutWaitingForConfirmations(t *testing.T) {
+	for _, level := range []string{"stop", "stop-power-down", "hard-stop"} {
+		t.Run(level, func(t *testing.T) {
+			t.Parallel()
+			r := newResumeHarness(t)
+			r.api.h.fppCommandConfirmDeadline, r.api.h.fppCommandPollInterval = 2*time.Second, 50*time.Millisecond
+			r.createLiveSession()
+			r.api.h.deps.Observations = &mutableObservationLister{}
+			r.stickNightSessionWrites()
+			savedFirst := make(chan bool, 1)
+			answered := make(chan struct{})
+			first := true
+			r.fireEmergencyStop(level, func() {
+				if !first {
+					return
+				}
+				first = false
+				r.releaseNightSessionWrites()
+				go func() {
+					for {
+						rec, _, err := r.st.GetCurrentNightSession(context.Background())
+						if err == nil && nightStepSaved(level, rec) && !r.h.nightStops().active() {
+							break
+						}
+						select {
+						case <-answered:
+							savedFirst <- false
+							return
+						case <-time.After(10 * time.Millisecond):
+						}
+					}
+					select {
+					case <-answered:
+						savedFirst <- false
+					default:
+						savedFirst <- true
+					}
+				}()
+			})
+			close(answered)
+			if !<-savedFirst {
+				t.Fatal("the step was not saved and the loops released until the answer")
+			}
+		})
+	}
+}
+
+func TestStopStep_ASaveRightAtTheLimitCounts(t *testing.T) {
+	r := newResumeHarness(t)
+	calls := 0
+	step := r.api.h.startNightStopStep(context.Background(), func(ctx context.Context, _ bool) nightStopResult {
+		if calls++; calls < 3 {
+			return nightStopResult{out: v1.EmergencyStopNightSessionOutcome{Error: nightStopUnsavedError}}
+		}
+		<-ctx.Done()
+		return nightStopResult{out: v1.EmergencyStopNightSessionOutcome{Present: true, Outcome: nightOutcomeApplied}}
+	})
+	defer step.release()
+	step.stopsSent(context.Background())
+	if out, _ := step.finish(context.Background()); out.Error != "" || calls != 3 {
+		t.Fatalf("outcome = %+v after %d attempts, want the last attempt's save", out, calls)
 	}
 }
 

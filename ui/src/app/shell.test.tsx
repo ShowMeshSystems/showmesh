@@ -763,6 +763,19 @@ describe('app shell', () => {
       expect(await popup.findByText('No night session was active.')).toBeInTheDocument()
     })
 
+    it.each([{ present: false }, { present: true, sessionId: 'night-1' }])('shows a failed night hold when the step reports %o', async (step) => {
+      const error = 'Night session hold failed and another show may start. Run End session.'
+      emergencyStopPowerDownMock.mockResolvedValue({ ...STOPPED, nightSession: { ...step, error } })
+      const bar = renderBar()
+      fireEvent.click(bar.getByRole('button', { name: 'More emergency stop levels' }))
+      const popup = within(screen.getByRole('dialog', { name: 'Emergency stop' }))
+      fireEvent.click(popup.getByRole('button', { name: 'Stop and power down' }))
+      fireEvent.click(within(screen.getByRole('dialog', { name: 'Stop and power down now?' })).getByRole('button', { name: 'Stop and power down' }))
+      const notice = (await popup.findByText(error)).closest('.sm-notice')
+      expect(notice).toHaveClass('sm-notice--bad')
+      expect(popup.queryByText(/No night session was active|Night session:/)).toBeNull()
+    })
+
     it('shows the history a completed stop could not save', async () => {
       const reason = "The night's history does not show how this show ended. Check the disk space on the coordinator."
       emergencyStopPowerDownMock.mockResolvedValue({ ...STOPPED, nightSession: { present: true, outcome: 'applied', reason } })

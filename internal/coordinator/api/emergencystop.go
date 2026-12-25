@@ -324,10 +324,11 @@ func (h *handlers) emergencyStopAllInstances(ctx context.Context, now time.Time,
 	var lost atomic.Bool
 	for i, ep := range endpoints {
 		wg.Add(1)
-		readsDone := gate.reader()
+		readsDone, sendDone := gate.reader(), gate.sender()
 		go func(i int, instanceID string) {
 			defer wg.Done()
 			defer readsDone()
+			defer sendDone()
 			outcome, problem, err := h.dispatchFPPCommand(ctx, now, FPPCommandInput{
 				InstanceID:     instanceID,
 				Action:         fppActionStopPlaylist,
@@ -338,7 +339,7 @@ func (h *handlers) emergencyStopAllInstances(ctx context.Context, now time.Time,
 				},
 				NeverWithholdOnAuditFailure: true,
 				readsDone:                   readsDone,
-				beforeWrites:                gate.wait,
+				beforeWrites:                func() { sendDone(); gate.wait() },
 			})
 			switch {
 			case err != nil:
@@ -515,10 +516,14 @@ func (h *handlers) emergencyStopAllResolumeInstances(ctx context.Context, now ti
 // fixed fpp/node/resolume order, for a deterministic response shape - the
 // dispatch itself has already completed by the time this order is
 // applied, so it affects nothing but readability.
-func (h *handlers) emergencyStopDispatchAllTargets(ctx context.Context, now time.Time, idempotencyKey string, ac authContext, clientAddr string) (outcomes []v1.EmergencyStopInstanceOutcome, noInstancesConfigured, auditLost bool) {
+func (h *handlers) emergencyStopDispatchAllTargets(ctx context.Context, now time.Time, idempotencyKey string, ac authContext, clientAddr string, step *nightStopStep) (outcomes []v1.EmergencyStopInstanceOutcome, noInstancesConfigured, auditLost bool) {
 	h.emergencyStops.Add(1)
 	var fppOutcomes, nodeOutcomes, resolumeOutcomes, renderOutcomes []v1.EmergencyStopInstanceOutcome
 	gate := newStopReadGate()
+	go func() {
+		gate.waitSent()
+		step.stopsSent(ctx)
+	}()
 	var wg sync.WaitGroup
 	wg.Add(4)
 	go func() {
@@ -809,7 +814,7 @@ func (h *handlers) emergencyStopHTTPWriteDeadline() time.Duration {
 	if resolumeActionMaxDispatchDuration > longest {
 		longest = resolumeActionMaxDispatchDuration
 	}
-	return longest + emergencyStopHTTPWriteDeadlineMargin + nightStopEventLimit + nightStopStepLimit + nightStopNightReadLimit + 2*stopHistoryWriteLimit
+	return longest + emergencyStopHTTPWriteDeadlineMargin + nightStopEventLimit + nightStopStepLimit + nightStopNightReadLimit + sequenceSendWait + 4*nightStopRetryWait
 }
 
 // --- the four trigger routes ---
@@ -844,12 +849,12 @@ func (h *handlers) handleEmergencyStop(w http.ResponseWriter, r *http.Request) {
 	// The hold is set first so the night loop cannot see the stopped
 	// player as a finished show and restart the resting playlist. A step
 	// that is not done in time never holds the stops back.
-	step := h.startNightStopStep(ctx, func(ctx context.Context) nightStopResult {
-		out, cycle := h.nightEmergencyStopHold(ctx, now, issuer)
+	step := h.startNightStopStep(ctx, func(ctx context.Context, retry bool) nightStopResult {
+		out, cycle := h.nightEmergencyStopHold(ctx, now, issuer, retry)
 		return nightStopResult{out: out, history: nightStopHistory{cycle: cycle}}
 	})
 	defer step.release()
-	stopOutcomes, noInstancesConfigured, auditLost := h.emergencyStopDispatchAllTargets(ctx, now, idempotencyKey, ac, clientAddr)
+	stopOutcomes, noInstancesConfigured, auditLost := h.emergencyStopDispatchAllTargets(ctx, now, idempotencyKey, ac, clientAddr, step)
 	payload, configErr := h.resolveEmergencyStopPayloadDegrading(ctx)
 	followUps := h.emergencyStopRunFollowUps(ctx, idempotencyKey, payload.Stop.Actions, ac, clientAddr)
 	nightOutcome, history := step.finish(ctx)
@@ -891,12 +896,12 @@ func (h *handlers) handleEmergencyStopPowerDown(w http.ResponseWriter, r *http.R
 
 	// The night session changes first so the night loop cannot see the
 	// stopped player as a finished show and start the next thing.
-	step := h.startNightStopStep(ctx, func(ctx context.Context) nightStopResult {
+	step := h.startNightStopStep(ctx, func(ctx context.Context, retry bool) nightStopResult {
 		out, history := h.nightEmergencyPowerDown(ctx, now, issuer)
 		return nightStopResult{out: out, history: history}
 	})
 	defer step.release()
-	stopOutcomes, noInstancesConfigured, auditLost := h.emergencyStopDispatchAllTargets(ctx, now, idempotencyKey, ac, clientAddr)
+	stopOutcomes, noInstancesConfigured, auditLost := h.emergencyStopDispatchAllTargets(ctx, now, idempotencyKey, ac, clientAddr, step)
 	// Finished here, because it decides who runs the shutdown sequences.
 	nightOutcome, history := step.finish(ctx)
 	payload, configErr := h.resolveEmergencyStopPayloadDegrading(ctx)
@@ -1027,12 +1032,12 @@ func (h *handlers) handleEmergencyStopFire(w http.ResponseWriter, r *http.Reques
 	// The session ends first so the night loop cannot see the stopped
 	// player as a finished show and restart the resting playlist. A step
 	// that is not done in time never holds the stops back.
-	step := h.startNightStopStep(ctx, func(ctx context.Context) nightStopResult {
+	step := h.startNightStopStep(ctx, func(ctx context.Context, retry bool) nightStopResult {
 		out, history := h.nightEmergencyEndSession(ctx, now, issuer)
 		return nightStopResult{out: out, history: history}
 	})
 	defer step.release()
-	stopOutcomes, noInstancesConfigured, auditLost := h.emergencyStopDispatchAllTargets(ctx, now, top.IdempotencyKey, ac, clientAddr)
+	stopOutcomes, noInstancesConfigured, auditLost := h.emergencyStopDispatchAllTargets(ctx, now, top.IdempotencyKey, ac, clientAddr, step)
 	payload, configErr := h.resolveEmergencyStopPayloadDegrading(ctx)
 	// Hard stop skips every wait: each action goes out at once (ADR-065 decision 8).
 	sequences, sequencesSent := h.startShutdownSequencesBackground(ctx, h.emergencyStopSequences(ctx, payload.HardStop.SkipSequences, step.night(ctx)), true, "emergencystop:"+top.IdempotencyKey, emergencyStopLevelHardStop, ac, clientAddr, issuer)

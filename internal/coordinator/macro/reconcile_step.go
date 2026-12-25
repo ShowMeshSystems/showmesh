@@ -51,10 +51,10 @@ import (
 // than declared here so there is exactly one copy of that string, matching
 // this package's own precedent (skipRemaining's identical reason one file
 // over) for "the run aborted/restarted before this step ran" wording.
-func (e *Executor) resolveStrandedStep(ctx context.Context, runID string, step store.MacroRunStepRecord, now time.Time, neverDispatchedReason string) error {
+func (e *Executor) resolveStrandedStep(ctx context.Context, runID string, step store.MacroRunStepRecord, now time.Time, neverDispatchedReason string, mayBeInFlight bool) error {
 	switch step.Integration {
 	case config.ShowActionIntegrationFPP:
-		return e.resolveStrandedFPPStep(ctx, runID, step, now, neverDispatchedReason)
+		return e.resolveStrandedFPPStep(ctx, runID, step, now, neverDispatchedReason, mayBeInFlight)
 	case config.ShowActionIntegrationMQTT:
 		return e.resolveStrandedMQTTStep(ctx, runID, step, now, neverDispatchedReason)
 	case config.ShowActionIntegrationResolume:
@@ -98,7 +98,8 @@ func (e *Executor) stepMayBeStop(ctx context.Context, step store.MacroRunStepRec
 // before ever attempting the request FPP actually sees — so a crash before
 // the row exists is a crash before anything reached FPP, and a crash after
 // is recoverable from the row. A stop is sent before its row is written, so a
-// stop with no row may still have reached FPP and is recorded as unconfirmed.
+// stop with no row may still have reached FPP and is recorded as unconfirmed,
+// but only for the run's first unresolved step: no later step had begun.
 //
 // Ordering matters here: [api.ReconcileStrandedFPPCommands] runs BEFORE
 // this reconciler (coordinator.go wires them in that order, synchronously,
@@ -114,11 +115,11 @@ func (e *Executor) stepMayBeStop(ctx context.Context, step store.MacroRunStepRec
 // that lesson names. If that ordering is ever reversed, the defensive
 // cmd.ResolvedAt == nil branch below is what keeps this function from
 // calling a merely-dispatched-not-yet-resolved command "skipped" instead.
-func (e *Executor) resolveStrandedFPPStep(ctx context.Context, runID string, step store.MacroRunStepRecord, now time.Time, neverDispatchedReason string) error {
+func (e *Executor) resolveStrandedFPPStep(ctx context.Context, runID string, step store.MacroRunStepRecord, now time.Time, neverDispatchedReason string, mayBeInFlight bool) error {
 	key := stepIdempotencyKey(runID, step.StepIndex)
 	cmd, err := e.store.GetCommandByIdempotencyKey(ctx, key)
 	if errors.Is(err, store.ErrCommandNotFound) {
-		if e.stepMayBeStop(ctx, step) {
+		if mayBeInFlight && e.stepMayBeStop(ctx, step) {
 			state, outcome, outcomeState := stepStateResolved, outcomeUnconfirmed, "not_collected"
 			reason := "The coordinator restarted, so it is not known whether this stop was sent to FPP. Check that the playlist has stopped."
 			return e.store.UpdateMacroRunStepOutcome(ctx, runID, step.StepIndex, store.MacroRunStepOutcomeUpdate{

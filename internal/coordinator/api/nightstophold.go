@@ -51,8 +51,9 @@ func nightCommandAuditAction(cmd string) string {
 }
 
 // nightEmergencyStopHold is level 1's night-session component. It never
-// aborts the stop: a failure is logged and returned in the outcome's Error.
-func (h *handlers) nightEmergencyStopHold(ctx context.Context, now time.Time, issuer identity.AuditEntry) (v1.EmergencyStopNightSessionOutcome, *nightCloseCycleOutcome) {
+// aborts the stop: a failure is logged and returned in the outcome's Error. Only a
+// retry can be late enough to follow a resume, so only a retry checks for one.
+func (h *handlers) nightEmergencyStopHold(ctx context.Context, now time.Time, issuer identity.AuditEntry, retry bool) (v1.EmergencyStopNightSessionOutcome, *nightCloseCycleOutcome) {
 	var (
 		out       v1.EmergencyStopNightSessionOutcome
 		closeNext *nightCloseCycleOutcome
@@ -68,7 +69,7 @@ func (h *handlers) nightEmergencyStopHold(ctx context.Context, now time.Time, is
 			return nil
 		}
 		out = v1.EmergencyStopNightSessionOutcome{Present: true, SessionID: cur.ID, Outcome: nightOutcomeIdempotentNoOp}
-		if cur.StopHold != nil || nightResumedAfter(cur, now) {
+		if cur.StopHold != nil || (retry && nightResumedAfter(cur, now)) {
 			return nil
 		}
 		principal := issuer.PrincipalName

@@ -7563,12 +7563,15 @@ paths:
         follow-up configuration degrades to no follow-ups (see
         `result.followUpConfigError`) rather than aborting the stop. If a
         night session is active (any state but `inactive` or `stopped`),
-        the stop first sets that session's `stopHold` (ADR-054): the night
-        loop and the cue activation loop then start nothing until the
+        the stop also sets that session's `stopHold` (ADR-054). It tries
+        that first, but waits at most 250 ms before the stops go out, and
+        then tries again before it answers. Once it is set, the night
+        loop and the cue activation loop start nothing until the
         `resume-show` night command, which starts the show playlist from
         its first entry. `result.nightSession` reports that step, with
         `present` `false` when no session was active; a failure is
-        reported in `result.nightSession.error` and never aborts the
+        reported in `result.nightSession.error`, also with `present`
+        `false` when the session could not be read, and never aborts the
         stop. See `/emergency-stop/stop-power-down` for level 2.
       requestBody:
         required: true

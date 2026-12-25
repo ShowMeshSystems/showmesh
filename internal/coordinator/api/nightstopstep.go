@@ -18,6 +18,10 @@ const nightStopStepLimit = 250 * time.Millisecond
 // nightStopNightReadLimit bounds reading the night for a hard stop's own sequences.
 const nightStopNightReadLimit = 250 * time.Millisecond
 
+// nightStopRetryWait outlasts a retry's own write limit, so a save that finishes
+// right at that limit is not reported as failed.
+const nightStopRetryWait = stopHistoryWriteLimit + 250*time.Millisecond
+
 const nightStopUnsavedError = "Night session hold failed and another show may start. Run End session."
 
 // nightStopSignal tells the loops, which have handlers of their own, that an
@@ -56,7 +60,8 @@ type nightStopResult struct {
 // saved or given up, the loops start nothing.
 type nightStopStep struct {
 	h       *handlers
-	apply   func(context.Context) nightStopResult
+	apply   func(ctx context.Context, retry bool) nightStopResult
+	settled chan struct{} // closed when stopsSent is done with pending and result
 	pending chan nightStopResult
 	result  nightStopResult
 	release func()
@@ -64,16 +69,17 @@ type nightStopStep struct {
 
 // startNightStopStep applies the step and returns when it has finished or its limit
 // has passed. The caller sends its stops, calls finish, and always defers release.
-func (h *handlers) startNightStopStep(ctx context.Context, apply func(context.Context) nightStopResult) *nightStopStep {
-	s := &nightStopStep{h: h, apply: apply, release: h.nightStops().begin()}
+func (h *handlers) startNightStopStep(ctx context.Context, apply func(ctx context.Context, retry bool) nightStopResult) *nightStopStep {
+	s := &nightStopStep{h: h, apply: apply, release: h.nightStops().begin(), settled: make(chan struct{})}
 	s.result.out.Error = nightStopUnsavedError
-	s.attempt(ctx, nightStopStepLimit)
+	s.attempt(ctx, nightStopStepLimit, false)
+	s.await(nightStopStepLimit)
 	return s
 }
 
 // attempt runs apply on its own goroutine, because a stalled disk can outlast the
 // context's limit.
-func (s *nightStopStep) attempt(ctx context.Context, limit time.Duration) {
+func (s *nightStopStep) attempt(ctx context.Context, limit time.Duration, retry bool) {
 	done := make(chan nightStopResult, 1)
 	s.pending = done
 	go func() {
@@ -86,9 +92,8 @@ func (s *nightStopStep) attempt(ctx context.Context, limit time.Duration) {
 			}
 			done <- r
 		}()
-		r = s.apply(ctx)
+		r = s.apply(ctx, retry)
 	}()
-	s.await(limit)
 }
 
 func (s *nightStopStep) await(limit time.Duration) {
@@ -104,22 +109,41 @@ func (s *nightStopStep) await(limit time.Duration) {
 
 func (s *nightStopStep) saved() bool { return s.result.out.Error == "" }
 
-// finish waits for the step, or applies it once more, and returns its final result.
-func (s *nightStopStep) finish(ctx context.Context) (v1.EmergencyStopNightSessionOutcome, nightStopHistory) {
-	defer s.release()
+// settle waits for a pending attempt and, if the step is still unsaved, applies it again.
+func (s *nightStopStep) settle(ctx context.Context) {
 	if s.pending != nil {
-		s.await(stopHistoryWriteLimit)
+		s.await(nightStopRetryWait)
 	}
 	if s.pending == nil && !s.saved() {
-		s.attempt(ctx, stopHistoryWriteLimit)
+		s.attempt(ctx, stopHistoryWriteLimit, true)
+		s.await(nightStopRetryWait)
 	}
+}
+
+// stopsSent settles the step as soon as the stops are out, without waiting for their
+// confirmations. It is called once, and finish and night wait for it.
+func (s *nightStopStep) stopsSent(ctx context.Context) {
+	defer close(s.settled)
+	s.settle(ctx)
+}
+
+// finish returns the step's final result. A step that is still unsaved is tried one
+// last time, and the loops stay held until then.
+func (s *nightStopStep) finish(ctx context.Context) (v1.EmergencyStopNightSessionOutcome, nightStopHistory) {
+	defer s.release()
+	<-s.settled
+	s.settle(ctx)
 	return s.result.out, s.result.history
 }
 
 // night returns the session the step found, reading it again when the step did not get that far.
 func (s *nightStopStep) night(ctx context.Context) *store.NightSessionRecord {
-	if s.saved() || s.result.history.night != nil {
-		return s.result.history.night
+	select {
+	case <-s.settled:
+		if s.saved() || s.result.history.night != nil {
+			return s.result.history.night
+		}
+	case <-time.After(nightStopNightReadLimit):
 	}
 	ctx, cancel := context.WithTimeout(ctx, nightStopNightReadLimit)
 	defer cancel()

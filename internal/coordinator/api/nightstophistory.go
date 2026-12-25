@@ -80,12 +80,33 @@ type stopReadGate struct {
 	open           chan struct{}
 	fppListed      func()
 	resolumeListed func()
+	sends          sync.WaitGroup
 }
 
 func newStopReadGate() *stopReadGate {
 	g := &stopReadGate{open: make(chan struct{})}
-	g.fppListed, g.resolumeListed = g.reader(), g.reader()
+	listed, sending := g.reader(), g.sender()
+	g.fppListed = func() { listed(); sending() }
+	g.resolumeListed = g.reader()
 	return g
+}
+
+// sender counts one player's stop as unsent until the returned function is first
+// called. Call it only while another sender is open.
+func (g *stopReadGate) sender() func() {
+	g.sends.Add(1)
+	return sync.OnceFunc(g.sends.Done)
+}
+
+// waitSent returns once every player's stop has been sent or has failed, or when
+// the limit for a player that does not answer has passed.
+func (g *stopReadGate) waitSent() {
+	sent := make(chan struct{})
+	go func() {
+		g.sends.Wait()
+		close(sent)
+	}()
+	waitForSends(sent)
 }
 
 // reader holds the gate shut until the returned function is first called. Call it

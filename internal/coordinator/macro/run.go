@@ -260,15 +260,17 @@ func (e *Executor) Reconcile(ctx context.Context) error {
 		// that seam's own evidence says — never "skipped" for a step that
 		// dispatched, regardless of whether it ever resolved.
 		stepErr := false
+		mayBeInFlight := true // Steps run in order, so only the first unresolved one.
 		for _, st := range steps {
 			if st.ResolvedAt != nil {
 				continue // already resolved before the crash; untouched
 			}
-			if err := e.resolveStrandedStep(ctx, run.ID, st, now, neverDispatchedReason); err != nil {
+			if err := e.resolveStrandedStep(ctx, run.ID, st, now, neverDispatchedReason, mayBeInFlight); err != nil {
 				e.logError("macro reconcile: failed to resolve a stranded step", "runId", run.ID, "stepIndex", st.StepIndex, "error", err)
 				stepErr = true
 				break
 			}
+			mayBeInFlight = false
 		}
 		if stepErr {
 			// Leave this run "running": a step-level failure here means
