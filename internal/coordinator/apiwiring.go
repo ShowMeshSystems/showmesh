@@ -715,6 +715,8 @@ type fppSink struct {
 	st     *store.Store
 	notify func()
 	logger *slog.Logger
+	// connections is set on the one sink that receives the REST collectors.
+	connections *connectionEvents
 }
 
 // RecordObservations persists one Poll call's delivery. complete (see
@@ -743,6 +745,9 @@ func (s *fppSink) RecordObservations(ctx context.Context, observations []observa
 		}
 	}
 	s.recordInstanceUUIDs(ctx, observations)
+	if s.connections != nil {
+		s.connections.Observe(ctx, observations)
+	}
 	if s.notify != nil && len(observations) > 0 {
 		s.notify()
 	}
