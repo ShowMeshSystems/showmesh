@@ -2,6 +2,7 @@ import type { Socket } from 'node:net'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiClient, NIGHT_READINESS_REQUEST_TIMEOUT_MS } from './client'
 import { ApiStore } from './store'
+import { evaluateScope } from '../domain/session'
 import { getStoredToken, setStoredToken } from './token'
 import { FakeClock } from './test-support/fake-clock'
 import {
@@ -2272,6 +2273,92 @@ describe('ApiStore: ADR-024 sessions', () => {
     })
     expect(store.getSnapshot().session).not.toBeNull()
     await waitFor(() => store.getSnapshot().connection.kind === 'live')
+  })
+
+  describe('a failed session check while the stream stays live', () => {
+    async function liveStoreWithFailedSession() {
+      const wire = { failing: true, sessionRequests: 0, serverTime: '2099-01-01T00:00:00Z' }
+      const s = await server((req, res) => {
+        if (req.url?.startsWith('/stream')) {
+          openSSE(res)
+          writeSSEFrame(res, 'stream.start', {
+            streamId: 's1', apiVersion: 1, serverTime: new Date().toISOString(), snapshotRequired: true,
+          })
+          return
+        }
+        if (req.url === '/snapshot') return respondJson(res, 200, makeSnapshot())
+        if (req.url?.startsWith('/events')) return respondJson(res, 200, makeEventsResponse())
+        if (req.url === '/session') {
+          const signedIn = makeAuthenticatedSession({ serverTime: wire.serverTime, scopes: ['show:emergencystop:invoke'] })
+          if (req.method === 'POST') return respondJson(res, 200, signedIn)
+          wire.sessionRequests += 1
+          if (wire.failing) return respondProblem(res, 503, makeProblem({ status: 503 }))
+          return respondJson(res, 200, signedIn)
+        }
+        res.writeHead(404).end()
+      })
+      const clock = new FakeClock()
+      const store = makeStore(s.baseUrl, { clock })
+      store.connect()
+      // connect() and the first snapshot each check the session once.
+      await waitFor(() => store.getSnapshot().connection.kind === 'live' && wire.sessionRequests === 2)
+      await waitFor(() => store.getSnapshot().sessionFetchFailed)
+      const stopAllowed = () =>
+        evaluateScope(store.getSnapshot().session, store.getSnapshot().sessionFetchFailed, 'show:emergencystop:invoke').allowed
+      return { wire, clock, store, stopAllowed }
+    }
+
+    it('is retried until it succeeds, and Stop is offered again', async () => {
+      const { wire, clock, store, stopAllowed } = await liveStoreWithFailedSession()
+      expect(stopAllowed()).toBe(false)
+
+      clock.advance(4_999)
+      await sleepMs(20)
+      expect(wire.sessionRequests).toBe(2)
+      clock.advance(1)
+      await waitFor(() => wire.sessionRequests === 3, { message: 'the failed session check was never retried' })
+      expect(stopAllowed()).toBe(false)
+
+      wire.failing = false
+      // The second retry is armed only once the first one's failure has been read.
+      await waitFor(() => {
+        if (wire.sessionRequests === 3) clock.advance(1_000)
+        return stopAllowed()
+      }, { message: 'Stop was never offered again after the session check recovered' })
+      expect(store.getSnapshot().sessionFetchFailed).toBe(false)
+      expect(store.getSnapshot().connection.kind).toBe('live')
+
+      clock.advance(20_000)
+      await sleepMs(20)
+      expect(wire.sessionRequests).toBe(4)
+    })
+
+    it('is retried again when the answer is older than the session already held', async () => {
+      const { wire, clock, store, stopAllowed } = await liveStoreWithFailedSession()
+      await store.login('operator', 'password', 'test device')
+      // Signing in reconnects, and that reconnect's own session check fails.
+      await waitFor(() => wire.sessionRequests === 3 && store.getSnapshot().sessionFetchFailed)
+
+      wire.failing = false
+      wire.serverTime = '2098-01-01T00:00:00Z'
+      clock.advance(5_000)
+      await waitFor(() => wire.sessionRequests === 4)
+      await sleepMs(20)
+      expect(stopAllowed()).toBe(false)
+
+      wire.serverTime = '2099-01-01T00:01:00Z'
+      clock.advance(5_000)
+      await waitFor(stopAllowed, { message: 'no retry followed an answer that was dropped as stale' })
+      expect(wire.sessionRequests).toBe(5)
+    })
+
+    it('is not retried after dispose', async () => {
+      const { wire, clock, store } = await liveStoreWithFailedSession()
+      store.dispose()
+      clock.advance(20_000)
+      await sleepMs(20)
+      expect(wire.sessionRequests).toBe(2)
+    })
   })
 
   it('re-fetches /session on every stream reconnect, bounding the staleness window ADR-024 decision 12 describes', async () => {

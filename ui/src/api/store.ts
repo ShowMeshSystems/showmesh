@@ -470,6 +470,9 @@ const STREAM_IDLE_TIMEOUT_MS = 45_000
  */
 const AUDIT_STORE_POLL_INTERVAL_MS = 30_000
 
+/** How long after a failed session check it is tried again, so gated controls such as Stop come back without a reload. */
+const SESSION_RETRY_MS = 5_000
+
 export interface ApiStoreOptions {
   /** Default '/api/v1' — same-origin per ADR-022. */
   baseUrl?: string
@@ -531,6 +534,7 @@ export class ApiStore {
    * already gives the read loop.
    */
   private readonly sideControllers = new Set<AbortController>()
+  private sessionRetry: TimerHandle | null = null
 
   constructor(options: ApiStoreOptions = {}) {
     this.clock = options.clock ?? SYSTEM_CLOCK
@@ -573,6 +577,7 @@ export class ApiStore {
 
   dispose(): void {
     this.disposed = true
+    this.cancelSessionRetry()
     this.loopAbort?.abort()
     for (const controller of this.sideControllers) controller.abort()
   }
@@ -4497,7 +4502,24 @@ export class ApiStore {
     } catch (err) {
       if (isAbortError(err)) return
       this.setModel({ ...this.model, sessionFetchFailed: true })
+      // An incompatible coordinator is terminal, as it is for the read loop.
+      if (!(err instanceof IncompatibleVersionError)) this.scheduleSessionRetry()
     }
+  }
+
+  private scheduleSessionRetry(): void {
+    this.cancelSessionRetry()
+    if (this.disposed) return
+    this.sessionRetry = this.clock.setTimeout(() => {
+      this.sessionRetry = null
+      const controller = this.beginSideCall()
+      void this.fetchSession(controller.signal).finally(() => this.endSideCall(controller))
+    }, SESSION_RETRY_MS)
+  }
+
+  private cancelSessionRetry(): void {
+    if (this.sessionRetry !== null) this.clock.clearTimeout(this.sessionRetry)
+    this.sessionRetry = null
   }
 
   /**
@@ -4518,7 +4540,11 @@ export class ApiStore {
   private applySessionResponse(resp: SchemaSessionResponse): void {
     const incomingMs = Date.parse(resp.serverTime)
     const currentMs = this.model.session === null ? -Infinity : Date.parse(this.model.session.serverTime)
-    if (!Number.isNaN(incomingMs) && !Number.isNaN(currentMs) && incomingMs < currentMs) return
+    if (!Number.isNaN(incomingMs) && !Number.isNaN(currentMs) && incomingMs < currentMs) {
+      if (this.model.sessionFetchFailed) this.scheduleSessionRetry()
+      return
+    }
+    this.cancelSessionRetry()
     this.setModel({
       ...this.model,
       session: resp,

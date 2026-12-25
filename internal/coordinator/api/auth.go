@@ -3,12 +3,16 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
+	"runtime/debug"
 	"strings"
+	"sync"
 	"time"
 
+	v1 "github.com/showmeshsystems/showmesh/internal/coordinator/api/v1"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/identity"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/store"
 )
@@ -209,14 +213,16 @@ type authContext struct {
 	result identity.Authenticated
 	ok     bool
 
-	// raw is the exact secret that authenticated this request — the
-	// cookie value or the bearer token — kept ONLY so GET /api/v1/stream
-	// (stream.go) can revalidate the same credential periodically per
-	// ADR-024 decision 5. It is never logged (withRequestLogging never
-	// reads the context) and never rendered on the wire; it lives no
-	// longer than the request context itself, the same lifetime the
-	// secret already has sitting in r.Header/r.Cookie for this request
-	// regardless of anything this file does.
+	// notChecked is set when a credential was presented and the database
+	// could not be read to judge it. ok is then false, and a route that
+	// needs sign-in answers 503, never 401. form and raw then hold what was
+	// presented, only so a stream can have it checked later.
+	notChecked error
+	form       identity.CredentialForm
+
+	// raw is the cookie value or bearer token this request presented, which
+	// may not have been checked yet. It is kept only so an open stream can be
+	// checked again (ADR-024 decision 5), and is never logged or sent.
 	raw string
 }
 
@@ -249,13 +255,20 @@ type credentialFailure struct {
 	reason string
 }
 
-func resolveCredential(ctx context.Context, svc identity.Service, r *http.Request, now time.Time) (authContext, *credentialFailure) {
+func resolveCredential(ctx context.Context, svc identity.Service, r *http.Request, now time.Time, limit time.Duration, logger *slog.Logger) (authContext, *credentialFailure) {
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
 	if h := r.Header.Get("Authorization"); h != "" {
 		tok, ok := bearerToken(h)
 		if !ok {
 			return authContext{}, &credentialFailure{form: identity.FormToken, reason: "malformed_authorization"}
 		}
-		auth, err := svc.AuthenticateToken(ctx, tok)
+		auth, err := checkCredential(ctx, logger, func(ctx context.Context) (identity.Authenticated, error) {
+			return svc.AuthenticateToken(ctx, tok)
+		})
+		if errors.Is(err, identity.ErrCredentialNotChecked) {
+			return authContext{notChecked: err, form: identity.FormToken, raw: tok}, nil
+		}
 		if err != nil {
 			return authContext{}, &credentialFailure{form: identity.FormToken, reason: "invalid_token"}
 		}
@@ -269,11 +282,92 @@ func resolveCredential(ctx context.Context, svc identity.Service, r *http.Reques
 	if err != nil || c.Value == "" {
 		return authContext{}, &credentialFailure{form: identity.FormSession, reason: "malformed_session_cookie"}
 	}
-	auth, aerr := svc.AuthenticateSession(ctx, c.Value, now)
+	auth, aerr := checkCredential(ctx, logger, func(ctx context.Context) (identity.Authenticated, error) {
+		return svc.AuthenticateSession(ctx, c.Value, now)
+	})
+	if errors.Is(aerr, identity.ErrCredentialNotChecked) {
+		return authContext{notChecked: aerr, form: identity.FormSession, raw: c.Value}, nil
+	}
 	if aerr != nil {
 		return authContext{}, &credentialFailure{form: identity.FormSession, reason: "invalid_session"}
 	}
 	return authContext{result: auth, ok: true, raw: c.Value}, nil
+}
+
+// credentialReadLimit bounds one request's credential read. A read that only
+// waits behind a long write can still succeed, and the handler, or the 503,
+// keeps the rest of the server's 10 second write timeout.
+const credentialReadLimit = 5 * time.Second
+
+// checkCredential runs check and stops waiting when ctx ends, because a read
+// on a stalled disk can ignore its context. A result that comes later is
+// dropped, so it never signs anyone in.
+func checkCredential(ctx context.Context, logger *slog.Logger, check func(context.Context) (identity.Authenticated, error)) (identity.Authenticated, error) {
+	type outcome struct {
+		auth     identity.Authenticated
+		err      error
+		panicked any
+	}
+	done, abandoned := make(chan outcome), make(chan struct{})
+	go func() {
+		var o outcome
+		// A panic here would end the coordinator, so the caller raises it. One
+		// that comes after the caller stopped waiting is logged instead.
+		defer func() {
+			var stack []byte
+			if p := recover(); p != nil {
+				o, stack = outcome{panicked: p}, debug.Stack()
+			}
+			select {
+			case done <- o:
+			case <-abandoned:
+				if o.panicked != nil && logger != nil {
+					logger.Error("api: a credential check panicked after its time limit; nobody was signed in",
+						"panic", o.panicked, "stack", string(stack))
+				}
+			}
+		}()
+		o.auth, o.err = check(ctx)
+	}()
+	select {
+	case o := <-done:
+		if o.panicked != nil {
+			panic(o.panicked)
+		}
+		return o.auth, o.err
+	case <-ctx.Done():
+		close(abandoned)
+		return identity.Authenticated{}, fmt.Errorf("%w: %w", identity.ErrCredentialNotChecked, ctx.Err())
+	}
+}
+
+// credentialNotCheckedLogInterval is the least time between two warnings that
+// a credential could not be checked, because every request can hit that path.
+const credentialNotCheckedLogInterval = time.Minute
+
+// warnLimiter lets one warning through per interval.
+type warnLimiter struct {
+	mu   sync.Mutex
+	last time.Time
+}
+
+func (l *warnLimiter) allow(now time.Time, interval time.Duration) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if since := now.Sub(l.last); since >= 0 && since < interval {
+		return false
+	}
+	l.last = now
+	return true
+}
+
+// signInRequiredProblem refuses a request that resolved to nobody: 503 when
+// its credential could not be checked, otherwise 401 with detail.
+func signInRequiredProblem(ac authContext, detail string) v1.Problem {
+	if ac.notChecked != nil {
+		return signInNotCheckedProblem()
+	}
+	return unauthorizedProblem(detail)
 }
 
 // withIdentity is this API's replacement for the retired
@@ -329,6 +423,7 @@ func resolveCredential(ctx context.Context, svc identity.Service, r *http.Reques
 // have landed, so a sufficiently parallel burst is throttled less than a
 // sequential one — see this task's report.
 func withIdentity(identitySvc identity.Service, limiter *loginLimiter, logger *slog.Logger, clock func() time.Time, trustClientAddr bool) func(http.Handler) http.Handler {
+	notCheckedWarnings := &warnLimiter{}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			now := clock()
@@ -358,7 +453,12 @@ func withIdentity(identitySvc identity.Service, limiter *loginLimiter, logger *s
 				return
 			}
 
-			ac, failure := resolveCredential(r.Context(), identitySvc, r, now)
+			ac, failure := resolveCredential(r.Context(), identitySvc, r, now, credentialReadLimit, logger)
+			// A request its caller cancelled says nothing about the database.
+			if ac.notChecked != nil && r.Context().Err() == nil && logger != nil &&
+				notCheckedWarnings.allow(now, credentialNotCheckedLogInterval) {
+				logger.Warn("api: could not check a credential because the database read failed", "error", ac.notChecked)
+			}
 			if failure != nil {
 				// Throttled the same way as the credential-in-url path
 				// above, and for the identical reason: this branch runs on
@@ -434,7 +534,7 @@ func (h *handlers) readGuardAll(scopes []identity.Scope, next http.HandlerFunc) 
 		now := h.now()
 		ac := authFromContext(r.Context())
 		if !ac.ok {
-			writeProblem(w, h.logger, now, unauthorizedProblem(
+			writeProblem(w, h.logger, now, signInRequiredProblem(ac,
 				"Authentication required to read system state. Sign in to continue."))
 			return
 		}
@@ -459,7 +559,7 @@ func (h *handlers) requireScope(scope identity.Scope, next http.HandlerFunc) htt
 		now := h.now()
 		ac := authFromContext(r.Context())
 		if !ac.ok {
-			writeProblem(w, h.logger, now, unauthorizedProblem("Sign in to continue."))
+			writeProblem(w, h.logger, now, signInRequiredProblem(ac, "Sign in to continue."))
 			return
 		}
 		if !ac.result.Principal.Role.Has(scope) {
@@ -505,7 +605,7 @@ func (h *handlers) readAnyGuard(scopes []identity.Scope, next http.HandlerFunc) 
 		now := h.now()
 		ac := authFromContext(r.Context())
 		if !ac.ok {
-			writeProblem(w, h.logger, now, unauthorizedProblem("Sign in to continue."))
+			writeProblem(w, h.logger, now, signInRequiredProblem(ac, "Sign in to continue."))
 			return
 		}
 		for _, s := range scopes {
@@ -557,7 +657,7 @@ func (h *handlers) writeGuard(scope *identity.Scope, next http.HandlerFunc) http
 		now := h.now()
 		ac := authFromContext(r.Context())
 		if !ac.ok {
-			writeProblem(w, h.logger, now, unauthorizedProblem("Sign in to continue."))
+			writeProblem(w, h.logger, now, signInRequiredProblem(ac, "Sign in to continue."))
 			return
 		}
 		if scope != nil && !ac.result.Principal.Role.Has(*scope) {

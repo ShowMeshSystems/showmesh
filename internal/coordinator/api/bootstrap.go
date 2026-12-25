@@ -40,7 +40,7 @@ import (
 // mints a session for it — mirroring handleCreateSession's own shape
 // (login-cost bound, then AuthenticatePassword-equivalent verification,
 // then CreateSession, then the decision-11 audit-before-cookie ordering)
-// closely enough that this handler reuses [handlers.sessionResponse]
+// closely enough that this handler reuses [sessionResponse]
 // verbatim for its success body rather than inventing a second response
 // shape POST /api/v1/session already defines.
 func (h *handlers) handleClaimBootstrap(w http.ResponseWriter, r *http.Request) {
@@ -135,5 +135,5 @@ func (h *handlers) handleClaimBootstrap(w http.ResponseWriter, r *http.Request) 
 	})
 
 	ac := authContext{ok: true, result: identity.Authenticated{Principal: principal, Form: identity.FormSession, CredentialID: sess.ID}}
-	jsonWrite(w, h.sessionResponse(r, ac, now, &sess))
+	jsonWrite(w, sessionResponse(ac, now, &sess))
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -109,6 +110,8 @@ type Hub struct {
 
 	companionStatus *companionStatusTracker
 
+	notCheckedWarnings warnLimiter
+
 	tickInterval      time.Duration
 	keepaliveInterval time.Duration
 	bufSize           int
@@ -164,9 +167,9 @@ type Hub struct {
 // [Hub.ServeHTTP]'s own subscribe call — ADR-023 decision 1: a connection
 // that did not ask for deltas gets exactly what it got before deltas
 // existed, so this field is never mutated after [Hub.subscribe]
-// constructs it. cred is nil for a connection that opened with no
-// credential at all (the ordinary case while reads are open) and is never
-// mutated either — see [streamCredential]'s doc comment.
+// constructs it. cred is the credential the connection presented, possibly
+// not yet checked. It is nil when none was presented or it was not valid, and
+// is never mutated either.
 type subscriber struct {
 	frames chan pendingFrame
 	reset  chan string
@@ -174,17 +177,9 @@ type subscriber struct {
 	cred   *streamCredential
 }
 
-// streamCredential is the raw secret that authenticated an SSE connection
-// at subscribe time, kept ONLY so [Hub.revalidateSubscribers] can present
-// it to identity.Service again on a later tick (ADR-024 decision 5: "the
-// coordinator therefore revalidates the credential of an open stream
-// periodically and on generation change, and closes the connection" when
-// it no longer authenticates). It is never logged and never rendered on
-// the wire; it lives no longer than the subscriber itself, and is
-// discarded with it — the same lifetime the secret already has sitting in
-// the original request's Cookie/Authorization header, which this merely
-// carries forward for the life of a connection that (unlike an ordinary
-// request) never ends.
+// streamCredential is the credential a stream presented, possibly not yet
+// checked. [Hub.revalidateSubscribers] checks it at every tick (ADR-024
+// decision 5). It is never logged or sent, and is discarded with the stream.
 type streamCredential struct {
 	form   identity.CredentialForm
 	secret string
@@ -1285,6 +1280,11 @@ func (h *Hub) unsubscribe(id uint64) {
 	delete(h.subscribers, id)
 }
 
+// streamCheckPassLimit bounds one pass over every stream's credential. It is
+// under half the 5 second tick, so live updates still go out between passes
+// when the database stalls; a healthy check is one or two indexed reads.
+const streamCheckPassLimit = 2 * time.Second
+
 // revalidateSubscribers re-presents every credential-bearing subscriber's
 // original secret to h.identitySvc and, for any that no longer
 // authenticates (revoked, generation bumped, disabled principal, idle-
@@ -1321,6 +1321,8 @@ func (h *Hub) revalidateSubscribers(ctx context.Context, now time.Time) {
 	}
 	h.mu.Unlock()
 
+	passCtx, cancel := context.WithTimeout(ctx, streamCheckPassLimit)
+	defer cancel()
 	for _, c := range checks {
 		var err error
 		switch c.cred.form {
@@ -1338,9 +1340,13 @@ func (h *Hub) revalidateSubscribers(ctx context.Context, now time.Time) {
 			// device case it exists to catch, while also writing one
 			// UPDATE per tick per open connection for no attribution
 			// benefit.
-			_, err = h.identitySvc.RevalidateSession(ctx, c.cred.secret, now)
+			_, err = checkCredential(passCtx, h.logger, func(ctx context.Context) (identity.Authenticated, error) {
+				return h.identitySvc.RevalidateSession(ctx, c.cred.secret, now)
+			})
 		case identity.FormToken:
-			_, err = h.identitySvc.RevalidateToken(ctx, c.cred.secret)
+			_, err = checkCredential(passCtx, h.logger, func(ctx context.Context) (identity.Authenticated, error) {
+				return h.identitySvc.RevalidateToken(ctx, c.cred.secret)
+			})
 		default:
 			// Unreachable: [Hub.ServeHTTP] only ever constructs a
 			// streamCredential from an authContext whose Form is one of
@@ -1350,6 +1356,16 @@ func (h *Hub) revalidateSubscribers(ctx context.Context, now time.Time) {
 		}
 		if err == nil {
 			continue
+		}
+		// Not checked is not invalid: keep every stream and end the pass, so a
+		// failing database costs one read per tick. Map order varies, so one
+		// unreadable row cannot hide the other streams for good.
+		if errors.Is(err, identity.ErrCredentialNotChecked) {
+			if ctx.Err() == nil && h.notCheckedWarnings.allow(now, credentialNotCheckedLogInterval) {
+				h.logger.Warn("stream hub: could not check a stream's credential because the database read failed; keeping the connection",
+					"subscriber", c.id, "error", err)
+			}
+			return
 		}
 
 		h.mu.Lock()
@@ -1401,16 +1417,15 @@ func (h *Hub) revalidateSubscribers(ctx context.Context, now time.Time) {
 func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	deltas := r.URL.Query().Get("deltas") == "1"
 
-	// ADR-024 decision 5: carry forward whatever credential authenticated
-	// THIS request (resolved once, upstream, by withIdentity in auth.go —
-	// this handler is mounted behind that middleware exactly like every
-	// other route) for the connection's whole lifetime, so
-	// [Hub.revalidateSubscribers] can re-present it later. nil when this
-	// connection opened with no credential at all (ac.ok is false), which
-	// is the ordinary case while reads are open.
+	// The credential this request presented, possibly not yet checked, is kept
+	// so [Hub.revalidateSubscribers] can check it later (ADR-024 decision 5).
+	// It is nil when none was presented or it was not valid.
 	var cred *streamCredential
-	if ac := authFromContext(r.Context()); ac.ok {
+	switch ac := authFromContext(r.Context()); {
+	case ac.ok:
 		cred = &streamCredential{form: ac.result.Form, secret: ac.raw}
+	case ac.notChecked != nil:
+		cred = &streamCredential{form: ac.form, secret: ac.raw}
 	}
 
 	flusher, ok := w.(http.Flusher)
