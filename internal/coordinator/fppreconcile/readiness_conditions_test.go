@@ -880,3 +880,76 @@ func TestPlaylistReadinessUsesTheNewestEndpointReadingForTheInstance(t *testing.
 		t.Fatalf("Warning = %q, want the newest endpoint's reading (MultiSync on)", got)
 	}
 }
+
+// putFPPRow stores one source's row for the MultiSync setting. A nil value
+// stores a row with no value, as the MQTT collector does while it has none.
+func putFPPRow(t *testing.T, st *store.Store, endpointID, source string, sig observation.SignalID, value any, at time.Time) {
+	t.Helper()
+	res := observation.ResourceRef{Kind: observation.ResourceFPP, ID: endpointID}
+	o, err := observation.NotCollected(res, sig, "nothing received yet", observation.WithSource(source), observation.WithCollectedAt(at))
+	if value != nil {
+		o, err = observation.Measured(res, sig, value, at, observation.WithSource(source),
+			observation.WithCollectedAt(at), observation.WithValidFor(time.Minute))
+	}
+	if err != nil {
+		t.Fatalf("build %s row: %v", source, err)
+	}
+	if err := st.UpsertObservation(context.Background(), o); err != nil {
+		t.Fatalf("upsert %s row: %v", source, err)
+	}
+}
+
+func TestPlaylistReadinessMultisyncPrefersAValueOverAnEmptyRow(t *testing.T) {
+	now := time.Now()
+	older := now.Add(-5 * time.Second)
+	for _, tc := range []struct {
+		name           string
+		restAt, mqttAt time.Time
+		renamed        bool // a newer endpoint holding only an empty row
+		want           bool
+	}{
+		{name: "newer empty MQTT row", restAt: older, mqttAt: now, want: true},
+		{name: "newer REST value", restAt: now, mqttAt: older, want: true},
+		{name: "newer endpoint has only an empty row", restAt: older, mqttAt: older, renamed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := openTestStore(t)
+			p := multisyncReadyPlaylistFixture(t, st)
+			putFPPRow(t, st, fixtureFPPEndpoint, "fpp-rest", fpp.SignalMultiSyncEnabled, false, tc.restAt)
+			putFPPRow(t, st, fixtureFPPEndpoint, "fpp-mqtt", fpp.SignalMultiSyncEnabled, nil, tc.mqttAt)
+			if tc.renamed {
+				putFPPEndpointUUID(t, st, "new-name", "inst-1")
+				putFPPRow(t, st, "new-name", "fpp-mqtt", fpp.SignalMultiSyncEnabled, nil, now)
+			}
+			r, err := PlaylistReadiness(context.Background(), st, nil, nil, "playlist-1", 1, p)
+			if err != nil {
+				t.Fatalf("PlaylistReadiness: %v", err)
+			}
+			if got := containsAll(warningText(r), "FPP has MultiSync off"); got != tc.want || !r.Ready {
+				t.Fatalf("Ready = %v, Warning = %q, want the warning: %v", r.Ready, warningText(r), tc.want)
+			}
+		})
+	}
+}
+
+func TestPlaylistReadinessMultisyncWarningsSayHowOldAStaleReadingIs(t *testing.T) {
+	st := openTestStore(t)
+	p := multisyncReadyPlaylistFixture(t, st)
+	old := time.Now().Add(-49 * time.Hour)
+	putFPPRow(t, st, fixtureFPPEndpoint, "fpp-rest", fpp.SignalMultiSyncEnabled, false, old)
+	putFPPRow(t, st, fixtureFPPEndpoint, "fpp-rest", fpp.SignalMultiSyncSystemHostnames, "other-host", old)
+
+	r, err := PlaylistReadiness(context.Background(), st, nil, nil, "playlist-1", 1, p)
+	if err != nil {
+		t.Fatalf("PlaylistReadiness: %v", err)
+	}
+	got := warningText(r)
+	for _, want := range []string{
+		"FPP had MultiSync off as of 2 days ago, so the coordinator starts every cue's audio.",
+		"FPP did not list node node-1 as a MultiSync remote as of 2 days ago, so",
+	} {
+		if !containsAll(got, want) {
+			t.Errorf("Warning = %q, want %q", got, want)
+		}
+	}
+}
