@@ -458,6 +458,18 @@ func (e *Engine) markBroken(reason string) {
 	e.brokenMu.Unlock()
 }
 
+// breakOnBusError records an output error as the standing reason. It may
+// replace mixerEndedReason, since a mixer also ends when the output after
+// it fails and the two race, but never any other reason.
+func (e *Engine) breakOnBusError(source, text string, gerr error) {
+	slog.Error("gstengine: output pipeline error", "source", source, "error", warningText(text, gerr))
+	e.brokenMu.Lock()
+	if e.brokenReason == "" || e.brokenReason == mixerEndedReason {
+		e.brokenReason = fmt.Sprintf("output pipeline error: %s", text)
+	}
+	e.brokenMu.Unlock()
+}
+
 // buildPipeline assembles the fixed topology: one audiomixer per program
 // channel, an interleave stage with one sink pad requested per output
 // channel in ascending 1-based order (request order is what places
@@ -960,7 +972,7 @@ func dropLeakedQosEvents(interleave gst.Element) {
 }
 
 // mixerEndedReason is the standing reason once a mixer has ended its stream.
-const mixerEndedReason = "This node's audio output stopped and plays nothing. Check the output if sound does not come back within a minute."
+const mixerEndedReason = "This node's audio output stopped and nothing is playing. Check the audio output, then start the audio again."
 
 // breakOnMixerEOS makes the engine report itself unavailable once mixer
 // ends its stream. Its keep-alive never ends, so that is always a fault,
@@ -969,6 +981,7 @@ func (e *Engine) breakOnMixerEOS(mixer gst.Element) {
 	mixer.GetStaticPad("src").AddProbe(gst.PadProbeTypeEventDownstream, func(_ gst.Pad, info *gst.PadProbeInfo) gst.PadProbeReturn {
 		if ev := info.GetEvent(); ev != nil {
 			if ev.GetType() == gst.EventEOS {
+				slog.Error("gstengine: an output mixer ended its stream", "mixer", mixer.GetName())
 				e.markBroken(mixerEndedReason)
 			}
 			gst.UnsafeEventUnref(ev)
@@ -1070,7 +1083,11 @@ func (e *Engine) watchBus() {
 				gst.UnsafeMessageUnref(msg)
 				continue
 			}
-			e.markBroken(fmt.Sprintf("output pipeline error: %s", text))
+			source := ""
+			if src := msg.Source(); src != nil {
+				source = src.GetName()
+			}
+			e.breakOnBusError(source, text, gerr)
 		case gst.MessageWarning:
 			// Counts unconditionally; classifyWarningDomain and
 			// maybeLogWarning explain the split and the log's rate limit.

@@ -5,6 +5,7 @@ package gstengine
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -81,5 +82,69 @@ func TestAnEndedMixerMakesTheEngineUnavailable(t *testing.T) {
 	e.channelMixers[0].GetStaticPad("src").PushEvent(gst.NewEventEOS())
 	if ok, reason := waitForAvailability(e, false, 2*time.Second); ok || reason != mixerEndedReason {
 		t.Fatalf("Available = %v (%q) after a mixer ended its stream, want false with %q", ok, reason, mixerEndedReason)
+	}
+}
+
+// TestAFailedOutputReportsItsOwnError proves the reason names the output's
+// error. The mixers end their streams on the same failure, so without a
+// rule for which one stands the engine usually reports only that.
+func TestAFailedOutputReportsItsOwnError(t *testing.T) {
+	gst.Init()
+	const engines = 5
+	const failingElement = "GstIdentity"
+	for i := range engines {
+		// 10ms buffers, so this fails well after New has returned.
+		sink, err := gst.ParseBinFromDescription("identity error-after=60 ! fakesink sync=true", true)
+		if err != nil {
+			t.Fatalf("build a failing sink: %v", err)
+		}
+		useSinkElement(t, sink)
+		// Every channel is a mixer, so a mixer is what the failure reaches.
+		cfg := testConfig(resolveByRuntimeFilename)
+		cfg.ChannelCount = len(cfg.ProgramChannels)
+		e, err := New(cfg)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		t.Cleanup(func() { _ = e.Close() })
+		want := func() bool {
+			_, reason := e.Available()
+			return strings.Contains(reason, failingElement)
+		}
+		for deadline := time.Now().Add(5 * time.Second); !want(); time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				ok, reason := e.Available()
+				t.Fatalf("engine %d: Available = %v (%q) after its output failed, want false naming %q", i, ok, reason, failingElement)
+			}
+		}
+	}
+}
+
+// TestABusErrorReplacesOnlyTheEndedMixerReason covers each order the
+// reasons can be recorded in.
+func TestABusErrorReplacesOnlyTheEndedMixerReason(t *testing.T) {
+	const busReason = "output pipeline error: device gone"
+	ended := func(e *Engine) { e.markBroken(mixerEndedReason) }
+	closed := func(e *Engine) { e.markBroken(closedReason) }
+	bus := func(e *Engine) { e.breakOnBusError("sink", "device gone", nil) }
+	later := func(e *Engine) { e.breakOnBusError("sink", "a later error", nil) }
+	for name, tc := range map[string]struct {
+		steps []func(*Engine)
+		want  string
+	}{
+		"mixer ended, then bus error": {[]func(*Engine){ended, bus}, busReason},
+		"bus error, then mixer ended": {[]func(*Engine){bus, ended}, busReason},
+		"closed, then bus error":      {[]func(*Engine){closed, bus}, closedReason},
+		"two bus errors":              {[]func(*Engine){bus, later}, busReason},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := &Engine{availOK: true}
+			for _, step := range tc.steps {
+				step(e)
+			}
+			if _, reason := e.Available(); reason != tc.want {
+				t.Fatalf("reason = %q, want %q", reason, tc.want)
+			}
+		})
 	}
 }
