@@ -67,7 +67,7 @@ func (h *handlers) handleGetResolumeInstancesConfig(w http.ResponseWriter, r *ht
 			return
 		}
 		writeProblem(w, h.logger, now, resourceNotFoundProblem(
-			"no resolume.instances configuration has been created yet; PUT one to create it"))
+			"No Resolume instances are set up yet. Add one in Settings, Connections."))
 		return
 	}
 	if err != nil {
@@ -76,7 +76,7 @@ func (h *handlers) handleGetResolumeInstancesConfig(w http.ResponseWriter, r *ht
 	}
 	if obj.CurrentRevision == 0 {
 		writeProblem(w, h.logger, now, resourceNotFoundProblem(
-			"no resolume.instances configuration has been created yet; PUT one to create it"))
+			"No Resolume instances are set up yet. Add one in Settings, Connections."))
 		return
 	}
 

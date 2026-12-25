@@ -81,7 +81,7 @@ func (h *handlers) handleGetFPPMQTTConfig(w http.ResponseWriter, r *http.Request
 			return
 		}
 		writeProblem(w, h.logger, now, resourceNotFoundProblem(
-			"no fpp.mqtt configuration has been created yet; PUT one to create it"))
+			"The FPP event feed is not set up yet. Set its broker address in Settings, Connections."))
 		return
 	}
 	if err != nil {
@@ -90,7 +90,7 @@ func (h *handlers) handleGetFPPMQTTConfig(w http.ResponseWriter, r *http.Request
 	}
 	if obj.CurrentRevision == 0 {
 		writeProblem(w, h.logger, now, resourceNotFoundProblem(
-			"no fpp.mqtt configuration has been created yet; PUT one to create it"))
+			"The FPP event feed is not set up yet. Set its broker address in Settings, Connections."))
 		return
 	}
 
