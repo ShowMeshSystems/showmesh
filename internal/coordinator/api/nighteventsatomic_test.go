@@ -356,7 +356,7 @@ func TestNightEvents_EmergencyStopRecordsNoAppliedEvent(t *testing.T) {
 			return out
 		},
 		"end session": func(h *handlers) v1.EmergencyStopNightSessionOutcome {
-			out, _ := h.nightEmergencyEndSession(ctx, testNow, identity.AuditEntry{})
+			out, _ := h.nightEmergencyEndSession(ctx, testNow, identity.AuditEntry{}, func(store.NightSessionRecord) {})
 			return out
 		},
 	} {

@@ -70,7 +70,8 @@ func (h *handlers) declaredRenderSurfaces(ctx context.Context) ([]renderSurfaceR
 // idempotencyKey derives a stable per-surface key the same way
 // emergencyStopNodeIdempotencyKey does, so a retried top-level request
 // reproduces the same per-surface dispatch identity.
-func (h *handlers) blackoutAllRenderSurfaces(ctx context.Context, now time.Time, idempotencyKey, issuerID, issuerName string, form identity.CredentialForm, credentialID, clientAddr string) []v1.EmergencyStopInstanceOutcome {
+func (h *handlers) blackoutAllRenderSurfaces(ctx context.Context, now time.Time, idempotencyKey, issuerID, issuerName string, form identity.CredentialForm, credentialID, clientAddr string, gate *stopReadGate) []v1.EmergencyStopInstanceOutcome {
+	defer gate.rendersStarted()
 	surfaces, err := h.declaredRenderSurfaces(ctx)
 	if err != nil {
 		h.logWarn("render surface blackout: failed to list declared show.surface objects; no blackout could be dispatched", "error", err)
@@ -89,8 +90,10 @@ func (h *handlers) blackoutAllRenderSurfaces(ctx context.Context, now time.Time,
 	var wg sync.WaitGroup
 	for i, s := range surfaces {
 		wg.Add(1)
+		ctx, sendDone := gate.target(ctx)
 		go func(i int, s renderSurfaceRef) {
 			defer wg.Done()
+			defer sendDone()
 			instanceID := s.NodeID + "/" + s.SurfaceID
 			in := renderDispatchInput{
 				Action: "render.surface.blackout", NodeID: s.NodeID, SurfaceID: s.SurfaceID,
@@ -111,6 +114,7 @@ func (h *handlers) blackoutAllRenderSurfaces(ctx context.Context, now time.Time,
 			}
 		}(i, s)
 	}
+	gate.rendersStarted()
 	wg.Wait()
 	return out
 }

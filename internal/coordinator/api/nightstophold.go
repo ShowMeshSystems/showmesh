@@ -51,9 +51,10 @@ func nightCommandAuditAction(cmd string) string {
 }
 
 // nightEmergencyStopHold is level 1's night-session component. It never
-// aborts the stop: a failure is logged and returned in the outcome's Error. Only a
-// retry can be late enough to follow a resume, so only a retry checks for one.
-func (h *handlers) nightEmergencyStopHold(ctx context.Context, now time.Time, issuer identity.AuditEntry, retry bool) (v1.EmergencyStopNightSessionOutcome, *nightCloseCycleOutcome) {
+// aborts the stop: a failure is logged and returned in the outcome's Error.
+// resumesBefore is the resume count when the stop was pressed: a hold saved after a
+// later resume must not hold the new show.
+func (h *handlers) nightEmergencyStopHold(ctx context.Context, now time.Time, issuer identity.AuditEntry, resumesBefore int64) (v1.EmergencyStopNightSessionOutcome, *nightCloseCycleOutcome) {
 	var (
 		out       v1.EmergencyStopNightSessionOutcome
 		closeNext *nightCloseCycleOutcome
@@ -69,7 +70,7 @@ func (h *handlers) nightEmergencyStopHold(ctx context.Context, now time.Time, is
 			return nil
 		}
 		out = v1.EmergencyStopNightSessionOutcome{Present: true, SessionID: cur.ID, Outcome: nightOutcomeIdempotentNoOp}
-		if cur.StopHold != nil || (retry && nightResumedAfter(cur, now)) {
+		if cur.StopHold != nil || h.nightStops().resumes.Load() != resumesBefore {
 			return nil
 		}
 		principal := issuer.PrincipalName
@@ -90,12 +91,6 @@ func (h *handlers) nightEmergencyStopHold(ctx context.Context, now time.Time, is
 		return v1.EmergencyStopNightSessionOutcome{Present: out.Present, SessionID: out.SessionID, Error: nightStopUnsavedError}, nil
 	}
 	return out, closeNext
-}
-
-// nightResumedAfter reports whether the operator has resumed the show since a stop
-// at stoppedAt, so that stop's late hold must not hold the new show.
-func nightResumedAfter(rec store.NightSessionRecord, stoppedAt time.Time) bool {
-	return rec.Issuer.Command == nightCommandResumeShow && rec.Issuer.RecordedAt != nil && rec.Issuer.RecordedAt.After(stoppedAt)
 }
 
 // nightTickDuringStopHold starts no playlist, bed, cue or announcement. A

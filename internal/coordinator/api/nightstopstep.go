@@ -29,6 +29,8 @@ const nightStopUnsavedError = "Night session hold failed and another show may st
 type nightStopSignal struct {
 	underway atomic.Int64
 	count    atomic.Int64
+	// resumes counts resume-show commands, so a late hold can tell without comparing clocks.
+	resumes atomic.Int64
 }
 
 // nightStopSignals holds one signal per night session store, like [nightLoopWakeRegistry].
@@ -60,26 +62,31 @@ type nightStopResult struct {
 // saved or given up, the loops start nothing.
 type nightStopStep struct {
 	h       *handlers
-	apply   func(ctx context.Context, retry bool) nightStopResult
+	apply   func(ctx context.Context, step *nightStopStep) nightStopResult
 	settled chan struct{} // closed when stopsSent is done with pending and result
 	pending chan nightStopResult
 	result  nightStopResult
 	release func()
+	resumes int64 // the resume count when the stop was pressed
+	// found is the session as an attempt first read it, set even if that attempt then hangs.
+	found atomic.Pointer[store.NightSessionRecord]
 }
+
+func (s *nightStopStep) foundNight(rec store.NightSessionRecord) { s.found.CompareAndSwap(nil, &rec) }
 
 // startNightStopStep applies the step and returns when it has finished or its limit
 // has passed. The caller sends its stops, calls finish, and always defers release.
-func (h *handlers) startNightStopStep(ctx context.Context, apply func(ctx context.Context, retry bool) nightStopResult) *nightStopStep {
-	s := &nightStopStep{h: h, apply: apply, release: h.nightStops().begin(), settled: make(chan struct{})}
+func (h *handlers) startNightStopStep(ctx context.Context, apply func(ctx context.Context, step *nightStopStep) nightStopResult) *nightStopStep {
+	s := &nightStopStep{h: h, apply: apply, release: h.nightStops().begin(), settled: make(chan struct{}), resumes: h.nightStops().resumes.Load()}
 	s.result.out.Error = nightStopUnsavedError
-	s.attempt(ctx, nightStopStepLimit, false)
+	s.attempt(ctx, nightStopStepLimit)
 	s.await(nightStopStepLimit)
 	return s
 }
 
 // attempt runs apply on its own goroutine, because a stalled disk can outlast the
 // context's limit.
-func (s *nightStopStep) attempt(ctx context.Context, limit time.Duration, retry bool) {
+func (s *nightStopStep) attempt(ctx context.Context, limit time.Duration) {
 	done := make(chan nightStopResult, 1)
 	s.pending = done
 	go func() {
@@ -92,7 +99,7 @@ func (s *nightStopStep) attempt(ctx context.Context, limit time.Duration, retry 
 			}
 			done <- r
 		}()
-		r = s.apply(ctx, retry)
+		r = s.apply(ctx, s)
 	}()
 }
 
@@ -115,7 +122,7 @@ func (s *nightStopStep) settle(ctx context.Context) {
 		s.await(nightStopRetryWait)
 	}
 	if s.pending == nil && !s.saved() {
-		s.attempt(ctx, stopHistoryWriteLimit, true)
+		s.attempt(ctx, stopHistoryWriteLimit)
 		s.await(nightStopRetryWait)
 	}
 }
@@ -136,12 +143,15 @@ func (s *nightStopStep) finish(ctx context.Context) (v1.EmergencyStopNightSessio
 	return s.result.out, s.result.history
 }
 
-// night returns the session the step found, reading it again when the step did not get that far.
+// night returns the session as the step found it, reading it when no attempt got that far.
 func (s *nightStopStep) night(ctx context.Context) *store.NightSessionRecord {
+	if rec := s.found.Load(); rec != nil {
+		return rec
+	}
 	select {
 	case <-s.settled:
-		if s.saved() || s.result.history.night != nil {
-			return s.result.history.night
+		if s.saved() {
+			return s.found.Load()
 		}
 	case <-time.After(nightStopNightReadLimit):
 	}

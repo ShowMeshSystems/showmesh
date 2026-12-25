@@ -2,13 +2,20 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	v1 "github.com/showmeshsystems/showmesh/internal/coordinator/api/v1"
+	"github.com/showmeshsystems/showmesh/internal/coordinator/broker"
+	"github.com/showmeshsystems/showmesh/internal/coordinator/config"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/identity"
+	"github.com/showmeshsystems/showmesh/internal/coordinator/sendsignal"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/store"
+	"github.com/showmeshsystems/showmesh/pkg/mqttproto"
 	"github.com/showmeshsystems/showmesh/pkg/observation"
 )
 
@@ -183,13 +190,12 @@ func TestStopStep_AStopOvertakesAStartThatIsNotSentYet(t *testing.T) {
 func TestStopStep_ALateHoldDoesNotHoldAShowResumedSince(t *testing.T) {
 	r := newResumeHarness(t)
 	r.createLiveSession()
+	resumesBefore := r.api.h.nightStops().resumes.Load()
 	r.levelOneStop()
-	stoppedAt := r.now
-	r.now = r.now.Add(time.Second)
 	if code, body := r.post("/api/v1/night/commands/resume-show", ``); code != 202 {
 		t.Fatalf("resume-show: %d %s", code, body)
 	}
-	if out, _ := r.api.h.nightEmergencyStopHold(context.Background(), stoppedAt, r.api.h.emergencyStopIssuer(stoppedAt, authContext{}, ""), true); out.Error != "" {
+	if out, _ := r.api.h.nightEmergencyStopHold(context.Background(), r.now, r.api.h.emergencyStopIssuer(r.now, authContext{}, ""), resumesBefore); out.Error != "" {
 		t.Fatalf("late hold: %+v", out)
 	}
 	if got := mustGetCurrentSession(t, r.st); got.StopHold != nil {
@@ -198,34 +204,57 @@ func TestStopStep_ALateHoldDoesNotHoldAShowResumedSince(t *testing.T) {
 }
 
 func TestStopStep_AClockSetBackDoesNotSkipTheHold(t *testing.T) {
-	r := newResumeHarness(t)
-	r.createLiveSession()
-	r.levelOneStop()
-	if code, body := r.post("/api/v1/night/commands/resume-show", ``); code != 202 {
-		t.Fatalf("resume-show: %d %s", code, body)
-	}
-	r.now = r.now.Add(-time.Minute)
-	if code, body := r.post("/api/v1/emergency-stop/stop", `{"idempotencyKey":"stop-2"}`); code != 200 {
-		t.Fatalf("stop: %d %s", code, body)
-	}
-	if got := mustGetCurrentSession(t, r.st); got.StopHold == nil {
-		t.Fatal("the stop after the resume did not hold the night")
+	for _, failedAttempts := range []int{0, 1} {
+		t.Run(fmt.Sprintf("after %d failed attempts", failedAttempts), func(t *testing.T) {
+			r := newResumeHarness(t)
+			r.createLiveSession()
+			r.levelOneStop()
+			if code, body := r.post("/api/v1/night/commands/resume-show", ``); code != 202 {
+				t.Fatalf("resume-show: %d %s", code, body)
+			}
+			r.now = r.now.Add(-time.Minute)
+			calls := 0
+			step := r.api.h.startNightStopStep(context.Background(), func(ctx context.Context, step *nightStopStep) nightStopResult {
+				if calls++; calls <= failedAttempts {
+					return nightStopResult{out: v1.EmergencyStopNightSessionOutcome{Error: nightStopUnsavedError}}
+				}
+				out, _ := r.api.h.nightEmergencyStopHold(ctx, r.now, identity.AuditEntry{PrincipalName: "operator-1"}, step.resumes)
+				return nightStopResult{out: out}
+			})
+			defer step.release()
+			step.stopsSent(context.Background())
+			if out, _ := step.finish(context.Background()); out.Error != "" || out.Outcome != nightOutcomeApplied {
+				t.Fatalf("outcome = %+v, want the hold applied", out)
+			}
+			if got := mustGetCurrentSession(t, r.st); got.StopHold == nil {
+				t.Fatal("the stop after the resume did not hold the night")
+			}
+		})
 	}
 }
 
-// The player's stop is never confirmed here, so the answer is seconds away when
-// the step is checked.
+// blockedObservations answers nothing until open is closed, so no stop is confirmed before then.
+type blockedObservations struct {
+	mutableObservationLister
+	open chan struct{}
+}
+
+func (b *blockedObservations) ListObservations(ctx context.Context, f ObservationFilter) ([]observation.Observation, error) {
+	<-b.open
+	return b.mutableObservationLister.ListObservations(ctx, f)
+}
+
 func TestStopStep_TheStepIsSavedWithoutWaitingForConfirmations(t *testing.T) {
 	for _, level := range []string{"stop", "stop-power-down", "hard-stop"} {
 		t.Run(level, func(t *testing.T) {
 			t.Parallel()
 			r := newResumeHarness(t)
-			r.api.h.fppCommandConfirmDeadline, r.api.h.fppCommandPollInterval = 2*time.Second, 50*time.Millisecond
+			r.fastConfirm()
 			r.createLiveSession()
-			r.api.h.deps.Observations = &mutableObservationLister{}
+			obs := &blockedObservations{open: make(chan struct{})}
+			r.api.h.deps.Observations = obs
 			r.stickNightSessionWrites()
-			savedFirst := make(chan bool, 1)
-			answered := make(chan struct{})
+			saved := make(chan bool, 1)
 			first := true
 			r.fireEmergencyStop(level, func() {
 				if !first {
@@ -234,48 +263,137 @@ func TestStopStep_TheStepIsSavedWithoutWaitingForConfirmations(t *testing.T) {
 				first = false
 				r.releaseNightSessionWrites()
 				go func() {
-					for {
+					defer close(obs.open)
+					for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
 						rec, _, err := r.st.GetCurrentNightSession(context.Background())
 						if err == nil && nightStepSaved(level, rec) && !r.h.nightStops().active() {
-							break
-						}
-						select {
-						case <-answered:
-							savedFirst <- false
+							saved <- true
 							return
-						case <-time.After(10 * time.Millisecond):
 						}
 					}
-					select {
-					case <-answered:
-						savedFirst <- false
-					default:
-						savedFirst <- true
-					}
+					saved <- false
 				}()
 			})
-			close(answered)
-			if !<-savedFirst {
-				t.Fatal("the step was not saved and the loops released until the answer")
+			if !<-saved {
+				t.Fatal("the step was not saved and the loops released while the stop was unconfirmed")
 			}
 		})
 	}
 }
 
 func TestStopStep_ASaveRightAtTheLimitCounts(t *testing.T) {
-	r := newResumeHarness(t)
-	calls := 0
-	step := r.api.h.startNightStopStep(context.Background(), func(ctx context.Context, _ bool) nightStopResult {
-		if calls++; calls < 3 {
-			return nightStopResult{out: v1.EmergencyStopNightSessionOutcome{Error: nightStopUnsavedError}}
+	synctest.Test(t, func(t *testing.T) {
+		calls := 0
+		step := (&handlers{logger: testLogger()}).startNightStopStep(context.Background(), func(ctx context.Context, _ *nightStopStep) nightStopResult {
+			if calls++; calls < 3 {
+				return nightStopResult{out: v1.EmergencyStopNightSessionOutcome{Error: nightStopUnsavedError}}
+			}
+			<-ctx.Done()
+			return nightStopResult{out: v1.EmergencyStopNightSessionOutcome{Present: true, Outcome: nightOutcomeApplied}}
+		})
+		defer step.release()
+		step.stopsSent(context.Background())
+		if out, _ := step.finish(context.Background()); out.Error != "" || calls != 3 {
+			t.Fatalf("outcome = %+v after %d attempts, want the last attempt's save", out, calls)
 		}
-		<-ctx.Done()
-		return nightStopResult{out: v1.EmergencyStopNightSessionOutcome{Present: true, Outcome: nightOutcomeApplied}}
 	})
-	defer step.release()
-	step.stopsSent(context.Background())
-	if out, _ := step.finish(context.Background()); out.Error != "" || calls != 3 {
-		t.Fatalf("outcome = %+v after %d attempts, want the last attempt's save", out, calls)
+}
+
+// countedNightStore counts the night step's attempts to save.
+type countedNightStore struct {
+	NightSessionStore
+	saves atomic.Int64
+}
+
+func (c *countedNightStore) InTx(ctx context.Context, fn func(context.Context, *store.Tx) error) error {
+	c.saves.Add(1)
+	return c.NightSessionStore.InTx(ctx, fn)
+}
+
+type hookedAudioPublisher struct {
+	*fakeAudioPublisher
+	onPublish func()
+}
+
+func (p hookedAudioPublisher) AwaitResponse(ctx context.Context, req broker.ResponseRequest) (broker.Message, error) {
+	p.onPublish()
+	return p.fakeAudioPublisher.AwaitResponse(ctx, req)
+}
+
+func TestStopStep_TheRetryWaitsForTheNodesSilence(t *testing.T) {
+	for _, level := range []string{"stop", "stop-power-down", "hard-stop"} {
+		t.Run(level, func(t *testing.T) {
+			t.Parallel()
+			r := newResumeHarness(t)
+			r.fastConfirm()
+			r.createLiveSession()
+			r.stickNightSessionWrites()
+			night := &countedNightStore{NightSessionStore: r.api.h.deps.NightSessions}
+			r.api.h.deps.NightSessions = night
+			// The node's own write takes long enough for an early retry to start.
+			r.api.h.deps.Identity = slowSilenceIdentity{r.api.h.deps.Identity}
+			var before atomic.Int64
+			r.api.h.deps.AudioPublisher = hookedAudioPublisher{
+				&fakeAudioPublisher{result: mqttproto.ResultPayload{Outcome: mqttproto.OutcomeConfirmed}},
+				func() { before.Store(night.saves.Load()) },
+			}
+			r.fireEmergencyStop(level, nil)
+			if got := before.Load(); got != 1 {
+				t.Fatalf("%d attempts to save had started when the node was silenced, want only the first", got)
+			}
+			if got := night.saves.Load(); got < 2 {
+				t.Fatalf("%d attempts to save, want a retry after the node was silenced", got)
+			}
+		})
+	}
+}
+
+// The send itself ends the wait: a target that has yet to confirm does not hold the retry.
+func TestStopStep_ASentTargetNoLongerHoldsTheRetry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gate := newStopReadGate()
+		ctx, done := gate.target(context.Background())
+		defer done()
+		for _, started := range []func(){gate.fppListed, gate.nodesStarted, gate.resolumeStarted, gate.rendersStarted} {
+			started()
+		}
+		start := time.Now()
+		go func() {
+			time.Sleep(time.Second)
+			sendsignal.Sent(context.WithoutCancel(ctx))
+		}()
+		gate.waitSent()
+		if waited := time.Since(start); waited != time.Second {
+			t.Fatalf("waited %s, want exactly until the send", waited)
+		}
+	})
+}
+
+type slowSilenceIdentity struct{ identity.Service }
+
+func (i slowSilenceIdentity) AuditedWrite(ctx context.Context, fn func(context.Context, *store.Tx) (identity.AuditEntry, error)) error {
+	return i.Service.AuditedWrite(ctx, func(ctx context.Context, tx *store.Tx) (identity.AuditEntry, error) {
+		e, err := fn(ctx, tx)
+		if e.Action == audioNodeSilenceAction {
+			time.Sleep(200 * time.Millisecond)
+		}
+		return e, err
+	})
+}
+
+func TestStopStep_AHardStopRunsTheNightsOwnSequencesWhileItsWriteIsStuck(t *testing.T) {
+	r := newResumeHarness(t)
+	r.fastConfirm()
+	r.createLiveSession()
+	execRawSQL(t, r.storeDir, `UPDATE config_revisions SET payload_json = json_set(payload_json, '$.siteActions',
+		json('{"powerDown":{"additionalSequences":[{"id":"porch","label":"Porch","steps":[{"action":"porch-off"}]}]}}')) WHERE kind = '`+config.NightSessionConfigKind+`'`)
+	r.api.h.deps.FPP = &fakeFPPLister{}
+	r.stickNightSessionWrites()
+	_, armed := r.post("/api/v1/emergency-stop/hard-stop/arm", `{"idempotencyKey":"arm-1"}`)
+	token, _ := decodeMap(t, []byte(armed))["armToken"].(string)
+	code, body := r.post("/api/v1/emergency-stop/hard-stop/fire", fmt.Sprintf(`{"idempotencyKey":"stop-1","armToken":%q}`, token))
+	if code != 200 || !strings.Contains(body, `"shutdownSequences":["porch"]`) {
+		t.Fatalf("hard stop: %d %s, want the night's own sequence run", code, body)
 	}
 }
 

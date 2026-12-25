@@ -696,7 +696,7 @@ func TestLightsFade_EndOfNightAndNextPreshowRestoreTheGain(t *testing.T) {
 	}
 
 	// An emergency stop writes nothing, even with a retry due.
-	if _, _ = n.h.nightEmergencyStopHold(context.Background(), n.now, identity.AuditEntry{PrincipalName: "operator-1"}, false); n.session().StopHold == nil {
+	if _, _ = n.h.nightEmergencyStopHold(context.Background(), n.now, identity.AuditEntry{PrincipalName: "operator-1"}, 0); n.session().StopHold == nil {
 		t.Fatal("the emergency stop did not hold the night")
 	}
 	n.advance(nightLightsRetryBackoff + time.Second)
@@ -1358,7 +1358,7 @@ func TestLightsFade_AFailedCueWriteDoesNotCancelThePendingLaunchWrite(t *testing
 func TestLightsFade_ADegradeDuringAStopHoldWritesNothingUntilItIsLifted(t *testing.T) {
 	n := newLightsNight(t, "")
 	n.openToFirstShow()
-	if _, _ = n.h.nightEmergencyStopHold(context.Background(), n.now, identity.AuditEntry{PrincipalName: "operator-1"}, false); n.session().StopHold == nil {
+	if _, _ = n.h.nightEmergencyStopHold(context.Background(), n.now, identity.AuditEntry{PrincipalName: "operator-1"}, 0); n.session().StopHold == nil {
 		t.Fatal("the stop did not hold the night")
 	}
 	before := len(n.events())

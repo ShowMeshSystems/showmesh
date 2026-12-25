@@ -7,6 +7,7 @@ import (
 
 	v1 "github.com/showmeshsystems/showmesh/internal/coordinator/api/v1"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/identity"
+	"github.com/showmeshsystems/showmesh/internal/coordinator/sendsignal"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/store"
 )
 
@@ -26,8 +27,6 @@ type nightStopHistory struct {
 	audit  *identity.AuditEntry
 	events []store.EventRecord
 	cycle  *nightCloseCycleOutcome
-	// night is the session the step found, nil when there was none.
-	night *store.NightSessionRecord
 	// auditLost says a player's stop has already lost its own audit entry.
 	auditLost bool
 }
@@ -81,6 +80,8 @@ type stopReadGate struct {
 	fppListed      func()
 	resolumeListed func()
 	sends          sync.WaitGroup
+	// Each holds waitSent open until that kind has started all its targets.
+	nodesStarted, resolumeStarted, rendersStarted func()
 }
 
 func newStopReadGate() *stopReadGate {
@@ -88,18 +89,27 @@ func newStopReadGate() *stopReadGate {
 	listed, sending := g.reader(), g.sender()
 	g.fppListed = func() { listed(); sending() }
 	g.resolumeListed = g.reader()
+	g.nodesStarted, g.resolumeStarted, g.rendersStarted = g.sender(), g.sender(), g.sender()
 	return g
 }
 
-// sender counts one player's stop as unsent until the returned function is first
+// sender counts one target's stop as unsent until the returned function is first
 // called. Call it only while another sender is open.
 func (g *stopReadGate) sender() func() {
 	g.sends.Add(1)
 	return sync.OnceFunc(g.sends.Done)
 }
 
-// waitSent returns once every player's stop has been sent or has failed, or when
-// the limit for a player that does not answer has passed.
+// target opens a sender for one target. The returned context closes it when the
+// command is sent, and the caller defers the function for a command that is not.
+func (g *stopReadGate) target(ctx context.Context) (context.Context, func()) {
+	done := g.sender()
+	return sendsignal.WithHook(ctx, done), done
+}
+
+// waitSent returns once every target's stop has been sent or has failed, or when
+// the limit for a target that does not answer has passed. A gate used for it must
+// serve all four target kinds.
 func (g *stopReadGate) waitSent() {
 	sent := make(chan struct{})
 	go func() {

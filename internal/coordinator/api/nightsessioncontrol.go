@@ -396,6 +396,9 @@ func (h *handlers) handleNightCommand(w http.ResponseWriter, r *http.Request) {
 		out, problem, opErr = h.nightRunGated(ctx, now, cmd, issuer, nightRecordApplied, func(ctx context.Context, tx *store.Tx, current *store.NightSessionRecord) (nightCommandOutcome, *v1.Problem, error) {
 			return h.nightResumeShowTx(ctx, tx, now, current)
 		})
+		if opErr == nil && problem == nil {
+			h.nightStops().resumes.Add(1)
+		}
 	case cmd == nightCommandPowerDownPresentation:
 		// Its own phase="power-down-presentation" interlock evidence is
 		// dispatched live, outside any transaction; see

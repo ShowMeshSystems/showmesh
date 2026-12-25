@@ -469,7 +469,7 @@ func (h *handlers) weatherDelayRunStartOrChange(ctx context.Context, now time.Ti
 	go func() {
 		defer wg.Done()
 		gate.wait()
-		renderOutcomes = weatherDelayWireOutcomes(h.blackoutAllRenderSurfaces(ctx, now, idempotencyKey, issuerID, ac.result.Principal.Name, ac.result.Form, ac.result.CredentialID, clientAddr))
+		renderOutcomes = weatherDelayWireOutcomes(h.blackoutAllRenderSurfaces(ctx, now, idempotencyKey, issuerID, ac.result.Principal.Name, ac.result.Form, ac.result.CredentialID, clientAddr, gate))
 	}()
 	go func() {
 		defer wg.Done()

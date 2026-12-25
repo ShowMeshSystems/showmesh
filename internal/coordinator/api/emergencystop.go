@@ -401,7 +401,8 @@ func (h *handlers) declaredAudioNodeIDs(ctx context.Context) ([]string, error) {
 // audioSafetyExemptActions) and carries no wire staleness deadline
 // (executeAudioNodeSilenceDispatch's own doc comment) - this method adds
 // no gate of its own on top of that.
-func (h *handlers) emergencyStopAllAudioNodes(ctx context.Context, now time.Time, idempotencyKey string, ac authContext, clientAddr string) []v1.EmergencyStopInstanceOutcome {
+func (h *handlers) emergencyStopAllAudioNodes(ctx context.Context, now time.Time, idempotencyKey string, ac authContext, clientAddr string, gate *stopReadGate) []v1.EmergencyStopInstanceOutcome {
+	defer gate.nodesStarted()
 	nodeIDs, err := h.declaredAudioNodeIDs(ctx)
 	if err != nil {
 		h.logWarn("emergency stop: failed to list declared audio.node ids; no silence could be dispatched", "error", err)
@@ -420,8 +421,10 @@ func (h *handlers) emergencyStopAllAudioNodes(ctx context.Context, now time.Time
 	var wg sync.WaitGroup
 	for i, nodeID := range nodeIDs {
 		wg.Add(1)
+		ctx, sendDone := gate.target(ctx)
 		go func(i int, nodeID string) {
 			defer wg.Done()
+			defer sendDone()
 			result, problem, err := h.executeAudioNodeSilenceDispatch(ctx, now, AudioNodeSilenceDispatchInput{
 				NodeID: nodeID, IdempotencyKey: emergencyStopNodeIdempotencyKey(idempotencyKey, nodeID),
 				IssuerID: ac.result.Principal.ID, IssuerName: ac.result.Principal.Name,
@@ -437,6 +440,7 @@ func (h *handlers) emergencyStopAllAudioNodes(ctx context.Context, now time.Time
 			}
 		}(i, nodeID)
 	}
+	gate.nodesStarted()
 	wg.Wait()
 	return out
 }
@@ -472,6 +476,7 @@ const emergencyStopResolumeBlackoutAction = "blackout"
 // baseline/write/confirm phase budgets), so this method adds no deadline
 // of its own on top of that either.
 func (h *handlers) emergencyStopAllResolumeInstances(ctx context.Context, now time.Time, gate *stopReadGate) []v1.EmergencyStopInstanceOutcome {
+	defer gate.resolumeStarted()
 	instanceIDs, err := currentResolumeInstanceIDs(ctx, h.deps.Resolume)
 	gate.resolumeListed()
 	if err != nil {
@@ -491,8 +496,10 @@ func (h *handlers) emergencyStopAllResolumeInstances(ctx context.Context, now ti
 	var wg sync.WaitGroup
 	for i, instanceID := range instanceIDs {
 		wg.Add(1)
+		ctx, sendDone := gate.target(ctx)
 		go func(i int, instanceID string) {
 			defer wg.Done()
+			defer sendDone()
 			result, err := h.deps.ResolumeActions.Dispatch(ctx, emergencyStopResolumeBlackoutAction, map[string]any{}, now)
 			if err != nil {
 				out[i] = v1.EmergencyStopInstanceOutcome{InstanceID: instanceID, TargetKind: v1.EmergencyStopTargetKindResolume, Outcome: "failed", OutcomeReason: "ShowMesh could not send the blackout command. Black out Resolume manually."}
@@ -501,6 +508,7 @@ func (h *handlers) emergencyStopAllResolumeInstances(ctx context.Context, now ti
 			out[i] = v1.EmergencyStopInstanceOutcome{InstanceID: instanceID, TargetKind: v1.EmergencyStopTargetKindResolume, Outcome: mapResolumeOutcomeWord(result.Outcome), OutcomeReason: result.Reason, DispatchedAt: formatTimePtr(result.DispatchedAt)}
 		}(i, instanceID)
 	}
+	gate.resolumeStarted()
 	wg.Wait()
 	return out
 }
@@ -533,7 +541,7 @@ func (h *handlers) emergencyStopDispatchAllTargets(ctx context.Context, now time
 	go func() {
 		defer wg.Done()
 		gate.wait()
-		nodeOutcomes = h.emergencyStopAllAudioNodes(ctx, now, idempotencyKey, ac, clientAddr)
+		nodeOutcomes = h.emergencyStopAllAudioNodes(ctx, now, idempotencyKey, ac, clientAddr, gate)
 	}()
 	go func() {
 		defer wg.Done()
@@ -542,7 +550,7 @@ func (h *handlers) emergencyStopDispatchAllTargets(ctx context.Context, now time
 	go func() {
 		defer wg.Done()
 		gate.wait()
-		renderOutcomes = h.blackoutAllRenderSurfaces(ctx, now, idempotencyKey, ac.result.Principal.ID, ac.result.Principal.Name, ac.result.Form, ac.result.CredentialID, clientAddr)
+		renderOutcomes = h.blackoutAllRenderSurfaces(ctx, now, idempotencyKey, ac.result.Principal.ID, ac.result.Principal.Name, ac.result.Form, ac.result.CredentialID, clientAddr, gate)
 	}()
 	wg.Wait()
 
@@ -649,17 +657,17 @@ func (h *handlers) nightEmergencyPowerDown(ctx context.Context, now time.Time, i
 	})
 	if err != nil {
 		h.logWarn("emergency stop: night session power-down step failed; the stop still proceeded", "sessionId", current.ID, "error", err)
-		return v1.EmergencyStopNightSessionOutcome{Present: true, SessionID: current.ID, Error: nightStopUnsavedError}, nightStopHistory{night: &current}
+		return v1.EmergencyStopNightSessionOutcome{Present: true, SessionID: current.ID, Error: nightStopUnsavedError}, nightStopHistory{}
 	}
 	if problem != nil {
 		// nightPowerDownPresentationApply is gate-free and never returns a
 		// problem; a non-nil problem here would be this package's own
 		// internal-contract violation, not a caller-facing refusal.
 		h.logWarn("emergency stop: unexpected refusal forcing night session power-down; the stop still proceeded", "sessionId", current.ID, "detail", problem.Detail)
-		return v1.EmergencyStopNightSessionOutcome{Present: true, SessionID: current.ID, Error: nightStopUnsavedError}, nightStopHistory{night: &current}
+		return v1.EmergencyStopNightSessionOutcome{Present: true, SessionID: current.ID, Error: nightStopUnsavedError}, nightStopHistory{}
 	}
 	return v1.EmergencyStopNightSessionOutcome{Present: true, SessionID: current.ID, Outcome: out.outcome},
-		nightStopHistory{audit: audit, events: nightChangeEvents(before, out.result, now), cycle: out.closeCycleOutcome, night: &current}
+		nightStopHistory{audit: audit, events: nightChangeEvents(before, out.result, now), cycle: out.closeCycleOutcome}
 }
 
 // nightEmergencyEndSession is level hard-stop's own "no wait time" night-
@@ -678,8 +686,8 @@ func (h *handlers) nightEmergencyPowerDown(ctx context.Context, now time.Time, i
 // failure here is logged and folded into the returned outcome's own Error
 // field, never propagated as an error the caller would have to decide
 // whether to abort on. The returned history is saved as
-// [handlers.nightEmergencyPowerDown] describes.
-func (h *handlers) nightEmergencyEndSession(ctx context.Context, now time.Time, issuer identity.AuditEntry) (v1.EmergencyStopNightSessionOutcome, nightStopHistory) {
+// [handlers.nightEmergencyPowerDown] describes. found is given the session before it ends.
+func (h *handlers) nightEmergencyEndSession(ctx context.Context, now time.Time, issuer identity.AuditEntry, found func(store.NightSessionRecord)) (v1.EmergencyStopNightSessionOutcome, nightStopHistory) {
 	current, hasCurrent, err := h.deps.NightSessions.GetCurrentNightSession(ctx)
 	if err != nil {
 		h.logWarn("emergency stop: could not read the current night session; the stop still proceeded", "error", err)
@@ -688,6 +696,8 @@ func (h *handlers) nightEmergencyEndSession(ctx context.Context, now time.Time, 
 	if !hasCurrent {
 		return v1.EmergencyStopNightSessionOutcome{Present: false}, nightStopHistory{}
 	}
+
+	found(current)
 
 	// Marked before the session ends, so the night loop never sees a
 	// stopped night it could run end session actions for.
@@ -703,14 +713,14 @@ func (h *handlers) nightEmergencyEndSession(ctx context.Context, now time.Time, 
 	})
 	if err != nil {
 		h.logWarn("emergency stop: night session end-session step failed; the stop still proceeded", "sessionId", current.ID, "error", err)
-		return v1.EmergencyStopNightSessionOutcome{Present: true, SessionID: current.ID, Error: nightStopUnsavedError}, nightStopHistory{night: &current}
+		return v1.EmergencyStopNightSessionOutcome{Present: true, SessionID: current.ID, Error: nightStopUnsavedError}, nightStopHistory{}
 	}
 	if problem != nil {
 		h.logWarn("emergency stop: unexpected refusal forcing night session end-session; the stop still proceeded", "sessionId", current.ID, "detail", problem.Detail)
-		return v1.EmergencyStopNightSessionOutcome{Present: true, SessionID: current.ID, Error: nightStopUnsavedError}, nightStopHistory{night: &current}
+		return v1.EmergencyStopNightSessionOutcome{Present: true, SessionID: current.ID, Error: nightStopUnsavedError}, nightStopHistory{}
 	}
 	return v1.EmergencyStopNightSessionOutcome{Present: true, SessionID: current.ID, Outcome: out.outcome},
-		nightStopHistory{audit: audit, events: nightChangeEvents(before, out.result, now), cycle: out.closeCycleOutcome, night: &current}
+		nightStopHistory{audit: audit, events: nightChangeEvents(before, out.result, now), cycle: out.closeCycleOutcome}
 }
 
 // --- resolving this kind's own configured follow-up lists ---
@@ -849,8 +859,8 @@ func (h *handlers) handleEmergencyStop(w http.ResponseWriter, r *http.Request) {
 	// The hold is set first so the night loop cannot see the stopped
 	// player as a finished show and restart the resting playlist. A step
 	// that is not done in time never holds the stops back.
-	step := h.startNightStopStep(ctx, func(ctx context.Context, retry bool) nightStopResult {
-		out, cycle := h.nightEmergencyStopHold(ctx, now, issuer, retry)
+	step := h.startNightStopStep(ctx, func(ctx context.Context, step *nightStopStep) nightStopResult {
+		out, cycle := h.nightEmergencyStopHold(ctx, now, issuer, step.resumes)
 		return nightStopResult{out: out, history: nightStopHistory{cycle: cycle}}
 	})
 	defer step.release()
@@ -896,7 +906,7 @@ func (h *handlers) handleEmergencyStopPowerDown(w http.ResponseWriter, r *http.R
 
 	// The night session changes first so the night loop cannot see the
 	// stopped player as a finished show and start the next thing.
-	step := h.startNightStopStep(ctx, func(ctx context.Context, retry bool) nightStopResult {
+	step := h.startNightStopStep(ctx, func(ctx context.Context, step *nightStopStep) nightStopResult {
 		out, history := h.nightEmergencyPowerDown(ctx, now, issuer)
 		return nightStopResult{out: out, history: history}
 	})
@@ -1032,8 +1042,8 @@ func (h *handlers) handleEmergencyStopFire(w http.ResponseWriter, r *http.Reques
 	// The session ends first so the night loop cannot see the stopped
 	// player as a finished show and restart the resting playlist. A step
 	// that is not done in time never holds the stops back.
-	step := h.startNightStopStep(ctx, func(ctx context.Context, retry bool) nightStopResult {
-		out, history := h.nightEmergencyEndSession(ctx, now, issuer)
+	step := h.startNightStopStep(ctx, func(ctx context.Context, step *nightStopStep) nightStopResult {
+		out, history := h.nightEmergencyEndSession(ctx, now, issuer, step.foundNight)
 		return nightStopResult{out: out, history: history}
 	})
 	defer step.release()

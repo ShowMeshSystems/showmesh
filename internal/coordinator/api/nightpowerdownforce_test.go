@@ -239,7 +239,7 @@ func TestNightEmergencyEndSession_LeavesThePowerPhaseUnresolved(t *testing.T) {
 	now := time.Date(2026, 10, 31, 23, 0, 0, 0, time.UTC)
 	f, _ := newPowerDownFallbackFixture(t, &now, fadingOutSession(now, "power-down"))
 
-	f.h.nightEmergencyEndSession(context.Background(), now, identity.AuditEntry{Timestamp: now, PrincipalID: "op", PrincipalName: "op"})
+	f.h.nightEmergencyEndSession(context.Background(), now, identity.AuditEntry{Timestamp: now, PrincipalID: "op", PrincipalName: "op"}, func(store.NightSessionRecord) {})
 	got := mustGetCurrentSession(t, f.store)
 	if got.State != nightStateStopped || got.PowerPhase != "" {
 		t.Fatalf("emergency end session: state = %q, powerPhase = %q, want stopped with the power phase untouched", got.State, got.PowerPhase)
