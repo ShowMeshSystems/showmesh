@@ -30,6 +30,7 @@ import (
 var (
 	scopeShowWeatherDelayInvoke = identity.ScopeShowWeatherDelayInvoke
 	scopeShowWeatherDelayResume = identity.ScopeShowWeatherDelayResume
+	scopeShowWeatherDelayDecide = identity.ScopeShowWeatherDelayDecide
 )
 
 const maxWeatherDelayActionRequestBodyBytes = 1024

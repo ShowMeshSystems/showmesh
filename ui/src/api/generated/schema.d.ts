@@ -2747,7 +2747,7 @@ export interface paths {
         put?: never;
         /**
          * Answer a pending automatic-trigger decision (ADR-053 decision 12)
-         * @description Behind `show:weatherdelay:invoke`. Answers the one pending decision an automatic trigger raised. `answer: "delay"` or `"cancelNight"` clears the pending decision and runs exactly `/weather-delay/start` or `/weather-delay/cancel-night`'s own path, `startedBy` the answering operator. `answer: "dismiss"` clears it and suppresses a new question from the same source about the same warning for a configurable quiet period. `id` must match the currently pending decision's own id; a stale or unknown id is refused with 409. A question whose warning has expired, or whose deadline passed more than ten minutes ago, runs nothing: it is cleared and answered with `message` instead of `result`.
+         * @description Behind `show:weatherdelay:decide`. Answers the one pending decision an automatic trigger raised. `answer: "delay"` or `"cancelNight"` clears the pending decision and runs exactly `/weather-delay/start` or `/weather-delay/cancel-night`'s own path, `startedBy` the answering operator. `answer: "dismiss"` clears it and suppresses a new question from the same source about the same warning for a configurable quiet period. `id` must match the currently pending decision's own id; a stale or unknown id is refused with 409. A question whose warning has expired, or whose deadline passed more than ten minutes ago, runs nothing: it is cleared and answered with `message` instead of `result`.
          */
         post: operations["answerWeatherDelayDecision"];
         delete?: never;
@@ -2767,7 +2767,7 @@ export interface paths {
         put?: never;
         /**
          * Report an automatic weather-delay trigger (ADR-053 decision 12)
-         * @description Behind `show:weatherdelay:invoke`. This is how an outside system (a lightning detector, a home-automation rule, or any other integration) reports a trigger; the built-in National Weather Service poller calls the same intake internally. ShowMesh reads only `kind`, `eventType`, `severity`, `expiresAt` and `distanceKm`; it never stores or relays a warning's own text. Never starts, ends, or changes a delay itself: it raises a pending decision (or leaves the existing one alone, or is suppressed, or is silently ignored while one is already pending or already active with nothing to suggest a cancel).
+         * @description Behind `show:weatherdelay:decide`. This is how an outside system (a lightning detector, a home-automation rule, or any other integration) reports a trigger; the built-in National Weather Service poller calls the same intake internally. ShowMesh reads only `kind`, `eventType`, `severity`, `expiresAt` and `distanceKm`; it never stores or relays a warning's own text. Never starts, ends, or changes a delay itself: it raises a pending decision (or leaves the existing one alone, or is suppressed, or is silently ignored while one is already pending or already active with nothing to suggest a cancel).
          */
         post: operations["postWeatherDelayTrigger"];
         delete?: never;
@@ -5732,7 +5732,7 @@ export interface components {
             /** @enum {string} */
             kind: "human" | "machine";
             /** @enum {string} */
-            role: "viewer" | "operator" | "admin" | "scheduler";
+            role: "viewer" | "operator" | "admin" | "scheduler" | "weather";
         };
         /** @description The session that authenticated this request, present only when that credential was the session cookie. id is the session's non-secret row identifier - never the cookie value. */
         SessionInfo: {
@@ -5817,7 +5817,7 @@ export interface components {
             /** @enum {string} */
             kind: "human" | "machine";
             /** @enum {string} */
-            role: "viewer" | "operator" | "admin" | "scheduler" | "recovery" | "node" | "companion";
+            role: "viewer" | "operator" | "admin" | "scheduler" | "recovery" | "node" | "companion" | "weather";
             disabled: boolean;
             hasPassword: boolean;
             reserved: boolean;
@@ -5842,13 +5842,13 @@ export interface components {
             /** @enum {string} */
             kind: "human" | "machine";
             /** @enum {string} */
-            role: "viewer" | "operator" | "admin" | "scheduler" | "recovery" | "node" | "companion";
+            role: "viewer" | "operator" | "admin" | "scheduler" | "recovery" | "node" | "companion" | "weather";
             password?: string;
         };
         /** @description The body of PUT /principals/{id}/role. Refused with `409` when the requested role would leave no enabled principal able to reach `principal:write` (Track G seam G-5 requirement 3). */
         SetPrincipalRoleRequest: {
             /** @enum {string} */
-            role: "viewer" | "operator" | "admin" | "scheduler" | "recovery" | "node" | "companion";
+            role: "viewer" | "operator" | "admin" | "scheduler" | "recovery" | "node" | "companion" | "weather";
         };
         /** @description The body of POST /principals/{id}/password. Unlike CreatePrincipalRequest.password, this one is required and must be non-empty - a reset that silently clears a password would leave a human principal with no way to sign in at all. */
         SetPrincipalPasswordRequest: {

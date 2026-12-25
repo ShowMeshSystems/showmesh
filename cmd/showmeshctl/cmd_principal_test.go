@@ -79,6 +79,14 @@ func TestPrincipalDocumentedInvocationsParse(t *testing.T) {
 			wantHit:  "POST /api/v1/principals",
 			wantExit: exitOK,
 		},
+		{
+			name: "create -role weather",
+			args: func(s string) []string {
+				return []string{"create", "--server", s, "-name", "n", "-kind", "machine", "-role", "weather"}
+			},
+			wantHit:  "POST /api/v1/principals",
+			wantExit: exitOK,
+		},
 	}
 
 	for _, tc := range cases {

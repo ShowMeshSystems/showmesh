@@ -7863,7 +7863,7 @@ paths:
       operationId: answerWeatherDelayDecision
       summary: Answer a pending automatic-trigger decision (ADR-053 decision 12)
       description: >-
-        Behind `show:weatherdelay:invoke`. Answers the one pending
+        Behind `show:weatherdelay:decide`. Answers the one pending
         decision an automatic trigger raised. `answer: "delay"` or
         `"cancelNight"` clears the pending decision and runs exactly
         `/weather-delay/start` or `/weather-delay/cancel-night`'s own
@@ -7908,7 +7908,7 @@ paths:
       operationId: postWeatherDelayTrigger
       summary: Report an automatic weather-delay trigger (ADR-053 decision 12)
       description: >-
-        Behind `show:weatherdelay:invoke`. This is how an outside system
+        Behind `show:weatherdelay:decide`. This is how an outside system
         (a lightning detector, a home-automation rule, or any other
         integration) reports a trigger; the built-in National Weather
         Service poller calls the same intake internally. ShowMesh reads
@@ -16270,7 +16270,7 @@ components:
           enum: [human, machine]
         role:
           type: string
-          enum: [viewer, operator, admin, scheduler]
+          enum: [viewer, operator, admin, scheduler, weather]
     SessionInfo:
       type: object
       description: >-
@@ -16501,7 +16501,7 @@ components:
           enum: [human, machine]
         role:
           type: string
-          enum: [viewer, operator, admin, scheduler, recovery, node, companion]
+          enum: [viewer, operator, admin, scheduler, recovery, node, companion, weather]
         disabled:
           type: boolean
         hasPassword:
@@ -16552,7 +16552,7 @@ components:
           enum: [human, machine]
         role:
           type: string
-          enum: [viewer, operator, admin, scheduler, recovery, node, companion]
+          enum: [viewer, operator, admin, scheduler, recovery, node, companion, weather]
         password:
           type: string
     SetPrincipalRoleRequest:
@@ -16565,7 +16565,7 @@ components:
       properties:
         role:
           type: string
-          enum: [viewer, operator, admin, scheduler, recovery, node, companion]
+          enum: [viewer, operator, admin, scheduler, recovery, node, companion, weather]
     SetPrincipalPasswordRequest:
       type: object
       description: >-

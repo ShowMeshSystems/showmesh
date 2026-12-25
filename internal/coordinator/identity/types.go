@@ -46,6 +46,10 @@ const (
 	// RoleCompanion is the machine role a ShowMesh Companion's API token
 	// carries: only the scopes the companion's own reports need.
 	RoleCompanion Role = "companion"
+
+	// RoleWeather is for an outside automation that starts a weather delay
+	// or cancels the night. It can never resume (ADR-053 decision 8).
+	RoleWeather Role = "weather"
 )
 
 // Scope is one `<resource>:<action>` authorization unit (ADR-024 decision
@@ -248,6 +252,11 @@ const (
 	// [ScopeShowWeatherDelayInvoke] because a resume relights the display.
 	ScopeShowWeatherDelayResume Scope = "show:weatherdelay:resume"
 
+	// ScopeShowWeatherDelayDecide gates answering a pending trigger question
+	// and reporting a trigger. It is separate from
+	// [ScopeShowWeatherDelayInvoke] so [RoleWeather] can only start or cancel.
+	ScopeShowWeatherDelayDecide Scope = "show:weatherdelay:decide"
+
 	// ScopeNodeEnroll gates minting, listing and cancelling node
 	// enrollment codes (ADR-055 decision 4). Admin only.
 	ScopeNodeEnroll Scope = "node:enroll"
@@ -268,7 +277,7 @@ var readScopes = []Scope{ScopeNodeRead, ScopeFPPRead, ScopeObservationRead, Scop
 // "the show, device, and FPP action scopes" — extended by Track D seam D-3
 // to include [ScopeResolumeAction], the identical class of action scope for
 // a second vendor.
-var operatorActionScopes = []Scope{ScopeShowMacroRun, ScopeDevicePower, ScopeFPPCommand, ScopeResolumeAction, ScopeRenderCommand, ScopeShowActionInvoke, ScopeAudioCommand, ScopeNightCommand, ScopeShowEmergencyStopInvoke, ScopeCueActivate, ScopeShowWeatherDelayInvoke, ScopeShowWeatherDelayResume, ScopeDashboardWrite}
+var operatorActionScopes = []Scope{ScopeShowMacroRun, ScopeDevicePower, ScopeFPPCommand, ScopeResolumeAction, ScopeRenderCommand, ScopeShowActionInvoke, ScopeAudioCommand, ScopeNightCommand, ScopeShowEmergencyStopInvoke, ScopeCueActivate, ScopeShowWeatherDelayInvoke, ScopeShowWeatherDelayResume, ScopeShowWeatherDelayDecide, ScopeDashboardWrite}
 
 // adminOnlyScopes is what [RoleAdmin] adds on top of everything
 // [RoleOperator] holds: "everything, including principal:write and
@@ -320,6 +329,10 @@ func (r Role) Scopes() []Scope {
 		return []Scope{ScopeNodeRead, ScopeAssetWrite}
 	case RoleCompanion:
 		return []Scope{ScopeCompanionReport}
+	case RoleWeather:
+		// No read scope: observation:read opens far more than the delay state,
+		// and every start and cancel reply already carries that state.
+		return []Scope{ScopeShowWeatherDelayInvoke}
 	default:
 		return nil
 	}
@@ -349,7 +362,7 @@ var ErrUnknownRole = errors.New("identity: unknown role")
 // role string a scope check would then treat as "no scopes at all".
 func ParseRole(s string) (Role, error) {
 	switch Role(s) {
-	case RoleViewer, RoleOperator, RoleAdmin, RoleScheduler, RoleRecovery, RoleNode, RoleCompanion:
+	case RoleViewer, RoleOperator, RoleAdmin, RoleScheduler, RoleRecovery, RoleNode, RoleCompanion, RoleWeather:
 		return Role(s), nil
 	default:
 		return "", fmt.Errorf("%w: %q", ErrUnknownRole, s)

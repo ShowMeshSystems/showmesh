@@ -210,7 +210,7 @@ func cmdPrincipalCreate(args []string, stdout, stderr io.Writer, clock func() ti
 	var passwordStdin bool
 	fs.StringVar(&name, "name", "", "display name for the new principal (required)")
 	fs.StringVar(&kind, "kind", "", "human or machine (required)")
-	fs.StringVar(&role, "role", "", "viewer, operator, admin, or scheduler (required)")
+	fs.StringVar(&role, "role", "", "viewer, operator, admin, scheduler, recovery, companion, or weather (required)")
 	fs.StringVar(&password, "password", "",
 		"password on the command line, visible in shell history; prefer --password-stdin")
 	fs.BoolVar(&passwordStdin, "password-stdin", false, "read the password as one line from stdin")

@@ -81,12 +81,12 @@ power-off/emergency stop keep working. See ADR-053.
                 delay or a cancel night, never a resume.
   decision      Answer the one pending automatic-trigger decision:
                 -id and -answer (delay, cancel-night, or dismiss).
-                Requires show:weatherdelay:invoke.
+                Requires show:weatherdelay:decide.
   trigger       Report an automatic trigger from an outside system, the
                 same intake the built-in NWS poller uses internally:
                 -source, -kind (warning or lightning), and the optional
                 -event-type, -severity, -expires-at, -distance-km,
-                -suggest-cancel. Requires show:weatherdelay:invoke. Never
+                -suggest-cancel. Requires show:weatherdelay:decide. Never
                 starts, ends, or changes a delay itself: it only raises
                 (or leaves alone) a pending decision.
 `)
