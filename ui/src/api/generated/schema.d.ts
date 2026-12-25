@@ -942,6 +942,7 @@ export interface paths {
          *       | `weatherDelay.changed` | `WeatherDelayChangedEvent` | every connection |
          *       | `fppPlaylistEntry.changed` | `FPPPlaylistEntryChangedEvent` | every connection |
          *       | `currentRuns.changed` | `CurrentRunsChangedEvent` | every connection |
+         *       | `companionStatus.changed` | `CompanionStatusChangedEvent` | every connection |
          *       | `stream.reset` | `StreamReset` | every connection |
          *
          *     `data:` is always exactly one line of compact (no embedded newlines) JSON - never pretty-printed, never split across multiple `data:` lines. No other SSE field (`event:`, `data:`) is ever emitted for the event types in the table above, and no other event type is defined; a client encountering an `event:` name not in this table should ignore that frame rather than fail, in the same unknown-field-tolerant spirit as contract section 6.2's additive-only rule for JSON fields.
@@ -1072,7 +1073,7 @@ export interface paths {
         put?: never;
         /**
          * Exchange an enrollment code for the node's credentials (ADR-055 decision 5)
-         * @description Takes no principal and no same-origin check: the code is the credential for this one call. It is one of two writes this API accepts without a principal; the other is the FPP pairing claim. The code is accepted in any case, with or without its hyphen. Returns, once, everything the node's `/etc/showmesh/agent.env` needs. On the built-in broker the coordinator writes the node's login into the broker's password file and generated access list; on an external broker it returns the shared login it was configured with, or empty strings. A re-enrollment code replaces the node's broker password and revokes every token of its previous enrollment. Every redemption is audited as `node.enrollment.redeem`, attributed to the principal who minted the code. Failed redemptions (unknown, expired, used or cancelled codes) are limited to 5 a minute from one client address and 30 an hour overall, then refused with `429`; a successful redemption is not counted. When any step fails the coordinator undoes what it did and the code stays pending.
+         * @description Takes no principal and no same-origin check: the code is the credential for this one call. It is one of two writes this API accepts without a principal; the other is the FPP pairing claim. The code is accepted in any case, with or without its hyphen. Returns, once, everything the node's `/etc/showmesh/agent.env` needs. On the built-in broker the coordinator writes the node's login into the broker's password file and generated access list; on an external broker it returns the shared login it was configured with, or empty strings. A re-enrollment code replaces the node's broker password and revokes every token of its previous enrollment. Every redemption is audited as `node.enrollment.redeem`, attributed to the principal who minted the code. Failed redemptions (unknown, expired, used or cancelled codes) are limited to 5 a minute from one client address and 30 an hour overall, then refused with `429`; a successful redemption is not counted. When any step fails the coordinator undoes what it did and the code stays pending. A code that would set the last administrator's account to the node role is refused with `409` and stays pending.
          */
         post: operations["redeemNodeEnrollment"];
         delete?: never;
@@ -1142,7 +1143,11 @@ export interface paths {
         get: operations["getPrincipal"];
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * Delete a principal with its tokens and sessions
+         * @description Requires `principal:write` and a `{"confirm":true}` body. The principal's tokens and sessions are removed, and an open change stream using them is closed. Audit history keeps the principal's id and name. When the principal is an enrolled node's account, the node's built-in broker login is removed too, or the delete is refused with `503`. An external broker's shared node login is not changed. Open FPP pairings for the principal, or opened by it, are dropped. Unused node enrollment codes it created, or for the node enrolled as it, are cancelled, and the audit outcome lists their ids. The name can be used again by a new principal with a new id. Refused with `409` for the caller's own principal and for the last administrator who can sign in, and with `400` for the built-in recovery principal.
+         */
+        delete: operations["deletePrincipal"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1366,7 +1371,7 @@ export interface paths {
          *     Once merged with the current stored configuration, the result is validated (broker URL scheme/host, no userinfo, host id syntax, no duplicate `HostName` across two ids, and every host id cross-checked against the current `fpp.endpoints` configuration, read live at write time) BEFORE activation (ADR-009): a rejected write appends no revision.
          *     Refused with `409` outright, before the body is even read, while `SHOWMESH_FPP_MQTT_BROKER_URL` is still set in this coordinator's own process environment - mirroring `PUT /config/fpp.endpoints`'s identical still-set refusal, including the same migration-deferred remedy correction.
          *     This operation's `409` has a SECOND, unrelated cause, mirroring `PUT /config/fpp.endpoints`'s identical two causes: the optional `If-Match`/`If-None-Match` revision precondition every config PUT supports (opt-in; see those parameters). The `SHOWMESH_FPP_MQTT_BROKER_URL` refusal above is checked unconditionally, before the precondition and before the body are read; the revision precondition is only evaluated once that check has already let the request through. `detail` always names which of the two caused a given `409`.
-         *     On success, the broker password (if a `password` key was present) is written to a dedicated secret file BEFORE the config revision - never into `config_revisions.payload_json`, which is immutable by design (ADR-009) and would otherwise leave a permanent copy of a rotatable secret (ADR-039 decision 7) - then a new immutable revision is appended and activated in the SAME transaction as its audit log entry (ADR-024 decision 11). A cookie-authenticated request additionally requires `Sec-Fetch-Site: same-origin` (ADR-024 decision 6); a bearer-token-authenticated request is exempt.
+         *     The broker password is stored apart from the revision payload, never in `config_revisions.payload_json`, which is immutable by design (ADR-009) and would otherwise keep a permanent copy of a rotatable secret (ADR-039 decision 7). If a `password` key is present, it is written after the precondition check, in the same transaction as the new revision and its audit log entry (ADR-024 decision 11). A refused save leaves the stored password unchanged. A cookie-authenticated request additionally requires `Sec-Fetch-Site: same-origin` (ADR-024 decision 6); a bearer-token-authenticated request is exempt.
          */
         put: operations["putFPPMQTTConfig"];
         post?: never;
@@ -2351,7 +2356,7 @@ export interface paths {
         get: operations["getSequenceTestConfig"];
         /**
          * Set a show's sequence test list
-         * @description Requires `config:write`. A full replacement. While this show is active and no night session is open, FPP playing a listed sequence file runs the mapped Cue in full, and nodes receive the file name as a trigger of that Cue. Every Cue must belong to the show. A file name already played by a different Cue, from a playlist entry of the show or another row, is refused. Optionally carries `If-Match`/`If-None-Match`.
+         * @description Requires `config:write`. A full replacement. While this show is active and no night session is open, FPP playing a listed sequence file runs the mapped Cue in full, and nodes receive the file name as a trigger of that Cue. Every Cue must belong to the show. A file name already played by a different Cue, from a playlist entry of the show or another row, is refused. So is a file name that is the render output of a different Cue the show can run: one a playlist references, an announcement, or one in this list. Send `If-Match` with the revision read, or `If-None-Match: *` for the first save, so a newer save is not overwritten.
          */
         put: operations["putSequenceTestConfig"];
         post?: never;
@@ -3783,6 +3788,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/companion-status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Every companion that has reported, and whether it still is
+         * @description Behind `observation:read` when reads are closed. A companion is optional, so an empty list is not a fault and nothing here affects night readiness. `companionStatus.changed` on GET /stream carries the same list when it changes.
+         */
+        get: operations["listCompanionStatus"];
+        put?: never;
+        /**
+         * A ShowMesh Companion reports its own status
+         * @description Behind `companion:report`, which the `companion` role holds (ADR-070). The companion sends this every `reportIntervalSeconds` and soon after a change. The coordinator times the report by its own clock and keeps the latest one per account and `companionId`. Members and state words the coordinator does not know never cause a refusal. The answer carries the show's timecode rate.
+         */
+        post: operations["postCompanionStatus"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/companion-reports": {
         parameters: {
             query?: never;
@@ -4051,7 +4080,7 @@ export interface paths {
         };
         /**
          * The MQTT brokers an mqtt action may name
-         * @description Requires `config:write`. The built-in broker comes first, with `builtIn` true, whenever this coordinator manages the built-in broker's logins; it connects with its own `integration` login and its actions must use topics that start with `topicPrefix`. The stored brokers follow, sorted by id. Passwords are never returned. `editsBlocked` is empty when brokers can be edited, and otherwise says why they cannot.
+         * @description Requires `config:write`. The built-in broker comes first, with `builtIn` true, whenever this coordinator manages the built-in broker's logins; it connects with its own `integration` login and its actions must use topics that start with `topicPrefix`. The stored brokers follow, sorted by id. Passwords are never returned. `editsBlocked` is empty when brokers can be edited, and otherwise says why they cannot. `notices` holds a message for each broker problem an operator must act on. While a node or `SHOWMESH_INTEGRATION_BROKERS` claims the built-in broker's login or id, the built-in broker is not listed and a notice says why.
          */
         get: operations["listIntegrationBrokers"];
         put?: never;
@@ -5444,7 +5473,7 @@ export interface components {
         CurrentReconciliation: {
             state: string;
             reason: string;
-            /** @description Present only for an fpp-runner run whose FPP reconciliation outcome is one of the four contradicting outcomes (`stale-import`, `unknown-entry`, `evidence-mismatch`, `cross-show`) H0.2 collapses into an operator-visible mismatch; absent for every other run. `state` alone does not decide this: a showmesh-audio run's own, unrelated playlist-revision check can independently report `state` = `stale-import`, and that run never carries this field, since "restart FPP" would be fabricated advice for it. A one-sentence, operator-facing notice naming both remedies (restart FPP, or re-import the playlist so the coordinator's binding and FPP agree) when present. Reported additively, the collapsed form of FPPPlaylistEntryReconciliationResponse's own `operatorInstruction`. A notice only: it never changes the configured mismatch policy's own dispatch effect. */
+            /** @description Present only for an fpp-runner run whose FPP reconciliation outcome is one of the four contradicting outcomes (`stale-import`, `unknown-entry`, `evidence-mismatch`, `cross-show`) H0.2 collapses into an operator-visible mismatch; absent for every other run. `state` alone does not decide this: a showmesh-audio run's own, unrelated playlist-revision check can independently report `state` = `stale-import`, and that run never carries this field, since advice about FPP would be fabricated for it. A one-sentence, operator-facing notice saying what to do about this outcome when present. Reported additively, the collapsed form of FPPPlaylistEntryReconciliationResponse's own `operatorInstruction`. A notice only: it never changes the configured mismatch policy's own dispatch effect. */
             operatorInstruction?: string;
         };
         CurrentRunActivation: {
@@ -5891,6 +5920,8 @@ export interface components {
             brokers: components["schemas"]["IntegrationBroker"][];
             /** @description Empty when brokers can be edited, and otherwise the reason they cannot. */
             editsBlocked: string;
+            /** @description Messages about brokers that need attention, to show as written. Empty when none do. */
+            notices: string[];
         };
         /** @description The body of GET and PUT /config/integration.broker/{id}. */
         IntegrationBrokerResponse: {
@@ -6253,7 +6284,7 @@ export interface components {
                 master: number;
             };
         };
-        /** @description `action: "launchGroupColumn"`: selects the column's deck, then launches that column inside one layer group only, over Arena's OSC input (ADR-066). Refused when the instance is not set to OSC control. OSC sends no reply, so a sent launch is `unconfirmable`. */
+        /** @description `action: "launchGroupColumn"`: launches a column inside one layer group only. On a REST instance it connects the column's clip on each layer of the group and clears each layer whose slot is empty, one request per layer, then confirms from reads of those clips and layers. A layer or slot set to ignore column triggers is left alone. It is refused, with nothing sent, when the column's deck is not selected, or when the group or the column differs in Arena from the uploaded composition. The group's own setting to ignore column triggers has no effect on this action. It is `failed` when Arena rejects any request, naming the layer. On an instance set to OSC control (ADR-066) it selects the column's deck, then launches the column, and is `unconfirmable` because OSC sends no reply. */
         ResolumeLaunchGroupColumnActionRequest: {
             /**
              * @description discriminator enum property added by openapi-typescript
@@ -6270,7 +6301,7 @@ export interface components {
                 deck: string;
             };
         };
-        /** @description `action: "clearGroup"`: disconnects every layer in one layer group, over Arena's OSC input (ADR-066). Refused when the instance is not set to OSC control. OSC sends no reply, so a sent clear is `unconfirmable`. */
+        /** @description `action: "clearGroup"`: disconnects every layer in one layer group. On a REST instance it sends one clear for the group, then confirms from reads of the layers Arena reports in it. If Arena does not have that route, it clears each of those layers with its own request. When the layers cannot be read first the clear is still sent and the result is `unconfirmable`. It is `failed` when Arena rejects the clear. On an instance set to OSC control (ADR-066) it is `unconfirmable` because OSC sends no reply. */
         ResolumeClearGroupActionRequest: {
             /**
              * @description discriminator enum property added by openapi-typescript
@@ -6337,7 +6368,7 @@ export interface components {
             resolvedAt: string | null;
             /** @description The Resolume object id this action's own name reference resolved to, kept visible for debugging (ADR-037 removes the id from what an operator types, not from the record). Absent for `blackout`, which addresses nothing, and for a refusal reached before any name was resolved. */
             resolvedId?: string;
-            /** @description Whether the selected deck changed between this action's decision and its confirmation. Meaningful only for a confirmed `launchClip` (the only action that can race a deck - layers are deck-independent). ALWAYS present; null, never false, both when the deck could not be read at confirmation time and for every action other than a confirmed launchClip. Evidence, never a refusal. */
+            /** @description Whether the selected deck changed between this action's decision and its confirmation. Meaningful only for a confirmed `launchClip`. `launchGroupColumn` can also race a deck selection but does not report it here. ALWAYS present; null, never false, both when the deck could not be read at confirmation time and for every action other than a confirmed launchClip. Evidence, never a refusal. */
             selectedDeckChanged: boolean | null;
         };
         /** @description One layer's row in the crash-recovery record (Track D seam D-3a). Every object reference is a name (ADR-037), never an id. clip, clipNameGenerated, and deck are absent when state is not "clip". establishedAt and source are absent only when no record has ever been established for this layer at all (state "unknown", reason "never observed"). reason is always present when state is "unknown". */
@@ -6549,7 +6580,7 @@ export interface components {
             source: string;
         };
         ConfigSequenceTestEntry: {
-            /** @description The FPP sequence file name, without a directory. */
+            /** @description The FPP sequence file name, without a directory. A name with a slash or backslash is refused. */
             sequenceFilename: string;
             /** @description A show.cue id of the same show. */
             cue: string;
@@ -8002,7 +8033,7 @@ export interface components {
              * @description Absent whenever this instance's stored observation is believed to still be corroborated, and the moment a sequence-regression refusal was recorded for it otherwise. Reported additively alongside outcome/reason, never collapsed into them: this route states both what was computed from the row's own content and that the row's continuity separately broke. GET /current-runs reports the collapsed, one-word-per-run form of this same fact (`reconciliation.state` = `evidence-broken`) for the glanceable Show Night surface.
              */
             evidenceBrokenAt?: string;
-            /** @description Absent unless `outcome` is one of `stale-import`, `unknown-entry`, `evidence-mismatch`, or `cross-show`; a one-sentence, operator-facing notice naming both remedies (restart FPP, or re-import the playlist so the coordinator's binding and FPP agree) otherwise. Reported additively alongside outcome/reason, following `evidenceBrokenAt`'s own precedent above: a notice only, never a change to which mismatch policy applies or what that policy dispatches. GET /current-runs carries the same fact, under the same name, on its own CurrentReconciliation. */
+            /** @description Absent unless `outcome` is one of `stale-import`, `unknown-entry`, `evidence-mismatch`, or `cross-show`; a one-sentence, operator-facing notice saying what to do about this outcome otherwise. Reported additively alongside outcome/reason, following `evidenceBrokenAt`'s own precedent above: a notice only, never a change to which mismatch policy applies or what that policy dispatches. GET /current-runs carries the same fact, under the same name, on its own CurrentReconciliation. */
             operatorInstruction?: string;
             /** Format: date-time */
             serverTime: string;
@@ -8719,6 +8750,7 @@ export interface components {
          *     It also checks every FPP and Resolume instance the ACTIVE show selects as taking part (`participation:fpp:<instanceId>`, `participation:resolume:<instanceId>`): a selected instance that is not configured on this coordinator at all fails, and a selected instance that is configured carries its own derived health. An instance the active show does not select produces no check, so an unhealthy host no active show uses cannot redden tonight. A show whose selection was never recorded counts every configured instance, which is what stops this from going green on upgrade. When `show.active` names a different show from this session's own, the whole family reports one `not_configured` check named `participation`.
          *     When `resting.backgroundAudio` is configured, this also checks the configured output's declared capabilities (`resting:background-audio-output-capabilities:<node>`) and its requested item-transition ability (`resting:background-audio-item-transition`). Both can report `not_verifiable` for an output that has never published a capability advertisement at all (an agent built before that signal existed makes no claim either way), `failed` for a currently-confirmed output whose advertisement genuinely omits what is needed, and `healthy` once it declares everything needed. Both also report `unknown` for an output this coordinator cannot currently confirm is online. Only `resting:background-audio-output-capabilities:<node>` additionally reports `unknown`, rather than `failed`, for an output that is online but has not finished reporting since it connected: it cross-checks a second, independent signal (`node.audio.engine.state`) before concluding a missing capability is genuinely absent rather than merely not yet advertised, since post-connect capability detection can take up to two minutes. `resting:background-audio-item-transition` has no second signal to cross-check against, so once an output is online, a missing item-transition capability reads `failed` immediately, even during that same post-connect window.
          *     Every node the background audio resolves to also gets `resting:background-audio-node-setup:<node>`, which fails when that node has no `audio.node` object or no longer finds its program route, because such a node confirms every command and plays to no connected output. When the show's `audioNodes` decide where background audio plays, `resting:background-audio-item-targets` warns about each item whose own target node is not among them.
+         *     Each node that plays more than one background audio track gets `resting:background-audio-track-length:<node>`. It is `degraded`, never `failed`, when the node cannot play a track, or cannot read its length and so cannot prepare the change to the next one. `run-readiness` asks the nodes and waits a few seconds in total. The rerun inside `start-night` asks nothing and uses each node's last answer. It is `not_verifiable` when a node has not answered, does not know the question, does not hold the file, or has no GStreamer to read it with.
          *     Each show playlist of this session's show gets `show:cue-audio-targets:<playlistId>`, the same audio routing rule as the playlist readiness conditions `audio-target-unbound`, `audio-target-unresolved` and `audio-ltc-emitter-ambiguous`, and `show:cue-start-triggers:<playlistId>`, which warns, never fails, when a cue's audio has no FPP sequence to start on, the playlist readiness condition `cue-multisync-trigger-missing`. `catalog:node-catalog-stale:<node>` also fails when a node's resolved cue list gives a cue timecode without its audio, since the node refuses every such activation.
          *     Every configured `audio.node` also gets `audio:clock:<nodeId>`, which fails when the node plays through PipeWire (`node.audio.engine.sink_backend` is `pipewiresink`) on GStreamer's default clock (`node.audio.engine.clock_source` is `default`). That node stalls the whole PipeWire graph and plays nothing while its engine still reports usable. It is `not_verifiable` while the node has not reported both signals.
          *     It also checks every configured `audio.node` object's measured program-to-LTC alignment against `audio.settings`' `driftIgnoreThresholdMs` (`audio:alignment:<nodeId>`): `degraded` (never `failed`) once the measured offset exceeds the threshold, naming both numbers in `reasons`, `healthy` once it is within the threshold, and `not_verifiable` whenever this coordinator holds no current measurement for that node. A drifting show still runs; this is a warning, never a reason `outcome` blocks `start-night`.
@@ -9492,6 +9524,147 @@ export interface components {
             reason: "running-from-fallback" | "waiting-for-acknowledgement" | "coordinator-starting";
             /** @description One or two sentences for an operator, saying why the night waits and what ends the wait. */
             message: string;
+        };
+        /** @description The body of POST /companion-status, at most 16 KiB. Members not listed here are ignored. Longer text than stated is cut, except companionId and name, which are refused. */
+        CompanionStatusReportRequest: {
+            /**
+             * @description Raised only by a change an older coordinator would misread.
+             * @enum {integer}
+             */
+            schemaVersion: 1;
+            /** @description The same ID the companion uses for its companion reports. */
+            companionId: string;
+            name: string;
+            /** @description The companion app's version, cut to 64 characters. */
+            version?: string;
+            /** @description A longer list refuses the whole report with 400. */
+            capabilities?: components["schemas"]["CompanionCapability"][];
+            arming?: {
+                armed?: boolean | null;
+                /** @description Cut to 512 characters. */
+                reason?: string;
+            };
+            resolumeSupervision?: {
+                /** @description Known words are listed on CompanionFacts. Any other word is accepted and read back as `unknown`. */
+                state?: string;
+                /** @description Cut to 512 characters. */
+                reason?: string;
+            };
+            timecode?: {
+                /** @description Known words are listed on CompanionFacts. Any other word is accepted and read back as `unknown`. */
+                state?: string;
+                /** @description Cut to 512 characters. */
+                reason?: string;
+                /** @description A string: "24", "25", "29.97-df", "29.97-ndf" or "30", or null when no rate was detected. Any other string is accepted and read back as `unknown`. A JSON number refuses the whole report with 400. */
+                detectedFrameRate?: string | null;
+                /** @description How long before this report the last timecode frame was read, in whole milliseconds, or null when none was. A negative value counts as null. A fractional value refuses the whole report with 400. */
+                lastFrameAgeMs?: number | null;
+            };
+        };
+        CompanionCapability: {
+            /** @description At most 64 characters, such as process.supervise. */
+            id: string;
+            version: number;
+        };
+        /** @description The timecode rate saved in the show's audio settings. */
+        CompanionShowTimecode: {
+            /**
+             * @description `not_set` means nobody has saved audio settings. `unreadable` means the coordinator could not read them, and says nothing about the rate.
+             * @enum {string}
+             */
+            state: "set" | "not_set" | "unreadable";
+            /**
+             * @description Null unless state is `set`. The show's timecode is non-drop at every rate, so 29.97 corresponds to a detected 29.97-ndf.
+             * @enum {string|null}
+             */
+            frameRate: "24" | "25" | "29.97" | "30" | null;
+        };
+        CompanionStatusReportResponse: {
+            /** Format: date-time */
+            serverTime: string;
+            /** @description How often the companion should report. */
+            reportIntervalSeconds: number;
+            /** @description How long after its last report a companion counts as not reporting. */
+            notReportingAfterSeconds: number;
+            showTimecode: components["schemas"]["CompanionShowTimecode"];
+        };
+        /** @description What one report said. These are separate facts about the companion's computer. A running process does not show that Resolume works, and timecode there does not show that Resolume received it. */
+        CompanionFacts: {
+            /** @description Empty when the companion did not send one. */
+            version: string;
+            capabilities: components["schemas"]["CompanionCapability"][];
+            arming: {
+                /** @enum {string} */
+                state: "armed" | "disarmed" | "unknown";
+                /** @description The companion's own sentence, or empty. */
+                reason: string;
+            };
+            resolumeSupervision: {
+                /** @enum {string} */
+                state: "disabled" | "not-configured" | "path-missing" | "present" | "absent-disarmed" | "absent-armed" | "launching" | "launch-failed" | "backoff" | "unknown";
+                /** @description The companion's own word, or empty when it sent none. */
+                reportedState: string;
+                /** @description The companion's own sentence, or empty. */
+                reason: string;
+            };
+            timecode: {
+                /** @enum {string} */
+                state: "disabled" | "not-configured" | "not-started" | "device-unavailable" | "channel-unavailable" | "no-audio" | "no-lock" | "locked" | "decode-failed" | "unknown";
+                /** @description The companion's own word, or empty when it sent none. */
+                reportedState: string;
+                /** @description The companion's own sentence, or empty. */
+                reason: string;
+                /** @enum {string|null} */
+                detectedFrameRate: "24" | "25" | "29.97-df" | "29.97-ndf" | "30" | "unknown" | null;
+                /** @description The last frame's age when the report was sent, not now. */
+                lastFrameAgeMs: number | null;
+            };
+        };
+        /** @description One companion under one account. Two accounts using one companionId are two entries and never overwrite each other. */
+        CompanionStatus: {
+            companionId: string;
+            name: string;
+            /** @description The account the companion reports with. Unique together with companionId. */
+            principalId: string;
+            principalName: string;
+            /** @description False once notReportingAfterSeconds have passed since the last report, and after a coordinator restart until the next report. */
+            reporting: boolean;
+            /**
+             * Format: date-time
+             * @description When the coordinator received the last report. After a coordinator restart it can be up to 60 seconds too early.
+             */
+            lastReportAt: string;
+            /** @description One operator sentence or two about whether it is reporting. */
+            message: string;
+            /** @description Set while another account is also reporting under this companionId. */
+            nameConflict: string | null;
+            /** @description The detected rate against the show's. Missing timecode, an old frame, an unset show rate or a silent companion is `not_comparable`, never `mismatch`. */
+            rateComparison: {
+                /** @enum {string} */
+                result: "match" | "mismatch" | "not_comparable";
+                message: string;
+            };
+            /** @description The latest report, or null when the companion is not reporting. */
+            current: components["schemas"]["CompanionFacts"] | null;
+            /** @description Old values from before the companion stopped reporting. Null while it is reporting. Never show these as current. */
+            lastKnown: components["schemas"]["CompanionFacts"] | null;
+        };
+        CompanionStatusListResponse: {
+            /** Format: date-time */
+            serverTime: string;
+            reportIntervalSeconds: number;
+            notReportingAfterSeconds: number;
+            showTimecode: components["schemas"]["CompanionShowTimecode"];
+            companions: components["schemas"]["CompanionStatus"][];
+        };
+        /** @description The payload of a "companionStatus.changed" SSE event: the complete list, replacing the one a client holds. Sent when a fact, the show's rate or the reporting state changes. A repeated report that changes only ages, times or the numbers inside a reason sends nothing. */
+        CompanionStatusChangedEvent: {
+            /** @description Per-connection only; never a durable cursor. */
+            seq: number;
+            /** Format: date-time */
+            serverTime: string;
+            showTimecode: components["schemas"]["CompanionShowTimecode"];
+            companions: components["schemas"]["CompanionStatus"][];
         };
         /** @description The body of POST /companion-reports. */
         CompanionReportUploadRequest: {
@@ -11968,6 +12141,47 @@ export interface operations {
             404: components["responses"]["ResourceNotFound"];
             405: components["responses"]["MethodNotAllowed"];
             500: components["responses"]["InternalError"];
+        };
+    };
+    deletePrincipal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConfigObjectDeleteRequest"];
+            };
+        };
+        responses: {
+            /** @description The principal was deleted. */
+            204: {
+                headers: {
+                    "ShowMesh-API-Version": components["headers"]["ShowMesh-API-Version"];
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["InvalidParameter"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["ResourceNotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            500: components["responses"]["InternalError"];
+            /** @description The node's broker login could not be removed. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
         };
     };
     setPrincipalRole: {
@@ -17336,6 +17550,81 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+        };
+    };
+    listCompanionStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK. */
+            200: {
+                headers: {
+                    "ShowMesh-API-Version": components["headers"]["ShowMesh-API-Version"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompanionStatusListResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    postCompanionStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CompanionStatusReportRequest"];
+            };
+        };
+        responses: {
+            /** @description The status was received. */
+            200: {
+                headers: {
+                    "ShowMesh-API-Version": components["headers"]["ShowMesh-API-Version"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompanionStatusReportResponse"];
+                };
+            };
+            400: components["responses"]["InvalidParameter"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            405: components["responses"]["MethodNotAllowed"];
+            /** @description This account already has 16 companions reporting (`conflict`). The status was not kept. */
+            409: {
+                headers: {
+                    "ShowMesh-API-Version": components["headers"]["ShowMesh-API-Version"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request body is over 16 KiB. The status was not kept. */
+            413: {
+                headers: {
+                    "ShowMesh-API-Version": components["headers"]["ShowMesh-API-Version"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            500: components["responses"]["InternalError"];
         };
     };
     listCompanionReports: {

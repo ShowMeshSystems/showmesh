@@ -122,7 +122,12 @@ func (a *e2eFakeArena) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if a.layerActiveClip != nil {
 			activeClip = fmt.Sprintf(`{"id":%d}`, *a.layerActiveClip)
 		}
-		_, _ = fmt.Fprintf(w, `{"id":%s,"active_clip":%s}`, e2eLayerID, activeClip)
+		_, _ = fmt.Fprintf(w, `{"id":%s,"active_clip":%s,"ignorecolumntrigger":{"id":5,"value":false},`+
+			`"clips":[{"id":%s,"connected":{"id":6,"value":%q},"ignorecolumntrigger":{"id":7,"value":"Off"}}]}`,
+			e2eLayerID, activeClip, e2eClipID, a.clipConnected)
+
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/composition/layergroups/by-id/6001":
+		_, _ = fmt.Fprintf(w, `{"id":6001,"ignorecolumntrigger":{"id":8,"value":false},"layers":[{"id":%s}]}`, e2eLayerID)
 
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/composition/clips/by-id/"+e2eClipID:
 		_, _ = fmt.Fprintf(w, `{"id":%s,"connected":{"id":10,"value":%q,"options":["Empty","Disconnected","Previewing","Connected","Connected & previewing"]}}`,
@@ -153,6 +158,11 @@ func (a *e2eFakeArena) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.clipConnected = "Connected"
 		id := int64(3001)
 		a.layerActiveClip = &id
+		w.WriteHeader(http.StatusNoContent)
+
+	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/composition/layergroups/by-id/6001/clear":
+		a.clipConnected = "Disconnected"
+		a.layerActiveClip = nil
 		w.WriteHeader(http.StatusNoContent)
 
 	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/composition/disconnect-all":
@@ -725,5 +735,63 @@ func TestResolumeActionEndToEndSafetyClassSurvivesTranslationUnderAuditFailure(t
 	}
 	if !foundConnect {
 		t.Errorf("arena never received a connect request for launchClip; requests = %v", arena.requestLog())
+	}
+}
+
+// TestResolumeRESTAdapterSendsLayerGroupActions proves an instance on REST
+// control sends both layer group actions and confirms them from later reads.
+func TestResolumeRESTAdapterSendsLayerGroupActions(t *testing.T) {
+	arena := newE2EFakeArena()
+	srv := httptest.NewServer(arena)
+	defer srv.Close()
+
+	ctx := context.Background()
+	st := openTestStore(t)
+	logger := testLogger()
+
+	group := 0
+	comp := e2eTestComposition()
+	comp.LayerGroups = []resolumecomp.LayerGroup{{ID: "6001"}}
+	comp.Layers[0].LayerGroupIndex = &group
+	comp.Columns = []resolumecomp.Column{{ID: "4001", DeckID: e2eDeckID}}
+	writeTestCompositionRevision(t, st, 1, comp)
+	compWiring := newResolumeCompositionWiring(ctx, st, logger)
+	if rev := compWiring.store.LoadedRevision(); rev != 1 {
+		t.Fatalf("composition revision loaded at startup = %d, want 1", rev)
+	}
+
+	cfg := config.Config{ResolumeURL: srv.URL, ResolumeID: "resolume-e2e"}
+	sink := &fppSink{st: st, logger: logger}
+	runner := collector.NewRunner(sink, logger)
+
+	wire, err := newResolumeWiring(ctx, cfg, runner, compWiring.store, logger, nil, nil)
+	if err != nil {
+		t.Fatalf("newResolumeWiring: %v", err)
+	}
+	if wire.collector == nil {
+		t.Fatal("wire.collector = nil, want a real *resolume.Collector when ResolumeURL is set")
+	}
+
+	if _, ok := wire.collector.Poll(ctx); !ok {
+		t.Fatal("Poll did not run")
+	}
+	adapter := newResolumeActionDispatcherAdapter(wire.collector, nil)
+
+	for _, tt := range []struct {
+		action, resolvedID, wantRequest string
+		params                          map[string]any
+	}{
+		{"launchGroupColumn", "4001", "POST /api/v1/composition/clips/by-id/" + e2eClipID + "/connect",
+			map[string]any{"group": 1.0, "column": "Column 1", "deck": "Deck One"}},
+		{"clearGroup", "6001", "POST /api/v1/composition/layergroups/by-id/6001/clear", map[string]any{"group": 1.0}},
+	} {
+		res, err := adapter.Dispatch(ctx, tt.action, tt.params, time.Now())
+		if err != nil || res.Outcome != api.ResolumeOutcomeConfirmed || res.ResolvedID != tt.resolvedID {
+			t.Fatalf("%s: result = %+v, err %v, want confirmed with resolved id %s", tt.action, res, err, tt.resolvedID)
+		}
+		log := arena.requestLog()
+		if !strings.Contains(strings.Join(log, "\n"), tt.wantRequest) {
+			t.Errorf("%s: arena never received %q; requests = %v", tt.action, tt.wantRequest, log)
+		}
 	}
 }

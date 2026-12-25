@@ -91,7 +91,7 @@ func (h *handlers) handleGetFPPEndpointsConfig(w http.ResponseWriter, r *http.Re
 			return
 		}
 		writeProblem(w, h.logger, now, resourceNotFoundProblem(
-			"no fpp.endpoints configuration has been created yet; PUT one to create it"))
+			"No FPP players are set up yet. Add one in Settings, Connections."))
 		return
 	}
 	if err != nil {
@@ -108,7 +108,7 @@ func (h *handlers) handleGetFPPEndpointsConfig(w http.ResponseWriter, r *http.Re
 		// this kind cannot make this endpoint panic or fabricate a
 		// revision that does not exist.
 		writeProblem(w, h.logger, now, resourceNotFoundProblem(
-			"no fpp.endpoints configuration has been created yet; PUT one to create it"))
+			"No FPP players are set up yet. Add one in Settings, Connections."))
 		return
 	}
 

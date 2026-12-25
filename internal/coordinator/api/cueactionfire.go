@@ -428,7 +428,7 @@ func (h *handlers) fireOneCueAction(ctx context.Context, act cueactivation.Activ
 		Form:      issuer.Form, CredentialID: issuer.CredentialID,
 	}, ok: true}
 	dispatchCtx, cancel := context.WithTimeout(ctx, actionInvokeHTTPWriteDeadline-actionInvokeBookkeepingBudget)
-	outcome, outcomeState, outcomeReason, dispatchedAt, resolvedAt, waitRecorded := h.dispatchActionTargetRecorded(dispatchCtx, payload, cmdID, callerIntent, rev.Revision, ac, "", payload.SafetyClass != config.ShowSafetyClassNone)
+	outcome, outcomeState, outcomeReason, dispatchedAt, resolvedAt, waitRecorded := h.dispatchCheckedActionTarget(dispatchCtx, payload, cmdID, callerIntent, rev.Revision, ac, "", payload.SafetyClass != config.ShowSafetyClassNone)
 	cancel()
 	if outcomeState == "" && outcome == outcomeWordConfirmed {
 		outcomeState = "current"

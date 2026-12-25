@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Composition name="Composition" uniqueId="1000000000001" numDecks="1" currentDeckIndex="0" numLayers="3" numColumns="1">
+  <versionInfo name="Resolume Arena" majorVersion="7" minorVersion="23" microVersion="2" revision="51094"/>
+  <CompositionInfo name="Empty Slot Setting" description="" width="1920" height="1080">
+    <DeckInfo name="Deck One" id="2000000000001" closed="0"/>
+  </CompositionInfo>
+  <Layer name="Layer" uniqueId="3000000000001" layerIndex="0" layerGroup="0"/>
+  <Layer name="Layer" uniqueId="3000000000002" layerIndex="1" layerGroup="0"/>
+  <Layer name="Layer" uniqueId="3000000000003" layerIndex="2" layerGroup="0"/>
+  <Group name="Group" uniqueId="4000000000001"/>
+  <Deck name="Deck" uniqueId="2000000000001" closed="0" numLayers="3" numColumns="1" deckIndex="0">
+    <Column uniqueId="5000000000001" columnIndex="0"/>
+    <Clip name="Clip" uniqueId="6000000000001" layerIndex="0" columnIndex="0">
+      <Params name="Params">
+        <Param name="Name" T="STRING" default="A" value="A"/>
+      </Params>
+    </Clip>
+    <Clip name="Clip" uniqueId="6000000000003" layerIndex="1" columnIndex="0">
+      <Params name="Params">
+        <Param name="Name" T="STRING" default="B" value="B"/>
+      </Params>
+    </Clip>
+    <Clip name="Clip" uniqueId="6000000000070" layerIndex="2" columnIndex="0">
+      <Params name="Params">
+        <ParamChoice name="Ignore Column Trigger" default="0" value="1" storeChoices="0"/>
+      </Params>
+    </Clip>
+  </Deck>
+  <PersistentClips>
+    <PersistentClip layerIndex="2" columnIndex="0">
+      <Clip name="Clip" uniqueId="7000000000001">
+        <Params name="Params">
+        <Param name="Name" T="STRING" default="Logo" value="Logo"/>
+      </Params>
+      </Clip>
+    </PersistentClip>
+  </PersistentClips>
+</Composition>

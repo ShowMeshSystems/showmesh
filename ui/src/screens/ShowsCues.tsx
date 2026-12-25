@@ -5,17 +5,15 @@ import {
   getAudioSettingsConfig,
   getShowCue,
   getShowCueRevisions,
-  listConfigObjects,
   putShowCue,
   readCueOutputExcludeNodes,
   type Asset,
-  type AudioNodeSummary,
   type ConfigShowCue,
   type ShowCueConfigResponse,
   type ShowPlaylistConfigResponse,
   type ShowSurfaceConfigResponse,
 } from '../api'
-import { Button, ButtonRow, Callout, ConfirmDialog, DeletePanel, Field, Input, Notice, Panes, ReorderButtons, RevisionHistory, RuledStrip, Section, Segmented, Select, SelectableRow, StatusPair, Table, TableWrap } from '../kit'
+import { Button, ButtonRow, Callout, DeletePanel, Field, Input, Notice, Panes, ReorderButtons, RevisionHistory, RuledStrip, Section, Segmented, Select, SelectableRow, StatusPair, Table, TableWrap } from '../kit'
 import { useModelContext } from '../app/ModelContext'
 import { millisToTimecode, timecodeToMillis } from '../domain/time'
 import { describeApiError, evaluateScope } from '../domain/session'
@@ -24,7 +22,7 @@ import { AudioNodesResolutionField, useShowAudioNodes } from './audioNodesField'
 import { audioNodeIdentityText, useFleetNodes } from './audioRouteModel'
 import { StaleWriteStrip } from './StaleWrite'
 import { fetchShowContents, fetchShowCues, fetchShowPlaylists, fetchShowSurfaces } from './showsData'
-import { useShowCatalogDeploy, type NodeDeployRow } from './cueCatalogDeploy'
+import { DeployCatalogButton, DeployOutcome, useAudioNodes, useCatalogDeployControl, type AudioNodesState } from './DeployCueCatalog'
 import {
   CUE_OUTPUT_CHIP,
   excludeNodesError,
@@ -33,9 +31,7 @@ import {
   type CueOutputKind,
   type CueRow,
   cueActivationSummary,
-  activeShowId,
   cueRows,
-  showDeclaredNodes,
   formatBytes,
   installationDefaultAudioNode,
   audioOnlyNodesWarning,
@@ -94,18 +90,10 @@ export function ShowsCues() {
   const { id: showId = '' } = useParams<{ id: string }>()
   const model = useModelContext()
   const { state, reload, upsertCue } = useCues(showId)
-  const showAudioNodes = useShowAudioNodes(showId)
-  const installationAudioNodes = useAudioNodes()
-  const nodeIds =
-    state.kind === 'loaded' && showAudioNodes.kind === 'loaded' && installationAudioNodes.kind === 'loaded'
-      ? showDeclaredNodes({
-          surfaces: state.surfaces,
-          showAudioNodes: showAudioNodes.audioNodes,
-          cues: state.cues,
-          defaultNodeId: installationDefaultAudioNode(installationAudioNodes.nodes),
-        })
-      : []
-  const catalogDeploy = useShowCatalogDeploy(nodeIds)
+  const catalogDeploy = useCatalogDeployControl(
+    showId,
+    state.kind === 'loaded' ? { kind: 'loaded', cues: state.cues, surfaces: state.surfaces } : { kind: 'loading' },
+  )
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [creating, setCreating] = useState(false)
   const [filterText, setFilterText] = useState('')
@@ -156,21 +144,6 @@ export function ShowsCues() {
   const existingIds = state.cues.map((c) => c.id)
   const actionLabels = new Map(state.actions.map((a) => [a.id, a.label]))
 
-  const deployGate = evaluateScope(model.session, model.sessionFetchFailed, 'cuecatalog:deploy')
-  const deployReason = !deployGate.allowed
-    ? deployGate.reason
-    : activeShowId(model) !== showId
-      ? 'This show is not the active show. Activate it to deploy its cue catalog.'
-      : showAudioNodes.kind === 'failed'
-        ? showAudioNodes.reason
-        : installationAudioNodes.kind === 'failed'
-          ? installationAudioNodes.reason
-          : state.kind !== 'loaded' || showAudioNodes.kind === 'loading' || installationAudioNodes.kind === 'loading'
-            ? "Reading this show's nodes."
-            : nodeIds.length === 0
-              ? 'This show declares no nodes. Add a surface or audio node first.'
-              : undefined
-
   const closeInspector = () => { setCreating(false); setSelectedId(null) }
 
   return (
@@ -186,11 +159,7 @@ export function ShowsCues() {
           title="Cues in this show"
           aside={
             <ButtonRow>
-              <DeployCatalogButton
-                deploy={catalogDeploy}
-                gate={deployGate}
-                reason={deployReason}
-              />
+              <DeployCatalogButton control={catalogDeploy} />
               <Button
                 variant="primary"
                 onClick={() => {
@@ -203,7 +172,7 @@ export function ShowsCues() {
             </ButtonRow>
           }
         >
-          <DeployOutcome deploy={catalogDeploy} />
+          <DeployOutcome control={catalogDeploy} />
           <p className="sm-small sm-muted">Editing a cue changes every playlist that uses it.</p>
           <div className="sm-inline-row sm-stack-3">
             <Input aria-label="Filter cues" placeholder="Filter cues…" value={filterText} onChange={(e) => setFilterText(e.target.value)} />
@@ -293,57 +262,6 @@ export function ShowsCues() {
         )}
       </aside>
     </Panes>
-  )
-}
-
-type CatalogDeploy = ReturnType<typeof useShowCatalogDeploy>
-
-function DeployCatalogButton({ deploy, gate, reason }: { deploy: CatalogDeploy; gate: ReturnType<typeof evaluateScope>; reason: string | undefined }) {
-  return (
-    <>
-      <Button disabled={reason !== undefined || deploy.deploying} title={reason} onClick={() => void deploy.deploy()}>
-        {deploy.deploying ? 'Deploying…' : 'Deploy cue catalog'}
-      </Button>
-      {deploy.conflicts.length > 0 && (
-        <Button variant="danger" disabled={!gate.allowed || deploy.deploying} title={gate.allowed ? undefined : gate.reason} onClick={deploy.deployAnyway}>
-          Deploy anyway
-        </Button>
-      )}
-    </>
-  )
-}
-
-const DEPLOY_TONE = { confirmed: 'good', unconfirmed: 'warn', pending: 'pending', conflict: 'bad', refused: 'bad', failed: 'bad' } as const
-const DEPLOY_LABEL: Record<NodeDeployRow['status'], string> = { confirmed: 'Confirmed', unconfirmed: 'Unconfirmed', pending: 'Still resolving', conflict: 'Refused', refused: 'Refused', failed: 'Failed' }
-
-function DeployOutcome({ deploy }: { deploy: CatalogDeploy }) {
-  return (
-    <>
-      {deploy.rows.length > 0 && (
-        <div className="sm-outcome" role="status" aria-label="Cue catalog deploy outcome">
-          {deploy.rows.map((row) => (
-            <div key={row.nodeId} className="sm-stack-2">
-              <StatusPair tone={DEPLOY_TONE[row.status]} label={`${row.nodeId} · ${DEPLOY_LABEL[row.status]}`} />
-              <p className="sm-outcome__detail">{row.reason}</p>
-              {row.overridden.length > 0 && <p className="sm-outcome__detail">Deployed with operator override: {row.overridden.join('; ')}</p>}
-            </div>
-          ))}
-        </div>
-      )}
-      <ConfirmDialog
-        open={deploy.confirmingOverride}
-        title="Deploy anyway?"
-        detail={
-          <>
-            <p className="sm-body">{deploy.conflicts.map((r) => `${r.nodeId}: ${r.reason}`).join(' ')}</p>
-            <p className="sm-small sm-muted">Deploying records your acceptance of these conflicts.</p>
-          </>
-        }
-        confirmLabel="Deploy anyway"
-        onConfirm={deploy.confirmDeployAnyway}
-        onCancel={() => deploy.setConfirmingOverride(false)}
-      />
-    </>
   )
 }
 
@@ -446,27 +364,6 @@ function CueTable({
 function uniqueSequenceAssets(assets: readonly Asset[]): Asset[] {
   const seen = new Set<string>()
   return assets.filter((a) => (seen.has(a.sequence) ? false : (seen.add(a.sequence), true)))
-}
-
-type AudioNodesState = { kind: 'loading' } | { kind: 'loaded'; nodes: AudioNodeSummary[] } | { kind: 'failed'; reason: string }
-
-function useAudioNodes(): AudioNodesState {
-  const [state, setState] = useState<AudioNodesState>({ kind: 'loading' })
-  useEffect(() => {
-    let cancelled = false
-    setState({ kind: 'loading' })
-    listConfigObjects('audio.node')
-      .then((response) => {
-        if (!cancelled) setState({ kind: 'loaded', nodes: response.objects })
-      })
-      .catch((err: unknown) => {
-        if (!cancelled) setState({ kind: 'failed', reason: describeApiError(err) })
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [])
-  return state
 }
 
 type LtcFrameRateState = { kind: 'loading' } | { kind: 'loaded'; fps: number } | { kind: 'failed' }

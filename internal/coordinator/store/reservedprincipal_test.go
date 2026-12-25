@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"errors"
-	"reflect"
 	"testing"
 )
 
@@ -87,19 +86,15 @@ func TestClaimBootstrapAndCreatePrincipalRefusesReservedName(t *testing.T) {
 	}
 }
 
-// TestNoDeletePrincipalMethodExists is criterion 13's "there is no
-// DeletePrincipal anywhere in this repository today... a test that fails
-// if a DeletePrincipal method appears without a reserved-name refusal
-// alongside it" (build contract §1.2) — a path that does not exist
-// satisfies "cannot be deleted" by construction, so this test's job is
-// making sure nobody adds one silently, without ALSO reading this
-// comment and this file's own sibling tests.
-func TestNoDeletePrincipalMethodExists(t *testing.T) {
-	typ := reflect.TypeOf(&Store{})
-	if _, ok := typ.MethodByName("DeletePrincipal"); ok {
-		t.Fatal("Store.DeletePrincipal now exists — build contract §1.2 requires either it refuses the reserved " +
-			"principal (see this file's own tests for the pattern) or a new test asserting that refusal is added " +
-			"before this one may be relaxed")
+func TestDeletePrincipalRefusesReservedID(t *testing.T) {
+	st := openTestStore(t, nil)
+	ensureReservedPrincipalForTest(t, st)
+
+	if err := st.DeletePrincipal(context.Background(), ReservedPrincipalID); !errors.Is(err, ErrReservedPrincipal) {
+		t.Fatalf("DeletePrincipal error = %v, want ErrReservedPrincipal", err)
+	}
+	if _, err := st.GetPrincipal(context.Background(), ReservedPrincipalID); err != nil {
+		t.Fatalf("reserved principal gone: %v", err)
 	}
 }
 

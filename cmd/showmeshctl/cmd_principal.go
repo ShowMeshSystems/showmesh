@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -13,8 +14,8 @@ import (
 )
 
 // This file is Track G seam G-5's CLI surface: `showmeshctl principal
-// list|create|disable|enable|reset-password|set-role`, over
-// GET/POST/PUT /api/v1/principals... (internal/coordinator/api/principals.go).
+// list|create|delete|disable|enable|reset-password|set-role`, over
+// GET/POST/PUT/DELETE /api/v1/principals... (internal/coordinator/api/principals.go).
 // `showmeshctl token ...` (cmd_token.go) is this surface's sibling.
 //
 // A target principal is always its coordinator-minted id, never its
@@ -44,6 +45,8 @@ func cmdPrincipal(args []string, stdout, stderr io.Writer, clock func() time.Tim
 		return cmdPrincipalList(rest, stdout, stderr, clock)
 	case "create":
 		return cmdPrincipalCreate(rest, stdout, stderr, clock)
+	case "delete":
+		return cmdPrincipalDelete(rest, stdout, stderr, clock)
 	case "disable":
 		return cmdPrincipalSetDisabled(rest, stdout, stderr, clock, true)
 	case "enable":
@@ -81,6 +84,7 @@ the coordinator host.
 Subcommands:
   list                              list every principal
   create                            create a principal (write)
+  delete --confirm <id>             delete a principal (write)
   disable <id>                      disable a principal (write)
   enable <id>                       enable a principal (write)
   reset-password <id>               reset a principal's password (write)
@@ -259,6 +263,59 @@ func cmdPrincipalCreate(args []string, stdout, stderr io.Writer, clock func() ti
 		return exitOK
 	}
 	printPrincipalDetail(stdout, resp.Principal)
+	return exitOK
+}
+
+func cmdPrincipalDelete(args []string, stdout, stderr io.Writer, _ func() time.Time) int {
+	fs, g := newFlagSet("showmeshctl principal delete", stderr)
+	var confirm bool
+	fs.BoolVar(&confirm, "confirm", false, "required: confirms deletion of this account")
+	fs.Usage = func() {
+		_, _ = fmt.Fprintln(stderr, "usage: showmeshctl principal delete --confirm <id>")
+		_, _ = fmt.Fprintln(stderr, "\nDelete an account (requires principal:write).")
+		_, _ = fmt.Fprintln(stderr, "This cannot be undone. Its tokens and sign-ins stop working at once.")
+		_, _ = fmt.Fprintln(stderr, "Unused enrollment codes and open pairings it created are cancelled.")
+		_, _ = fmt.Fprintln(stderr, "An FPP plugin or companion using the account loses access.")
+		_, _ = fmt.Fprintln(stderr, "For a node account with the built-in broker, its broker login is removed")
+		_, _ = fmt.Fprintln(stderr, "if the node was enrolled with a code, so the node stops receiving commands")
+		_, _ = fmt.Fprintln(stderr, "until it is enrolled again. A login added by hand must be removed on the")
+		_, _ = fmt.Fprintln(stderr, "broker. With an external broker, the shared node login cannot be removed")
+		_, _ = fmt.Fprintln(stderr, "for one node.")
+		_, _ = fmt.Fprintln(stderr, "Refused for the account you are signed in with, the built-in recovery")
+		_, _ = fmt.Fprintln(stderr, "account, and the last administrator who can sign in.")
+		fs.PrintDefaults()
+	}
+	if err := fs.Parse(args); err != nil {
+		return flagParseExit(err)
+	}
+	if err := validateOutput(g); err != nil {
+		return reportError(stderr, "principal delete", err)
+	}
+	extra := fs.Args()
+	if len(extra) != 1 {
+		fs.Usage()
+		return exitUsage
+	}
+	id := extra[0]
+
+	if !confirm {
+		_, _ = fmt.Fprintln(stderr, "showmeshctl principal delete: refusing to delete "+id+" without --confirm")
+		return exitUsage
+	}
+
+	c, err := newRequestClient(g)
+	if err != nil {
+		return reportError(stderr, "principal delete", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), g.timeout)
+	defer cancel()
+
+	body := configObjectDeleteRequest{Confirm: true}
+	if err := c.deleteJSON(ctx, "/api/v1/principals/"+url.PathEscape(id), body, nil); err != nil {
+		return reportError(stderr, "principal delete", err)
+	}
+
+	_, _ = fmt.Fprintf(stdout, "account %s deleted\n", id)
 	return exitOK
 }
 

@@ -5,6 +5,7 @@ import { ApiError, PROBLEM_TYPE, type ConfigObjectSummary, type ConfigShowPlayli
 import { initialModel } from '../api/domain'
 import { makeFPPInstance } from '../api/test-support/fixtures'
 import { ModelContext } from '../app/ModelContext'
+import { formatClock } from '../domain/time'
 
 const stubs = vi.hoisted(() => ({
   listConfigObjects: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
@@ -668,6 +669,21 @@ describe('Shows · Playlists tab editing', () => {
       expect(screen.queryByRole('region', { name: 'Changes in FPP\'s playlist' })).not.toBeInTheDocument()
     })
 
+    it('dates "unchanged since" from the copy held before the resend, not from the resend itself', async () => {
+      await openReady()
+      definitionsOverTime([['2026-08-30T12:00:00Z'], ['2026-08-30T23:30:00Z']])
+      stubs.republishFPPPlaylistDefinitions = () => Promise.resolve(republishBody())
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+
+      update()
+      expect(await screen.findByText('Sent')).toBeInTheDocument()
+      await vi.advanceTimersByTimeAsync(3_000)
+
+      const line = await screen.findByText(/playlist is unchanged since/)
+      expect(line).toHaveTextContent(formatClock('2026-08-30T12:00:00Z')!)
+      expect(line).not.toHaveTextContent(formatClock('2026-08-30T23:30:00Z')!)
+    })
+
     it('says some playlists were not resent, and that restarting the plugin clears it, when the sweep ends with refused playlists', async () => {
       await openReady()
       definitionsOverTime([['2026-08-30T20:00:00Z']])
@@ -786,6 +802,27 @@ describe('Shows · Playlists tab editing', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Create playlist' }))
       await waitFor(() => expect(putSpy).toHaveBeenCalled())
       expect(putSpy.mock.calls[0]?.[1]).toMatchObject({ runner: 'fpp', entries: [] })
+    })
+
+    it('offers the copy received last, even when an older copy has a later capture time', async () => {
+      const copy = (hash: string, capturedAt: string, receivedAt: string) => ({
+        instanceUuid: 'uuid-1', playlistName: 'WinterRidge_Main', playlistHash: hash.repeat(64), capturedAt, receivedAt,
+      })
+      stubs.listFPPPlaylistDefinitions = () =>
+        Promise.resolve({
+          serverTime: '2026-08-30T21:00:00Z',
+          definitions: [copy('a', '2026-08-30T20:00:00Z', '2026-08-30T18:00:00Z'), copy('b', '2026-08-30T17:00:00Z', '2026-08-30T19:00:00Z')],
+        })
+      setupDraft(['config:write'], { fpp: [makeFPPInstance('barn-player', { instanceUuid: 'uuid-1' })] })
+      await waitFor(() => expect(screen.getByText('No playlists yet.')).toBeInTheDocument())
+      fireEvent.click(screen.getByRole('button', { name: 'New playlist' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Show playlist' }))
+      fireEvent.click(screen.getByRole('button', { name: 'FPP' }))
+      fireEvent.change(await screen.findByRole('combobox', { name: 'Instance' }), { target: { value: 'uuid-1' } })
+
+      const picker = await screen.findByRole('combobox', { name: 'FPP playlist' })
+      await waitFor(() => expect(within(picker).getAllByRole('option').map((o) => (o as HTMLOptionElement).value)).toContain('b'.repeat(64)))
+      expect(within(picker).getAllByRole('option').map((o) => (o as HTMLOptionElement).value)).not.toContain('a'.repeat(64))
     })
 
     it('does not create with a taken id and offers to open the existing playlist', async () => {

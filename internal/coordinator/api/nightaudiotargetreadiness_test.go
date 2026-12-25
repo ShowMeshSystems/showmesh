@@ -43,7 +43,7 @@ func TestNightBackgroundAudioReadiness_ShowAudioNodeWithoutSettingsFails(t *test
 	putBackgroundAudioAsset(t, st, movedAudioShow, "bg-2", movedAudioNewNode, "asset-2")
 	ba := twoItemBackgroundAudioConfig(movedAudioNewNode, config.NightSessionBackgroundRepeatPlaylist, config.NightSessionBackgroundResumeRestart, config.NightSessionItemTransitionSequential)
 
-	checks := h.nightCheckBackgroundAudioReadiness(context.Background(), testNow, movedAudioShow, ba)
+	checks := h.nightCheckBackgroundAudioReadiness(context.Background(), testNow, movedAudioShow, ba, nightTrackLengthAsk)
 
 	setup, ok := findNightCheck(checks, nightBackgroundAudioNodeSetupPrefix+movedAudioOldNode)
 	if !ok || setup.health != nightHealthFailed() {
@@ -69,7 +69,7 @@ func TestNightBackgroundAudioReadiness_ConfiguredNodePasses(t *testing.T) {
 	putAudioNodeForTest(t, st, "node-a")
 	ba := twoItemBackgroundAudioConfig("node-a", config.NightSessionBackgroundRepeatPlaylist, config.NightSessionBackgroundResumeRestart, config.NightSessionItemTransitionSequential)
 
-	checks := h.nightCheckBackgroundAudioReadiness(context.Background(), testNow, "halloween", ba)
+	checks := h.nightCheckBackgroundAudioReadiness(context.Background(), testNow, "halloween", ba, nightTrackLengthAsk)
 
 	setup, ok := findNightCheck(checks, nightBackgroundAudioNodeSetupPrefix+"node-a")
 	if !ok || setup.health != nightHealthHealthy() {

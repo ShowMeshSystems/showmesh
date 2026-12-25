@@ -88,7 +88,7 @@ func TestCmdConfigGetNotFound(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(http.StatusNotFound)
-		_, _ = fmt.Fprint(w, `{"type":"https://showmesh.dev/problems/resource-not-found","title":"Resource not found","status":404,"detail":"no fpp.endpoints configuration has been created yet; PUT one to create it"}`)
+		_, _ = fmt.Fprint(w, `{"type":"https://showmesh.dev/problems/resource-not-found","title":"Resource not found","status":404,"detail":"No FPP players are set up yet. Add one in Settings, Connections."}`)
 	}))
 	defer ts.Close()
 
@@ -647,7 +647,7 @@ func TestCmdConfigSetNotFoundSendsNoIfMatch(t *testing.T) {
 		if r.Method == http.MethodGet {
 			w.Header().Set("Content-Type", "application/problem+json")
 			w.WriteHeader(http.StatusNotFound)
-			_, _ = fmt.Fprint(w, `{"type":"https://showmesh.dev/problems/resource-not-found","title":"Resource not found","status":404,"detail":"no fpp.endpoints configuration has been created yet; PUT one to create it"}`)
+			_, _ = fmt.Fprint(w, `{"type":"https://showmesh.dev/problems/resource-not-found","title":"Resource not found","status":404,"detail":"No FPP players are set up yet. Add one in Settings, Connections."}`)
 			return
 		}
 		_, sawIfMatch = r.Header["If-Match"]

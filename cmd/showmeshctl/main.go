@@ -102,6 +102,8 @@ func run(args []string, stdout, stderr io.Writer, clock func() time.Time) int {
 		return cmdCueCatalog(rest, stdout, stderr, clock)
 	case "fallback":
 		return cmdFallback(rest, stdout, stderr, clock)
+	case "companion":
+		return cmdCompanion(rest, stdout, stderr, clock)
 	case "companion-reports":
 		return cmdCompanionReports(rest, stdout, stderr, clock)
 	case "principal":
@@ -378,8 +380,8 @@ Commands:
   resolume action set-layer-bypass <id> <bool>   set a layer's bypass and confirm by evidence (write)
   resolume action set-layer-master <id> <value>  set a layer's master level (write)
   resolume action fade-layer <layer> <percent>  fade a layer's master over OSC (write)
-  resolume action launch-group-column --group <n> --deck <deck> <column>  launch a column in one layer group over OSC (write)
-  resolume action clear-group <n>             clear every layer in a layer group over OSC (write)
+  resolume action launch-group-column --group <n> --deck <deck> <column>  launch a column in one layer group (write)
+  resolume action clear-group <n>             clear every layer in a layer group (write)
   resolume instance list               show the configured resolume.instances configuration
                                        (requires config:write)
   resolume instance set --id --url     write a new resolume.instances revision naming exactly
@@ -436,6 +438,9 @@ Commands:
   fallback clear --confirm <fpp-instance-uuid>
                                         forget one player's stored fallback state (write,
                                         requires fpp:command)
+  companion list                       every ShowMesh Companion, whether it is reporting, and
+                                        what it says about its own computer
+  companion show <companion-id>        one companion in full
   companion-reports list               files companions uploaded, such as Resolume crash
                                         reports, newest first
   companion-reports get <report-id>    print one uploaded report's content
@@ -545,6 +550,7 @@ Commands:
   principal list                       list every principal (requires principal:read)
   principal create -name -kind -role [--password|--password-stdin]
                            create a principal (write, requires principal:write)
+  principal delete --confirm <id>     delete a principal and its tokens (write)
   principal disable <id>              disable a principal (write; refused 409 if this
                                        is the last enabled administrator, ADR-039)
   principal enable <id>               enable a principal (write)

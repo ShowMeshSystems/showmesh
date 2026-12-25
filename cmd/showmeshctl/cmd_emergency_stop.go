@@ -56,8 +56,8 @@ func printEmergencyStopUsage(w io.Writer) {
 	_, _ = fmt.Fprint(w, `usage: showmeshctl emergency-stop <subcommand> [flags]
 
 Stop playout immediately, at one of three levels, each with its own
-optional follow-up actions (configured with "showmeshctl config set
-show.emergencystop", requires config:write). Every subcommand requires
+optional follow-up actions (configured with "showmeshctl emergency-stop
+config set", requires config:write). Every subcommand requires
 show:emergencystop:invoke.
 
   stop              Stop playout immediately.

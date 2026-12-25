@@ -97,7 +97,7 @@ ANNOUNCE_TIMESCALE_DEST=/usr/local/lib/showmesh/announce-grandmaster-timescale.s
 AGENT_DROPIN_DEST=/etc/systemd/system/showmesh-agent.service.d/10-showmesh-ptp-audio-runtime.conf
 
 if [ "$(id -u)" -ne 0 ]; then
-  echo "install-ptp-audio.sh: must be run as root" >&2
+  echo "install-ptp-audio.sh: This script needs root. Run it again with sudo." >&2
   exit 1
 fi
 
@@ -111,10 +111,10 @@ ROLE="${3:-follower}"
 AUDIO_CARD_MATCH="${4:-M4}"
 
 case "$DOMAIN" in
-  ''|*[!0-9]*) echo "install-ptp-audio.sh: domain must be a non-negative integer, got '$DOMAIN'" >&2; exit 2 ;;
+  ''|*[!0-9]*) echo "install-ptp-audio.sh: The domain '$DOMAIN' is not a whole number. Pass a number from 0 to 127." >&2; exit 2 ;;
 esac
 if [ "$DOMAIN" -gt 127 ]; then
-  echo "install-ptp-audio.sh: domain must be 0-127 per IEEE 1588, got '$DOMAIN'" >&2
+  echo "install-ptp-audio.sh: The domain '$DOMAIN' is out of range. Pass a number from 0 to 127." >&2
   exit 2
 fi
 
@@ -141,13 +141,13 @@ case "$ROLE" in
     PRIORITY1_LINE=""
     ;;
   *)
-    echo "install-ptp-audio.sh: role must be follower, grandmaster, or auto, got '$ROLE'" >&2
+    echo "install-ptp-audio.sh: The role '$ROLE' is not known. Pass follower, grandmaster or auto." >&2
     exit 2
     ;;
 esac
 
 if [ ! -e "/sys/class/net/$IFACE" ]; then
-  echo "install-ptp-audio.sh: no interface named '$IFACE' (checked /sys/class/net/$IFACE)" >&2
+  echo "install-ptp-audio.sh: No network interface is named '$IFACE'. Run 'ip link' and pass one of the names it lists." >&2
   exit 1
 fi
 
@@ -158,7 +158,7 @@ echo "install-ptp-audio.sh: provisioning PTP-disciplined PipeWire audio for inte
 # is meant to run unchanged on the Raspberry Pi 3B+ target too (Debian-based
 # Raspberry Pi OS). It refuses only when apt-get itself is missing.
 if ! command -v apt-get >/dev/null 2>&1; then
-  echo "install-ptp-audio.sh: apt-get not found; this installer only supports Debian-family hosts" >&2
+  echo "install-ptp-audio.sh: apt-get was not found. Run this script on a Debian-family system." >&2
   exit 1
 fi
 
@@ -188,11 +188,11 @@ fi
 if [ -n "$PHC_INDEX" ]; then
   PHC_DEV="/dev/ptp$PHC_INDEX"
   TIMESTAMPING=hardware
-  echo "install-ptp-audio.sh: found PHC $PHC_DEV for $IFACE ($PHC_SYSFS_DIR/ptp$PHC_INDEX); ptp4l will use hardware timestamping"
+  echo "install-ptp-audio.sh: Found PHC $PHC_DEV for $IFACE at $PHC_SYSFS_DIR/ptp$PHC_INDEX. ptp4l will use hardware timestamping."
 else
   PHC_DEV=""
   TIMESTAMPING=software
-  echo "install-ptp-audio.sh: no PHC found for $IFACE (no $PHC_SYSFS_DIR, or it has no ptpN entry); ptp4l will use software timestamping. This is expected on a Raspberry Pi 3B+ (LAN7515 USB NIC, RES-019 section 4.6) and on any virtual/container interface. Software timestamping disciplines CLOCK_REALTIME (there is no PHC to discipline instead, RES-019 section 5.1), so PipeWire's node.driver is pointed at clock.id=realtime rather than a PHC device (see the PipeWire config section below): this node is still PTP-disciplined end to end, just through the system clock instead of a hardware clock."
+  echo "install-ptp-audio.sh: No PHC was found for $IFACE under $PHC_SYSFS_DIR, so ptp4l will use software timestamping and PipeWire will clock from CLOCK_REALTIME. This is expected on a Raspberry Pi 3B+ or a virtual interface."
 fi
 
 # --- PHC-less node: exactly one writer on CLOCK_REALTIME ---
@@ -208,21 +208,21 @@ if [ -z "$PHC_DEV" ]; then
   NTP_DISABLED=""
   for svc in systemd-timesyncd chrony chronyd ntp ntpd; do
     if systemctl is-active --quiet "$svc.service" 2>/dev/null; then
-      echo "install-ptp-audio.sh: $svc.service is disciplining CLOCK_REALTIME on a PHC-less node; ptp4l is about to do the same. Turning $svc.service off so exactly one thing owns this node's system clock."
+      echo "install-ptp-audio.sh: $svc.service is setting CLOCK_REALTIME, which ptp4l is about to do on this node without a PHC. Turning $svc.service off."
       if [ "$svc" = "systemd-timesyncd" ]; then
         timedatectl set-ntp false 2>/dev/null || true
       else
         systemctl disable --now "$svc.service" >/dev/null 2>&1 || true
       fi
       if systemctl is-active --quiet "$svc.service" 2>/dev/null; then
-        echo "install-ptp-audio.sh: could not stop $svc.service; refusing to leave two writers on CLOCK_REALTIME (ptp4l and $svc.service). Stop it by hand and re-run this script." >&2
+        echo "install-ptp-audio.sh: Could not stop $svc.service, so it and ptp4l would both set CLOCK_REALTIME. Stop it by hand and run this script again." >&2
         exit 1
       fi
       NTP_DISABLED="$NTP_DISABLED $svc.service"
     fi
   done
   if [ -n "$NTP_DISABLED" ]; then
-    echo "install-ptp-audio.sh: stopped and disabled$NTP_DISABLED; ptp4l now owns this node's system clock (CLOCK_REALTIME). See deploy/node/PTP-AUDIO.md to put NTP back."
+    echo "install-ptp-audio.sh: Stopped and disabled$NTP_DISABLED, so ptp4l now sets this node's CLOCK_REALTIME. See deploy/node/PTP-AUDIO.md to put NTP back."
   else
     echo "install-ptp-audio.sh: no active NTP client found on this PHC-less node; ptp4l will be the only thing disciplining CLOCK_REALTIME"
   fi
@@ -318,12 +318,14 @@ if [ "$ROLE" = "grandmaster" ] && [ -n "$PHC_DEV" ]; then
     SYS_EPOCH="$(date +%s.%N)"
     if [ -n "$PHC_EPOCH" ]; then
       PHC_OFFSET="$(awk -v a="$PHC_EPOCH" -v b="$SYS_EPOCH" 'BEGIN{printf "%.3f", (a-b)}')"
-      echo "install-ptp-audio.sh: $PHC_DEV reads ${PHC_OFFSET}s relative to this host's system clock before phc2sys corrects it (phc_ctl output: $PHC_GET)"
+      echo "install-ptp-audio.sh: $PHC_DEV reads ${PHC_OFFSET}s relative to this host's system clock before phc2sys corrects it. phc_ctl printed:"
+      echo "$PHC_GET"
     else
-      echo "install-ptp-audio.sh: could not parse a timestamp out of 'phc_ctl $PHC_DEV get' output; the PHC-to-system offset before correction is unknown, not zero (raw output: $PHC_GET)"
+      echo "install-ptp-audio.sh: No timestamp could be read from 'phc_ctl $PHC_DEV get', so the offset before correction is unknown, not zero. It printed:"
+      echo "$PHC_GET"
     fi
   else
-    echo "install-ptp-audio.sh: phc_ctl not found (part of linuxptp); the PHC-to-system offset before phc2sys corrects it is unknown, not zero"
+    echo "install-ptp-audio.sh: phc_ctl was not found, so the PHC-to-system offset before phc2sys corrects it is unknown, not zero. Check that linuxptp is installed."
   fi
 
   sed -e "s|@PHC_DEV@|$PHC_DEV|g" \
@@ -364,7 +366,7 @@ if command -v udevadm >/dev/null 2>&1; then
   udevadm control --reload-rules 2>/dev/null || true
   udevadm trigger --subsystem-match=ptp 2>/dev/null || true
 else
-  echo "install-ptp-audio.sh: WARNING: udevadm not found; rule installed at $UDEV_RULE_DEST but not (re)applied. Expected inside a plain container; not expected on a real node." >&2
+  echo "install-ptp-audio.sh: WARNING: udevadm was not found, so the rule at $UDEV_RULE_DEST is installed but not applied. This is expected in a container; on a real node, install udev and run this script again." >&2
 fi
 
 # --- showmesh user/group: created here if deploy/node/install.sh has not
@@ -384,7 +386,7 @@ if ! getent passwd "$SERVICE_USER" >/dev/null 2>&1; then
   echo "install-ptp-audio.sh: created user $SERVICE_USER"
 fi
 usermod -aG audio "$SERVICE_USER" 2>/dev/null || \
-  echo "install-ptp-audio.sh: WARNING: could not add $SERVICE_USER to the 'audio' group (group may not exist on this host); ALSA device access may need manual attention."
+  echo "install-ptp-audio.sh: WARNING: could not add $SERVICE_USER to the 'audio' group, so audio devices may be out of reach. Check that the group exists, then run: usermod -aG audio $SERVICE_USER"
 mkdir -p "$STATE_DIR"
 chown "$SERVICE_USER:$SERVICE_GROUP" "$STATE_DIR"
 chmod 0750 "$STATE_DIR"
@@ -454,7 +456,8 @@ echo "install-ptp-audio.sh: wrote $AGENT_DROPIN_DEST"
 SYSTEMD_AVAILABLE=1
 if ! systemctl daemon-reload 2>/tmp/showmesh-ptp-install-systemctl-err; then
   SYSTEMD_AVAILABLE=0
-  echo "install-ptp-audio.sh: WARNING: systemctl daemon-reload failed ($(tr -d '\n' < /tmp/showmesh-ptp-install-systemctl-err)). This host is not running systemd as PID 1 (expected inside a plain container; not expected on a real node). Every file above is installed but nothing is enabled or started." >&2
+  echo "install-ptp-audio.sh: WARNING: systemctl daemon-reload failed, so every file is installed but nothing is enabled or started. This is expected in a container; on a real node, fix systemd and run this script again." >&2
+  sed 's/^/  /' /tmp/showmesh-ptp-install-systemctl-err >&2
   rm -f /tmp/showmesh-ptp-install-systemctl-err
 fi
 
@@ -471,7 +474,7 @@ fi
 echo ""
 echo "install-ptp-audio.sh: done."
 echo "  Installed: linuxptp $(dpkg-query -W -f='${Version}' linuxptp 2>/dev/null || echo unknown), pipewire $(dpkg-query -W -f='${Version}' pipewire 2>/dev/null || echo unknown), wireplumber $(dpkg-query -W -f='${Version}' wireplumber 2>/dev/null || echo unknown), gstreamer1.0-pipewire $(dpkg-query -W -f='${Version}' gstreamer1.0-pipewire 2>/dev/null || echo unknown)"
-echo "  PTP: interface=$IFACE domain=$DOMAIN role=$ROLE clientOnly=$CLIENT_ONLY timestamping=$TIMESTAMPING phc=${PHC_DEV:-none (clocking from CLOCK_REALTIME)}"
+echo "  PTP: interface=$IFACE domain=$DOMAIN role=$ROLE clientOnly=$CLIENT_ONLY timestamping=$TIMESTAMPING phc=${PHC_DEV:-none, clocking from CLOCK_REALTIME}"
 if [ "$SYSTEMD_AVAILABLE" -eq 1 ]; then
   if systemctl is-active --quiet ptp4l-showmesh.service; then
     # Report the actual, currently-observed port state honestly rather than
@@ -483,26 +486,26 @@ if [ "$SYSTEMD_AVAILABLE" -eq 1 ]; then
     # (lock state, grandmaster identity, PipeWire driver, sink slaving).
     PORT_STATE="$(pmc -u -b 0 -d "$DOMAIN" -s "$PTP_RO_SOCKET" 'GET PORT_DATA_SET' 2>/dev/null | awk -F'[[:space:]]+' '/portState/{print $NF; exit}')"
     case "$PORT_STATE" in
-      MASTER) echo "  ptp4l-showmesh.service: active, port state MASTER -- this node is currently the domain's active clock (expected for role=grandmaster/auto with nothing better on the wire; unexpected for role=follower)." ;;
-      SLAVE) echo "  ptp4l-showmesh.service: active, port state SLAVE -- following another clock on this domain. Run verify-ptp-audio.sh for its identity and offset." ;;
-      "") echo "  ptp4l-showmesh.service: active, port state not yet available (pmc got no answer -- ptp4l may still be starting). Run verify-ptp-audio.sh shortly." ;;
+      MASTER) echo "  ptp4l-showmesh.service: active, port state MASTER, so this node is the domain's active clock. That is expected for grandmaster or auto with nothing better on the wire, and wrong for follower." ;;
+      SLAVE) echo "  ptp4l-showmesh.service: active, port state SLAVE, following another clock on this domain. Run verify-ptp-audio.sh for its identity and offset." ;;
+      "") echo "  ptp4l-showmesh.service: active, port state not yet available because pmc got no answer. Run verify-ptp-audio.sh shortly." ;;
       *) echo "  ptp4l-showmesh.service: active, port state $PORT_STATE." ;;
     esac
   else
-    echo "  ptp4l-showmesh.service: NOT active (systemctl status ptp4l-showmesh.service for why)."
+    echo "  ptp4l-showmesh.service: NOT active. Run: systemctl status ptp4l-showmesh.service"
   fi
-  echo "  PipeWire graph clock: $([ -n "$PHC_DEV" ] && echo "configured for $PHC_DEV" || echo "configured for clock.id=realtime (no PHC on $IFACE)"), node.group=$PTP_NODE_GROUP, audio-card-match=$AUDIO_CARD_MATCH. Run verify-ptp-audio.sh to confirm the running graph actually elected this driver for the card, not just that both exist."
+  echo "  PipeWire graph clock: $([ -n "$PHC_DEV" ] && echo "configured for $PHC_DEV" || echo "configured for clock.id=realtime because $IFACE has no PHC"), node.group=$PTP_NODE_GROUP, audio-card-match=$AUDIO_CARD_MATCH. Run verify-ptp-audio.sh to confirm this driver is the one driving the card."
   if [ -e "$PHC2SYS_UNIT_DEST" ]; then
     if systemctl is-active --quiet phc2sys-showmesh.service; then
       echo "  phc2sys-showmesh.service: active, disciplining $PHC_DEV from this host's system clock (role=grandmaster)."
     else
-      echo "  phc2sys-showmesh.service: NOT active (systemctl status phc2sys-showmesh.service for why); this PHC is not being corrected."
+      echo "  phc2sys-showmesh.service: NOT active, so this PHC is not being corrected. Run: systemctl status phc2sys-showmesh.service"
     fi
   fi
 else
-  echo "  Services installed but not started (no systemd PID 1 on this host). Run 'systemctl daemon-reload && systemctl enable --now ptp4l-showmesh.service pipewire-showmesh.service wireplumber-showmesh.service' once this host boots under systemd."
+  echo "  Services are installed but not started, because this host is not running systemd. Once it is, run: systemctl daemon-reload && systemctl enable --now ptp4l-showmesh.service pipewire-showmesh.service wireplumber-showmesh.service"
 fi
-echo "  Configure the ShowMesh agent's node.clock as provider=external, interface=$IFACE, domain=$DOMAIN (see deploy/node/PTP-AUDIO.md) -- never provider=managed, which would start a second ptp4l on this interface."
+echo "  Set the ShowMesh agent's node.clock to provider=external, interface=$IFACE, domain=$DOMAIN, as deploy/node/PTP-AUDIO.md describes. Do not use provider=managed, which would start a second ptp4l on this interface."
 if [ "$SYSTEMD_AVAILABLE" -eq 1 ] && systemctl is-active --quiet showmesh-agent.service; then
-  echo "  showmesh-agent.service is already running; restart it (systemctl restart showmesh-agent.service) to pick up PIPEWIRE_RUNTIME_DIR/XDG_RUNTIME_DIR from $AGENT_DROPIN_DEST."
+  echo "  showmesh-agent.service is already running. Run 'systemctl restart showmesh-agent.service' to pick up PIPEWIRE_RUNTIME_DIR and XDG_RUNTIME_DIR from $AGENT_DROPIN_DEST."
 fi

@@ -85,6 +85,7 @@ import type {
   PrincipalResponse,
   PrincipalsResponse,
   AlignedAudioStartResult,
+  AudioSessionApplyParams,
   AudioSessionCommandResult,
   RenderCommandResult,
   RenderSettingsConfigResponse,
@@ -234,8 +235,9 @@ export function getFPPEndpointsConfig(): Promise<FPPEndpointsConfigResponse> {
 
 export function putFPPEndpointsConfig(
   payload: ConfigFPPEndpointsPayload,
+  precondition?: number | 'none',
 ): Promise<FPPEndpointsConfigResponse> {
-  return store.putFPPEndpointsConfig(payload)
+  return store.putFPPEndpointsConfig(payload, precondition)
 }
 
 // Pairing an FPP plugin by code, and writing its brightness ceiling.
@@ -364,8 +366,9 @@ export function getResolumeInstancesConfig(): Promise<ResolumeInstancesConfigRes
 
 export function putResolumeInstancesConfig(
   payload: ConfigResolumeInstancesPayload,
+  precondition?: number | 'none',
 ): Promise<ResolumeInstancesConfigResponse> {
-  return store.putResolumeInstancesConfig(payload)
+  return store.putResolumeInstancesConfig(payload, precondition)
 }
 
 export function getResolumeInstancesConfigRevisions(): Promise<ConfigRevisionsResponse> {
@@ -383,8 +386,9 @@ export function getFPPMQTTConfig(): Promise<FPPMQTTConfigResponse> {
 
 export function putFPPMQTTConfig(
   request: ConfigFPPMQTTPutRequest,
+  precondition?: number | 'none',
 ): Promise<FPPMQTTConfigResponse> {
-  return store.putFPPMQTTConfig(request)
+  return store.putFPPMQTTConfig(request, precondition)
 }
 
 export function getFPPMQTTConfigRevisions(): Promise<ConfigRevisionsResponse> {
@@ -670,8 +674,8 @@ export function listFPPSequences(): Promise<FPPSequenceListResponse> {
   return store.listFPPSequences()
 }
 
-export function putSequenceTestConfig(showId: string, payload: ConfigSequenceTestPayload): Promise<SequenceTestConfigResponse> {
-  return store.putSequenceTestConfig(showId, payload)
+export function putSequenceTestConfig(showId: string, payload: ConfigSequenceTestPayload, ifMatchRevision: number | 'none'): Promise<SequenceTestConfigResponse> {
+  return store.putSequenceTestConfig(showId, payload, ifMatchRevision)
 }
 
 export function runSitePower(which: 'on' | 'off'): Promise<SitePowerRunResponse> {
@@ -779,7 +783,7 @@ export function applyAudioSession(
   nodeId: string,
   sessionId: string,
   revision: bigint,
-  params?: Record<string, unknown>,
+  params?: AudioSessionApplyParams,
 ): Promise<AudioSessionCommandResult> {
   return store.applyAudioSession(nodeId, sessionId, revision, params)
 }
@@ -1030,6 +1034,10 @@ export function createPrincipal(payload: CreatePrincipalRequest): Promise<Princi
 
 export function setPrincipalRole(id: string, payload: SetPrincipalRoleRequest): Promise<PrincipalResponse> {
   return store.setPrincipalRole(id, payload)
+}
+
+export function deletePrincipal(id: string): Promise<void> {
+  return store.deletePrincipal(id)
 }
 
 export function disablePrincipal(id: string): Promise<PrincipalResponse> {

@@ -411,44 +411,45 @@ func (h *handlers) handleGetShowSurface(w http.ResponseWriter, r *http.Request) 
 	jsonWrite(w, mapShowSurfaceConfigResponse(now, rev, obj, payload))
 }
 
-// previousShowSurfaceNode reads id's currently active show.surface
-// revision's "node" field, ahead of a PUT that may change it: the
-// ADR-044 decision 5 push needs both the node a surface is moving TO and
-// the node it is moving FROM, and the write itself (writeShowConfigRevision)
-// returns only the newly activated revision. ok is false for a first-time
-// PUT (no active revision yet), matching refuseShowChange's identical
-// "nothing stored yet" case one function over.
-func (h *handlers) previousShowSurfaceNode(ctx context.Context, id string) (node string, ok bool) {
-	obj, err := h.deps.Config.GetConfigObject(ctx, config.ShowSurfaceConfigKind, id)
+// previousShowSurface is what a show.surface PUT replaced. payload is nil
+// when nothing was stored or the stored payload no longer decodes.
+type previousShowSurface struct {
+	node    string
+	hasNode bool
+	payload *config.ShowSurfacePayload
+}
+
+// readPreviousShowSurface reads surface id's active revision through reader.
+// It never fails a save: a real read failure is logged and reads as nothing
+// stored, which skips the vacated-node push and the re-apply.
+func (h *handlers) readPreviousShowSurface(ctx context.Context, reader configRevisionReader, id string) previousShowSurface {
+	obj, err := reader.GetConfigObject(ctx, config.ShowSurfaceConfigKind, id)
 	switch {
 	case errors.Is(err, store.ErrConfigObjectNotFound):
-		// The expected, silent case: a first-time PUT of this surface id
-		// has nothing to look up yet.
-		return "", false
+		return previousShowSurface{}
 	case err != nil:
-		// A real store failure, not "nothing stored yet": the caller's
-		// own vacated-node push is silently skipped if this returns false
-		// indistinguishably from the expected case above, so a transient
-		// read failure here must be visible rather than read as "this
-		// surface has never moved."
 		h.logWarn("failed to read show.surface's previous node before a write; a node this surface may be moving away from will not be pushed", "surface_id", id, "error", err)
-		return "", false
+		return previousShowSurface{}
 	case obj.CurrentRevision == 0:
-		return "", false
+		return previousShowSurface{}
 	}
-	rev, err := h.deps.Config.GetConfigRevision(ctx, config.ShowSurfaceConfigKind, id, obj.CurrentRevision)
+	rev, err := reader.GetConfigRevision(ctx, config.ShowSurfaceConfigKind, id, obj.CurrentRevision)
 	if err != nil {
 		h.logWarn("failed to read show.surface's previous revision before a write; a node this surface may be moving away from will not be pushed", "surface_id", id, "error", err)
-		return "", false
+		return previousShowSurface{}
 	}
 	var head struct {
 		Node string `json:"node"`
 	}
 	if err := jsonUnmarshalStrict(rev.PayloadJSON, &head); err != nil {
 		h.logWarn("failed to decode show.surface's previous revision before a write; a node this surface may be moving away from will not be pushed", "surface_id", id, "error", err)
-		return "", false
+		return previousShowSurface{}
 	}
-	return head.Node, true
+	previous := previousShowSurface{node: head.Node, hasNode: true}
+	if payload, verr := config.DecodeShowSurfacePayload(rev.PayloadJSON, alwaysTrue, alwaysTrue); verr == nil {
+		previous.payload = &payload
+	}
+	return previous
 }
 
 // surfaceConflictError carries a surface conflict out of the write
@@ -501,9 +502,6 @@ func (h *handlers) handlePutShowSurface(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	previousNode, hadPreviousNode := h.previousShowSurfaceNode(r.Context(), id)
-	previous, hadPrevious := h.storedShowSurfacePayload(r.Context(), id)
-
 	raw, err := io.ReadAll(io.LimitReader(r.Body, maxShowConfigRequestBodyBytes+1))
 	if err != nil {
 		h.writeInternalError(w, now, "read show.surface request body", err)
@@ -534,17 +532,26 @@ func (h *handlers) handlePutShowSurface(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	// Only tx may be used in here: the store has one connection, and this
+	// write holds it.
+	var previous previousShowSurface
+	check := func(ctx context.Context, tx *store.Tx) error {
+		if err := refuseShowChangeInTx(config.ShowSurfaceConfigKind, id, payload.Show)(ctx, tx); err != nil {
+			return err
+		}
+		previous = h.readPreviousShowSurface(ctx, tx, id)
+		return refuseSurfaceConflict(id, payload)(ctx, tx)
+	}
 	activated, nextRevisionNo, writeErr := h.writeShowConfigRevisionChecked(r, now, ac, config.ShowSurfaceConfigKind, id, payloadJSON, precondition,
-		map[string]any{"show": payload.Show, "node": payload.Node}, refuseSurfaceConflict(id, payload))
+		map[string]any{"show": payload.Show, "node": payload.Node}, check)
 	if writeErr != nil {
 		var conflictErr *surfaceConflictError
 		if errors.As(writeErr, &conflictErr) {
 			writeProblem(w, h.logger, now, mapValidationError(conflictErr.verr))
 			return
 		}
-		var conflict *errConfigRevisionPreconditionFailed
-		if errors.As(writeErr, &conflict) {
-			writeProblem(w, h.logger, now, configRevisionConflictProblem(conflict))
+		if problem := showScopedSaveProblem(writeErr); problem != nil {
+			writeProblem(w, h.logger, now, *problem)
 			return
 		}
 		h.writeInternalError(w, now, "write show.surface config revision", writeErr)
@@ -555,10 +562,10 @@ func (h *handlers) handlePutShowSurface(w http.ResponseWriter, r *http.Request) 
 	// moved the surface from a different node, that previous node too:
 	// its own channel ranges just lost this surface's contribution.
 	h.pushFPPConnectToNode(r.Context(), payload.Node)
-	if hadPreviousNode && previousNode != payload.Node {
-		h.pushFPPConnectToNode(r.Context(), previousNode)
+	if previous.hasNode && previous.node != payload.Node {
+		h.pushFPPConnectToNode(r.Context(), previous.node)
 	}
-	if hadPrevious && previous.Node == payload.Node && surfaceRenderGeometryChanged(previous, payload) {
+	if previous.payload != nil && previous.node == payload.Node && surfaceRenderGeometryChanged(*previous.payload, payload) {
 		h.surfaceReapplyWG.Add(1)
 		go func() {
 			defer h.surfaceReapplyWG.Done()
@@ -580,8 +587,45 @@ func (h *handlers) handleGetShowSurfaceRevisions(w http.ResponseWriter, r *http.
 // show.surface id from another configuration object (its own references
 // run outward, to a show and a declared node, never inward), so there is
 // no dangling reference to consider and no live selector to protect.
+//
+// A committed delete pushes to the node the surface was on, which just lost
+// this surface's channel range (ADR-044 decision 5).
 func (h *handlers) handleDeleteShowSurface(w http.ResponseWriter, r *http.Request) {
-	h.handleDeleteShowConfigObject(w, r, config.ShowSurfaceConfigKind, nil)
+	id := r.PathValue("id")
+	var node string
+	readNode := func(ctx context.Context, tx *store.Tx) error {
+		var err error
+		if node, err = storedSurfaceNode(ctx, tx, id); err != nil {
+			h.logWarn("failed to read a show.surface's node before deleting it; that node will not be pushed", "surface_id", id, "error", err)
+		}
+		return nil
+	}
+	if h.handleDeleteShowConfigObject(w, r, config.ShowSurfaceConfigKind, readNode) && node != "" {
+		h.pushFPPConnectToNode(r.Context(), node)
+	}
+}
+
+// storedSurfaceNode returns the node live surface id is on, or "" when its
+// stored revision names none.
+func storedSurfaceNode(ctx context.Context, tx *store.Tx, id string) (string, error) {
+	obj, err := tx.GetConfigObject(ctx, config.ShowSurfaceConfigKind, id)
+	if err != nil {
+		return "", err
+	}
+	if obj.CurrentRevision == 0 {
+		return "", nil
+	}
+	rev, err := tx.GetConfigRevision(ctx, config.ShowSurfaceConfigKind, id, obj.CurrentRevision)
+	if err != nil {
+		return "", err
+	}
+	var head struct {
+		Node string `json:"node"`
+	}
+	if err := jsonUnmarshalStrict(rev.PayloadJSON, &head); err != nil {
+		return "", err
+	}
+	return head.Node, nil
 }
 
 func mapConfigShowSurfaceOutput(o config.ShowSurfaceOutput) v1.ConfigShowSurfaceOutput {

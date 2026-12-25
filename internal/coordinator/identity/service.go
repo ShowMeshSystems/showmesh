@@ -222,6 +222,8 @@ type Service interface {
 	// data volume, never the network), never over the API.
 	InvalidateAllSessions(ctx context.Context) error
 
+	// DeletePrincipal removes a principal with its tokens and sessions.
+	DeletePrincipal(ctx context.Context, principalID string) error
 	ListPrincipals(ctx context.Context) ([]Principal, error)
 	GetPrincipal(ctx context.Context, principalID string) (Principal, error)
 
@@ -993,6 +995,17 @@ func (s *svc) SetRole(ctx context.Context, principalID string, role Role) (Princ
 		return Principal{}, fmt.Errorf("identity: set role: %w", err)
 	}
 	return principalFromRecord(rec), nil
+}
+
+// DeletePrincipal implements [Service.DeletePrincipal].
+func (s *svc) DeletePrincipal(ctx context.Context, principalID string) error {
+	if principalID == ReservedResolumeRecoveryPrincipalID {
+		return ErrReservedPrincipal
+	}
+	if err := s.st.DeletePrincipal(ctx, principalID); err != nil {
+		return fmt.Errorf("identity: delete principal: %w", err)
+	}
+	return nil
 }
 
 func (s *svc) ListPrincipals(ctx context.Context) ([]Principal, error) {

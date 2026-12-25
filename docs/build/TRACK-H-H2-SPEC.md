@@ -208,7 +208,10 @@ The last one is what makes a playlist edit visible before showtime rather than
 at the transition. It is a warning rather than a hard failure when no
 observation has been received at all, because an FPP host that has not played
 anything since the coordinator started is the normal afternoon state, not a
-fault.
+fault. It is also a warning when the observation names a different playlist, or
+names this one with another hash but was received before the coordinator
+received the bound definition: FPP has not played the updated playlist yet. An
+observation that names no playlist still fails.
 
 This is H2's own list, frozen to this seam's original scope. §6's vocabulary
 was later opened and has taken four more conditions; the current,

@@ -29,8 +29,7 @@ const (
 	ActionSetLayerMaster ActionName = "setLayerMaster"
 	// ActionFadeLayer is registered here for its safety class only. It is
 	// sent over OSC by internal/coordinator/oscfade, never by this package.
-	ActionFadeLayer ActionName = "fadeLayer"
-	// ActionLaunchGroupColumn and ActionClearGroup are OSC-only (ADR-066).
+	ActionFadeLayer         ActionName = "fadeLayer"
 	ActionLaunchGroupColumn ActionName = "launchGroupColumn"
 	ActionClearGroup        ActionName = "clearGroup"
 )
@@ -164,9 +163,9 @@ type ActionOutcome struct {
 	// §3.8) — evidence carried alongside the outcome, never a refusal
 	// (making it one would reintroduce the fail-closed inversion D-3's own
 	// review found three times in one diff). nil means either this is not
-	// [ActionLaunchClip] (the only action that races a deck — layers are
-	// deck-independent) or the deck could not be read at confirmation
-	// time; nil is NEVER coerced to false.
+	// [ActionLaunchClip] or the deck could not be read at confirmation time;
+	// nil is NEVER coerced to false. launchGroupColumn also launches clips by
+	// id and can race a deck, but does not report it here.
 	SelectedDeckChanged *bool
 }
 
@@ -182,11 +181,14 @@ type ActionParams struct {
 	// LayerID: clearLayer, setLayerBypass, setLayerMaster.
 	LayerID ObjectID
 
-	// ColumnID: launchColumn.
+	// ColumnID: launchColumn, launchGroupColumn.
 	ColumnID ObjectID
 
 	// DeckID: selectDeck.
 	DeckID ObjectID
+
+	// GroupID: launchGroupColumn (with ColumnID), clearGroup.
+	GroupID ObjectID
 
 	// Bypassed: the requested value for setLayerBypass.
 	Bypassed bool
@@ -343,8 +345,10 @@ func (d *ActionDispatcher) Dispatch(ctx context.Context, name ActionName, params
 		outcome = d.dispatchSetLayerMaster(ctx, w, params)
 	case ActionFadeLayer:
 		return refusedOutcome(name, "A layer fade is sent over OSC, not through Resolume's web API, so it was not sent here."), nil
-	case ActionLaunchGroupColumn, ActionClearGroup:
-		return refusedOutcome(name, "Layer group actions are sent over OSC only, so nothing was sent. Set this Resolume instance to OSC control."), nil
+	case ActionLaunchGroupColumn:
+		outcome = d.dispatchLaunchGroupColumn(ctx, w, params)
+	case ActionClearGroup:
+		outcome = d.dispatchClearGroup(ctx, w, params)
 	default:
 		return ActionOutcome{}, fmt.Errorf("resolume: dispatch: unrecognized action %q", name)
 	}

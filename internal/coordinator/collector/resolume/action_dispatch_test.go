@@ -67,6 +67,11 @@ type faLayer struct {
 	// PresenceNull's.
 	bypassedValueless bool
 	masterValueless   bool
+
+	// ignoreTrigger and slots are raw JSON for "ignorecolumntrigger" and
+	// "clips"; empty means the key is absent.
+	ignoreTrigger string
+	slots         []string
 }
 
 type faClip struct {
@@ -117,6 +122,12 @@ type fakeArena struct {
 	// whenever that happens to equal the requested value, report
 	// ActionConfirmed off evidence that was never actually read.
 	answerValuelessAfterWrite bool
+
+	// failStatus answers a matching "METHOD /path" with this status and no effect.
+	failStatus map[string]int
+
+	// groups holds the raw JSON body each layer group's by-id read answers.
+	groups map[ObjectID]string
 }
 
 // newFakeArena pre-registers deck one as the selected deck, because §3.4's
@@ -151,9 +162,16 @@ func layerJSON(l *faLayer) string {
 	if l.masterValueless {
 		masterJSON = fmt.Sprintf(`{"id":%d}`, int64(l.masterParamID))
 	}
+	extra := ""
+	if l.ignoreTrigger != "" {
+		extra += `,"ignorecolumntrigger":` + l.ignoreTrigger
+	}
+	if l.slots != nil {
+		extra += `,"clips":[` + strings.Join(l.slots, ",") + `]`
+	}
 	return fmt.Sprintf(
-		`{"id":1,"bypassed":%s,"master":%s,"active_clip":%s,"transition":%s}`,
-		bypassedJSON, masterJSON, activeClipJSON, transitionJSON)
+		`{"id":1,"bypassed":%s,"master":%s,"active_clip":%s,"transition":%s%s}`,
+		bypassedJSON, masterJSON, activeClipJSON, transitionJSON, extra)
 }
 
 func clipJSON(c *faClip) string {
@@ -185,6 +203,10 @@ func (a *fakeArena) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	path := r.URL.Path
+	if status, ok := a.failStatus[r.Method+" "+path]; ok {
+		w.WriteHeader(status)
+		return
+	}
 	switch {
 	case r.Method == http.MethodGet && strings.HasPrefix(path, "/api/v1/composition/layers/by-id/"):
 		id := idFromTail(path)
@@ -198,6 +220,25 @@ func (a *fakeArena) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			l.clearPending = false
 		}
 		_, _ = w.Write([]byte(layerJSON(l)))
+
+	case r.Method == http.MethodPost && strings.HasPrefix(path, "/api/v1/composition/layergroups/by-id/") && strings.HasSuffix(path, "/clear"):
+		var group struct{ Layers []struct{ ID ObjectID } }
+		_ = json.Unmarshal([]byte(a.groups[idFromTail(strings.TrimSuffix(path, "/clear"))]), &group)
+		for _, member := range group.Layers {
+			if l, ok := a.layers[member.ID]; ok {
+				l.clearPending = true
+				l.clearReadyAt = a.now.Add(l.pendingClearDelay)
+			}
+		}
+		w.WriteHeader(http.StatusNoContent)
+
+	case r.Method == http.MethodGet && strings.HasPrefix(path, "/api/v1/composition/layergroups/by-id/"):
+		body, ok := a.groups[idFromTail(path)]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_, _ = w.Write([]byte(body))
 
 	case r.Method == http.MethodGet && strings.HasPrefix(path, "/api/v1/composition/clips/by-id/"):
 		id := idFromTail(path)
@@ -1717,23 +1758,6 @@ func TestFadeLayerStartRefusesWhenTheCompositionIsNotConfirmed(t *testing.T) {
 	d := newTestActionDispatcher(t, arena, &now, snap)
 	if _, reason := d.FadeLayerStart(context.Background(), testLayerOne); reason == "" {
 		t.Fatal("FadeLayerStart did not refuse a fade against an unconfirmed composition")
-	}
-	arena.mu.Lock()
-	defer arena.mu.Unlock()
-	if len(arena.requests) != 0 {
-		t.Errorf("requests = %v, want zero", arena.requests)
-	}
-}
-
-func TestGroupActionsAreRefusedOverREST(t *testing.T) {
-	now := time.Now()
-	arena := newFakeArena(&now)
-	d := newTestActionDispatcher(t, arena, &now, identifiedSnapshot(now))
-	for _, name := range []ActionName{ActionLaunchGroupColumn, ActionClearGroup} {
-		out, err := d.Dispatch(context.Background(), name, ActionParams{})
-		if err != nil || out.State != ActionRefused || out.Reason == "" {
-			t.Errorf("%s: outcome %+v, err %v, want refused with a reason", name, out, err)
-		}
 	}
 	arena.mu.Lock()
 	defer arena.mu.Unlock()

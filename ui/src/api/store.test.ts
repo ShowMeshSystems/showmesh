@@ -2823,7 +2823,7 @@ describe('ApiStore: Step 7 seam A configuration (RES-008 D1)', () => {
     const s = await server((_req, res) => {
       respondProblem(res, 404, makeProblem({
         type: 'https://showmesh.dev/problems/resource-not-found', status: 404,
-        detail: 'no fpp.endpoints configuration has been created yet',
+        detail: 'No FPP players are set up yet. Add one in Settings, Connections.',
       }))
     })
     const store = makeStore(s.baseUrl)
@@ -4773,5 +4773,89 @@ describe('ApiStore: asset delete (ADR-028)', () => {
     const store = makeStore(s.baseUrl)
 
     await expect(store.deleteAsset('bench-resting')).rejects.toThrow(/weather delay/)
+  })
+})
+
+describe('ApiStore: audio session command params', () => {
+  it('sends each command with the expected path and body', async () => {
+    const sent: string[] = []
+    const s = await server((req, res) => {
+      void (async () => {
+        const chunks: Buffer[] = []
+        for await (const chunk of req as AsyncIterable<Buffer>) chunks.push(chunk)
+        const body = Buffer.concat(chunks).toString('utf-8')
+        sent.push(`${req.url?.split('/sessions/s/')[1]} ${body.replace(/"idempotencyKey":"[^"]+"/, '"idempotencyKey":"K"')}`)
+        respondJson(res, 200, { command: {} })
+      })()
+    })
+    const store = makeStore(s.baseUrl)
+
+    await store.prepareAudioSession('n', 's', 1n)
+    await store.startAudioSession('n', 's', 2n)
+    await store.startAudioSession('n', 's', 3n, 1788358834726046721n)
+    await store.pauseAudioSession('n', 's', 4n)
+    await store.resumeAudioSession('n', 's', 5n)
+    await store.advanceAudioSession('n', 's', 6n)
+    await store.stopAudioSession('n', 's', 7n)
+    await store.clearAudioSession('n', 's', 8n)
+    await store.muteAudioSessionOutput('n', 's', 9n)
+    await store.unmuteAudioSessionOutput('n', 's', 10n)
+    await store.seekAudioSession('n', 's', 11n, 90000)
+    await store.setAudioSessionGain('n', 's', 12n, -6)
+    await store.fadeAudioSessionGain('n', 's', 13n, -12, 2000)
+    await store.fadeAudioSessionGain('n', 's', 14n, -12)
+    await store.applyAudioSession('n', 's', 15n, { sourceRole: 'background' })
+    await store.applyAudioSession('n', 's', 16n)
+
+    const bare = (revision: number) => `{"revision":${revision},"idempotencyKey":"K"}`
+    const withParams = (revision: number, params: string) => `{"revision":${revision},"idempotencyKey":"K","params":${params}}`
+    expect(sent).toEqual([
+      `prepare ${bare(1)}`,
+      `start ${bare(2)}`,
+      `start ${withParams(3, '{"scheduledAtNs":1788358834726046721}')}`,
+      `pause ${bare(4)}`,
+      `resume ${bare(5)}`,
+      `advance ${bare(6)}`,
+      `stop ${bare(7)}`,
+      `clear ${bare(8)}`,
+      `output/mute ${bare(9)}`,
+      `output/unmute ${bare(10)}`,
+      `seek ${withParams(11, '{"positionMs":90000}')}`,
+      `gain ${withParams(12, '{"gainDb":-6}')}`,
+      `gain/fade ${withParams(13, '{"targetGainDb":-12,"curve":"linear","durationMs":2000}')}`,
+      `gain/fade ${withParams(14, '{"targetGainDb":-12,"curve":"linear"}')}`,
+      `apply ${withParams(15, '{"sourceRole":"background"}')}`,
+      `apply ${bare(16)}`,
+    ])
+  })
+
+  // Checked by `npx tsc --noEmit` only; vitest strips types and never calls this.
+  it('rejects a wrong params shape at compile time', () => {
+    const typeCases = (store: ApiStore) => {
+      const send = store['dispatchAudioSessionCommand'].bind(store)
+      // @ts-expect-error misspelled seek field
+      void send('n', 's', 'seek', 1n, { positonMs: 1 })
+      // @ts-expect-error gain field on seek
+      void send('n', 's', 'seek', 1n, { gainDb: 1 })
+      // @ts-expect-error missing required field
+      void send('n', 's', 'gain/fade', 1n, { curve: 'linear' })
+      // @ts-expect-error seek with params omitted
+      void send('n', 's', 'seek', 1n)
+      // @ts-expect-error gain with params omitted
+      void send('n', 's', 'gain', 1n)
+      // @ts-expect-error gain/fade with params omitted
+      void send('n', 's', 'gain/fade', 1n)
+      // Commands with no required field may omit params.
+      void send('n', 's', 'start', 1n)
+      void send('n', 's', 'apply', 1n)
+      void send('n', 's', 'pause', 1n)
+      // @ts-expect-error params on a command that takes none
+      void send('n', 's', 'pause', 1n, { positionMs: 1 })
+      // @ts-expect-error scheduledAtNs must stay a bigint
+      void send('n', 's', 'start', 1n, { scheduledAtNs: 1 })
+      // @ts-expect-error misspelled apply field
+      void store.applyAudioSession('n', 's', 1n, { sourceRol: 'show' })
+    }
+    expect(typeCases).toBeTypeOf('function')
   })
 })

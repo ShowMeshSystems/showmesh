@@ -551,9 +551,9 @@ func Run() int {
 	// login, plus every stored integration.broker. Connected before apiDeps
 	// because the macro executor and the action dispatcher share the registry.
 	brokerFiles := enrollment.NewBrokerFiles(cfg.BrokerConfigDir)
-	builtInBroker := ensureBuiltInIntegrationBroker(ctx, cfg, brokerFiles, st, logger)
+	builtInBrokerLogin := newBuiltInLogin(cfg, brokerFiles, st, logger)
 	envBrokerFallback := migrateIntegrationBrokersFromEnv(ctx, st, identitySvc, cfg.IntegrationBrokers, time.Now, logger)
-	integrationBrokerSet := newIntegrationBrokerSet(st, cfg.MQTTClientID, builtInBroker, envBrokerFallback, logger)
+	integrationBrokerSet := newIntegrationBrokerSet(ctx, st, cfg.MQTTClientID, builtInBrokerLogin, cfg.IntegrationBrokers, envBrokerFallback, logger)
 	integrationBrokerSet.reconcile(ctx)
 	integrationBrokers := integrationBrokerSet.registry
 
@@ -865,6 +865,7 @@ func Run() int {
 		// AssetManifests/Config/Assets/Commands/Discovery already are.
 		FallbackPrograms:      st,
 		CompanionReports:      st,
+		CompanionStatus:       st,
 		FallbackProgramNudger: fallbackReconcile,
 		FallbackHolds:         fallbackHolds,
 		// FPPReconciliation wraps the SAME *st: api.StoreFPPReconciliation
@@ -1135,6 +1136,8 @@ func Run() int {
 		Identity: identitySvc,
 		Dispatch: macroDispatcher,
 		Brokers:  integrationBrokers,
+
+		IntegrationBrokers: integrationBrokerSet,
 		// ResolumeActions is the SAME value apiDeps.ResolumeActions holds
 		// (resolumeMgr, wired above) — Track D seam C's own "one dispatch
 		// path" rule: a macro's Resolume step and the HTTP endpoint dispatch

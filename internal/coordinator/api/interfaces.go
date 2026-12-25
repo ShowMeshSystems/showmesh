@@ -181,14 +181,11 @@ type FPPMQTTHostLister interface {
 	CurrentHosts(ctx context.Context) (map[string]string, error)
 }
 
-// FPPMQTTSecretStore stores and reports presence of the fpp.mqtt broker
-// password (ADR-039 decision 7). The value itself is never read back
-// through this interface — only Set/Clear write it, and Has reports
-// presence only.
+// FPPMQTTSecretStore reports whether an fpp.mqtt broker password is stored
+// (ADR-039 decision 7). The value is never read back through it, and a PUT
+// writes it inside the revision's own transaction.
 type FPPMQTTSecretStore interface {
 	HasFPPMQTTPassword(ctx context.Context) (bool, error)
-	SetFPPMQTTPassword(ctx context.Context, password string) error
-	ClearFPPMQTTPassword(ctx context.Context) error
 }
 
 // ObservationFilter narrows GET /api/v1/observations per contract section
@@ -396,6 +393,8 @@ type ConfigStore interface {
 	// payloads."). *store.Store already satisfies this directly, no
 	// adapter needed, matching every other method on this interface.
 	ListConfigObjects(ctx context.Context, kind string) ([]store.ConfigObjectRecord, error)
+	// ListDeletedConfigObjects returns only deleted objects of kind.
+	ListDeletedConfigObjects(ctx context.Context, kind string) ([]store.ConfigObjectRecord, error)
 }
 
 // CommandStore is what Step 7 seam C's FPP command endpoint needs from

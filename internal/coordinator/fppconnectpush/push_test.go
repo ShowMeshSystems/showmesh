@@ -4,8 +4,11 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/showmeshsystems/showmesh/internal/coordinator/config"
@@ -20,6 +23,7 @@ type fakeConfigStore struct {
 	objects   map[string]store.ConfigObjectRecord
 	revisions map[string]store.ConfigRevisionRecord
 	byKind    map[string][]string
+	deleted   map[string]bool
 }
 
 func newFakeConfigStore() *fakeConfigStore {
@@ -27,6 +31,7 @@ func newFakeConfigStore() *fakeConfigStore {
 		objects:   map[string]store.ConfigObjectRecord{},
 		revisions: map[string]store.ConfigRevisionRecord{},
 		byKind:    map[string][]string{},
+		deleted:   map[string]bool{},
 	}
 }
 
@@ -41,6 +46,7 @@ func (f *fakeConfigStore) put(kind, id string, revision int64, payloadJSON strin
 		f.byKind[kind] = append(f.byKind[kind], id)
 	}
 	f.objects[key(kind, id)] = store.ConfigObjectRecord{Kind: kind, ID: id, CurrentRevision: revision}
+	delete(f.deleted, key(kind, id))
 	f.revisions[revisionKey(kind, id, revision)] = store.ConfigRevisionRecord{
 		Kind: kind, ObjectID: id, Revision: revision, PayloadJSON: payloadJSON,
 	}
@@ -63,12 +69,21 @@ func (f *fakeConfigStore) GetConfigRevision(_ context.Context, kind, id string, 
 }
 
 func (f *fakeConfigStore) ListConfigObjects(_ context.Context, kind string) ([]store.ConfigObjectRecord, error) {
-	ids := f.byKind[kind]
-	out := make([]store.ConfigObjectRecord, 0, len(ids))
-	for _, id := range ids {
-		out = append(out, f.objects[key(kind, id)])
+	return f.list(kind, false), nil
+}
+
+func (f *fakeConfigStore) ListDeletedConfigObjects(_ context.Context, kind string) ([]store.ConfigObjectRecord, error) {
+	return f.list(kind, true), nil
+}
+
+func (f *fakeConfigStore) list(kind string, deleted bool) []store.ConfigObjectRecord {
+	var out []store.ConfigObjectRecord
+	for _, id := range f.byKind[kind] {
+		if f.deleted[key(kind, id)] == deleted {
+			out = append(out, f.objects[key(kind, id)])
+		}
 	}
-	return out, nil
+	return out
 }
 
 func putSurface(f *fakeConfigStore, id, show, node string, start, count int) {
@@ -769,4 +784,135 @@ func TestEachWriteProducesExactlyOnePushPerAffectedNode(t *testing.T) {
 	if len(pub.published) != 1 {
 		t.Fatalf("published %d commands, want exactly 1", len(pub.published))
 	}
+}
+
+// slowPublisher holds its first publish until release closes or its context
+// ends, and records each publish only once it completes.
+type slowPublisher struct {
+	fakePublisher
+	mu      sync.Mutex
+	started int
+	release chan struct{}
+}
+
+func (p *slowPublisher) Publish(ctx context.Context, topic string, qos byte, retain bool, payload []byte) error {
+	p.mu.Lock()
+	p.started++
+	first := p.started == 1
+	p.mu.Unlock()
+	if first {
+		select {
+		case <-p.release:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.fakePublisher.Publish(ctx, topic, qos, retain, payload)
+}
+
+func (p *slowPublisher) ranges() []any {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var out []any
+	for _, cmd := range p.published {
+		out = append(out, cmd.Params["channelRanges"])
+	}
+	return out
+}
+
+func TestPushesToOneNodeArriveInTheOrderTheirStateWasSaved(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cs := newFakeConfigStore()
+		putShow(cs, "halloween", "Halloween")
+		putSurface(cs, "garage-door", "halloween", "node-1", 1, 150)
+		pub := &slowPublisher{release: make(chan struct{})}
+		statuses := NewStatusStore()
+
+		go BestEffort(t.Context(), cs, pub, time.Now, "node-1", nil, statuses)
+		synctest.Wait()
+		cs.put(config.ShowSurfaceConfigKind, "garage-door", 2, surfaceRaw(t, 1, 300))
+		go BestEffort(t.Context(), cs, pub, time.Now, "node-1", nil, statuses)
+		synctest.Wait()
+
+		// Another node's push never waits for this one.
+		if err := ToNode(t.Context(), cs, pub, time.Now, "node-2", nil, statuses); err != nil {
+			t.Fatalf("ToNode (node-2): %v", err)
+		}
+		if got := pub.ranges(); !reflect.DeepEqual(got, []any{""}) {
+			t.Fatalf("published while node-1's first push is held = %v, want only node-2's empty range", got)
+		}
+
+		close(pub.release)
+		synctest.Wait()
+		if got := pub.ranges(); !reflect.DeepEqual(got, []any{"", "0-149", "0-299"}) {
+			t.Fatalf("published channelRanges = %v, want node-1's older state before its newer one", got)
+		}
+	})
+}
+
+func TestAPushThatWaitedStillSendsTheLatestState(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cs := newFakeConfigStore()
+		putShow(cs, "halloween", "Halloween")
+		putSurface(cs, "garage-door", "halloween", "node-1", 1, 150)
+		pub := &slowPublisher{release: make(chan struct{})} // never released: the first push times out
+		statuses := NewStatusStore()
+
+		go BestEffort(t.Context(), cs, pub, time.Now, "node-1", nil, statuses)
+		synctest.Wait()
+		cs.put(config.ShowSurfaceConfigKind, "garage-door", 2, surfaceRaw(t, 1, 300))
+		if err := ToNode(t.Context(), cs, pub, time.Now, "node-1", nil, statuses); err != nil {
+			t.Fatalf("push after a timed-out one: %v", err)
+		}
+		if got := pub.ranges(); !reflect.DeepEqual(got, []any{"0-299"}) {
+			t.Fatalf("published channelRanges = %v, want the latest state", got)
+		}
+	})
+}
+
+func surfaceRaw(t *testing.T, start, count int) string {
+	t.Helper()
+	cs := newFakeConfigStore()
+	putSurface(cs, "garage-door", "halloween", "node-1", start, count)
+	rev, err := cs.GetConfigRevision(context.Background(), config.ShowSurfaceConfigKind, "garage-door", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rev.PayloadJSON
+}
+
+// TestIdempotencyKeyNeverRepeatsWhenASurfaceIsDeleted: an agent answers a
+// repeated key from its cache, so a delete that restored an earlier key
+// would leave the node advertising the deleted surface's range.
+func TestIdempotencyKeyNeverRepeatsWhenASurfaceIsDeleted(t *testing.T) {
+	cs := newFakeConfigStore()
+	putShow(cs, "halloween", "Halloween")
+	seen := map[string]string{}
+	push := func(step, wantRanges string) {
+		t.Helper()
+		pub := &fakePublisher{}
+		if err := ToNode(context.Background(), cs, pub, time.Now, "node-1", nil, nil); err != nil {
+			t.Fatalf("ToNode (%s): %v", step, err)
+		}
+		cmd, _ := pub.last()
+		if cmd.Params["channelRanges"] != wantRanges {
+			t.Fatalf("%s: channelRanges = %v, want %q", step, cmd.Params["channelRanges"], wantRanges)
+		}
+		if earlier, repeated := seen[cmd.IdempotencyKey]; repeated {
+			t.Errorf("%s repeats the idempotency key of %s", step, earlier)
+		}
+		seen[cmd.IdempotencyKey] = step
+	}
+
+	push("before the surface exists", "")
+	putSurface(cs, "garage-door", "halloween", "node-1", 1, 150)
+	push("surface added", "0-149")
+	cs.deleted[key(config.ShowSurfaceConfigKind, "garage-door")] = true
+	push("surface deleted", "")
+	cs.put(config.ShowSurfaceConfigKind, "garage-door", 2, addedSurfaceRaw(t))
+	push("surface created again", "0-149")
+	cs.deleted[key(config.ShowSurfaceConfigKind, "garage-door")] = true
+	push("surface deleted again", "")
 }

@@ -370,7 +370,7 @@ func (h *handlers) handleNightCommand(w http.ResponseWriter, r *http.Request) {
 		// Runs its own FPP/asset work, and its own phase="run-readiness"
 		// interlock evidence, outside any transaction; see
 		// [handlers.nightRunReadinessCommand]'s own doc comment.
-		out, problem, opErr = h.nightRunReadinessCommand(ctx, now, issuer, nightRecordApplied, interlockOverrides, callerHasOverrideScope)
+		out, problem, opErr = h.nightRunReadinessCommand(ctx, now, issuer, nightRecordApplied, interlockOverrides, callerHasOverrideScope, nightTrackLengthAsk)
 	case cmd == nightCommandPrepareSite:
 		// Its own phase="prepare-site" interlock evidence is dispatched
 		// live, outside any transaction; see
@@ -1242,7 +1242,7 @@ func (h *handlers) nightStartNightCommand(ctx context.Context, now time.Time, is
 		case rerr == nil && readiness.EpochID == current.ID:
 			age := now.Sub(readiness.CompletedAt)
 			if age > 0 && age > h.nightReadinessMaxAge {
-				if _, problem, err := h.nightRunReadinessCommand(ctx, now, issuer, nightOmitApplied, interlockOverrides, callerHasOverrideScope); err != nil {
+				if _, problem, err := h.nightRunReadinessCommand(ctx, now, issuer, nightOmitApplied, interlockOverrides, callerHasOverrideScope, nightTrackLengthReuse); err != nil {
 					return nightCommandOutcome{}, nil, err
 				} else if problem != nil {
 					return nightCommandOutcome{}, problem, nil
@@ -1747,7 +1747,7 @@ type nightReadinessCheck struct {
 // phase="run-readiness" interlocks are dispatched live, for the identical
 // reason: a rule that withholds this phase refuses the command before
 // anything else is computed or persisted.
-func (h *handlers) nightRunReadinessCommand(ctx context.Context, now time.Time, issuer identity.AuditEntry, applied nightAppliedEvent, overrides []nightInterlockOverrideRequest, callerHasOverrideScope bool) (nightCommandOutcome, *v1.Problem, error) {
+func (h *handlers) nightRunReadinessCommand(ctx context.Context, now time.Time, issuer identity.AuditEntry, applied nightAppliedEvent, overrides []nightInterlockOverrideRequest, callerHasOverrideScope bool, trackLengths nightTrackLengthSource) (nightCommandOutcome, *v1.Problem, error) {
 	current, ok, err := h.deps.NightSessions.GetCurrentNightSession(ctx)
 	if err != nil {
 		return nightCommandOutcome{}, nil, err
@@ -1786,7 +1786,7 @@ func (h *handlers) nightRunReadinessCommand(ctx context.Context, now time.Time, 
 		overrideAuditParams = nightInterlockOverrideAuditParams(gate.Overridden)
 	}
 
-	checks, outcome := h.nightComputeReadinessChecks(ctx, now, current.ConfigObjectID, payload, interlockChecks)
+	checks, outcome := h.nightComputeReadinessChecks(ctx, now, current.ConfigObjectID, payload, interlockChecks, trackLengths)
 	for _, c := range checks {
 		if c.cause != nil {
 			h.logWarn("night readiness: a check could not finish", "sessionId", current.ID, "check", c.name, "error", c.cause)
@@ -1860,7 +1860,7 @@ func nightValidateReadinessEpoch(current *store.NightSessionRecord, ok bool) *v1
 // nightinstanceparticipation.go's own per-participating-instance check
 // runs here too: an FPP or Resolume instance the active show selects is
 // checked, and one it does not select is not checked at all.
-func (h *handlers) nightComputeReadinessChecks(ctx context.Context, now time.Time, pinnedSessionID string, payload config.NightSessionPayload, interlockChecks []nightReadinessCheck) ([]nightReadinessCheck, string) {
+func (h *handlers) nightComputeReadinessChecks(ctx context.Context, now time.Time, pinnedSessionID string, payload config.NightSessionPayload, interlockChecks []nightReadinessCheck, trackLengths nightTrackLengthSource) ([]nightReadinessCheck, string) {
 	pinned := nightNamedSession{id: pinnedSessionID, label: payload.Label, show: payload.Show}
 	checks := []nightReadinessCheck{nightShowMatch(ctx, h.deps.Config, &pinned)}
 	instanceIDs := map[string]bool{payload.ShowPlaylist.FPPInstanceID: true, payload.Resting.FPPInstanceID: true}
@@ -1934,7 +1934,7 @@ func (h *handlers) nightComputeReadinessChecks(ctx context.Context, now time.Tim
 	// Track F seam F5: resting.backgroundAudio's own readiness (RESTING-
 	// MODE.md §13), only when it is configured at all.
 	if ba := payload.Resting.BackgroundAudio; ba != nil {
-		checks = append(checks, h.nightCheckBackgroundAudioReadiness(ctx, now, payload.Show, ba)...)
+		checks = append(checks, h.nightCheckBackgroundAudioReadiness(ctx, now, payload.Show, ba, trackLengths)...)
 	}
 	// Program-to-LTC drift beyond audio.settings' driftIgnoreThresholdMs
 	// warns here rather than staying invisible until showtime. Runs for

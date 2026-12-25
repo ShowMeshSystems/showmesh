@@ -211,7 +211,7 @@ func (h *handlers) nightDispatchCueFPP(ctx context.Context, now time.Time, issue
 // action carries no retry identity, so a later tick must never re-publish
 // it, and an ambiguous post-send result stays ambiguous for an operator.
 func (h *handlers) nightDispatchCueMQTT(ctx context.Context, now time.Time, target config.ShowActionTarget) nightCueDispatchResult {
-	res := DispatchMQTTAction(ctx, h.deps.MQTTBrokers, target, func() time.Time { return now })
+	res := h.dispatchCheckedMQTT(ctx, target, func() time.Time { return now })
 	var outcome string
 	switch res.Outcome {
 	case outcomeWordConfirmed:

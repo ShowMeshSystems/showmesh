@@ -62,11 +62,11 @@ var ErrPrincipalNameTaken = errors.New("store: principal name already in use")
 const ReservedPrincipalID = "system-resolume-recovery"
 
 // ErrReservedPrincipal is returned by [Store.CreatePrincipal],
-// [Store.SetPrincipalDisabled], [Store.SetPrincipalRole], and
-// [Store.SetPrincipalPasswordHash] for any attempt to create, disable,
-// re-role, or re-credential [ReservedPrincipalID] through the ordinary
+// [Store.SetPrincipalDisabled], [Store.SetPrincipalRole],
+// [Store.SetPrincipalPasswordHash], and [Store.DeletePrincipal] for any attempt
+// to create, disable, re-role, re-credential, or delete [ReservedPrincipalID] through the ordinary
 // path. [Store.EnsureReservedPrincipal] is the one path that may create it.
-var ErrReservedPrincipal = errors.New("store: this is the reserved built-in Resolume recovery principal and cannot be created, disabled, re-roled, or re-credentialed through this path")
+var ErrReservedPrincipal = errors.New("store: this is the reserved built-in Resolume recovery principal and cannot be created, disabled, re-roled, re-credentialed, or deleted through this path")
 
 func insertPrincipal(ctx context.Context, s *Store, rec PrincipalRecord) (PrincipalRecord, error) {
 	now := s.now()
@@ -308,6 +308,38 @@ func (s *Store) SetPrincipalRole(ctx context.Context, principalID, role string) 
 		_, err := tx.ExecContext(ctx, `UPDATE principals SET role = ? WHERE id = ?`, role, principalID)
 		return err
 	})
+}
+
+// DeletePrincipal removes principalID. Its tokens and sessions go with it by
+// foreign-key cascade; audit rows keep the id and name as plain text.
+func (s *Store) DeletePrincipal(ctx context.Context, principalID string) error {
+	guardNotInTx(ctx, "Store.DeletePrincipal")
+	return deletePrincipal(ctx, s.db, principalID)
+}
+
+// DeletePrincipal is [Store.DeletePrincipal]'s [Tx] form.
+func (t *Tx) DeletePrincipal(ctx context.Context, principalID string) error {
+	return deletePrincipal(ctx, t.tx, principalID)
+}
+
+func deletePrincipal(ctx context.Context, q interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, principalID string) error {
+	if principalID == ReservedPrincipalID {
+		return ErrReservedPrincipal
+	}
+	res, err := q.ExecContext(ctx, `DELETE FROM principals WHERE id = ?`, principalID)
+	if err != nil {
+		return fmt.Errorf("store: delete principal %q: %w", principalID, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("store: delete principal %q: %w", principalID, err)
+	}
+	if n == 0 {
+		return ErrPrincipalNotFound
+	}
+	return nil
 }
 
 // BumpPrincipalGeneration increments principalID's generation with no

@@ -387,3 +387,38 @@ func TestAdapterFadeLayerRefusesWithoutAnOSCAddress(t *testing.T) {
 		t.Fatalf("result = %+v, want refused and not dispatched", res)
 	}
 }
+
+// TestBuildResolumeActionParamsLayerGroup proves a layer group action resolves
+// for a REST instance, and that a bad reference is refused before any dispatch.
+func TestBuildResolumeActionParamsLayerGroup(t *testing.T) {
+	tc, err := oscTestCompositionStore(t).Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	launch := func(group float64, column, deck string) map[string]any {
+		return map[string]any{"group": group, "column": column, "deck": deck}
+	}
+	tests := []struct {
+		name    string
+		action  resolume.ActionName
+		params  map[string]any
+		want    resolume.ActionParams
+		refused bool
+	}{
+		{"launch", resolume.ActionLaunchGroupColumn, launch(2, "Column 3", "Second"), resolume.ActionParams{GroupID: 6002, ColumnID: 4001}, false},
+		{"clear", resolume.ActionClearGroup, map[string]any{"group": 1.0}, resolume.ActionParams{GroupID: 6001}, false},
+		{"launch unknown group", resolume.ActionLaunchGroupColumn, launch(3, "Column 3", "Second"), resolume.ActionParams{}, true},
+		{"launch unknown column", resolume.ActionLaunchGroupColumn, launch(1, "Column 9", "Second"), resolume.ActionParams{}, true},
+		{"launch unknown deck", resolume.ActionLaunchGroupColumn, launch(1, "Column 3", "Nope"), resolume.ActionParams{}, true},
+		{"clear group zero", resolume.ActionClearGroup, map[string]any{"group": 0.0}, resolume.ActionParams{}, true},
+		{"clear fractional group", resolume.ActionClearGroup, map[string]any{"group": 1.5}, resolume.ActionParams{}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, refusal, err := buildResolumeActionParams(tt.action, tt.params, tc)
+			if err != nil || got != tt.want || (refusal != "") != tt.refused {
+				t.Errorf("params = %+v, refusal %q, err %v; want %+v, refused %t", got, refusal, err, tt.want, tt.refused)
+			}
+		})
+	}
+}
