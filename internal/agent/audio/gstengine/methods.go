@@ -539,7 +539,11 @@ func (e *Engine) Release(ctx context.Context, handle agentaudio.EngineHandle) er
 	if !ok {
 		return nil
 	}
-	b.awaitFadeOut(ctx)
+	if !b.awaitFadeOut(ctx) {
+		// The caller is out of time with nothing torn down yet.
+		e.retireAsync(b)
+		return ctx.Err()
+	}
 	e.mu.Lock()
 	delete(e.retiringBranches, b)
 	e.mu.Unlock()

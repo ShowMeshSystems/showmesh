@@ -522,33 +522,37 @@ func (b *branch) freeStreamingThreads() {
 }
 
 // fadeOutLimit bounds a release's wait for the end of a fade to be mixed.
-// MEASURED: the queue and the mixer pads behind it hold up to 260ms.
+// MEASURED: the queue and the mixer pads behind it hold up to 289ms.
 const fadeOutLimit = 3 * queueMaxSizeTime
 
 // awaitFadeOut waits, up to fadeOutLimit, until the mixers have mixed the
 // end of a completed fade to silence. FadeActive clears at volume, ahead of
-// everything the queue and mixer pads still hold.
-func (b *branch) awaitFadeOut(ctx context.Context) {
+// everything the queue and mixer pads still hold. It reports false only
+// when ctx ended the wait.
+func (b *branch) awaitFadeOut(ctx context.Context) bool {
+	// Settles a fade that has arrived since anything last observed it.
+	b.observe(b.engine.cfg.now())
 	b.mu.Lock()
 	silent := b.fadeLanded && gainWithin(b.fadeTargetGain, 0, fadeGainTolerance)
 	fadeEnd := b.fadeStartPos + b.fadeDuration
 	b.mu.Unlock()
 	if !silent {
-		return
+		return true
 	}
 	limit := time.NewTimer(fadeOutLimit)
 	defer limit.Stop()
 	for !b.mixedPast(fadeEnd) {
 		select {
 		case <-limit.C:
-			return
+			return true
 		case <-ctx.Done():
-			return
+			return false
 		case <-b.engine.done:
-			return
+			return true
 		case <-time.After(2 * time.Millisecond):
 		}
 	}
+	return true
 }
 
 // mixedPast reports whether every mixer's output has reached b's own
