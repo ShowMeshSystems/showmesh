@@ -13,6 +13,11 @@ const stubs = vi.hoisted(() => ({
   deleteAsset: (() => new Promise(() => {})) as (...args: never[]) => Promise<unknown>,
 }))
 
+const initialStubs = { ...stubs }
+afterEach(() => {
+  Object.assign(stubs, initialStubs)
+})
+
 vi.mock('../api', async () => {
   const actual = await vi.importActual<typeof import('../api')>('../api')
   return {
@@ -97,8 +102,9 @@ describe('Assets library', () => {
   function setup(scopes: string[], assets: Asset[], shows: { id: string; label: string }[] = [], nodes: NodeAssetManifest[] = []) {
     stubs.listAssets = () => assetsResponse(assets)
     stubs.listConfigObjects = () => showsResponse(shows)
-    stubs.getAssetManifest = () => manifestResponse(nodes)
-    return renderLibrary({ session: signedIn(scopes) })
+    const manifestRead = vi.fn(() => manifestResponse(nodes))
+    stubs.getAssetManifest = manifestRead
+    return { ...renderLibrary({ session: signedIn(scopes) }), manifestRead }
   }
 
   it('lists current assets across every show, one row per file, naming the show on every row', async () => {
@@ -155,13 +161,17 @@ describe('Assets library', () => {
     expect(submit).toBeDisabled()
     expect(submit).toHaveAttribute('title', expect.stringMatching(/show/i))
 
+    await screen.findByRole('option', { name: /Winter Ridge 2026/ })
     fireEvent.change(screen.getByLabelText('Show'), { target: { value: 'winter-ridge-2026' } })
     expect(submit).not.toBeDisabled()
   })
 
   it('omits the four facts the coordinator does not report', async () => {
-    setup(['asset:write'], [asset()])
-    await screen.findByRole('heading', { name: 'Assets' })
+    const { manifestRead } = setup(['asset:write'], [asset()])
+    await screen.findByRole('row', { name: 'View carol-of-the-bells for media-front' })
+    await act(async () => {
+      await Promise.all(manifestRead.mock.results.map((r) => r.value))
+    })
 
     expect(screen.queryByText('On node')).not.toBeInTheDocument()
     expect(screen.queryByText('On target')).not.toBeInTheDocument()
@@ -282,7 +292,8 @@ describe('Assets library', () => {
   async function uploadWithHeldReload() {
     setup(['asset:write'], [], [{ id: 'winter-ridge-2026', label: 'Winter Ridge 2026' }])
     fireEvent.click(await screen.findByRole('button', { name: 'Upload' }))
-    fireEvent.change(await screen.findByLabelText('Show'), { target: { value: 'winter-ridge-2026' } })
+    await screen.findByRole('option', { name: /Winter Ridge 2026/ })
+    fireEvent.change(screen.getByLabelText('Show'), { target: { value: 'winter-ridge-2026' } })
     fireEvent.change(screen.getByLabelText('Logical sequence'), { target: { value: 'rooftop-finale' } })
     fireEvent.change(screen.getByLabelText(/Choose a file/i, { selector: 'input' }), {
       target: { files: [new File(['bytes'], 'rooftop-finale.fseq')] },

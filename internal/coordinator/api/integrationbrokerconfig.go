@@ -242,23 +242,50 @@ func (h *handlers) handlePutIntegrationBroker(w http.ResponseWriter, r *http.Req
 // errIntegrationBrokerInUse refuses a delete while a stored action or the
 // events.mqtt setting still names the broker.
 type errIntegrationBrokerInUse struct {
-	actions []string
+	actions []brokerAction
 	events  bool
 }
 
+// brokerAction is an action naming a broker; showDeleted means it can no longer be saved.
+type brokerAction struct {
+	id, show    string
+	showDeleted bool
+}
+
 func (e *errIntegrationBrokerInUse) Error() string {
-	return fmt.Sprintf("integration broker is in use: actions %q, events.mqtt %t", e.actions, e.events)
+	return fmt.Sprintf("integration broker is in use: actions %+v, events.mqtt %t", e.actions, e.events)
 }
 
 func (e *errIntegrationBrokerInUse) detail() string {
-	actions := "actions " + strings.Join(e.actions, ", ")
-	switch {
-	case !e.events:
-		return fmt.Sprintf("Not deleted: %s still use this broker. Move them to another broker first.", actions)
-	case len(e.actions) == 0:
-		return "Not deleted: the Home Assistant event settings still use this broker. Pick another broker there first."
+	var names []string
+	deleted := false
+	for _, a := range e.actions {
+		show := "show " + a.show
+		if a.showDeleted {
+			show, deleted = "deleted "+show, true
+		}
+		names = append(names, fmt.Sprintf("%s (%s)", a.id, show))
 	}
-	return fmt.Sprintf("Not deleted: %s and the Home Assistant event settings still use this broker. Move them to another broker first.", actions)
+	users, verb, pronoun := "", "uses", "it"
+	switch len(names) {
+	case 0:
+		return "Not deleted: the Home Assistant event settings still use this broker. Pick another broker there first."
+	case 1:
+		users = "action " + names[0]
+	default:
+		users, verb, pronoun = "actions "+strings.Join(names, ", "), "use", "them"
+	}
+	if e.events {
+		users, verb, pronoun = users+" and the Home Assistant event settings", "use", "them"
+	}
+	next := fmt.Sprintf("Move %s to another broker first.", pronoun)
+	switch {
+	case deleted && pronoun == "it":
+		next = "Run showmeshctl action list, then delete it."
+	case deleted:
+		next = "Run showmeshctl action list, then move or delete each one."
+	}
+	return fmt.Sprintf("Not deleted: %s still %s this broker. %s", users, verb, next)
 }
 
 // errIntegrationBrokerRemoved refuses a save that names a broker deleted after validation.
@@ -336,13 +363,13 @@ func (h *handlers) handleDeleteIntegrationBroker(w http.ResponseWriter, r *http.
 	h.writeInternalError(w, now, "delete integration.broker config object", err)
 }
 
-// actionsNamingBroker returns the ids of stored mqtt actions whose target names broker.
-func actionsNamingBroker(ctx context.Context, tx *store.Tx, brokerID string) ([]string, error) {
+// actionsNamingBroker returns the stored mqtt actions whose target names broker.
+func actionsNamingBroker(ctx context.Context, tx *store.Tx, brokerID string) ([]brokerAction, error) {
 	objs, err := tx.ListConfigObjects(ctx, config.ShowActionConfigKind)
 	if err != nil {
 		return nil, err
 	}
-	var users []string
+	var users []brokerAction
 	for _, obj := range objs {
 		if obj.CurrentRevision == 0 {
 			continue
@@ -356,7 +383,11 @@ func actionsNamingBroker(ctx context.Context, tx *store.Tx, brokerID string) ([]
 			continue
 		}
 		if payload.Target.Integration == config.ShowActionIntegrationMQTT && payload.Target.Broker == brokerID {
-			users = append(users, obj.ID)
+			_, err := tx.GetConfigObject(ctx, config.ShowConfigKind, payload.Show)
+			if err != nil && !errors.Is(err, store.ErrConfigObjectNotFound) {
+				return nil, err
+			}
+			users = append(users, brokerAction{id: obj.ID, show: payload.Show, showDeleted: err != nil})
 		}
 	}
 	return users, nil

@@ -350,12 +350,14 @@ func TestNightEvents_EventFailureThatRollsBackNeverFailsAGatedCommand(t *testing
 
 func TestNightEvents_EmergencyStopRecordsNoAppliedEvent(t *testing.T) {
 	ctx := context.Background()
-	for name, run := range map[string]func(*handlers) (v1.EmergencyStopNightSessionOutcome, []store.EventRecord){
-		"power down": func(h *handlers) (v1.EmergencyStopNightSessionOutcome, []store.EventRecord) {
-			return h.nightEmergencyPowerDown(ctx, testNow, identity.AuditEntry{})
+	for name, run := range map[string]func(*handlers) v1.EmergencyStopNightSessionOutcome{
+		"power down": func(h *handlers) v1.EmergencyStopNightSessionOutcome {
+			out, _, _ := h.nightEmergencyPowerDown(ctx, testNow, identity.AuditEntry{})
+			return out
 		},
-		"end session": func(h *handlers) (v1.EmergencyStopNightSessionOutcome, []store.EventRecord) {
-			return h.nightEmergencyEndSession(ctx, testNow, identity.AuditEntry{})
+		"end session": func(h *handlers) v1.EmergencyStopNightSessionOutcome {
+			out, _, _ := h.nightEmergencyEndSession(ctx, testNow, identity.AuditEntry{})
+			return out
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -366,7 +368,7 @@ func TestNightEvents_EmergencyStopRecordsNoAppliedEvent(t *testing.T) {
 			}, testNow); err != nil {
 				t.Fatalf("create night session: %v", err)
 			}
-			if out, _ := run(h); out.Outcome != nightOutcomeApplied {
+			if out := run(h); out.Outcome != nightOutcomeApplied {
 				t.Fatalf("outcome = %+v, want applied", out)
 			}
 			if got := len(nightEventsByCategory(t, st, eventCategoryNightCommandApplied)); got != 0 {

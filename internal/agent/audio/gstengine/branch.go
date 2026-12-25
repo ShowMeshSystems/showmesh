@@ -172,6 +172,8 @@ type branch struct {
 	// check) so the probe's per-buffer cost exists only for the
 	// duration of an actual fade, not for a branch's whole lifetime.
 	fadeSyncProbeID uint32
+	// fadeCurve is the control source of the last fade, or nil before any.
+	fadeCurve gstcontroller.TimedValueControlSource
 
 	// blockProbeID is the pad probe holding this branch's own contribution
 	// to the mix at queue's sink pad, or 0 when flow is not blocked. It is
@@ -525,10 +527,9 @@ func (b *branch) freeStreamingThreads() {
 // MEASURED: the queue and the mixer pads behind it hold up to 289ms.
 const fadeOutLimit = 3 * queueMaxSizeTime
 
-// awaitFadeOut waits, up to fadeOutLimit, until the mixers have mixed the
-// end of a completed fade to silence. FadeActive clears at volume, ahead of
-// everything the queue and mixer pads still hold. It reports false only
-// when ctx ended the wait.
+// awaitFadeOut waits, up to fadeOutLimit, until the end of a completed fade
+// to silence is mixed: FadeActive clears ahead of what the queue and mixer
+// pads still hold. It reports false only when ctx ended the wait.
 func (b *branch) awaitFadeOut(ctx context.Context) bool {
 	// Settles a fade that has arrived since anything last observed it.
 	b.observe(b.engine.cfg.now())
@@ -1118,13 +1119,24 @@ func (b *branch) unblockFlow() {
 // its mixer request pads: without this it can keep sounding under
 // whatever the session loads next. A property set on volume needs no
 // state-changing call of its own, so it cannot race the abandoned
-// SetState this branch's elements may still be driving. cancelFade runs
-// first: a live GstController binding re-syncs "volume" from its own
-// interpolation source on the pipeline's next buffer regardless of what
-// this call just set, which would silently un-mute the branch again.
+// SetState this branch's elements may still be driving.
 func (b *branch) silenceDeferredBranch() {
+	b.holdGain(0)
+}
+
+// holdGain ends any fade and holds gain. Once a fade has run, volume takes
+// every sample's level from that fade's curve, even with its binding
+// disabled, so the curve must hold gain too.
+func (b *branch) holdGain(gain pkgaudio.Gain) {
 	b.cancelFade()
-	b.volume.SetObjectProperty("volume", float64(0))
+	b.mu.Lock()
+	curve := b.fadeCurve
+	b.mu.Unlock()
+	if curve != nil {
+		curve.UnsetAll()
+		curve.Set(0, float64(gain))
+	}
+	b.volume.SetObjectProperty("volume", float64(gain))
 }
 
 func (b *branch) freezeAt(pos time.Duration) {
@@ -1151,7 +1163,6 @@ func (b *branch) startFade(fade pkgaudio.Fade, basePos time.Duration) error {
 // not New(), which maps onto 0..10 and turns a gain of 1.0 into a 10x boost.
 func (b *branch) startFadeFrom(fade pkgaudio.Fade, basePos time.Duration, startGain pkgaudio.Gain) error {
 	volObj := b.volume.(gst.Object)
-	volObj.SetControlBindingDisabled("volume", false)
 
 	cs := gstcontroller.NewInterpolationControlSource()
 	tvcs, ok := cs.(gstcontroller.TimedValueControlSource)
@@ -1174,6 +1185,7 @@ func (b *branch) startFadeFrom(fade pkgaudio.Fade, basePos time.Duration, startG
 	}
 
 	b.mu.Lock()
+	b.fadeCurve = tvcs
 	b.fadeActive = true
 	b.fadeLanded = false
 	b.fadeStartPos = basePos
@@ -1224,8 +1236,6 @@ func (b *branch) removeFadeSyncProbe() {
 }
 
 func (b *branch) cancelFade() {
-	volObj := b.volume.(gst.Object)
-	volObj.SetControlBindingDisabled("volume", true)
 	b.mu.Lock()
 	b.fadeActive = false
 	b.fadeLanded = false

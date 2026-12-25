@@ -3,9 +3,12 @@ package api
 import (
 	"context"
 	"fmt"
+	"reflect"
+	"sync"
 	"time"
 
 	"github.com/showmeshsystems/showmesh/internal/coordinator/config"
+	"github.com/showmeshsystems/showmesh/internal/coordinator/sendsignal"
 	"github.com/showmeshsystems/showmesh/internal/coordinator/store"
 )
 
@@ -316,13 +319,15 @@ func (h *handlers) nightResendUnconfirmedStop(ctx context.Context, now time.Time
 	next := b
 	attemptedAt := now
 	next.StopAttemptedAt = &attemptedAt
-	outcome, problem, err := h.dispatchFPPCommand(ctx, now, FPPCommandInput{
+	sendCtx := sendsignal.WithHook(ctx, func() { h.nightReportStopSent(rec.ID) })
+	outcome, problem, err := h.dispatchFPPCommand(sendCtx, now, FPPCommandInput{
 		InstanceID:                  b.FPPInstanceID,
 		Action:                      fppActionStopPlaylist,
 		IdempotencyKey:              nightStopResendIdempotencyKey(rec, b.StopAttemptedAt),
 		Issuer:                      nightControllerIssuer(rec),
 		NeverWithholdOnAuditFailure: true,
 	})
+	sendsignal.Sent(sendCtx) // An attempt that failed leaves nothing to wait for.
 	switch {
 	case err != nil:
 		h.logWarn("night loop: stop resend dispatch failed", "sessionId", rec.ID, "instanceId", b.FPPInstanceID, "error", err)
@@ -342,6 +347,61 @@ func (h *handlers) nightResendUnconfirmedStop(ctx context.Context, now time.Time
 		}
 	}
 	h.nightCommitStopResend(ctx, now, rec, &next)
+}
+
+// nightFirstStopPending reports a stopped session whose FPP stop is left to the
+// night loop and has not been attempted yet.
+func nightFirstStopPending(rec store.NightSessionRecord) bool {
+	b, ok := decodeNightBoundary(rec.BoundaryJSON)
+	return ok && rec.State == nightStateStopped && b.Kind == nightBoundaryKindStopUnconfirmed && b.FPPInstanceID != "" && b.StopAttemptedAt == nil
+}
+
+// nightStopSentWait bounds nightWaitStopSent, for a player that does not answer
+// or a night loop still busy with an earlier tick.
+const nightStopSentWait = 2 * time.Second
+
+// nightStopSentRegistry holds, per night-session store, the last session whose
+// stop the night loop attempted, so a command can wait for its stop to go out.
+var nightStopSentRegistry sync.Map
+
+func (h *handlers) nightStopSent() chan string {
+	k := h.deps.NightSessions
+	if k == nil || !reflect.TypeOf(k).Comparable() {
+		return nil
+	}
+	v, _ := nightStopSentRegistry.LoadOrStore(k, make(chan string, 1))
+	return v.(chan string)
+}
+
+func (h *handlers) nightReportStopSent(sessionID string) {
+	ch := h.nightStopSent()
+	if ch == nil {
+		return
+	}
+	select {
+	case <-ch: // An older report nobody waited for.
+	default:
+	}
+	select {
+	case ch <- sessionID:
+	default:
+	}
+}
+
+// nightWaitStopSent returns once the night loop has attempted sessionID's stop.
+func (h *handlers) nightWaitStopSent(ctx context.Context, sessionID string) {
+	ctx, cancel := context.WithTimeout(ctx, nightStopSentWait)
+	defer cancel()
+	for {
+		select {
+		case id := <-h.nightStopSent():
+			if id == sessionID {
+				return
+			}
+		case <-ctx.Done():
+			return
+		}
+	}
 }
 
 // nightStopResendIdempotencyKey is stable for one resend attempt and new

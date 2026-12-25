@@ -14,8 +14,9 @@ import {
   invokeAction,
   listAssets,
   listConfigObjects,
-  listIntegrationBrokers,
+  listFPPPlaylistDefinitions,
   listMacroRuns,
+  listObservations,
   listResolumeActions,
   putShowAction,
   putShowMacro,
@@ -25,7 +26,8 @@ import {
   type ActionInvocationResult,
   type Asset,
   type AudioNodeSummary,
-  type IntegrationBroker,
+  type FPPPlaylistDefinitionMetadata,
+  type ObservationEntry,
   type ConfigShowAction,
   type ConfigShowActionMQTTExpect,
   type ConfigShowActionTarget,
@@ -68,6 +70,9 @@ import {
   slugify,
   type SafetyClass,
 } from './showsModel'
+import { BrokerField, useIntegrationBrokers } from './brokerField'
+import { KnownOrNewField, KnownValueField, type KnownValues } from './knownValueField'
+import { audioSessionOptions, fppPlaylistNames } from './liveControlModel'
 
 type ListState =
   | { kind: 'loading' }
@@ -433,6 +438,7 @@ export function ShowsAutomation() {
         {aside.kind === 'action-draft' && (
           <ActionDraft
             showId={showId}
+            sessionActions={audioSessionActions(actions)}
             model={model}
             canAuthor={canAuthor}
             onCreated={() => {
@@ -450,6 +456,7 @@ export function ShowsAutomation() {
               <ActionEditor
                 key={`${editing.id}:${editing.revision}`}
                 action={editing}
+                sessionActions={audioSessionActions(actions)}
                 model={model}
                 canAuthor={canAuthor}
                 binding={bindingMap.get(editing.id)}
@@ -1357,7 +1364,36 @@ function FppParamField({ def, value, onChange }: { def: FppParamDef; value: stri
   )
 }
 
-function FppTarget({ value, onChange, fppInstances }: { value: FppTargetValue; onChange: (value: FppTargetValue) => void; fppInstances: readonly { instanceId: string }[] }) {
+type FppInstanceRef = { instanceId: string; instanceUuid?: string | null }
+
+/** The playlists imported from the chosen player, or the reason its name has to be typed. */
+function PlaylistField({ instanceId, instance, value, onChange }: { instanceId: string; instance: FppInstanceRef | undefined; value: string; onChange: (value: string) => void }) {
+  const [state, setState] = useState<{ kind: 'loading' } | { kind: 'loaded'; definitions: FPPPlaylistDefinitionMetadata[] } | { kind: 'failed'; reason: string }>({ kind: 'loading' })
+  useEffect(() => {
+    let cancelled = false
+    listFPPPlaylistDefinitions()
+      .then((response) => {
+        if (!cancelled) setState({ kind: 'loaded', definitions: response.definitions })
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) setState({ kind: 'failed', reason: describeApiError(err) })
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+  let known: KnownValues
+  if (instanceId === '') known = { kind: 'failed', reason: 'Select an instance to list its playlists.' }
+  else if (state.kind === 'loading') known = state
+  else if (state.kind === 'failed') known = { kind: 'failed', reason: `The playlist list could not be read: ${state.reason} Type the name.` }
+  else {
+    const names = instance?.instanceUuid == null ? [] : fppPlaylistNames(state.definitions, instance.instanceUuid)
+    known = names.length === 0 ? { kind: 'failed', reason: 'No playlists are known for this player. Type the name.' } : { kind: 'loaded', options: names.map((name) => ({ id: name, label: name })) }
+  }
+  return <KnownValueField label="Playlist name" known={known} value={value} onChange={onChange} prompt="Select a playlist…" none="" />
+}
+
+function FppTarget({ value, onChange, fppInstances }: { value: FppTargetValue; onChange: (value: FppTargetValue) => void; fppInstances: readonly FppInstanceRef[] }) {
   const defs = FPP_PRIMITIVE_PARAMS[value.primitive] ?? []
   return (
     <div className="sm-inspector__group">
@@ -1394,63 +1430,17 @@ function FppTarget({ value, onChange, fppInstances }: { value: FppTargetValue; o
           </Select>
         )}
       </Field>
-      {defs.map((def) => (
-        <FppParamField key={def.name} def={def} value={value.params[def.name] ?? def.default} onChange={(v) => onChange({ ...value, params: { ...value.params, [def.name]: v } })} />
-      ))}
+      {defs.map((def) => {
+        const current = value.params[def.name] ?? def.default
+        const set = (v: string) => onChange({ ...value, params: { ...value.params, [def.name]: v } })
+        return def.name === 'playlist' ? (
+          <PlaylistField key={def.name} instanceId={value.instanceId} instance={fppInstances.find((i) => i.instanceId === value.instanceId)} value={current} onChange={set} />
+        ) : (
+          <FppParamField key={def.name} def={def} value={current} onChange={set} />
+        )
+      })}
       {defs.length === 0 && value.primitive !== '' && <p className="sm-small sm-faint">This primitive takes no parameters.</p>}
     </div>
-  )
-}
-
-type BrokersState = { kind: 'loading' } | { kind: 'loaded'; brokers: IntegrationBroker[] } | { kind: 'failed'; reason: string }
-
-function useIntegrationBrokers(): BrokersState {
-  const [state, setState] = useState<BrokersState>({ kind: 'loading' })
-  useEffect(() => {
-    let cancelled = false
-    listIntegrationBrokers()
-      .then((response) => {
-        if (!cancelled) setState({ kind: 'loaded', brokers: response.brokers })
-      })
-      .catch((err: unknown) => {
-        if (!cancelled) setState({ kind: 'failed', reason: describeApiError(err) })
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [])
-  return state
-}
-
-function BrokerField({ value, brokers, onChange }: { value: string; brokers: BrokersState; onChange: (broker: string) => void }) {
-  if (brokers.kind !== 'loaded') {
-    return (
-      <Field label="Broker" help={brokers.kind === 'failed' ? `The broker list could not be read: ${brokers.reason}` : 'Reading the broker list.'}>
-        {(props) => <Input {...props} className="sm-data" value={value} onChange={(e) => onChange(e.target.value)} />}
-      </Field>
-    )
-  }
-  const missing = value !== '' && !brokers.brokers.some((b) => b.id === value)
-  const field = (
-    <Field label="Broker" help={missing ? `Broker ${value} no longer exists. Pick another one.` : undefined}>
-      {(props) => (
-        <Select {...props} className="sm-data" value={value} onChange={(e) => onChange(e.target.value)}>
-          {value === '' && <option value="">Pick a broker</option>}
-          {missing && <option value={value}>{value}</option>}
-          {brokers.brokers.map((b) => (
-            <option key={b.id} value={b.id}>
-              {b.builtIn ? `${b.id}, the built-in broker` : b.id}
-            </option>
-          ))}
-        </Select>
-      )}
-    </Field>
-  )
-  return (
-    <>
-      {field}
-      {brokers.brokers.length === 0 && <RuledStrip absence="empty" label="No MQTT brokers" fact="No MQTT broker is set up. Add one in Settings, MQTT brokers." />}
-    </>
   )
 }
 
@@ -1713,13 +1703,68 @@ function resolumeParamHelp(action: string, param: string, required: boolean): st
   return required ? undefined : 'Optional.'
 }
 
+type AudioSessionAction = { id: string; label: string; audioSessionId: string }
+
+function audioSessionActions(actions: readonly ShowActionConfigResponse[]): AudioSessionAction[] {
+  return actions.flatMap((a) => {
+    const { integration, audioSessionId } = a.payload.target
+    return integration === 'audio' && audioSessionId !== undefined ? [{ id: a.id, label: a.payload.label, audioSessionId }] : []
+  })
+}
+
+/** Sessions nodes report plus sessions this show's actions name. A new id is still accepted. */
+function SessionField({ value, onChange, actions }: { value: string; onChange: (value: string) => void; actions: readonly AudioSessionAction[] }) {
+  const [state, setState] = useState<{ kind: 'loading' } | { kind: 'loaded'; observations: ObservationEntry[] } | { kind: 'failed'; reason: string }>({ kind: 'loading' })
+  useEffect(() => {
+    let cancelled = false
+    listObservations('audio_session')
+      .then((response) => {
+        if (!cancelled) setState({ kind: 'loaded', observations: response.observations })
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) setState({ kind: 'failed', reason: describeApiError(err) })
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+  const known: KnownValues =
+    state.kind === 'loading'
+      ? state
+      : state.kind === 'failed'
+        ? { kind: 'failed', reason: `The session list could not be read: ${state.reason} Type the id.` }
+        : {
+            kind: 'loaded',
+            // The API refuses the audio test's reserved session in an action.
+            options: audioSessionOptions(state.observations, actions).filter((o) => o.sessionId !== 'node-test').map((o) => ({
+              id: o.sessionId,
+              label: `${o.sessionId}, ${o.origin === 'observed' ? 'reported by a node' : o.origin}`,
+            })),
+          }
+  return (
+    <KnownOrNewField
+      label="Session"
+      help="The audio session id this operation targets."
+      known={known}
+      value={value}
+      onChange={onChange}
+      prompt="Select a session…"
+      otherLabel="Other, type an id"
+      newLabel="New session id"
+      unlisted="No known session has this id."
+    />
+  )
+}
+
 function AudioTarget({
   value,
   onChange,
   nodesState,
   assetsState,
   showAudioNodesState,
+  sessionActions,
 }: {
+  sessionActions: readonly AudioSessionAction[]
   value: AudioTargetValue
   onChange: (value: AudioTargetValue) => void
   nodesState: AudioNodesState
@@ -1745,9 +1790,7 @@ function AudioTarget({
         nodesState={nodesState}
       />
       <p className="sm-small sm-faint">Announcements and the resting bed play on every node. Others use the first.</p>
-      <Field label="Session" help="The audio session id this operation targets.">
-        {(props) => <Input {...props} className="sm-data" value={value.audioSessionId} onChange={(e) => onChange({ ...value, audioSessionId: e.target.value })} />}
-      </Field>
+      <SessionField value={value.audioSessionId} onChange={(audioSessionId) => onChange({ ...value, audioSessionId })} actions={sessionActions} />
       <Field label="Operation">
         {(props) => (
           <Select {...props} value={value.audioAction} onChange={(e) => onChange({ ...value, audioAction: e.target.value })}>
@@ -1893,6 +1936,7 @@ function IdempotencyBlock({ value, onChange }: { value: IdempotencyChoice; onCha
 }
 
 function ActionDraft({
+  sessionActions,
   showId,
   model,
   canAuthor,
@@ -1900,6 +1944,7 @@ function ActionDraft({
   onCancel,
 }: {
   showId: string
+  sessionActions: readonly AudioSessionAction[]
   model: ReturnType<typeof useModelContext>
   canAuthor: { allowed: boolean; reason?: string }
   onCreated: (response: ShowActionConfigResponse) => void
@@ -2069,7 +2114,7 @@ function ActionDraft({
       {integration === 'fpp' && <FppTarget value={fppValue} onChange={setFppValue} fppInstances={model.fpp} />}
       {integration === 'mqtt' && <MqttTarget value={mqttValue} onChange={setMqttValue} />}
       {integration === 'resolume' && <ResolumeTarget value={resolumeValue} onChange={setResolumeValue} actionsState={resolumeActions} />}
-      {integration === 'audio' && <AudioTarget value={audioValue} onChange={setAudioValue} nodesState={audioNodes} assetsState={audioAssets} showAudioNodesState={showAudioNodesState} />}
+      {integration === 'audio' && <AudioTarget value={audioValue} onChange={setAudioValue} nodesState={audioNodes} assetsState={audioAssets} showAudioNodesState={showAudioNodesState} sessionActions={sessionActions} />}
 
       {integration !== '' && (
         <SafetyClassBlock
@@ -2114,6 +2159,7 @@ function ActionDraft({
 }
 
 function ActionEditor({
+  sessionActions,
   action,
   model,
   canAuthor,
@@ -2125,6 +2171,7 @@ function ActionEditor({
   onReloadAfterStale,
 }: {
   action: ShowActionConfigResponse
+  sessionActions: readonly AudioSessionAction[]
   model: ReturnType<typeof useModelContext>
   canAuthor: { allowed: boolean; reason?: string }
   binding: ActionBinding | undefined
@@ -2299,7 +2346,7 @@ function ActionEditor({
       {integration === 'fpp' && <FppTarget value={fppValue} onChange={setFppValue} fppInstances={model.fpp} />}
       {integration === 'mqtt' && <MqttTarget value={mqttValue} onChange={setMqttValue} />}
       {integration === 'resolume' && <ResolumeTarget value={resolumeValue} onChange={setResolumeValue} actionsState={resolumeActions} />}
-      {integration === 'audio' && <AudioTarget value={audioValue} onChange={setAudioValue} nodesState={audioNodes} assetsState={audioAssets} showAudioNodesState={showAudioNodesState} />}
+      {integration === 'audio' && <AudioTarget value={audioValue} onChange={setAudioValue} nodesState={audioNodes} assetsState={audioAssets} showAudioNodesState={showAudioNodesState} sessionActions={sessionActions} />}
 
       <SafetyClassBlock
         integration={integration}
@@ -2405,6 +2452,7 @@ function MacroDraft({
     return (
       <ActionDraft
         showId={showId}
+        sessionActions={audioSessionActions([...actions, ...localActions])}
         model={model}
         canAuthor={canAuthor}
         onCreated={(response) => {

@@ -164,6 +164,13 @@ alert.
     no answer means cancel. Official warnings do not cover ordinary lightning,
     so a warning feed is never the only trigger an installation relies on.
 
+    **NOTE 2026-12-24.** Reporting a trigger and answering its question need
+    `show:weatherdelay:decide`, held by the operator and admin roles. Starting
+    a delay and cancelling the night stay on `show:weatherdelay:invoke`, which
+    the `weather` role ([ADR-024](ADR-024-identity-authorization-and-audit.md)
+    decision 4) also holds. An automation with that role starts a delay
+    directly and raises no question.
+
 13. **The feature is optional. An active delay is not.** An installation that
     does not want it, such as an indoor venue with its own alerting, leaves it
     unconfigured. Every part is independently optional: the alert, the power

@@ -46,19 +46,12 @@ func nightCommandAuditAction(cmd string) string {
 	return "night." + cmd
 }
 
-// nightStopHoldCycleClose names the live cycle a new hold interrupted, so
-// level 1 can close its outcome record after the targets are stopped.
-type nightStopHoldCycleClose struct {
-	sessionID string
-	cycle     int64
-}
-
 // nightEmergencyStopHold is level 1's night-session component. It never
 // aborts the stop: a failure is logged and returned in the outcome's Error.
-func (h *handlers) nightEmergencyStopHold(ctx context.Context, now time.Time, issuer identity.AuditEntry) (v1.EmergencyStopNightSessionOutcome, *nightStopHoldCycleClose) {
+func (h *handlers) nightEmergencyStopHold(ctx context.Context, now time.Time, issuer identity.AuditEntry) (v1.EmergencyStopNightSessionOutcome, *nightCloseCycleOutcome) {
 	var (
 		out       v1.EmergencyStopNightSessionOutcome
-		closeNext *nightStopHoldCycleClose
+		closeNext *nightCloseCycleOutcome
 	)
 	err := h.nightSessionInTx(ctx, func(ctx context.Context, tx *store.Tx, withEvents bool) error {
 		closeNext = nil
@@ -81,7 +74,8 @@ func (h *handlers) nightEmergencyStopHold(ctx context.Context, now time.Time, is
 		next := cur
 		next.StopHold = &store.NightSessionStopHold{Reason: nightStopHoldReason, At: now, Principal: principal}
 		if cur.State == nightStateLive {
-			closeNext = &nightStopHoldCycleClose{sessionID: cur.ID, cycle: cur.Cycle}
+			closeNext = &nightCloseCycleOutcome{sessionID: cur.ID, cycle: cur.Cycle, endedAt: now,
+				outcome: store.NightCycleOutcomeStopped, reason: nightStopHoldCycleReason}
 		}
 		out.Outcome = nightOutcomeApplied
 		return h.nightUpdateSessionTx(ctx, tx, next, now, withEvents)
@@ -91,16 +85,6 @@ func (h *handlers) nightEmergencyStopHold(ctx context.Context, now time.Time, is
 		return v1.EmergencyStopNightSessionOutcome{Present: out.Present, SessionID: out.SessionID, Error: "Night session hold failed and another show may start. Run End session."}, nil
 	}
 	return out, closeNext
-}
-
-// nightCloseStopHoldCycle records the interrupted live cycle as stopped.
-func (h *handlers) nightCloseStopHoldCycle(ctx context.Context, now time.Time, c *nightStopHoldCycleClose) {
-	if c == nil {
-		return
-	}
-	if err := h.deps.NightSessions.CloseNightCycleOutcome(ctx, c.sessionID, c.cycle, now, store.NightCycleOutcomeStopped, nightStopHoldCycleReason); err != nil && err != store.ErrNightCycleOutcomeNotFound {
-		h.logWarn("emergency stop: failed to close night cycle outcome record", "sessionId", c.sessionID, "cycle", c.cycle, "error", err)
-	}
 }
 
 // nightTickDuringStopHold starts no playlist, bed, cue or announcement. A

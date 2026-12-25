@@ -19,6 +19,9 @@ type LoadState =
 
 const LTC_FRAME_RATES = ['30', '29.97', '25', '24'] as const
 
+const LTC_OFFSET = /^\d{2}:\d{2}:\d{2}:\d{2}$/
+const LTC_OFFSET_ERROR = 'LTC default start offset must be HH:MM:SS:FF.'
+
 export function SettingsAudioDefaults() {
   const model = useModelContext()
   const gate = evaluateScope(model.session, model.sessionFetchFailed, 'config:write')
@@ -135,8 +138,8 @@ export function SettingsAudioDefaults() {
       setSaveError('Drift ignore threshold must be a non-negative number of milliseconds.')
       return
     }
-    if (!/^\d{2}:\d{2}:\d{2}:\d{2}$/.test(ltcDefaultStartOffset)) {
-      setSaveError('LTC default start offset must be HH:MM:SS:FF.')
+    if (!LTC_OFFSET.test(ltcDefaultStartOffset)) {
+      setSaveError(LTC_OFFSET_ERROR)
       return
     }
     if (!Number.isInteger(deliveryBoundMs) || deliveryBoundMs < 0 || deliveryBoundMs > 60000) {
@@ -427,7 +430,10 @@ export function SettingsAudioDefaults() {
                   </Select>
                 )}
               </Field>
-              <Field label={audioSettingFieldLabel('ltcDefaultStartOffset')}>
+              <Field
+                label={audioSettingFieldLabel('ltcDefaultStartOffset')}
+                error={LTC_OFFSET.test(ltcDefaultStartOffset) ? undefined : LTC_OFFSET_ERROR}
+              >
                 {(props) => (
                   <Input
                     {...props}

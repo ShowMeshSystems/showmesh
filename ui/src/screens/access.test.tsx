@@ -343,6 +343,27 @@ describe('Access', () => {
     await waitFor(() => expect(received?.role).toBe('recovery'))
   })
 
+  it('creates a weather user and says what the role can do', async () => {
+    stubs.listPrincipals = () => Promise.resolve({ serverTime: '2026-08-30T21:07:00Z', principals: [] })
+    stubs.getCurrentNightSession = () => Promise.resolve({ serverTime: '2026-08-30T21:07:00Z', session: null })
+    let received: Record<string, unknown> | undefined
+    stubs.createPrincipal = (...args: never[]) => {
+      received = args[0] as unknown as Record<string, unknown>
+      return Promise.resolve({ serverTime: '2026-08-30T21:07:00Z', principal: principal({ id: 'p9', name: 'lightning', role: 'weather' }) })
+    }
+    renderScreen()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Add user' })).toBeEnabled())
+    fireEvent.click(screen.getByRole('button', { name: 'Add user' }))
+
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'lightning' } })
+    expect(screen.queryByText(/Can start a weather delay or cancel the night/)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'weather' }))
+    expect(screen.getByText(/Can start a weather delay or cancel the night, and nothing else/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Create user' }))
+
+    await waitFor(() => expect(received?.role).toBe('weather'))
+  })
+
   it('keeps Revoke disabled until the typed credential id matches exactly', async () => {
     stubs.listPrincipals = () => Promise.resolve({ serverTime: '2026-08-30T21:07:00Z', principals: [principal()] })
     stubs.listPrincipalTokens = () => Promise.resolve({ serverTime: '2026-08-30T21:07:00Z', tokens: [token()] })

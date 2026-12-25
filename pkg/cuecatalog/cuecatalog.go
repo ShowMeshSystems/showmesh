@@ -102,7 +102,8 @@ type Entry struct {
 	// back to a Cue. It is resolved from every bound fpp-runner
 	// show.playlist entry naming this Cue whose fpp.expectedSequenceFilename
 	// is set, plus this Cue's own resolved render output runtime
-	// filename (Outputs.Render.Filename) when it has one. Never nil, so
+	// filename (Outputs.Render.Filename) when it has one. Empty for a Cue
+	// that only a sequence test list references (ADR-067). Never nil, so
 	// two callers resolving a Cue with no trigger yet agree on an empty
 	// array rather than one producing null and the other [] (matching
 	// AssetHashes' own determinism rule below).

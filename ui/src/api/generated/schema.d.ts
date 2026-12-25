@@ -2747,7 +2747,7 @@ export interface paths {
         put?: never;
         /**
          * Answer a pending automatic-trigger decision (ADR-053 decision 12)
-         * @description Behind `show:weatherdelay:invoke`. Answers the one pending decision an automatic trigger raised. `answer: "delay"` or `"cancelNight"` clears the pending decision and runs exactly `/weather-delay/start` or `/weather-delay/cancel-night`'s own path, `startedBy` the answering operator. `answer: "dismiss"` clears it and suppresses a new question from the same source about the same warning for a configurable quiet period. `id` must match the currently pending decision's own id; a stale or unknown id is refused with 409. A question whose warning has expired, or whose deadline passed more than ten minutes ago, runs nothing: it is cleared and answered with `message` instead of `result`.
+         * @description Behind `show:weatherdelay:decide`. Answers the one pending decision an automatic trigger raised. `answer: "delay"` or `"cancelNight"` clears the pending decision and runs exactly `/weather-delay/start` or `/weather-delay/cancel-night`'s own path, `startedBy` the answering operator. `answer: "dismiss"` clears it and suppresses a new question from the same source about the same warning for a configurable quiet period. `id` must match the currently pending decision's own id; a stale or unknown id is refused with 409. A question whose warning has expired, or whose deadline passed more than ten minutes ago, runs nothing: it is cleared and answered with `message` instead of `result`.
          */
         post: operations["answerWeatherDelayDecision"];
         delete?: never;
@@ -2767,7 +2767,7 @@ export interface paths {
         put?: never;
         /**
          * Report an automatic weather-delay trigger (ADR-053 decision 12)
-         * @description Behind `show:weatherdelay:invoke`. This is how an outside system (a lightning detector, a home-automation rule, or any other integration) reports a trigger; the built-in National Weather Service poller calls the same intake internally. ShowMesh reads only `kind`, `eventType`, `severity`, `expiresAt` and `distanceKm`; it never stores or relays a warning's own text. Never starts, ends, or changes a delay itself: it raises a pending decision (or leaves the existing one alone, or is suppressed, or is silently ignored while one is already pending or already active with nothing to suggest a cancel).
+         * @description Behind `show:weatherdelay:decide`. This is how an outside system (a lightning detector, a home-automation rule, or any other integration) reports a trigger; the built-in National Weather Service poller calls the same intake internally. ShowMesh reads only `kind`, `eventType`, `severity`, `expiresAt` and `distanceKm`; it never stores or relays a warning's own text. Never starts, ends, or changes a delay itself: it raises a pending decision (or leaves the existing one alone, or is suppressed, or is silently ignored while one is already pending or already active with nothing to suggest a cancel).
          */
         post: operations["postWeatherDelayTrigger"];
         delete?: never;
@@ -5732,7 +5732,7 @@ export interface components {
             /** @enum {string} */
             kind: "human" | "machine";
             /** @enum {string} */
-            role: "viewer" | "operator" | "admin" | "scheduler";
+            role: "viewer" | "operator" | "admin" | "scheduler" | "weather";
         };
         /** @description The session that authenticated this request, present only when that credential was the session cookie. id is the session's non-secret row identifier - never the cookie value. */
         SessionInfo: {
@@ -5817,7 +5817,7 @@ export interface components {
             /** @enum {string} */
             kind: "human" | "machine";
             /** @enum {string} */
-            role: "viewer" | "operator" | "admin" | "scheduler" | "recovery" | "node" | "companion";
+            role: "viewer" | "operator" | "admin" | "scheduler" | "recovery" | "node" | "companion" | "weather";
             disabled: boolean;
             hasPassword: boolean;
             reserved: boolean;
@@ -5842,13 +5842,13 @@ export interface components {
             /** @enum {string} */
             kind: "human" | "machine";
             /** @enum {string} */
-            role: "viewer" | "operator" | "admin" | "scheduler" | "recovery" | "node" | "companion";
+            role: "viewer" | "operator" | "admin" | "scheduler" | "recovery" | "node" | "companion" | "weather";
             password?: string;
         };
         /** @description The body of PUT /principals/{id}/role. Refused with `409` when the requested role would leave no enabled principal able to reach `principal:write` (Track G seam G-5 requirement 3). */
         SetPrincipalRoleRequest: {
             /** @enum {string} */
-            role: "viewer" | "operator" | "admin" | "scheduler" | "recovery" | "node" | "companion";
+            role: "viewer" | "operator" | "admin" | "scheduler" | "recovery" | "node" | "companion" | "weather";
         };
         /** @description The body of POST /principals/{id}/password. Unlike CreatePrincipalRequest.password, this one is required and must be non-empty - a reset that silently clears a password would leave a human principal with no way to sign in at all. */
         SetPrincipalPasswordRequest: {
@@ -7206,6 +7206,8 @@ export interface components {
             present: boolean;
             sessionId?: string;
             outcome?: string;
+            /** @description Present when this component completed but part of its history was not saved, such as how the stopped show ended. It is not a failure of the stop. */
+            reason?: string;
             error?: string;
         };
         /** @description The shared result shape every trigger route (stop, stop-power-down, and hard-stop's own fire) answers with. stopOutcomes and followUps are two SEPARATE arrays, deliberately with no combined success flag: a caller's exit code is driven by stopOutcomes alone. NOTHING THAT SUPPORTS THE STOP MAY ABORT OR MASK THE STOP: reading the configured FPP instance list, the declared audio.node list, the configured Resolume instance list, the night-session step, and reading this level's own follow-up configuration each degrade independently and are reported here rather than turning a stop that could otherwise proceed into a failed response. */
@@ -9434,7 +9436,7 @@ export interface components {
             ltc?: components["schemas"]["CueCatalogLTCOutput"];
             announcement?: components["schemas"]["CueCatalogAnnouncementOutput"];
         };
-        /** @description One Cue's row in a resolved catalog (Track H seam H3). triggers is the sorted, de-duplicated list of FPP sequence filenames that start this Cue's audio (ADR-051 decision 2): a node starts a Cue's audio when it receives a MultiSync START packet naming one of these filenames. Resolved from every bound fpp-runner show.playlist entry naming this Cue: its fpp.expectedSequenceFilename when set, otherwise the sequence filename at the entry's section and position in the stored copy of the FPP playlist it is bound to, plus this Cue's own resolved render output filename when it has one. A node that plays only a Cue's audio therefore gets the same filenames as the node that renders it. Always present, an empty array when there is no trigger yet. A render node that holds the active night session's resting sequence also has one entry whose cueId is "resting:" followed by the sequence id (ADR-061). It is not a Cue: it has only a render output, cueRevision 1, and no triggers. */
+        /** @description One Cue's row in a resolved catalog (Track H seam H3). triggers is the sorted, de-duplicated list of FPP sequence filenames that start this Cue's audio (ADR-051 decision 2): a node starts a Cue's audio when it receives a MultiSync START packet naming one of these filenames. Resolved from every bound fpp-runner show.playlist entry naming this Cue: its fpp.expectedSequenceFilename when set, otherwise the sequence filename at the entry's section and position in the stored copy of the FPP playlist it is bound to, plus this Cue's own resolved render output filename when it has one. A node that plays only a Cue's audio therefore gets the same filenames as the node that renders it. Always present, an empty array when there is no trigger yet or when only the show's sequence test list references the Cue (ADR-067). A render node that holds the active night session's resting sequence also has one entry whose cueId is "resting:" followed by the sequence id (ADR-061). It is not a Cue: it has only a render output, cueRevision 1, and no triggers. */
         CueCatalogEntry: {
             cueId: string;
             cueRevision: number;

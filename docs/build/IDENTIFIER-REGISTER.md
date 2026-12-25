@@ -319,10 +319,15 @@ bundles of these (ADR-024).
 | `show:emergencystop:invoke` | shipped | Lane 17a SM-129: the four emergency-stop trigger routes (stop, stop-power-down, hard-stop arm/fire) |
 | `show:weatherdelay:invoke` | shipped | ADR-053 weather delay: start a weather delay, start a cancel night, change a delay into a cancel night |
 | `show:weatherdelay:resume` | shipped | ADR-053 weather delay: resume from a weather delay or clear a cancel night. Separate from `invoke` because starting is safe to grant widely and resuming is not |
+| `show:weatherdelay:decide` | shipped | ADR-053 weather delay: answer a pending trigger question, report a trigger. Held by the `operator` role and by admin |
 | `cue:activate` | shipped | Lane 2 SM-364: an operator hand-firing one Cue directly from Live Control's Announcements control, outside the automatic FPP-observation-driven activation loop |
 | `node:enroll` | reserved | ADR-055: minting, listing and cancelling node enrollment codes. Admin role only |
 | `dashboard:write` | shipped | ADR-060: arranging the dashboard preview grid (`dashboard.layout`). Held by the `operator` role and by admin, because the operator arranges the grid; every other preview setting stays behind `config:write` |
 | `companion:report` | shipped | ADR-059: a ShowMesh Companion uploading a file from its own machine (`POST /api/v1/companion-reports`). Held by the `companion` role and by admin |
+
+| Role | Status | Holds |
+|---|---|---|
+| `weather` | shipped | ADR-024 decision 4: `show:weatherdelay:invoke` and nothing else, for an automation that starts a weather delay or cancels the night |
 
 **`night:override` is separate from `night:command` deliberately.** RESTING-MODE
 §10.1 accepts an override only when the rule itself declares
