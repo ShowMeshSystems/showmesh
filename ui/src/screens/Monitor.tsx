@@ -276,7 +276,7 @@ export function Monitor() {
                 <p className="sm-section__footnote">{fleetSummary(rows)}</p>
               </>
             )}
-            {(kind === 'all' || kind === 'companion') && <CompanionAbsence model={model} />}
+            {(kind === 'all' || kind === 'companion') && <CompanionAbsence model={model} nowMs={nowMs} />}
           </Section>
 
           <Section

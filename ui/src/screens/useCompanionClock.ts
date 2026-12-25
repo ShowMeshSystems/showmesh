@@ -9,6 +9,8 @@ export function useCompanionClock(): number {
   const [, setTick] = useState(0)
   useEffect(() => {
     const tick = setInterval(() => setTick((value) => value + 1), 1000)
+    // Read at once: what is held may date from the connect.
+    refreshCompanionStatus()
     const poll = setInterval(refreshCompanionStatus, COMPANION_POLL_MS)
     // A hidden tab's timers are slowed, so read again as soon as it returns.
     const onVisible = () => {

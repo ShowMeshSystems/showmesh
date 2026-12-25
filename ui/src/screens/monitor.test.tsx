@@ -847,12 +847,14 @@ describe('Monitor · Companion', () => {
     expect(panel.getByText('The Resolume program is running on that computer')).toBeInTheDocument()
     expect(panel.getByText('Timecode is arriving at that computer')).toBeInTheDocument()
     expect(panel.getByText('40 ms before the last report')).toBeInTheDocument()
-    expect(panel.queryByText('Old')).not.toBeInTheDocument()
+    expect(panel.queryByText('Stale')).not.toBeInTheDocument()
   })
 
   it('marks every value of a stopped companion as old and keeps it off the Attention list', () => {
     renderScreen(companionModel([stopped]), companionPath)
-    expect(within(inspector()).getAllByText('Old')).toHaveLength(6)
+    const chips = within(inspector()).getAllByText('Stale')
+    expect(chips).toHaveLength(6)
+    for (const chip of chips) expect(chip.closest('.sm-status')).toHaveClass('sm-status--warn')
     expect(within(inspector()).getByText(stopped.message)).toBeInTheDocument()
     const attention = screen.getByRole('region', { name: 'Needs an operator' })
     expect(within(attention).queryByText(/Booth computer/)).not.toBeInTheDocument()
@@ -860,14 +862,57 @@ describe('Monitor · Companion', () => {
 
   it('turns a reporting companion into not reporting as its age passes the limit', () => {
     vi.useFakeTimers()
-    renderScreen(companionModel([companion()]), companionPath)
+    renderScreen(companionModel([companion({ lastReportAt: '2026-08-28T21:06:52Z' })]), companionPath)
     expect(within(inspector()).getByText('reporting')).toBeInTheDocument()
     act(() => {
-      vi.advanceTimersByTime(20_000)
+      vi.advanceTimersByTime(8_000)
     })
     expect(within(inspector()).getByText('not reporting')).toBeInTheDocument()
-    expect(within(inspector()).getByText(/22 s ago/)).toBeInTheDocument()
-    expect(within(inspector()).getAllByText('Old').length).toBeGreaterThan(0)
+    expect(within(inspector()).getByText(/16 s ago/)).toBeInTheDocument()
+    expect(within(inspector()).getAllByText('Stale').length).toBeGreaterThan(0)
+  })
+
+  it('blames the read, not the companion, when the last answer is too old', () => {
+    vi.useFakeTimers()
+    renderScreen(companionModel([companion()]), companionPath)
+    act(() => {
+      vi.advanceTimersByTime(14_000)
+    })
+    expect(within(inspector()).getByText('unknown')).toBeInTheDocument()
+    expect(screen.queryByText(/is not reporting/)).not.toBeInTheDocument()
+    expect(screen.getByText(/The coordinator has not answered recently\./)).toBeInTheDocument()
+  })
+
+  it('does not present held values as current while the coordinator is not connected', () => {
+    renderScreen(companionModel([companion()], { connection: { kind: 'connecting' } }), companionPath)
+    expect(within(inspector()).getByText('unknown')).toBeInTheDocument()
+    expect(screen.getByText(/The coordinator is not connected\./)).toBeInTheDocument()
+  })
+
+  const fleetTable = () => screen.getByRole('region', { name: 'Fleet resources, scrollable' })
+
+  it('puts the mismatch warning in the fleet row', () => {
+    const message = "Timecode at the companion's computer is 25, but the show's rate is 30."
+    renderScreen(companionModel([companion({ rateComparison: { result: 'mismatch', message } })]))
+    expect(within(fleetTable()).getByText(message)).toBeInTheDocument()
+  })
+
+  it.each([
+    ['launch-failed', 'The companion could not start Resolume.', 'warn'],
+    ['backoff', 'The companion is waiting before it tries to start Resolume again.', 'warn'],
+    ['disabled', 'Watching Resolume is turned off.', 'good'],
+  ] as const)('carries the Resolume fact in the fleet row for %s', (state, note, tone) => {
+    const current = facts({ resolumeSupervision: { state, reportedState: state, reason: '' } })
+    renderScreen(companionModel([companion({ current })]))
+    expect(within(fleetTable()).getByText(note)).toBeInTheDocument()
+    expect(within(fleetTable()).queryByText('May start Resolume')).not.toBeInTheDocument()
+    expect(within(fleetTable()).getByText('reporting').closest('.sm-status')).toHaveClass(`sm-status--${tone}`)
+  })
+
+  it('says nothing is held for a companion with no stored values', () => {
+    renderScreen(companionModel([{ ...stopped, lastKnown: null }]))
+    expect(within(fleetTable()).getByText('no values held')).toBeInTheDocument()
+    expect(within(fleetTable()).getByText('No values from it are held.')).toBeInTheDocument()
   })
 
   it('counts age on the coordinator clock when the browser clock differs', () => {
@@ -895,7 +940,7 @@ describe('Monitor · Companion', () => {
   it('does not present held values as current after a later read fails', () => {
     renderScreen(companionModel([companion()], { companionStatusFailure: { error: new Error('boom') } }), companionPath)
     expect(within(inspector()).getByText('unknown')).toBeInTheDocument()
-    expect(within(inspector()).getAllByText('Old').length).toBeGreaterThan(0)
+    expect(within(inspector()).getAllByText('Stale').length).toBeGreaterThan(0)
   })
 
   it('warns with both rates on a mismatch', () => {

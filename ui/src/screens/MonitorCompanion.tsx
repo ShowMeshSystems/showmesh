@@ -4,8 +4,8 @@ import { Notice, RuledStrip, StatusPair } from '../kit'
 import { companionReadProblem, companionRows, type CompanionView } from './monitorModel'
 
 /** Says why there is no current companion list: still reading, read failed, or none has reported. */
-export function CompanionAbsence({ model }: { model: Model }) {
-  const problem = companionReadProblem(model)
+export function CompanionAbsence({ model, nowMs }: { model: Model; nowMs: number }) {
+  const problem = companionReadProblem(model, nowMs)
   if (problem !== null) return <RuledStrip absence="failed" label="Read failed" fact={`Companion status could not be read. ${problem}`} />
   if (model.companionStatus === null) return <RuledStrip absence="loading" label="Reading" fact="Reading companion status." />
   if (model.companionStatus.companions.length > 0) return null

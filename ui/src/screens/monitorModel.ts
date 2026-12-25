@@ -152,7 +152,7 @@ export function fleetRows(model: Model, nowIso: string | null, nowMs: number = D
       kind: 'companion',
       kindLabel: 'Companion',
       name: view.companion.name,
-      detail: view.facts === null || view.facts.version === '' ? 'version not sent' : `version ${view.facts.version}`,
+      detail: view.facts === null ? 'no values held' : view.facts.version === '' ? 'version not sent' : `version ${view.facts.version}`,
       tone: view.tone,
       health: view.health,
       healthNote: view.note,
@@ -187,10 +187,14 @@ const COMPANION_SILENT =
 const COMPANION_RATE_SILENT = 'The timecode rates cannot be compared because this companion is not reporting.'
 
 /** Why the companion list may be out of date, or null when it is current. */
-export function companionReadProblem(model: Model): string | null {
+export function companionReadProblem(model: Model, nowMs: number): string | null {
   if (model.companionStatusFailure !== null) return describeApiError(model.companionStatusFailure.error)
-  if (model.companionStatus !== null && model.connection.kind !== 'live') return 'The coordinator is not connected.'
-  return null
+  const list = model.companionStatus
+  if (list === null) return null
+  if (model.connection.kind !== 'live') return 'The coordinator is not connected.'
+  // Two missed reads. Any older and a healthy companion could age past the limit and be blamed for it.
+  const answerAge = nowMs - (model.companionStatusReceivedAt ?? nowMs)
+  return answerAge >= list.reportIntervalSeconds * 2000 ? 'The coordinator has not answered recently.' : null
 }
 
 /** Ages count on the coordinator's clock, and a companion goes silent with no new answer. */
@@ -198,7 +202,7 @@ export function companionViews(model: Model, nowMs: number): CompanionView[] {
   const list = model.companionStatus
   if (list === null) return []
   const nowIso = effectiveServerTimeIso(list.serverTime, model.companionStatusReceivedAt, nowMs)
-  const unread = companionReadProblem(model) !== null
+  const unread = companionReadProblem(model, nowMs) !== null
   return list.companions.map((companion) => {
     const age = ageMs(companion.lastReportAt, nowIso)
     const silent = !companion.reporting || (age !== null && age >= list.notReportingAfterSeconds * 1000)
@@ -216,16 +220,21 @@ export function companionViews(model: Model, nowMs: number): CompanionView[] {
     if (state === 'not_reporting') {
       // The coordinator's sentence is only true of its own answer, not of one that has since aged out.
       const message = companion.reporting ? COMPANION_SILENT : companion.message
-      return { ...base, tone: 'warn', health: 'not reporting', message, note: 'Its last values are old.' }
+      const note = facts === null ? 'No values from it are held.' : 'Its last values are old.'
+      return { ...base, tone: 'warn', health: 'not reporting', message, note }
     }
     const arming = COMPANION_ARMING_NOTE[facts?.arming.state ?? 'unknown'] ?? COMPANION_ARMING_NOTE.unknown!
-    const warning = rate.warn ? rate.message : companion.nameConflict
+    const resolume = facts?.resolumeSupervision.state ?? 'unknown'
+    const launchFailing = resolume === 'launch-failed' || resolume === 'backoff'
+    const resolumeNote = launchFailing || resolume === 'disabled' ? `${COMPANION_RESOLUME_LABEL[resolume]}.` : null
+    const warnings = [rate.warn ? rate.message : null, companion.nameConflict]
+    const notes = [resolumeNote, ...warnings].filter((note) => note !== null)
     return {
       ...base,
-      tone: warning === null ? 'good' : 'warn',
+      tone: launchFailing || warnings.some((warning) => warning !== null) ? 'warn' : 'good',
       health: 'reporting',
       message: companion.message,
-      note: warning ?? arming,
+      note: notes.length === 0 ? arming : notes.join(' '),
     }
   })
 }
@@ -280,14 +289,14 @@ function companionWord(labels: Record<string, string>, state: string, reported: 
 /** The inspector's rows for one companion, marked old whenever it is not reporting now. */
 export function companionRows(view: CompanionView): InspectorRow[] {
   const { facts, companion } = view
-  const old = view.state === 'reporting' ? null : 'Old'
+  const old = view.state === 'reporting' ? null : EVIDENCE_LABEL.stale
   const row = (key: string, label: string, value: string, detail: string | null): InspectorRow => ({
     key,
     label,
     value,
     state: old,
     detail: detail === '' ? null : detail,
-    tone: 'unknown',
+    tone: EVIDENCE_TONE.stale,
   })
   const identity: InspectorRow[] = [
     {

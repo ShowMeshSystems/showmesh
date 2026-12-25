@@ -5137,14 +5137,19 @@ export class ApiStore {
     void this.fetchCompanionStatus(this.generation, signal)
   }
 
+  /** Orders companion answers by when each was asked for, never by the coordinator's clock. */
+  private companionStatusAsked = 0
+  private companionStatusApplied = 0
+
   private async fetchCompanionStatus(gen: number, signal: AbortSignal): Promise<void> {
+    const asked = ++this.companionStatusAsked
     try {
       const response = await this.client.getJson<SchemaCompanionStatusListResponse>('/companion-status', signal)
       if (signal.aborted || gen !== this.generation) return
-      this.applyCompanionStatus(response)
+      this.applyCompanionStatus(response, asked)
     } catch (err) {
       if (isAbortError(err) || signal.aborted || gen !== this.generation) return
-      if (this.model.companionStatusFailure !== null) return
+      if (asked < this.companionStatusApplied || this.model.companionStatusFailure !== null) return
       this.setModel({ ...this.model, companionStatusFailure: { error: err } })
     }
   }
@@ -5153,18 +5158,16 @@ export class ApiStore {
   private applyCompanionStatusChanged(event: SchemaCompanionStatusChangedEvent): void {
     const held = this.model.companionStatus
     if (held === null) return
-    this.applyCompanionStatus({
-      ...held,
-      serverTime: event.serverTime,
-      showTimecode: event.showTimecode,
-      companions: event.companions,
-    })
+    this.applyCompanionStatus(
+      { ...held, serverTime: event.serverTime, showTimecode: event.showTimecode, companions: event.companions },
+      ++this.companionStatusAsked,
+    )
   }
 
-  /** A full replacement. An answer older than the one held is dropped. */
-  private applyCompanionStatus(response: SchemaCompanionStatusListResponse): void {
-    const held = this.model.companionStatus
-    if (held !== null && Date.parse(response.serverTime) < Date.parse(held.serverTime)) return
+  /** A full replacement. An answer asked for before the one held is dropped. */
+  private applyCompanionStatus(response: SchemaCompanionStatusListResponse, asked: number): void {
+    if (asked < this.companionStatusApplied) return
+    this.companionStatusApplied = asked
     this.setModel({
       ...this.model,
       companionStatus: response,

@@ -4861,15 +4861,18 @@ describe('ApiStore: audio session command params', () => {
 })
 
 describe('ApiStore companion status', () => {
-  it('reads on connect, takes a newer stream list, drops an older answer and records a failed read', async () => {
-    let fail = false
+  it('orders answers by when they were asked for, not by the coordinator clock, and records a failed read', async () => {
+    let mode: 'answer' | 'fail' | 'hold' = 'answer'
+    let serverTime = '2026-01-01T00:00:10Z'
+    let name = 'read'
     let streamRes: import('node:http').ServerResponse | null = null
-    const body = (serverTime: string, name: string) => ({
-      serverTime,
+    let held: import('node:http').ServerResponse | null = null
+    const body = (at: string, id: string) => ({
+      serverTime: at,
       reportIntervalSeconds: 5,
       notReportingAfterSeconds: 15,
       showTimecode: { state: 'not_set', frameRate: null },
-      companions: [{ companionId: name }],
+      companions: [{ companionId: id }],
     })
     const s = await server((req, res) => {
       if (req.url?.startsWith('/stream')) {
@@ -4883,8 +4886,9 @@ describe('ApiStore companion status', () => {
       if (req.url === '/snapshot') return respondJson(res, 200, makeSnapshot({}))
       if (req.url?.startsWith('/events')) return respondJson(res, 200, makeEventsResponse())
       if (req.url === '/companion-status') {
-        if (fail) return void res.writeHead(500).end()
-        return respondJson(res, 200, body('2026-01-01T00:00:10Z', 'read'))
+        if (mode === 'fail') return void res.writeHead(500).end()
+        if (mode === 'hold') return void (held = res)
+        return respondJson(res, 200, body(serverTime, name))
       }
       res.writeHead(404).end()
     })
@@ -4898,16 +4902,26 @@ describe('ApiStore companion status', () => {
     await waitFor(() => shown() === 'event', { message: 'the stream list was never applied' })
     expect(store.getSnapshot().companionStatus?.notReportingAfterSeconds).toBe(15)
 
-    fail = true
+    mode = 'fail'
     store.refreshCompanionStatus()
     await waitFor(() => store.getSnapshot().companionStatusFailure !== null, { message: 'the failed read was never recorded' })
     expect(shown()).toBe('event')
 
-    // An answer from before the stream list must not replace it.
-    fail = false
-    writeSSEFrame(streamRes, 'companionStatus.changed', { seq: 2, ...body('2026-01-01T00:00:30Z', 'later') })
-    await waitFor(() => shown() === 'later', { message: 'the second stream list was never applied' })
+    // The coordinator clock has stepped back: the newer read still wins.
+    mode = 'answer'
+    serverTime = '2025-12-31T23:00:00Z'
+    name = 'stepped-back'
     store.refreshCompanionStatus()
+    await waitFor(() => shown() === 'stepped-back', { message: 'an earlier serverTime froze the list' })
+    expect(store.getSnapshot().companionStatusFailure).toBeNull()
+
+    // A read asked for before the stream list, answering after it, is dropped.
+    mode = 'hold'
+    store.refreshCompanionStatus()
+    await waitFor(() => held !== null, { message: 'the held read never arrived' })
+    writeSSEFrame(streamRes, 'companionStatus.changed', { seq: 2, ...body('2025-12-31T23:00:05Z', 'later') })
+    await waitFor(() => shown() === 'later', { message: 'the second stream list was never applied' })
+    respondJson(held!, 200, body('2026-01-01T00:01:00Z', 'overtaken'))
     await new Promise((resolve) => setTimeout(resolve, 100))
     expect(shown()).toBe('later')
   })
