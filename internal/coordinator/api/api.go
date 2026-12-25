@@ -1915,10 +1915,10 @@ func (a *API) NodeHello(ctx context.Context, nodeID string) {
 	a.h.stopNodeAudioTestOnHello(ctx, nodeID)
 }
 
-// NodeAudioReport ends nodeID's unconfirmed audio test stop when the report
-// the node just sent shows the test over. It returns at once.
+// NodeAudioReport checks whether the report nodeID just sent shows its audio
+// test over. It returns at once.
 func (a *API) NodeAudioReport(ctx context.Context, nodeID string) {
-	a.h.clearNodeAudioTestStopOnReport(ctx, nodeID)
+	a.h.checkNodeAudioTestReport(ctx, nodeID)
 }
 
 // New builds an [API] from deps and opts. It does not start anything: no

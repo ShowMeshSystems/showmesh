@@ -208,6 +208,8 @@ type handlers struct {
 	// nodeAudioTestStops tracks background work on node audio tests.
 	nodeAudioTestStops sync.WaitGroup
 
+	nodeAudioTestStarts nodeAudioTestStarts
+
 	// cueActivationFailToBlackWG owns every dispatchAssetMissingFailToBlack
 	// goroutine cueActivationTickOne has launched but not yet finished (see
 	// that method's own doc comment in cueactivationloop.go for why the

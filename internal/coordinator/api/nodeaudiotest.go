@@ -427,6 +427,8 @@ func (h *handlers) stopNodeAudioTest(ctx context.Context, issuer AudioDispatchIn
 	if err != nil || problem != nil || !nodeAudioTestStopSettled(result) {
 		return result, problem, err
 	}
+	ctx, cancel := context.WithTimeout(ctx, nodeAudioTestStateTimeout)
+	defer cancel()
 	if err := h.deps.AudioSessions.PutAudioSession(ctx, store.AudioSessionRecord{
 		ID: nodeAudioTestSessionID, NodeID: nodeID, DesiredJSON: nodeAudioTestStoppedDesired, Revision: revision + 1,
 	}); err != nil {
@@ -514,6 +516,7 @@ func (h *handlers) handlePlayNodeAudioTest(w http.ResponseWriter, r *http.Reques
 	// the sequence before its closing check.
 	ctx := context.WithoutCancel(r.Context())
 	issuer := h.nodeAudioTestIssuer(r)
+	defer h.nodeAudioTestStarts.begin(view.NodeID)()
 	revision := h.nodeAudioTestRevision(ctx, view.NodeID)
 	steps := []struct {
 		op     pkgaudio.Operation
@@ -577,6 +580,7 @@ func (h *handlers) handleResumeNodeAudioTest(w http.ResponseWriter, r *http.Requ
 	}
 	ctx := context.WithoutCancel(r.Context())
 	issuer := h.nodeAudioTestIssuer(r)
+	defer h.nodeAudioTestStarts.begin(view.NodeID)()
 	result, problem, err := h.dispatchNodeAudioTest(ctx, issuer, view.NodeID, pkgaudio.OperationSessionResume, h.nodeAudioTestRevision(ctx, view.NodeID), nil)
 	if closed := h.stopNodeAudioTestIfClosed(ctx, issuer, view.NodeID); closed != nil {
 		problem, err = closed, nil
@@ -668,8 +672,8 @@ func (h *handlers) stopNodeAudioTests(ctx context.Context) {
 }
 
 // stopNodeAudioTestOnHello stops a reconnected node's test in the background
-// when tests are closed. A report queued while the node was away may be old,
-// so only a confirmed stop, never a report, excuses a node with a stored test.
+// when tests are closed. The report held now may be from before the node was
+// away, so only a stored test already marked over excuses the node.
 func (h *handlers) stopNodeAudioTestOnHello(ctx context.Context, nodeID string) {
 	h.nodeAudioTestStops.Add(1)
 	go func() {

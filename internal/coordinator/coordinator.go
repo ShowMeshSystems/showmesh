@@ -1249,6 +1249,14 @@ func Run() int {
 		logger.Warn("resolved action invocations left stranded by a prior process", "count", n)
 	}
 
+	// An audio test stop or a Silence whose answer a prior process never got
+	// may have left a test playing. Recorded before serving begins.
+	if n, rerr := api.ReconcileStrandedNodeAudioTestStops(ctx, apiDeps, time.Now, logger); rerr != nil {
+		logger.Warn("failed to reconcile stranded audio test stops at startup", "error", rerr)
+	} else if n > 0 {
+		logger.Warn("resolved audio test stops left stranded by a prior process", "count", n)
+	}
+
 	// This loop self-heals a row that becomes stranded AFTER the one-shot
 	// sweep above ran (actioninvoke.go's own persistErr branch — a
 	// commands-table write failing right after a successful dispatch). It

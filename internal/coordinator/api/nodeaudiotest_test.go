@@ -66,7 +66,12 @@ func nodeRefusal(op, reason string) mqttproto.ResultPayload {
 
 func newNodeAudioTestFixture(t *testing.T, change func(*Dependencies)) *nodeAudioTestFixture {
 	t.Helper()
-	setup := newAudioDispatchTestSetup(t, fixedClock(testNow))
+	return newNodeAudioTestFixtureAt(t, fixedClock(testNow), change)
+}
+
+func newNodeAudioTestFixtureAt(t *testing.T, now func() time.Time, change func(*Dependencies)) *nodeAudioTestFixture {
+	t.Helper()
+	setup := newAudioDispatchTestSetup(t, now)
 	f := &nodeAudioTestFixture{audioDispatchTestSetup: setup, nodes: &fakeNodeLister{}, audio: &fakeNodeAudioLister{}}
 	setup.pub.resultsByAction = nodeTestResults()
 	f.nodes.setViews([]inventory.NodeView{{NodeID: "node-a", Liveness: inventory.LivenessOnline}})
@@ -105,7 +110,7 @@ func newNodeAudioTestFixture(t *testing.T, change func(*Dependencies)) *nodeAudi
 	}
 	admin := mustCreatePrincipal(t, setup.svc, "admin-1", identity.RoleAdmin)
 	f.token = mustIssueToken(t, setup.svc, admin.ID)
-	f.api = New(deps, Options{Clock: fixedClock(testNow), Logger: testLogger()})
+	f.api = New(deps, Options{Clock: now, Logger: testLogger()})
 	return f
 }
 
