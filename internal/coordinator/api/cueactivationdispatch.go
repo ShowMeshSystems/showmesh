@@ -123,6 +123,10 @@ type cueActivationDispatchOutcome struct {
 	// never just the bare outcome string.
 	AuthorizeReason string
 
+	// HeldReason is set only when an emergency stop fired before this
+	// activation was sent. Nothing was published for this node.
+	HeldReason string
+
 	// RefusedCueOutputs is [cueactivate.Authorize]'s own resolved
 	// [cuecatalog.Outputs] for the Activation's CueID on this node —
 	// populated whenever Authorize found the Cue in nodeID's catalog at
@@ -334,7 +338,7 @@ func (h *handlers) dispatchOneCueActivation(ctx context.Context, now time.Time, 
 	// "already dispatched" replay path InsertCommand's own conflict
 	// handles below, exactly as it always has.
 	var startEvidence multiSyncStartEvidence
-	if cueOutputs.Audio != nil && act.ScheduledAtNs == nil {
+	if cueOutputs.Audio != nil && act.ScheduledAtNs == nil && !h.cueStopped(ctx) {
 		if existing, peekErr := h.deps.Commands.GetCommandByIdempotencyKey(ctx, act.ActivationID); peekErr == nil {
 			replayed := cueActivationOutcomeFromRecord(nodeID, existing)
 			replayed.RefusedCueOutputs = cueOutputs
@@ -398,7 +402,7 @@ func (h *handlers) dispatchOneCueActivation(ctx context.Context, now time.Time, 
 		return cueActivationDispatchOutcome{NodeID: nodeID, Err: fmt.Errorf("insert cue.activate command for node %q: %w", nodeID, err)}
 	}
 
-	if cueOutputs.Audio != nil {
+	if cueOutputs.Audio != nil && !h.cueStopped(ctx) {
 		// The real audio session must never start while this node's own
 		// schedule-probe apply/prepare/clear is still outstanding, or the
 		// two loads race the same resource. Bounded: a hung probe never
@@ -435,7 +439,14 @@ func (h *handlers) dispatchOneCueActivation(ctx context.Context, now time.Time, 
 		return cueActivationDispatchOutcome{NodeID: nodeID, Err: fmt.Errorf("marshal cmd envelope for node %q: %w", nodeID, err)}
 	}
 
+	if h.cueStopped(ctx) {
+		return h.holdCueNodeStart(ctx, now, nodeID, commandID, act, issuer)
+	}
 	h.writeCueActivationDispatchAudit(ctx, now, nodeID, act, issuer, inserted.ID)
+	// Checked again because the audit write can be slow.
+	if h.cueStopped(ctx) {
+		return h.holdCueNodeStart(ctx, now, nodeID, commandID, act, issuer)
+	}
 
 	dispatchedAt := now
 	if h.deps.AudioPublisher == nil {
@@ -649,8 +660,13 @@ func cueActivationOutcomeFromRecord(nodeID string, existing store.CommandRecord)
 	var res cueActivationResultPayload
 	_ = json.Unmarshal([]byte(existing.ResultJSON), &res)
 	confirmed := res.Outcome == mqttproto.OutcomeConfirmed && res.NodeOutcome == cueActivationNodeOutcomeAuthorized
+	heldReason := ""
+	if existing.DispatchedAt == nil && res.Outcome == outcomeWordRefused {
+		heldReason = res.Reason
+	}
 	return cueActivationDispatchOutcome{
 		NodeID: nodeID, Dispatched: existing.DispatchedAt != nil, Confirmed: confirmed, NodeOutcome: res.NodeOutcome,
+		HeldReason:      heldReason,
 		UnalignedReason: res.UnalignedReason,
 		StartTrigger:    res.StartTrigger, TriggerSequenceFilename: res.TriggerSequenceFilename,
 		TriggerArrivalNs: res.TriggerArrivalNs, StartLeadMs: res.StartLeadMs, PreparedLate: res.PreparedLate,

@@ -224,6 +224,8 @@ func (l *CueActivationLoop) runTick(ctx context.Context) {
 	case l.inFlight <- struct{}{}:
 		go func() {
 			defer func() { <-l.inFlight }()
+			// Marked before the hold checks, so no stop falls between the two.
+			ctx := l.h.withCueStopCount(ctx)
 			// ADR-053 decision 3: while a weather delay is active, the cue
 			// activation loop dispatches nothing, checked fresh from the
 			// store every tick, mirroring nightTick's identical gate.
@@ -1229,6 +1231,9 @@ func (h *handlers) safeDispatchPrepareAheadAudio(ctx context.Context, now time.T
 			h.logWarn("cue activation loop: prepare-ahead audio dispatch panicked; recovered", "nodeId", nodeID, "cueId", act.CueID, "panic", fmt.Sprintf("%v", r))
 		}
 	}()
+	if h.cueStopped(ctx) {
+		return
+	}
 	h.dispatchPrepareAheadAudio(ctx, now, nodeID, act, issuer)
 }
 

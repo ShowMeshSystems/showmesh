@@ -214,7 +214,7 @@ func (h *handlers) startCueActions(ctx context.Context, wg *sync.WaitGroup, acti
 	if len(actionIDs) == 0 {
 		return nil
 	}
-	stopsAtStart := h.nightStops().count.Load()
+	stopsAtStart := h.cueStopCount(ctx)
 	run := newCueActionsRun(actionIDs, time.Now().Add(cueActionsSendBudget))
 	activationKey := cueActionsActivationKey(act, occurrence)
 
