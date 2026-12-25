@@ -106,7 +106,7 @@ func nextCueDirectActivationNonce(now time.Time) int64 {
 func (h *handlers) handleActivateCue(w http.ResponseWriter, r *http.Request) {
 	now := h.now()
 	_ = http.NewResponseController(w).SetWriteDeadline(now.Add(cueFireHTTPWriteDeadline()))
-	ctx := r.Context()
+	ctx := h.withCueStopCount(r.Context())
 	cueID := r.PathValue("id")
 
 	if active, err := h.weatherDelayActive(ctx); err != nil {
@@ -185,7 +185,9 @@ func (h *handlers) handleActivateCue(w http.ResponseWriter, r *http.Request) {
 	actionsRun.waitSent()
 	ctx = withCueActionsRun(ctx, actionsRun)
 
-	h.scheduleCueActivations(ctx, now, activations, issuer, nil)
+	if !h.cueStopped(ctx) {
+		h.scheduleCueActivations(ctx, now, activations, issuer, nil)
+	}
 	outcomes := dispatchCueActivationsConcurrently(activations, func(nodeID string, act cueactivation.Activation) cueActivationDispatchOutcome {
 		return h.dispatchOneCueActivation(ctx, now, nodeID, act, issuer, nil)
 	})
@@ -218,6 +220,13 @@ func (h *handlers) handleActivateCue(w http.ResponseWriter, r *http.Request) {
 			scheduledAtNs = nil
 		}
 	}
+	// A held node never started, so no shared start can be reported.
+	for _, outcome := range outcomes {
+		if outcome.HeldReason != "" {
+			aligned, unalignedReason, scheduledAtNs = false, outcome.HeldReason, nil
+			break
+		}
+	}
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusAccepted)
@@ -237,6 +246,8 @@ func (h *handlers) handleActivateCue(w http.ResponseWriter, r *http.Request) {
 //     any node result could ever exist - "failed".
 //   - AuthorizeOutcome != "": THIS coordinator's own pre-dispatch refusal
 //     (cueactivate.Authorize) - nothing was ever published - "refused".
+//   - HeldReason != "": an emergency stop fired first, so nothing was sent -
+//     "refused".
 //   - Dispatched && Confirmed: the node's own result reported the
 //     activation authorized and applied - "confirmed".
 //   - Dispatched && a NodeOutcome was received: the node itself refused
@@ -255,6 +266,8 @@ func cueActivateWireOutcome(o cueActivationDispatchOutcome) v1.CueActivationNode
 			reason = string(o.AuthorizeOutcome)
 		}
 		return v1.CueActivationNodeOutcome{NodeID: o.NodeID, Outcome: outcomeWordRefused, OutcomeReason: reason}
+	case o.HeldReason != "":
+		return v1.CueActivationNodeOutcome{NodeID: o.NodeID, Outcome: outcomeWordRefused, OutcomeReason: o.HeldReason}
 	case o.Dispatched && o.Confirmed:
 		return v1.CueActivationNodeOutcome{
 			NodeID: o.NodeID, Dispatched: true, Confirmed: true, Outcome: outcomeWordConfirmed,
